@@ -114,7 +114,7 @@ async function setup(t) {
     RITM_PRINTING_WORKSPACE_TOKEN: legacyPrintingSecret,
     RITM_PRINTING_WORKSPACE_WRITE_TOKEN: "ab".repeat(32),
   };
-  const api = (request, overlay) => cloudApi(request, { ...env, ...overlay }, undefined, { fetcher: neverFetch });
+  const api = (request, overlay, context) => cloudApi(request, { ...env, ...overlay }, context, { fetcher: neverFetch });
   const get = path => api(signed(path));
   return { api, get, roll, box, at, snapshot, save, store };
 }
@@ -188,6 +188,20 @@ test("the independent credential grants neither legacy write/refresh/events nor 
   for (const path of ["/api/printing-workspace-write", "/api/assembly-v2/refresh", "/api/assembly-v2/events", "/api/assembly-v2/stock-catalog-sync"]) {
     assert.equal((await api(signed(path, zzzSecret, "POST"))).status, 403);
   }
+});
+
+test("only the ZZZ assembly feed requests a background source refresh for a stale snapshot", async t => {
+  const { api, snapshot, save } = await setup(t);
+  await save(snapshot, Date.now() - 6 * 60 * 1000);
+  const background = [];
+  const context = { waitUntil: job => background.push(job) };
+  assert.equal((await api(signed(assembly, legacyAssemblySecret), {}, context)).status, 503);
+  assert.equal((await api(new Request(origin + assembly), {}, context)).status, 403);
+  assert.equal((await api(signed(printing + "?department=roll"), {}, context)).status, 503);
+  assert.equal(background.length, 0);
+  assert.equal((await api(signed(assembly), {}, context)).status, 503);
+  assert.equal(background.length, 1);
+  await Promise.all(background);
 });
 
 test("the previous office work stays available after uncertain source snapshots", async t => {

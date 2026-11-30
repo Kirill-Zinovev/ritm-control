@@ -20,7 +20,7 @@ import { cloudConfig, sourceId } from "./config.js";
 import { CloudSheetsReader } from "./googleSheets.js";
 import { printingWorkspaceFeed, printingWorkspaceWrite } from "./printing-workspace/feed.mjs";
 import { zzzPrintingSupplyFeed } from "./printing-workspace/zzz-supply-feed.mjs";
-import { hasSupplyReadSignature } from "./ritmSupplyReadAuth.js";
+import { hasSupplyReadSignature, matchesSupplyReadSignature } from "./ritmSupplyReadAuth.js";
 import { printingReadModel } from "./printing-workspace/read-model.mjs";
 import { isPrintingWorkMonth, readD1PrintingWork } from "./printingD1Work.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
@@ -357,7 +357,7 @@ async function readSupplyForWrite(bindings, store, scope, reader, target) {
   return overlayPrintingV2(source, await readAssemblyV2Events(store));
 }
 
-export async function refreshSnapshot(kind, bindings, store, { scope = null, fetcher = fetch, assemblyOnly = false } = {}) {
+export async function refreshSnapshot(kind, bindings, store, { scope = null, fetcher = fetch, assemblyOnly = false, queueAssembly = true } = {}) {
   if (kind !== "printing") throw new CloudError("snapshot_kind_invalid", "Неизвестный источник рабочего снимка.", 400);
   const previous = await store.snapshot(kind);
   // Source reads are short. A canceled browser request must not block refreshes
@@ -416,7 +416,7 @@ export async function refreshSnapshot(kind, bindings, store, { scope = null, fet
     if (heldRemovals.length) value.assemblyHeldRemovals = heldRemovals;
     const assemblyScoped = heldMoves.length || heldRemovals.length;
     await store.saveSnapshot(assemblyScoped ? "assembly-printing" : kind, value, lease,capturedAt);
-    if(kind==='printing' && !assemblyScoped)await queueSnapshotDelivery(store,value,capturedAt);
+    if(kind==='printing' && !assemblyScoped && queueAssembly)await queueSnapshotDelivery(store,value,capturedAt);
     return { ...value, stale: false, snapshotAt: new Date(store.now()).toISOString(), refreshFailed: false, refreshInProgress: false };
   } catch (error) {
     if (!previous) throw error;
@@ -551,7 +551,21 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         },printingReadModel(store),
       );
     }
-    if (path === '/api/assembly-v2/feed') return await assemblyV2Feed(request, bindings, new CloudStore(bindings.DB));
+    if (path === '/api/assembly-v2/feed') {
+      const store = new CloudStore(bindings.DB);
+      try {
+        return await assemblyV2Feed(request, bindings, store);
+      } catch (error) {
+        if (ctx?.waitUntil && ["assembly_v2_source_stale", "assembly_v2_snapshot_pending"].includes(error.code) &&
+            matchesSupplyReadSignature(request, bindings.RITM_ZZZ_SUPPLY_SECRET, store.now())) {
+          ctx.waitUntil((async () => {
+            if (!await store.productionSnapshotReadAllowed() || await store.leaseIsActive("refresh:printing")) return;
+            await refreshSnapshot("printing", bindings, store, { fetcher, assemblyOnly: true, queueAssembly: false });
+          })().catch(() => {}));
+        }
+        throw error;
+      }
+    }
     if (path === '/api/assembly-v2/refresh') {
       const store = new CloudStore(bindings.DB);
       return await refreshAssemblyV2Source(request, bindings, store, async () => {
