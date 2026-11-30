@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const paths = ['gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-runtime.mjs', 'runtime/staff-media.mjs', 'runtime/owner-recovery.mjs'];
+const paths = ['gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-runtime.mjs', 'runtime/staff-media.mjs',
+  'runtime/owner-recovery.mjs', 'runtime/current-supply.mjs'];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const { values } = parseArgs({ options: {
   main: { type: 'string' },

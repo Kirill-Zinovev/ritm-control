@@ -199,8 +199,29 @@ test("local stock bootstrap accepts verified sources only and never replaces pla
   replacement.value.stockRoll.orders[0].quantity = 3;
   const after = await body(await signedApi(detail, replacement));
   assert.deepEqual(after.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut]), [["legacy-active-roll", 40, 15, 5]]);
+  replacement.at = Date.now();
+  replacement.addedStockUids = ["imported-later", "import-row-collision"];
+  const oldOrder = replacement.value.stockRoll.orders[0];
+  replacement.value.stockRoll.orders[0] = { ...oldOrder, rawUid: "import-row-collision", article: "NEW02.A0002" };
+  replacement.value.stockRoll.orders.push({ ...oldOrder, row: 19,
+    rawUid: "imported-later", article: "NEW01.A0003", quantity: 25, planningPrinted: 0, planningCut: 0 });
+  const added = await body(await signedApi(detail, replacement));
+  assert.deepEqual(added.rows.map(row => [row.rawUid, row.plan]), [["legacy-active-roll", 40], ["imported-later", 25]]);
+  assert.ok(added.sourceRevision > after.sourceRevision);
   const noSeed = await body(await signed(detail));
   assert.equal(noSeed.rows[0].plan, 40);
+});
+
+test("Main local archive exposes verified imported sheets and keeps local plans and journals", async t => {
+  const { api, ownerRequest } = setup(t);
+  const sheet = { sourceId: "box-printing", spreadsheetId: "confirmed-source-book-12345", sheetId: 607,
+    name: "OZON Москва · подтверждённый срез", sourceName: "Бокс" };
+  const imported = { sheets: [sheet], supplies: [{ ...sheet, sheetName: sheet.name, row: 5,
+    rawUid: "checked-original-row", article: "TEST02.A0002", quantity: 18 }], events: [], cutEvents: [] };
+  const { supplies } = await body(await api(ownerRequest("/api/printing"), {
+    RITM_LOCAL_STOCK_SEED: JSON.stringify({ operationalUpdate: { archive: imported } }),
+  }));
+  assert.deepEqual(supplies.map(order => [order.rawUid, order.quantity]), [["checked-original-row", 18]]);
 });
 
 test("the current UI API creates and splits a real local supply, with no Google credentials or requests", async t => {

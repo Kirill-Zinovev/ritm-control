@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { staffMedia } from "./staff-media.mjs";
+import { appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed } from "./current-supply.mjs";
 import { pathToFileURL } from "node:url";
 
 // The pinned clients sign requests to these canonical origins. They are virtual
@@ -121,10 +122,17 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const printFolder = printingReleaseRoot ? path.join(printingReleaseRoot, "printing-app") : path.join(programRoot, "printing");
   const printSyncFolder = printingReleaseRoot ?? path.join(programRoot, "office");
   const { createPrintingSync } = await import(pathToFileURL(path.join(printSyncFolder, "office-printing-sync.mjs")));
+  const seed = stockSeed ? JSON.parse(stockSeed) : undefined;
+  const currentData = seed?.operationalUpdate;
+  const currentSupply = parseCurrentSupplySeed(currentData && JSON.stringify(currentData));
   if (printingReleaseRoot) {
     const { ensureOfficeStockSchema } = await import(pathToFileURL(path.join(printingReleaseRoot, "office-stock-schema.mjs")));
     const migrations = JSON.parse(await readFile(path.join(printFolder, "migrations.json"), "utf8"));
     await ensureOfficeStockSchema(filenames.printing, migrations);
+  }
+  if (currentSupply) {
+    const { insertPrintingSupply } = await import(pathToFileURL(path.join(printSyncFolder, "office-print-inbox.mjs")));
+    importCurrentPrintingSupply({ dbFile: filenames.printing, seed: currentSupply, insertPrintingSupply });
   }
   const r2Folder = path.join(stageRoot, "r2-bulk", "storage");
   required(path.relative(r2Folder, await realpath(r2Folder)) === "" &&
@@ -174,7 +182,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const upstream = await fetchWorker("main", req, signed(keys.printing, "GET", assemblyFeed));
       if (!upstream.ok) return asLocal(upstream);
       const { results } = await assemblyDb.prepare("SELECT DISTINCT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id IS NOT NULL AND source_active=1").all();
-      const payload = JSON.stringify(stageFeed(await upstream.json(), results.map(r => r.id), activatedAt));
+      const live = stageFeed(await upstream.json(), results.map(r => r.id), activatedAt);
+      const known = currentSupply ? await assemblyDb.prepare(
+        "SELECT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id=? UNION SELECT shipment_id AS id FROM av2_ritm_links WHERE shipment_id=? LIMIT 1")
+        .bind(currentSupply.assembly.shipmentId, currentSupply.assembly.shipmentId).all() : { results: [] };
+      const payload = JSON.stringify(appendCurrentAssemblySupply(live, currentSupply, known.results.map(r => r.id)));
       const etag = '"' + sha(payload) + '"';
       if (etag === req.headers.get("if-none-match")) return new LocalResponse(null, { status: 304, headers: { etag } });
       return new LocalResponse(payload, { headers: { "content-type": "application/json", etag } });
@@ -272,7 +284,24 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       }
       return fetchWorker(app, req, safe);
     }
-    return { dispatch, sync, close, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
+    async function importStatus() {
+      if (!currentSupply) return undefined;
+      const { shipmentId } = currentSupply.assembly;
+      const assembly = await assemblyDb.prepare("SELECT 1 AS ready FROM av2_supplies WHERE origin_shipment_id=? AND source_active=1 LIMIT 1")
+        .bind(shipmentId).first();
+      const printing = await Promise.all(currentSupply.printing.map(async ({ supply }) => {
+        const row = await printingDb.prepare("SELECT count(*) AS positions FROM printing_positions WHERE supply_id=?")
+          .bind(supply.id).first();
+        return [supply.department, row.positions];
+      }));
+      const stock = await Promise.all((seed.addedStockUids || []).map(async uid => {
+        const row = await printingDb.prepare("SELECT count(*) AS positions FROM printing_positions WHERE row_id=? AND stock_archived=0")
+          .bind(uid).first();
+        return row.positions === 1;
+      }));
+      return { assembly: assembly?.ready === 1, printing: Object.fromEntries(printing), stock: stock.every(Boolean) };
+    }
+    return { dispatch, sync, close, importStatus, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
     await close();

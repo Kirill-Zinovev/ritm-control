@@ -29,9 +29,10 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion) {
   const sync = await runtime.sync();
   const printing = sync.printing.status === "fulfilled" ? sync.printing.value : {};
   const printVerified = result => result?.status === "fulfilled" && result.value.deferred === false;
+  const imported = await runtime.importStatus().catch(() => ({ verified: false }));
   const started = {
     host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion,
-    catalogPhotoCache:runtime.photoCacheInfo,
+    catalogPhotoCache:runtime.photoCacheInfo, imported,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
       cutterConfigured:runtime.cutterConfigured,assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
       assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true, boxFeed:printVerified(printing.box),

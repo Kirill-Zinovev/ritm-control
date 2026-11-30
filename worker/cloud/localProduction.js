@@ -15,6 +15,37 @@ export const localPrintingDocuments = Object.freeze({
   "box-printing": "RITM_LOCAL_D1_BOX_PRINTING",
 });
 
+// Import confirmed archive rows only for new sheet identities. Local operations
+// and recorded work stay in the separate staged journals and retain precedence.
+export function withImportedProduction(saved, seed) {
+  if (!seed) return saved;
+  const record = JSON.parse(seed).operationalUpdate?.archive;
+  if (!record) return saved;
+  const key = row => `${row.sourceId}:${row.spreadsheetId}:${row.sheetId}`;
+  const existing = new Set((saved.sheets || []).map(key));
+  const sheets = record.sheets.filter(sheet => !existing.has(key(sheet)));
+  if (!sheets.length) return saved;
+  const imported = new Set(sheets.map(key));
+  const extendJournal = (prior, incoming) => {
+    const ids = new Set((prior || []).map(row => row.id));
+    const parts = new Set(sheets.map(sheet => `${sheet.spreadsheetId}:${sheet.sheetId}`));
+    return [...(prior || []), ...(incoming || []).filter(row => !ids.has(row.id) && parts.has(`${row.spreadsheetId}:${row.sheetId}`))];
+  };
+  return {
+    ...saved,
+    sheets: [...(saved.sheets || []), ...sheets],
+    supplies: [...(saved.supplies || []), ...record.supplies.filter(row => imported.has(key(row)))],
+    events: extendJournal(saved.events, record.events),
+    cutEvents: extendJournal(saved.cutEvents, record.cutEvents),
+    ...(record.boxPrinting && { boxPrinting: {
+      ...saved.boxPrinting,
+      status: saved.boxPrinting?.status === "available" || record.boxPrinting.status === "available" ? "available" : "unavailable",
+      events: extendJournal(saved.boxPrinting?.events, record.boxPrinting.events),
+      cutEvents: extendJournal(saved.boxPrinting?.cutEvents, record.boxPrinting.cutEvents),
+    } }),
+  };
+}
+
 function assertCreate(input) {
   if (input?.action !== "create") {
     throw new CloudError("local_production_action_unavailable", "В локальной версии доступно создание поставок.", 409);

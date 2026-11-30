@@ -407,6 +407,7 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     $paths = @($manifest.files | ForEach-Object { $_.path } | Sort-Object)
     $allowed = @('gateway/proxy.mjs','gateway/start.mjs','runtime/staff-media.mjs','runtime/staff-runtime.mjs')
     if ($paths -ccontains 'runtime/owner-recovery.mjs') { $allowed = @($allowed + 'runtime/owner-recovery.mjs' | Sort-Object) }
+    if ($paths -ccontains 'runtime/current-supply.mjs') { $allowed = @($allowed + 'runtime/current-supply.mjs' | Sort-Object) }
     if ($manifest.format -ne 1 -or $paths.Count -ne $allowed.Count -or ($paths -join '|') -cne ($allowed -join '|')) { throw 'Unexpected staff program release file list.' }
     $programs = @{}
     foreach ($kind in @('main','printing')) {

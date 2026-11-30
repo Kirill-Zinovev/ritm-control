@@ -26,7 +26,7 @@ import { isPrintingWorkMonth, readD1PrintingWork } from "./printingD1Work.js";
 import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingArea.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
-import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply } from "./localProduction.js";
+import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, withImportedProduction } from "./localProduction.js";
 import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalStockHistory } from "./localStocks.js";
 import { localPrintingRevision, readLocalPrintingState } from "./local-printing-state.mjs";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
@@ -775,7 +775,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           store.snapshot("printing"),
           readAssemblyV2Events(store),
         ]);
-        const saved = previous?.value || {};
+        const saved = withImportedProduction(previous?.value || {}, bindings.RITM_LOCAL_STOCK_SEED);
         const current = snapshot.value;
         const baseline = {
           ...saved,

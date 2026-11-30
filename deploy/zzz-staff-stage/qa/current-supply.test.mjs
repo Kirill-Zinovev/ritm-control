@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed } from "../runtime/current-supply.mjs";
+
+const shipmentId = "RITM-SUPPLY-35ab4247-de2c-420d-8a0c-cd8ddd5cae12";
+const capturedAt = 1796042364614;
+const title = "OZON Тестовый город 2й магазин";
+const id = "fixture-printing-source:42";
+const row = { id: "42::stock-fixture-row:5", row: 5, rawUid: "stock-fixture-row", article: "AB0001.A0001", plan: 20, printed: 4, cut: 1 };
+
+function payload() {
+  return {
+    capturedAt,
+    assembly: {
+      shipmentId, title, market: "OZON", locked: false,
+      positions: [{ positionId: shipmentId + "|box:42|uid:stock-fixture-row", sku: row.article,
+        quantity: row.plan, sourceId: "box-printing", sheetId: 42, row: 5, rawUid: row.rawUid }],
+    },
+    printing: [{ supply: { id, shipmentId, name: title, department: "box", status: "open", market: "OZON", count: 1 },
+      rows: [{ ...row }] }],
+  };
+}
+
+const parse = value => parseCurrentSupplySeed(JSON.stringify(value), capturedAt);
+
+test("checks that the three app sources refer to the same confirmed row and preserves original facts", () => {
+  assert.deepEqual(parse(payload()), payload());
+  for (const mutate of [
+    source => { source.printing[0].rows[0].rawUid = "wrong-uid"; },
+    source => { source.printing[0].rows[0].plan++; },
+    source => { source.printing[0].rows[0].row++; },
+    source => { source.printing[0].supply.department = "roll"; },
+    source => { source.printing[0].supply.id = "fixture-printing-source:456"; },
+    source => { source.assembly.positions.push({ ...source.assembly.positions[0] }); },
+    source => { source.capturedAt += 60_001; },
+  ]) {
+    const source = payload();
+    mutate(source);
+    assert.throws(() => parse(source), /не подтверждён/);
+  }
+});
+
+test("adds the shipment to Assembly exactly once, retaining known active and retired identities", () => {
+  const old = { shipmentId: "RITM-OLD-ROW" };
+  const feed = { activeShipmentIds: [old.shipmentId], supplies: [old], issues: [] };
+  const seed = parse(payload());
+  const next = appendCurrentAssemblySupply(feed, seed, []);
+  assert.deepEqual(next.supplies, [old, seed.assembly]);
+  assert.deepEqual(next.activeShipmentIds, [old.shipmentId, shipmentId]);
+  assert.equal(appendCurrentAssemblySupply(next, seed, []), next);
+  assert.equal(appendCurrentAssemblySupply(feed, seed, [shipmentId]), feed);
+});
+
+test("Printing import retries retain live progress and fail closed on an identity conflict", async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ritm-current-supply-"));
+  const dbFile = path.join(dir, "printing.sqlite");
+  const db = new DatabaseSync(dbFile);
+  t.after(async () => {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  db.exec(`
+    CREATE TABLE printing_supplies(id TEXT PRIMARY KEY, name TEXT, department TEXT);
+    CREATE TABLE printing_positions(supply_id TEXT, row_id TEXT, payload TEXT, plan INTEGER, printed INTEGER);
+    INSERT INTO printing_supplies VALUES ('another-source:43', 'WB Старый город', 'box');
+  `);
+  const seed = parse(payload());
+  const write = ({ supply, rows, department }) => {
+    db.prepare("INSERT INTO printing_supplies VALUES (?,?,?)").run(supply.id, supply.name, department);
+    const [position] = rows;
+    db.prepare("INSERT INTO printing_positions VALUES (?,?,?,?,?)")
+      .run(supply.id, position.id, JSON.stringify(position), position.plan, position.printed);
+    return { inserted: true, positions: rows.length, withoutArea: [] };
+  };
+  assert.deepEqual(importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: write }),
+    [{ department: "box", inserted: true, positions: 1, withoutArea: [] }]);
+  db.prepare("UPDATE printing_positions SET printed = 16 WHERE supply_id = ?").run(id);
+  assert.deepEqual(importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: assert.fail }), []);
+  assert.equal(db.prepare("SELECT printed FROM printing_positions WHERE supply_id = ?").get(id).printed, 16);
+
+  db.prepare("UPDATE printing_positions SET plan = 21 WHERE supply_id = ?").run(id);
+  assert.throws(() => importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: assert.fail }), /отличается от среза/);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM printing_supplies").get().n, 2);
+  db.prepare("INSERT INTO printing_supplies VALUES (?,?,?)").run("duplicate-fixture-source:77", title.toLocaleLowerCase("ru"), "box");
+  assert.throws(() => importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: assert.fail }), /под другим ID/);
+});

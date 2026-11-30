@@ -60,7 +60,7 @@ function baselineOrders(snapshot, department) {
 // Historical Sheet facts are read only. New writes belong to this stand and
 // retain the verified source UIDs even after completion.
 async function loadLocalStockState(store, saved, seed) {
-  if (saved) return saved;
+  if (saved && seed === undefined) return saved;
   let snapshot;
   if (seed === undefined) {
     snapshot = await store.snapshot("printing");
@@ -71,6 +71,20 @@ async function loadLocalStockState(store, saved, seed) {
   if (seed !== undefined && (Object.values(confirmed).some(orders => !orders) ||
       !Number.isSafeInteger(snapshot?.at) || snapshot.at < emptyRevision || snapshot.at > store.now() + 60_000)) {
     throw new CloudError("local_stock_seed_invalid", "Не удалось подтвердить состав перенесённых запасов.", 503);
+  }
+  if (saved) {
+    const imported = new Set(Array.isArray(snapshot.addedStockUids) ? snapshot.addedStockUids : []);
+    let changed = false;
+    const lists = saved.lists.map(list => {
+      const source = confirmed[list.department]?.get(list.sheetId) ?? [];
+      const added = source.filter(order => !order.archived && imported.has(order.rawUid) && !list.orders.some(savedOrder =>
+        savedOrder.rawUid === order.rawUid || !savedOrder.archived &&
+        (savedOrder.row === order.row || articleKey(savedOrder.article) === articleKey(order.article))));
+      if (!added.length) return list;
+      changed = true;
+      return { ...list, orders: [...list.orders, ...added] };
+    });
+    return changed ? { ...saved, lists, revision: Math.max(saved.revision + 1, snapshot.at) } : saved;
   }
   return {
     revision: Math.max(emptyRevision, Number.isSafeInteger(snapshot?.at) && snapshot.at <= store.now() ? snapshot.at : 0),
