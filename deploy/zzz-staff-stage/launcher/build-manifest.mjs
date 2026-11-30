@@ -1,16 +1,55 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const paths = ['gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-runtime.mjs', 'runtime/staff-media.mjs'];
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const [option, distPath, ...extra] = process.argv.slice(2);
+if ((option !== undefined && (option !== '--main' || !distPath)) || extra.length) throw Error('Usage: build-manifest.mjs [--main <dist directory>]');
+
+async function packMain(dist) {
+  const names = ['server/index.js'];
+  if (!(await lstat(path.join(dist, 'server'))).isDirectory() || !(await lstat(path.join(dist, 'client'))).isDirectory()) throw Error('Expected built client and server folders.');
+  for (const entry of await readdir(path.join(dist, 'client'), { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory()) continue;
+    const relative = path.relative(dist, path.join(entry.parentPath, entry.name)).split(path.sep).join('/');
+    if (!entry.isFile() || !/^client\/(?:[a-z0-9_-][a-z0-9_.-]*\/)*[a-z0-9_-][a-z0-9_.-]*\.(?:html|js|css|bin|json|mp4|png|svg|txt|vtt|webp)$/i.test(relative)) throw Error('Unexpected built asset: ' + relative);
+    names.push(relative);
+  }
+  if (!names.includes('client/index.html') || names.length > 2000) throw Error('Incomplete or oversized client build.');
+  const files = [];
+  for (const name of names.sort()) {
+    const file = path.join(dist, name);
+    if (!(await lstat(file)).isFile()) throw Error('Expected regular file: ' + name);
+    files.push({ path: name, sha256: sha(await readFile(file)) });
+  }
+  const dir = path.join(root, 'bundles');
+  await mkdir(dir, { recursive: true });
+  const archive = path.join(dir, '.prepare-' + randomUUID() + '.zip');
+  try {
+    execFileSync('tar.exe', ['-acf', archive, '-C', dist, ...names], { windowsHide: true, stdio: 'pipe' });
+    const digest = sha(await readFile(archive));
+    const finalPath = path.join(dir, digest + '.zip');
+    // A rebuild may refer to an archive already in use by an earlier manifest.
+    try {
+      if (sha(await readFile(finalPath)) !== digest) throw Error('Existing archive digest mismatch.');
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      await rename(archive, finalPath);
+    }
+    return { sha256: digest, files };
+  } finally { await unlink(archive).catch(err => { if (err.code !== 'ENOENT') throw err; }); }
+}
 const files = await Promise.all(paths.map(async relative => ({ path: relative,
   sha256: createHash('sha256').update(await readFile(path.join(root, relative))).digest('hex'),
 })));
 const temp = path.join(root, '.staff-release-' + randomUUID() + '.tmp');
 try {
-  const payload = JSON.stringify({ format: 1, files }, null, 2) + '\n';
+  const main = distPath && await packMain(path.resolve(distPath));
+  const payload = JSON.stringify({ format: 1, files, main }, null, 2) + '\n';
   await writeFile(temp, payload, { flag: 'wx' });
   await rename(temp, path.join(root, 'staff-release.json'));
   console.log(createHash('sha256').update(payload).digest('hex'));

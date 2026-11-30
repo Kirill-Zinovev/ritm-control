@@ -101,7 +101,7 @@ export function stageFeed(feed, active, activatedAt) {
   return { ...feed, activeShipmentIds, supplies, issues: feed.issues.filter(issue => added.has(issue.shipmentId)) };
 }
 
-export async function startStaffRuntime({ stageRoot, kit, programRoot, officeConfig, cutterEmployee,
+export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), officeConfig, cutterEmployee,
   keys, activatedAt, ownerPinKey, intervalMs = 30_000 }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
@@ -214,7 +214,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, officeCon
   try {
     const catalogFolder = path.join(programRoot, "assembly126");
     const printFolder = path.join(programRoot, "printing");
-    const mainFolder = path.join(programRoot, "main");
+    const mainFolder = mainProgramRoot;
     const entry = folder => ({ modulesRoot: path.join(folder, "server"), scriptPath: path.join(folder, "server", "index.mjs") });
     start("printing", printFolder, entry(printFolder), settings.printing, { bindings: {
       PRINTING_PINS: JSON.stringify({ version: 1, pins: { box: stageAccess.box, roll: stageAccess.roll } }),
@@ -265,7 +265,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, officeCon
       }
       return fetchWorker(app, req, safe);
     }
-    return { dispatch, sync, close, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter),
+    return { dispatch, sync, close, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
     await close();

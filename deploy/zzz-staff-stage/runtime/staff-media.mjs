@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -8,6 +8,7 @@ const catalogOrigin = "https://assembly-v2.zinovevkirill234.chatgpt.site";
 const mediaRoute = /^\/api\/staff-media\/(images|media)\/([a-f0-9]{64})\/([a-f0-9]{64})$/;
 const localHeader = { "cache-control":"private, no-store", "x-content-type-options":"nosniff" };
 const hash = data => createHash("sha256").update(data).digest("hex");
+const maxPhotoBytes = 8 * 1024 * 1024;
 const signedSessions = { main:["__Host-ritm_owner_session","__Host-ritm_session"],printing:["__Host-ritm-print-d1"] };
 
 function photoType(bytes) {
@@ -32,6 +33,13 @@ function sessionKey(app, req) {
   return entries.filter(e => allowed.some(name => e.startsWith(name + "="))).sort().join(";");
 }
 
+function assemblyPositionId(department, rowId, sku) {
+  const parts = /^(\d+)::(ritm-([a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})-\d+):\d+$/i.exec(rowId);
+  if (!parts || !["box","roll"].includes(department) || typeof sku !== "string" || sku.includes("|")) return null;
+  const sheet = department === "box" ? "box:" + parts[1] + "|" : "";
+  return "RITM-SUPPLY-" + parts[3] + "|" + sheet + "uid:" + parts[2] + "|" + sku;
+}
+
 export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWorker }) {
   const proof = JSON.parse(await readFile(path.join(stageRoot,"r2-bulk","r2-verification.json"),"utf8"));
   const records = new Map(), bytesIndex = new Map();
@@ -42,6 +50,29 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     records.set(item.namespace + "/" + item.id,item);
     bytesIndex.set(item.sha,item);
   }
+  const photoCache = path.join(stageRoot,"photo-cache");
+  let extra;
+  try { extra = JSON.parse(await readFile(path.join(photoCache,"index.json"),"utf8")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (extra) {
+    if (extra.format !== 1 || !Array.isArray(extra.images) || extra.images.length > 100_000)
+      throw new Error("Некорректный индекс локальных фото товаров.");
+    for (const entry of extra.images) {
+      if (typeof entry?.id !== "string" || typeof entry.sha256 !== "string" || !hex.test(entry.id) || !hex.test(entry.sha256) ||
+          !Number.isSafeInteger(entry.bytes) || entry.bytes < 1 || entry.bytes > maxPhotoBytes)
+        throw new Error("Некорректная запись в индексе локальных фото товаров.");
+      const id = "images/" + entry.id;
+      const existing = records.get(id);
+      if (existing?.fileBytes && (existing.sha !== entry.sha256 || existing.fileBytes !== entry.bytes))
+        throw new Error("Один адрес фото привязан к двум разным файлам.");
+      if (existing) continue;
+      const item = {namespace:"images",id:entry.id,sha:entry.sha256,fileBytes:entry.bytes};
+      records.set(id,item);
+      if (!bytesIndex.has(item.sha)) bytesIndex.set(item.sha,item);
+    }
+  }
+  const cacheFiles = [...records.values()].filter(item => item.fileBytes);
+  const cacheInfo = Object.freeze({urls:cacheFiles.length,files:new Set(cacheFiles.map(item => item.sha)).size});
   const db = new DatabaseSync(filenames.assembly,{readOnly:true});
   let printDb;
   try { printDb = new DatabaseSync(filenames.printing,{readOnly:true}); }
@@ -54,8 +85,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     let u;
     try { u = new URL(raw,catalogOrigin); } catch { return null; }
     if (u.protocol !== "https:" || u.username || u.password || u.port) return null;
-    if (/^(?:basket-\d+\.wbbasket\.ru|mow-basket-cdn-\d+\.geobasket\.ru)$/.test(u.hostname) &&
-        /^\/vol\d+\/part\d+\/\d+\/images\//.test(u.pathname)) return record("images",hash(raw)) || null;
+    if (/^https:\/\/(?:basket-\d+\.wbbasket\.ru|mow-basket-cdn-\d+\.geobasket\.ru)\/vol\d+\/part\d+\/\d+\/images\/[A-Za-z0-9_-]+\/\d+\.(?:webp|jpg|jpeg|png|avif)(?:\?\d+)?$/.test(raw))
+      return record("images",hash(raw)) || null;
     if (u.origin !== catalogOrigin || u.pathname !== "/api/catalog/media") return null;
     return record("media",u.searchParams.get("sha256")) || null;
   }
@@ -64,13 +95,16 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     const urls = value?.urls || [];
     return [value?.primary, ...(Array.isArray(urls) ? urls : [])];
   }
-  const catalogKey = (market,store,sku) => JSON.stringify([market,store,sku.trim().toUpperCase()]);
+  const normalizeSku = sku => sku.trim().normalize("NFC").toUpperCase();
+  const catalogKey = (market,store,sku) => JSON.stringify([market,store,normalizeSku(sku)]);
   function refresh() {
     if (Date.now() - updated < 5000) return;
     const meta = db.prepare(`SELECT
       (SELECT group_concat(id) FROM av2_catalog_imports WHERE state='active') active,
       (SELECT max(updated_at) FROM av2_catalog_products) edits,
-      (SELECT count(*) FROM av2_catalog_media) uploaded`).get();
+      (SELECT count(*) FROM av2_catalog_media) uploaded,
+      (SELECT count(*) FROM av2_photo_overrides) overrides,
+      (SELECT max(updated_at) FROM av2_photo_overrides) latestOverride`).get();
     const next = JSON.stringify(meta);
     updated = Date.now();
     if (next === revision) return;
@@ -90,16 +124,43 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       const candidates = photos(JSON.parse(row.data)).map(lookupUrl);
       if (candidates.some(Boolean)) { gallery.set(pid,candidates); photoIds.add(row.photo_id); }
     }
+    const manual = new Map();
+    for (const row of db.prepare("SELECT sku,url FROM av2_photo_overrides").iterate()) {
+      const image = lookupUrl(row.url);
+      if (image && row.sku) {
+        const alias = normalizeSku(row.sku);
+        manual.set(alias,manual.has(alias) ? null : {image,matches:0,card:null});
+      }
+    }
     for (const row of db.prepare(`SELECT e.market,e.store,e.sku,e.import_id,e.data FROM av2_resolved_catalog_entries e
       JOIN av2_catalog_imports i ON i.id=e.import_id WHERE i.state='active'`).iterate()) {
-      if (!row.sku || !row.store || !row.market) continue;
+      if (!row.sku || !["OZON","WB"].includes(row.market)) continue;
       const data = JSON.parse(row.data);
       const candidate = [data.photoUrl,...photos(data.photo)].map(lookupUrl).find(Boolean) ||
         (photoIds.has(data.photoId) && gallery.get(JSON.stringify([row.import_id,data.photoId]))?.find(Boolean));
-      const ck = catalogKey(row.market,String(row.store),row.sku);
-      // Multiple distinct cards with the same SKU/store must never suggest another card's image.
-      if (indexed.has(ck)) indexed.set(ck,null);
-      else indexed.set(ck,candidate || null);
+      const aliases = Array.isArray(data.aliases) ? data.aliases : [];
+      const skus = new Set([row.sku,...aliases].filter(v => typeof v === "string" && v.trim()).map(normalizeSku));
+      // If a supply omits its store, only an unambiguous card in its marketplace can supply a photo.
+      const scopes = new Set(["",String(row.store || "")]);
+      for (const sku of skus) {
+        const override = manual.get(sku);
+        // Legacy manual photo corrections have no marketplace or store. An explicit
+        // card or alias across the entire directory must identify exactly one card.
+        if (override) { override.matches++; override.card={market:row.market,scopes,skus}; }
+      }
+      for (const sku of skus) for (const store of scopes) {
+        const ck = catalogKey(row.market,store,sku);
+        indexed.set(ck,indexed.has(ck) ? false : candidate || null);
+      }
+    }
+    for (const correction of manual.values()) {
+      if (correction?.matches !== 1) continue;
+      const {card,image} = correction;
+      for (const alias of card.skus) for (const store of card.scopes) {
+        const ck = catalogKey(card.market,store,alias);
+        // Null is one matching card without a photo; false is an ambiguous key.
+        if (indexed.get(ck) === null) indexed.set(ck,image);
+      }
     }
     revision = next;
   }
@@ -118,12 +179,22 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   }
   async function serve(item,req) {
     if (!item) return new Response(null,{status:404,headers:localHeader});
-    const bucket = await getBucket();
-    const obj = await bucket.get("catalog/" + item.namespace + "/" + item.id);
-    if (!obj || obj.size < 1 || obj.size > 8 * 1024 * 1024) {
-      await obj?.body?.cancel(); return new Response(null,{status:404,headers:localHeader});
+    let bytes;
+    if (item.fileBytes) {
+      let file;
+      try {
+        file = await open(path.join(photoCache,"files",item.sha),"r");
+        const info = await file.stat();
+        if (info.isFile() && info.size === item.fileBytes) bytes = await file.readFile();
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+      finally { await file?.close(); }
+    } else {
+      const bucket = await getBucket();
+      const obj = await bucket.get("catalog/" + item.namespace + "/" + item.id);
+      if (obj && obj.size > 0 && obj.size <= maxPhotoBytes) bytes = Buffer.from(await obj.arrayBuffer());
+      else await obj?.body?.cancel();
     }
-    const bytes = Buffer.from(await obj.arrayBuffer());
+    if (!bytes) return new Response(null,{status:404,headers:localHeader});
     const type = photoType(bytes);
     if (!type || hash(bytes) !== item.sha) return new Response(null,{status:404,headers:localHeader});
     return new Response(req.method === "HEAD" ? null : bytes,{headers:{...localHeader,"content-type":type,"content-length":String(bytes.length)}});
@@ -184,12 +255,27 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       for (const row of value.supplies) if (row.printingSupplyId) supplyIds.add(row.printingSupplyId);
     const originals = new Map();
     if (supplyIds.size) {
-      const stmt = printDb.prepare(`SELECT supply_id,row_id,json_extract(payload,'$.article') sku,
-          json_extract(payload,'$.photo') photo FROM printing_positions
-          WHERE supply_id IN (SELECT value FROM json_each(?))`);
+      const stmt = printDb.prepare(`SELECT p.supply_id,p.row_id,s.department,json_extract(p.payload,'$.article') sku,
+          json_extract(p.payload,'$.photo') photo FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
+          WHERE p.supply_id IN (SELECT value FROM json_each(?))`);
+      const sourcePositions = new Map();
       for (const r of stmt.iterate(JSON.stringify([...supplyIds]))) {
+        if (!r.sku) continue;
+        const key = JSON.stringify([r.supply_id,r.row_id,r.sku]);
         const item = lookupUrl(r.photo);
-        if (item && r.sku) originals.set(JSON.stringify([r.supply_id,r.row_id,r.sku]),item);
+        if (item) originals.set(key,item);
+        else {
+          const external = assemblyPositionId(r.department,r.row_id,r.sku);
+          if (external) sourcePositions.set(external,key);
+        }
+      }
+      if (sourcePositions.size) {
+        const source = db.prepare(`SELECT position_id,sku,url FROM av2_source_photos
+          WHERE position_id IN (SELECT value FROM json_each(?))`);
+        for (const r of source.iterate(JSON.stringify([...sourcePositions.keys()]))) {
+          const item = lookupUrl(r.url);
+          if (item && r.position_id.endsWith("|" + r.sku)) originals.set(sourcePositions.get(r.position_id),item);
+        }
       }
     }
     function walk(row,ctx) {
@@ -202,9 +288,9 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       const sku = row.article || row.sku;
       for (const field of ["photoUrl","photo"]) {
         if (!(field in row) || (row[field] != null && typeof row[field] !== "string")) continue;
-        const item = lookupUrl(row[field]) ||
-          (typeof sku === "string" && ["WB","OZON"].includes(market) && /^[12]$/.test(store) && indexed.get(catalogKey(market,store,sku))) ||
+        const item = (typeof sku === "string" && ["WB","OZON"].includes(market) && /^(?:[12])?$/.test(store) && indexed.get(catalogKey(market,store,sku))) ||
           originals.get(JSON.stringify([row.printingSupplyId || identifier,row.printingPositionId || row.id,sku])) ||
+          lookupUrl(row[field]) ||
           (app === "assembly" && gallery.get(JSON.stringify([row.photoCatalogImportId || row.catalogImportId,row.catalog?.photoId || row.photoId]))?.find(Boolean));
         row[field] = !item ? "" : app === "assembly" ? "/api/catalog/media?sha256=" + item.sha :
           session ? "/api/staff-media/" + item.namespace + "/" + item.id + "/" + sign(app,session,item) : "";
@@ -220,5 +306,5 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     for (const name of ["content-length","content-encoding","etag"]) headers.delete(name);
     return Response.json(value,{status:response.status,headers});
   }
-  return { image, decorate, close() { printDb.close(); db.close(); } };
+  return { image, decorate, cacheInfo, close() { printDb.close(); db.close(); } };
 }

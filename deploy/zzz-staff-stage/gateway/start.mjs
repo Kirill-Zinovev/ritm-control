@@ -25,12 +25,13 @@ async function stopServer(server) {
   try { await drained; } finally { clearTimeout(timeout); }
 }
 
-async function recordStartup(stageRoot,runtime) {
+async function recordStartup(stageRoot,runtime,mainVersion) {
   const sync = await runtime.sync();
   const printing = sync.printing.status === "fulfilled" ? sync.printing.value : {};
   const printVerified = result => result?.status === "fulfilled" && result.value.deferred === false;
   const started = {
-    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(),
+    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion,
+    catalogPhotoCache:runtime.photoCacheInfo,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
       cutterConfigured:runtime.cutterConfigured,assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
       assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true, boxFeed:printVerified(printing.box),
@@ -51,7 +52,7 @@ async function recordStartup(stageRoot,runtime) {
   }
 }
 
-async function serve([stageRoot, kit, packageRoot]) {
+async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   assert.equal(hostname().split(".")[0].toUpperCase(), "ZZZ", "Этот запуск предназначен для ZZZ.");
   const profile = process.env.LOCALAPPDATA;
   assert.ok(profile && path.isAbsolute(profile), "Нужен профиль Windows, под которым работает офисный РИТМ.");
@@ -60,6 +61,11 @@ async function serve([stageRoot, kit, packageRoot]) {
   assert.equal(path.relative(expected,await realpath(stageRoot)), "", "Выберите подготовленную копию стенда.");
   assert.equal(path.relative("D:\\RITM\\pilot-20261124\\kit", await realpath(kit)), "", "Не найден установленный комплект на ZZZ.");
   assert.equal(path.relative(await realpath(packageRoot), await realpath(fileURLToPath(new URL("../",import.meta.url)))), "");
+  if (mainVersion !== "baseline") {
+    assert.match(mainVersion, /^[a-f0-9]{64}$/);
+    const release = await json(path.join(packageRoot,"staff-release.json"));
+    assert.equal(mainVersion, release.main?.sha256, "Не совпала версия главного РИТМа.");
+  }
   assert.ok(Object.values(networkInterfaces()).flat().some(n => n.address === stageIp), "Офисный адрес ZZZ недоступен.");
   const office = path.join(root,"office-20261124");
   const [officeConfig, service, cutter, pfx, passphrase] = await Promise.all([
@@ -87,6 +93,7 @@ async function serve([stageRoot, kit, packageRoot]) {
       listener.on("error",resolveStop);
     }
     runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig,
+      mainProgramRoot:mainVersion === "baseline" ? undefined : path.join(packageRoot,"main"),
       cutterEmployee:cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey:process.env.RITM_OWNER_PIN_KEY});
     const routes = {main:"/api/runtime", printing:"/api/printing-access", assembly:"/api/access"};
     for (const [app,route] of Object.entries(routes)) {
@@ -96,7 +103,7 @@ async function serve([stageRoot, kit, packageRoot]) {
       if (app === "main") assert.ok(state.mode === "cloud" && state.authorized === false, "Проверьте штатный вход главного РИТМа.");
     }
     ready = true;
-    await recordStartup(stageRoot,runtime);
+    await recordStartup(stageRoot,runtime,mainVersion);
     console.log("Проверочный стенд запущен. Все операции сохраняются в отдельных копиях.");
     for (const [app,port] of Object.entries(ports)) console.log(`${names[app]}  https://zzz:${port}/`);
     if (!runtime.ownerPinConfigured) console.log("Вход владельца главного РИТМа требует исходного ключа проверки PIN. Менеджеры входят со своими данными из среза.");

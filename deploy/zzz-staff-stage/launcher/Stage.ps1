@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([ValidateSet('Prepare','Start')][string]$Action = 'Prepare')
+param([ValidateSet('Prepare','Start')][string]$Action = 'Prepare', [switch]$BaselineMain)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -89,15 +89,138 @@ function Remove-Scratch([string]$Path) {
     Remove-Item -LiteralPath $actual -Recurse -Force -ErrorAction Stop
 }
 
+function Get-MainFileMap($Main) {
+    if ($Main.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $Main.files.Count -gt 2000) { throw 'Invalid main release manifest.' }
+    $map = @{}
+    foreach ($item in $Main.files) {
+        $name = [string]$item.path
+        if (($name -cne 'server/index.js' -and $name -notmatch '^client/(?:[a-z0-9_-][a-z0-9_.-]*/)*[a-z0-9_-][a-z0-9_.-]*\.(?:html|js|css|bin|json|mp4|png|svg|txt|vtt|webp)$') -or
+            $name -match '(?:^|/)(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:[./]|$)|\./' -or
+            $map.ContainsKey($name) -or $item.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Unexpected file in main release manifest.' }
+        $map[$name] = [string]$item.sha256
+    }
+    if (!$map.ContainsKey('server/index.js') -or !$map.ContainsKey('client/index.html')) { throw 'Main program entry point missing.' }
+    return $map
+}
+function Expand-MainProgram([string]$Archive, $Main, [string]$Into) {
+    $files = Get-MainFileMap $Main
+    Assert-Hash $Archive $Main.sha256
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        $seen = @{}
+        $size = [int64]0
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName
+            if (!$files.ContainsKey($name) -or $seen.ContainsKey($name)) { throw 'Unexpected or duplicate ZIP entry.' }
+            $size += $entry.Length
+            if ($entry.Length -gt 64MB -or $size -gt 256MB) { throw 'Main program ZIP exceeds limits.' }
+            $seen[$name] = $true
+            $out = Join-Path $Into $name
+            Assert-LocalTree $out
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($out)) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $out, $false)
+            Assert-Hash $out $files[$name]
+        }
+        if ($seen.Count -ne $files.Count) { throw 'Incomplete main program ZIP.' }
+    } finally { $zip.Dispose() }
+}
+function Test-PrivateMain([string]$Folder, $Files) {
+    Assert-LocalTree $Folder
+    $todo = [Collections.Generic.Stack[string]]::new()
+    $todo.Push($Folder)
+    $count = 0
+    while ($todo.Count) {
+        foreach ($file in [IO.Directory]::EnumerateFileSystemEntries($todo.Pop())) {
+            $attrs = [IO.File]::GetAttributes($file)
+            if ($attrs -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in main program.' }
+            if ($attrs -band [IO.FileAttributes]::Directory) { $todo.Push($file); continue }
+            $name = $file.Substring($Folder.Length + 1).Replace('\','/')
+            if (!$Files.ContainsKey($name)) { throw 'Unexpected file in main program.' }
+            Assert-Hash $file $Files[$name]
+            $count++
+        }
+    }
+    if ($count -ne $Files.Count) { throw 'Incomplete private main program.' }
+}
+
+function Assert-PhotoSource([string]$Path, [bool]$Directory) {
+    $attrs = [IO.File]::GetAttributes($Path)
+    if (($attrs -band [IO.FileAttributes]::ReparsePoint) -or [bool]($attrs -band [IO.FileAttributes]::Directory) -ne $Directory) {
+        throw 'Unexpected file or link in photo cache source.'
+    }
+}
+function Publish-PhotoFile([string]$Temp, [string]$Final) {
+    if ([IO.File]::Exists($Final)) {
+        [IO.File]::Replace($Temp, $Final, [Management.Automation.Language.NullString]::Value)
+    } else { [IO.File]::Move($Temp, $Final) }
+}
+function Install-PhotoCache([string]$Package, [string]$StageRoot) {
+    $source = Join-Path $Package 'photo-cache'
+    $sourceIndex = Join-Path $source 'index.json'
+    if (![IO.File]::Exists($sourceIndex)) { return }
+    $sourceFiles = Join-Path $source 'files'
+    Assert-PhotoSource $source $true
+    Assert-PhotoSource $sourceIndex $false
+    Assert-PhotoSource $sourceFiles $true
+    if ([IO.FileInfo]::new($sourceIndex).Length -gt 40MB) { throw 'Oversized photo cache index.' }
+    $json = [IO.File]::ReadAllText($sourceIndex, [Text.UTF8Encoding]::new($false, $true))
+    $index = $json | ConvertFrom-Json
+    if (!($index.format -is [int] -or $index.format -is [long]) -or $index.format -ne 1 -or !($index.images -is [array]) -or $index.images.Count -gt 100000) { throw 'Invalid photo cache index format.' }
+    $ids = @{}
+    $objects = @{}
+    foreach ($entry in $index.images) {
+        if (!($entry.id -is [string]) -or !($entry.sha256 -is [string]) -or $entry.id -cnotmatch '\A[0-9a-f]{64}\z' -or $entry.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+            !($entry.bytes -is [int] -or $entry.bytes -is [long]) -or $entry.bytes -lt 1 -or $entry.bytes -gt 8MB -or
+            $ids.ContainsKey($entry.id) -or ($objects.ContainsKey($entry.sha256) -and $objects[$entry.sha256] -ne $entry.bytes)) { throw 'Invalid photo cache entry.' }
+        $ids[$entry.id] = $true
+        $objects[$entry.sha256] = $entry.bytes
+    }
+    $cache = Join-Path $StageRoot 'photo-cache'
+    $files = Join-Path $cache 'files'
+    $currentIndex = Join-Path $cache 'index.json'
+    Assert-LocalTree $files
+    Assert-LocalTree $currentIndex
+    [void][IO.Directory]::CreateDirectory($files)
+    foreach ($object in $objects.GetEnumerator()) {
+        $target = Join-Path $files $object.Key
+        Assert-LocalTree $target
+        if ([IO.File]::Exists($target) -and [IO.FileInfo]::new($target).Length -eq $object.Value -and
+            (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ieq $object.Key) { continue }
+        $from = Join-Path $sourceFiles $object.Key
+        Assert-PhotoSource $from $false
+        if ([IO.FileInfo]::new($from).Length -ne $object.Value) { throw 'Photo cache file size mismatch.' }
+        $temp = Join-Path $files ('.photo-' + [guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            [IO.File]::Copy($from, $temp, $false)
+            if ([IO.FileInfo]::new($temp).Length -ne $object.Value) { throw 'Incomplete photo cache copy.' }
+            Assert-Hash $temp $object.Key
+            Publish-PhotoFile $temp $target
+        } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+    }
+    if ([IO.File]::Exists($currentIndex) -and [IO.File]::ReadAllText($currentIndex) -ceq $json) { return }
+    $temp = Join-Path $cache ('.index-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temp, $json, [Text.UTF8Encoding]::new($false))
+        Publish-PhotoFile $temp $currentIndex
+    } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+}
+
 function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     $manifestFile = Join-Path $Package 'staff-release.json'
     $bytes = [IO.File]::ReadAllBytes($manifestFile)
+    $manifest = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff) | ConvertFrom-Json
+    if ($BaselineMain -and $manifest.PSObject.Properties['main']) {
+        $manifest.PSObject.Properties.Remove('main')
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Compress -Depth 4))
+    }
     $sum = [Security.Cryptography.SHA256]::Create()
     try { $digest = [BitConverter]::ToString($sum.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() } finally { $sum.Dispose() }
-    $manifest = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff) | ConvertFrom-Json
     $allowed = @('gateway/proxy.mjs','gateway/start.mjs','runtime/staff-media.mjs','runtime/staff-runtime.mjs')
     $paths = @($manifest.files | ForEach-Object { $_.path } | Sort-Object)
     if ($manifest.format -ne 1 -or $paths.Count -ne $allowed.Count -or ($paths -join '|') -cne ($allowed -join '|')) { throw 'Unexpected staff program release file list.' }
+    $main = $manifest.PSObject.Properties['main']
+    if ($main) { $mainFiles = Get-MainFileMap $main.Value }
     $dest = Join-Path $StageHome ('release-' + $digest.Substring(0,16))
     Assert-LocalTree $dest
     if (-not [IO.Directory]::Exists($dest)) {
@@ -109,6 +232,10 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
                 $out = Join-Path $scratch $entry.path
                 Copy-Item -LiteralPath (Join-Path $Package $entry.path) -Destination $out
                 Assert-Hash $out $entry.sha256
+            }
+            if ($main) {
+                $archive = Join-Path $Package ('bundles\' + $main.Value.sha256 + '.zip')
+                Expand-MainProgram $archive $main.Value (Join-Path $scratch 'main')
             }
             [IO.File]::WriteAllBytes((Join-Path $scratch 'staff-release.json'), $bytes)
             $from = (Resolve-Path -LiteralPath $scratch).ProviderPath
@@ -124,6 +251,7 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
         Assert-LocalTree $out
         Assert-Hash $out $entry.sha256
     }
+    if ($main) { Test-PrivateMain (Join-Path $dest 'main') $mainFiles }
     return $dest
 }
 
@@ -200,10 +328,14 @@ try {
     Assert-LocalTree $current
     Assert-PrivateAcl $current
     Invoke-Node @((Join-Path $PSScriptRoot 'seed-stage.mjs'),'verify',$current,$kit)
+    Install-PhotoCache $packageRoot $current
     if ($Action -eq 'Prepare') { Write-Host 'Проверочная копия готова. Для запуска стенда на ZZZ откройте Start-RITM-Stage.cmd.' }
     else {
         Push-Location -LiteralPath $privateRelease
-        try { Invoke-Node @((Join-Path $privateRelease 'gateway\start.mjs'),$current,$kit,$privateRelease) }
+        $mainVersion = 'baseline'
+        $releaseManifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $privateRelease 'staff-release.json') | ConvertFrom-Json
+        if (!$BaselineMain -and $releaseManifest.PSObject.Properties['main']) { $mainVersion = $releaseManifest.main.sha256 }
+        try { Invoke-Node @((Join-Path $privateRelease 'gateway\start.mjs'),$current,$kit,$privateRelease,$mainVersion) }
         finally { Pop-Location }
     }
 } finally { $lock.Dispose() }
