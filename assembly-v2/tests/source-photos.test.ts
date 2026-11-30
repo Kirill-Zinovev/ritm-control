@@ -6,9 +6,27 @@ import {syncSourcePhotos} from "../server/source-photos";
 import {catalogApi} from "../server/catalog-api";
 import {api} from "../server/api";
 import {catalogList} from "../server/catalog-store";
+import {catalogPhotoUrl, productPhotoCandidates, sourcePhotoUrl} from "../src/catalog-client";
 import type {Snapshot} from "../shared/model";
 import type {RitmSupply} from "../shared/ritm";
 const image="https://mow-basket-cdn-18.geobasket.ru/vol15564/part1556466/1556466976/images/c516x688/1.webp?1794577342615";
+
+test("catalog thumbnail previews use the confirmed local image and preserve legacy fallbacks elsewhere", () => {
+  const photo = { importId: "import-1", id: "gallery-1", sourceUrl: image };
+  const local = `/api/catalog/media?sha256=${"a".repeat(64)}`;
+  assert.deepEqual(productPhotoCandidates({ ...photo, thumbnailUrl: local }), [local]);
+  for (const thumbnailUrl of ["", image, `//elsewhere.invalid${local}`, `${local}&extra=1`]) {
+    assert.deepEqual(productPhotoCandidates({ ...photo, thumbnailUrl }), []);
+  }
+  assert.deepEqual(productPhotoCandidates(photo), [
+    image,
+    catalogPhotoUrl(photo.importId, photo.id),
+    sourcePhotoUrl(image),
+    catalogPhotoUrl(photo.importId, photo.id, 1),
+  ]);
+  assert.deepEqual(productPhotoCandidates({ importId: "import-1", id: null, sourceUrl: local }), [local]);
+});
+
 test("owner-confirmed article image survives source sync, covers catalog aliases and future supplies without changing work",async t=>{
  const db=await openDatabase();t.after(()=>db.sqlite.close());const f=await bootstrap(db),before=await db.snapshot(f.supply.id) as Snapshot;
  const photo="https://mow-basket-cdn-57.geobasket.ru/vol15037/part1503791/1503791815/images/c516x688/1.webp?1794903089517";

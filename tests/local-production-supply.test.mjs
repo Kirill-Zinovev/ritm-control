@@ -233,6 +233,10 @@ test("the current UI API creates and splits a real local supply, with no Google 
   assert.equal(outbound.length, 0, "invalid and unsigned requests cannot query the catalog");
   const initial = await body(await open("/api/printing"));
   assert.deepEqual(initial.supplies, []);
+  const statusBeforeCreating = await body(await open("/api/roll-supplies/status"));
+  assert.equal(statusBeforeCreating.ok, true);
+  assert.equal(statusBeforeCreating.production.available, true);
+  assert.equal(statusBeforeCreating.available, false);
   const { preview } = await body(await open(previewPath, base));
   assert.equal(preview.acceptedRows, 2);
   assert.deepEqual(preview.lines[0].rounding.choices.map(choice => [choice.direction, choice.quantity]), [

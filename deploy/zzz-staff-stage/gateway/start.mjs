@@ -31,9 +31,26 @@ async function confirmManagerLink(runtime,token) {
     method:"POST",headers:{origin:base,"content-type":"application/json"},body:JSON.stringify({token}),
   }));
   const cookie = login.headers.getSetCookie().find(line=>line.startsWith("__Host-av2-manager-link="))?.split(";")[0];
-  if (!login.ok || !cookie) return false;
+  if (!login.ok || !cookie) return null;
   const session = await runtime.dispatch("assembly",new Request(base+"/api/access",{headers:{cookie}}));
-  return session.ok && (await session.json()).role === "manager";
+  return session.ok && (await session.json()).role === "manager" ? cookie : null;
+}
+
+async function checkCatalogPhotos(runtime,cookie,targets) {
+  if (!targets.length) return undefined;
+  const base = "https://zzz:8672";
+  const results = cookie ? await Promise.allSettled(targets.map(async target => {
+    const get = route => runtime.dispatch("assembly",new Request(base+route,{headers:{cookie}}));
+    const entry = await get("/api/catalog/entry?"+new URLSearchParams(target));
+    if (!entry.ok) return false;
+    const {sku,market,store,thumbnailUrl} = await entry.json();
+    if (sku !== target.sku || market !== target.market || String(store) !== target.store ||
+        !/^\/api\/catalog\/media\?sha256=[a-f0-9]{64}$/.test(thumbnailUrl || "")) return false;
+    const photo = await get(thumbnailUrl);
+    return photo.ok && /^image\//.test(photo.headers.get("content-type") || "") &&
+      (await photo.arrayBuffer()).byteLength > 0;
+  })) : [];
+  return {expected:targets.length,verified:results.filter(r=>r.status==="fulfilled" && r.value).length};
 }
 
 async function saveAssemblyLinks(stageRoot,collectorToken,managerToken) {
@@ -44,7 +61,7 @@ async function saveAssemblyLinks(stageRoot,collectorToken,managerToken) {
   await rename(temp,location);
 }
 
-async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved) {
+async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos) {
   const sync = await runtime.sync();
   const printing = sync.printing.status === "fulfilled" ? sync.printing.value : {};
   const printVerified = result => result?.status === "fulfilled" && result.value.deferred === false;
@@ -52,7 +69,7 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assem
   const assemblyArchive = await runtime.assemblyArchiveStatus().catch(() => ({ verified:false }));
   const started = {
     host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion, assemblyVersion,
-    catalogPhotoCache:runtime.photoCacheInfo, imported, assemblyArchive,
+    catalogPhotoCache:runtime.photoCacheInfo, catalogPhotos, imported, assemblyArchive,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
       cutterConfigured:runtime.cutterConfigured,assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
       assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true,
@@ -93,6 +110,11 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   assert.equal(path.relative("D:\\RITM\\pilot-20261124\\kit", await realpath(kit)), "", "Не найден установленный комплект на ZZZ.");
   assert.equal(path.relative(await realpath(packageRoot), await realpath(fileURLToPath(new URL("../",import.meta.url)))), "");
   const release = await json(path.join(packageRoot,"staff-release.json"));
+  const photoTargets = release.catalogPhotoChecks ?? [];
+  assert.ok(Array.isArray(photoTargets) && photoTargets.length <= 10 && photoTargets.every(target =>
+    typeof target?.sku === "string" && /^[a-z0-9._()-]{1,120}$/i.test(target.sku) &&
+    ["WB","OZON"].includes(target.market) && /^[1-9]\d{0,2}$/.test(target.store)),
+  "Некорректный список проверки фото Сборки.");
   const stockSeed = release.stockSeed ? await readFile(path.join(packageRoot,"stock-seed.json"), "utf8") : undefined;
   const printingVersion = release.printing?.sha256 ?? "baseline";
   const assemblyVersion = release.assembly?.sha256 ?? "baseline";
@@ -146,7 +168,8 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       const state = await response.json();
       if (app === "main") assert.ok(state.mode === "cloud" && state.authorized === false, "Проверьте штатный вход главного РИТМа.");
     }
-    const assemblyManagerLink = assemblyManagerToken ? await confirmManagerLink(runtime,assemblyManagerToken).catch(()=>false) : undefined;
+    const managerCookie = assemblyManagerToken ? await confirmManagerLink(runtime,assemblyManagerToken).catch(()=>null) : null;
+    const assemblyManagerLink = Boolean(managerCookie);
     let assemblyLinksSaved = false;
     if (assemblyManagerLink) {
       try {
@@ -154,14 +177,16 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
         assemblyLinksSaved = true;
       } catch { console.log("Не удалось сохранить рабочие ссылки в закрытой папке Сборки."); }
     }
+    const catalogPhotos = assemblyManagerToken ? await checkCatalogPhotos(runtime,managerCookie,photoTargets) : undefined;
     ready = true;
-    await recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved);
+    await recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos);
     console.log("Проверочный стенд запущен. Все операции сохраняются в отдельных копиях.");
     for (const [app,port] of Object.entries(ports)) console.log(`${names[app]}  https://zzz:${port}/`);
     if (!runtime.ownerPinConfigured) console.log("Вход владельца главного РИТМа требует исходного ключа проверки PIN. Менеджеры входят со своими данными из среза.");
     if (!runtime.cutterConfigured) console.log("Для входа резчика требуется сохранённое назначение сотрудника на ZZZ.");
     if (assemblyLinksSaved) console.log("Рабочие ссылки Сборки сохранены в закрытом профиле: "+path.join(stageRoot,"Ссылки-Сборки.txt"));
-    if (assemblyManagerLink === false) console.log("Вход менеджера по ссылке ещё не подтверждён. Подробности есть в отчёте запуска.");
+    if (assemblyManagerToken && !assemblyManagerLink) console.log("Вход менеджера по ссылке ещё не подтверждён. Подробности есть в отчёте запуска.");
+    if (catalogPhotos) console.log("Фото справочника проверены: "+catalogPhotos.verified+" из "+catalogPhotos.expected+".");
     console.log("Для остановки проверочного стенда нажмите Ctrl+C.");
     const cause = await stopped;
     if (cause instanceof Error) throw cause;

@@ -229,16 +229,33 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     return serve(Number.isInteger(index) && index >= 0 && index < 300 && list?.[index === 0 ? 0 : index + 1],req);
   }
   function rewriteable(app,u,method) {
+    if (method === "POST") return app === "main" && u.pathname === "/api/stocks/preview";
     if (method !== "GET") return false;
     if (app === "main") return /^\/api\/(?:printing|production|production-jobs|warehouse)(?:\/|$)/.test(u.pathname);
     if (app === "printing") return ["/api/printing-workspace","/api/printing-cutter"].includes(u.pathname);
     return app === "assembly" && /^\/api\/(?:state|positions|warehouse|work-history|cartons|shipments)(?:\/|$)/.test(u.pathname);
   }
+  function catalogThumbnail(entry) {
+    if (!entry || typeof entry.sku !== "string" || typeof entry.importId !== "string") return;
+    const item = [entry.photoUrl,...photos(entry.photo)].map(lookupUrl).find(Boolean) ||
+      gallery.get(JSON.stringify([entry.importId,entry.photoId]))?.find(Boolean);
+    // Keep the source value for the product editor, which saves it back.
+    entry.thumbnailUrl = item ? "/api/catalog/media?sha256=" + item.sha : "";
+  }
   async function decorate(app,req,response) {
     const url = new URL(req.url);
-    if (!response.ok || !rewriteable(app,url,req.method) || !response.headers.get("content-type")?.includes("application/json")) return response;
+    const isCatalog = app === "assembly" && req.method === "GET" && ["/api/catalog","/api/catalog/entry"].includes(url.pathname);
+    if (!response.ok || !(isCatalog || rewriteable(app,url,req.method)) ||
+        !response.headers.get("content-type")?.includes("application/json")) return response;
     refresh();
     const value = await response.json();
+    const headers = new Headers(response.headers);
+    for (const name of ["content-length","content-encoding","etag"]) headers.delete(name);
+    if (isCatalog) {
+      if (Array.isArray(value?.items)) value.items.forEach(catalogThumbnail);
+      else catalogThumbnail(value?.entry ?? value);
+      return Response.json(value,{status:response.status,headers});
+    }
     const session = sessionKey(app,req);
     const identifier = url.searchParams.get("supply");
     const supply = app === "printing" && identifier ? printDb.prepare("SELECT market,name FROM printing_supplies WHERE id=?").get(identifier) : null;
@@ -302,8 +319,6 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       for (const child of Object.values(row)) if (child && typeof child === "object") walk(child,{market,store});
     }
     walk(value,initial);
-    const headers = new Headers(response.headers);
-    for (const name of ["content-length","content-encoding","etag"]) headers.delete(name);
     return Response.json(value,{status:response.status,headers});
   }
   return { image, decorate, cacheInfo, close() { printDb.close(); db.close(); } };

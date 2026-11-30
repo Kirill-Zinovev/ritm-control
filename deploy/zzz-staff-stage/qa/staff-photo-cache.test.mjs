@@ -76,7 +76,8 @@ async function fixture(t,{cache=true}={}) {
   } finally { a.close(); p.close(); }
   media = await staffMedia({stageRoot:root,filenames,key:Buffer.alloc(32,3),
     getBucket:async()=>({get:async key=>key==="catalog/images/"+hash(other) ? {size:png.length,arrayBuffer:async()=>png} : null}),
-    fetchWorker:async()=>Response.json({department:"box"})});
+    fetchWorker:async app=>Response.json(app === "main" ? {authorized:true,role:"manager"} :
+      app === "assembly" ? {role:"manager"} : {department:"box"})});
   async function rows(articles,supply="spb") {
     const request = new Request(origin+"/api/printing-workspace?supply="+supply,{headers:{cookie}});
     const rows = articles.map(article=>({article,id:rowId,photo:""}));
@@ -119,4 +120,43 @@ test("an older stage without supplemental cache can still serve original R2 phot
   const [row]=(await result.json()).rows;
   assert.ok(row.photo.includes("/images/"+hash(other)+"/"));
   assert.deepEqual(Buffer.from(await (await image(row.photo)).arrayBuffer()),png);
+});
+
+test("the catalog uses an authenticated local thumbnail and preserves its original edit fields",async t => {
+  const {media} = await fixture(t);
+  const origin = "https://zzz:8672";
+  const headers = {cookie:"__Host-av2-manager-link=fixture-only"};
+  const get = route => new Request(origin+route,{headers});
+  const known = {importId:"current",sku:"MATCH",store:"2",market:"OZON",photoId:null,photoUrl:source};
+  const absent = {importId:"current",sku:"UNKNOWN",photoUrl:"https://example.invalid/missing.jpg"};
+  const result = await media.decorate("assembly",get("/api/catalog"),Response.json({items:[known,absent]}));
+  const {items:[first,second]} = await result.json();
+  const thumb = "/api/catalog/media?sha256="+hash(png);
+  assert.deepEqual(first,{...known,thumbnailUrl:thumb});
+  assert.deepEqual(second,{...absent,thumbnailUrl:""});
+  const photo = await media.image("assembly",get(thumb));
+  assert.equal(photo.status,200);
+  assert.deepEqual(Buffer.from(await photo.arrayBuffer()),png);
+  assert.equal((await media.image("assembly",new Request(origin+thumb))).status,401);
+  const detail = {...known,photo:{id:"original",primary:source,urls:[other]}};
+  const found = await media.decorate("assembly",get("/api/catalog/entry?barcode=TEST"),Response.json({status:"found",entry:detail}));
+  assert.deepEqual(await found.json(),{status:"found",entry:{...detail,thumbnailUrl:thumb}});
+  const editor = Response.json(known);
+  assert.equal(await media.decorate("assembly",get("/api/catalog/manage/products"),editor),editor);
+});
+
+test("the stock draft preview uses local photos without changing its fingerprint or write response",async t => {
+  const {media} = await fixture(t);
+  const headers = {cookie:"__Host-ritm_session=fixture-only"};
+  const post = route => new Request("https://zzz:8671"+route,{method:"POST",headers});
+  const draft = {preview:{fingerprint:"unchanged",changes:[
+    {article:"MATCH",photoUrl:source},{article:"MISSING",photoUrl:"https://example.invalid/missing.jpg"},
+  ]}};
+  const result = await media.decorate("main",post("/api/stocks/preview"),Response.json(draft));
+  const {preview} = await result.json();
+  assert.equal(preview.fingerprint,"unchanged");
+  assert.ok(preview.changes[0].photoUrl.startsWith("/api/staff-media/images/"+hash(source)+"/"));
+  assert.equal(preview.changes[1].photoUrl,"");
+  const saved = Response.json({ok:true,operation:{status:"verified"}});
+  assert.equal(await media.decorate("main",post("/api/stocks"),saved),saved);
 });

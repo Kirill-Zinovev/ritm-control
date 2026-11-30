@@ -1,4 +1,8 @@
-import type { CatalogBundle } from "../shared/catalog";
+import { photoAllowed, type CatalogBundle } from "../shared/catalog";
+import { isCatalogMedia } from "../shared/catalog-editor";
+
+export type WithCatalogThumbnail<T> = T & { thumbnailUrl?: string };
+
 export async function catalogRequest<T>(
   path: string,
   body?: unknown,
@@ -76,3 +80,21 @@ export const catalogPhotoUrl = (
   `/api/catalog/photo?import=${encodeURIComponent(importId)}&id=${encodeURIComponent(id)}&index=${index}`;
 export const sourcePhotoUrl = (source: string): string =>
   `/api/catalog/photo?source=${encodeURIComponent(source)}`;
+
+export function productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl }: {
+  importId: string;
+  id: string | null;
+  sourceUrl?: string | null;
+  thumbnailUrl?: string;
+}): string[] {
+  if (thumbnailUrl !== undefined) {
+    return typeof thumbnailUrl === "string" && isCatalogMedia(thumbnailUrl) ? [thumbnailUrl] : [];
+  }
+  const verified = sourceUrl && (photoAllowed(sourceUrl) || isCatalogMedia(sourceUrl)) ? sourceUrl : null;
+  return [
+    verified,
+    id && importId ? catalogPhotoUrl(importId, id) : null,
+    verified && !isCatalogMedia(verified) ? sourcePhotoUrl(verified) : null,
+    id && importId ? catalogPhotoUrl(importId, id, 1) : null,
+  ].filter((candidate): candidate is string => !!candidate);
+}

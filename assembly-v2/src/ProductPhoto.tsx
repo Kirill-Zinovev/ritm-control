@@ -1,30 +1,24 @@
-import { isCatalogMedia } from "../shared/catalog-editor";
 import { useEffect, useState } from "react";
-import { catalogPhotoUrl, sourcePhotoUrl } from "./catalog-client";
-import { photoAllowed } from "../shared/catalog";
+import { productPhotoCandidates } from "./catalog-client";
 import "./product-photo.css";
 export function ProductPhoto({
   importId,
   id,
   sku,
   sourceUrl,
+  thumbnailUrl,
   className = "",
 }: {
   importId: string;
   id: string | null;
   sku: string;
   sourceUrl?: string | null;
+  thumbnailUrl?: string;
   className?: string;
 }) {
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => setAttempt(0), [id, importId, sourceUrl]);
-  const verified = sourceUrl && (photoAllowed(sourceUrl) || isCatalogMedia(sourceUrl)) ? sourceUrl : null;
-  const candidates = [
-    verified,
-    id && importId ? catalogPhotoUrl(importId, id) : null,
-    verified && !isCatalogMedia(verified) ? sourcePhotoUrl(verified) : null,
-    id && importId ? catalogPhotoUrl(importId, id, 1) : null,
-  ].filter((v): v is string => !!v);
+  useEffect(() => setAttempt(0), [id, importId, sourceUrl, thumbnailUrl]);
+  const candidates = productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl });
   return candidates[attempt] ? (
     <img
       className={`catalog-photo ${className}`}

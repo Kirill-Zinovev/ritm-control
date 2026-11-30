@@ -7,7 +7,7 @@ import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
 import { dateTime, operationLabels, type Operation } from '../shared/model';
 import { Button, Dialog, Field, NativeSelect } from './ui';
 import { ProductPhoto } from './ProductPhoto';
-import { catalogRequest } from './catalog-client';
+import { catalogRequest, type WithCatalogThumbnail } from './catalog-client';
 import { useDirty, useDraftNavigation } from './DraftGuard';
 import type { Workspace } from './useWorkspace';
 import { LabelDialog } from './LabelDialog';
@@ -45,7 +45,7 @@ async function uploadMedia(file: Blob) {
 }
 
 export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClose, onSaved, onOpenExisting, normRequest, normFocus, barcodeHandoff=false, inline=false }: {
-  item:ManagedDetail | null; initialDraft?:ManagedProduct; importId:string; workspace:Workspace;
+  item:WithCatalogThumbnail<ManagedDetail> | null; initialDraft?:ManagedProduct; importId:string; workspace:Workspace;
   onClose():void; onSaved(nextDraft?:ManagedProduct, workNotice?:{ text:string; pending:boolean }):void; inline?:boolean;
   onOpenExisting?(entry: ManagedDetail): void;
   normRequest?: { workIds:string[]; article:string; market:string|null; store:string|null };
@@ -53,7 +53,11 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   barcodeHandoff?: boolean;
 }) {
   const initial = item ?? initialDraft;
-  const [product,setProduct]=useState<ManagedProduct>(()=>initial ? {...initial} : emptyCatalogProduct());
+  const [product,setProduct]=useState<ManagedProduct>(() => {
+    if (!item) return initialDraft ? { ...initialDraft } : emptyCatalogProduct();
+    const { thumbnailUrl: _thumbnailUrl, ...editable } = item;
+    return editable;
+  });
   const [aliases,setAliases]=useState(item ? editableAliases(item) : '');
   const [capacity,setCapacity]=useState(initial?.unitsPerBox?.toString() || '');
   const [norms,setNorms]=useState<Record<Operation,string>>({cut:String(initial?.workNorms?.cut ?? ''),assembly:String(initial?.workNorms?.assembly ?? ''),packing:String(initial?.workNorms?.packing ?? '')});
@@ -82,6 +86,8 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       catalogArticleForMarket(normalizedSku, product.market) === catalogArticleForMarket(normRequest.article, product.market));
   const identityKey = JSON.stringify([product.market,product.store.trim(),normalizedSku]);
   const identityChanged = !!item && (normalizedSku !== item.sku || product.market !== item.market || product.store.trim() !== item.store);
+  const thumbnailUrl = item && !identityChanged && product.photoId === item.photoId && product.photoUrl === item.photoUrl
+    ? item.thumbnailUrl : undefined;
   const pairedMarket = product.market === 'OZON' ? 'WB' : 'OZON';
   const pairedName = pairedMarket === 'OZON' ? 'Ozon' : 'WB';
   const draftOutdated = !!labelDraft && (labelDraft.identity !== identityKey ||
@@ -360,7 +366,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           {!item && identity}
           {item && <>
             <div className="catalog-edit-intro">
-              <ProductPhoto importId={importId} id={product.photoId} sourceUrl={product.photoUrl} sku={product.sku}/>
+              <ProductPhoto importId={importId} id={product.photoId} sourceUrl={product.photoUrl} thumbnailUrl={thumbnailUrl} sku={product.sku}/>
               <strong>{product.name || 'Название требует проверки'}</strong>
             </div>
             {storeMissing && storeField}
@@ -408,7 +414,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           <p className="muted help">Вместимость пересчитывается в коробах, ещё не выбранных на отгрузку. Количество товара не меняется.</p>
         </>}
         {tab==='Фото и этикетка' && <div className="catalog-media-grid">
-          <section className="catalog-media-card"><h3><ImagePlus size={18}/>Фото товара</h3><div className="catalog-media-preview"><ProductPhoto importId={importId} id={product.photoId} sourceUrl={product.photoUrl} sku={product.sku}/></div>
+          <section className="catalog-media-card"><h3><ImagePlus size={18}/>Фото товара</h3><div className="catalog-media-preview"><ProductPhoto importId={importId} id={product.photoId} sourceUrl={product.photoUrl} thumbnailUrl={thumbnailUrl} sku={product.sku}/></div>
             <Field label="Загрузить фото" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={e=>void uploadPhoto(e.target.files?.[0])}/>
             <Field label="Ссылка на фото WB" value={product.photoUrl?.startsWith('https:')?product.photoUrl:''} disabled={busy} onChange={e=>set('photoUrl',e.target.value)}/>
           </section>

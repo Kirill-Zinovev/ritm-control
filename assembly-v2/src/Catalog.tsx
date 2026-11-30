@@ -27,11 +27,15 @@ import {
   catalogPhotoUrl,
   catalogRequest,
   uploadCatalog,
+  type WithCatalogThumbnail,
 } from "./catalog-client";
 import { useDirty, useDraftNavigation } from "./DraftGuard";
 import type { Workspace } from "./useWorkspace";
 import "./catalog.css";
 import { ProductPhoto } from "./ProductPhoto";
+
+type DisplayCatalogPage = Omit<CatalogPage, "items"> & { items: WithCatalogThumbnail<CatalogListItem>[] };
+type DisplayCatalogDetail = WithCatalogThumbnail<ManagedDetail>;
 
 const labels: Record<string, string> = {
   article: "Артикул",
@@ -82,11 +86,11 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [review, setReview] = useState(initial.get("catalog_review") === "1");
   const [missingLabel, setMissingLabel] = useState(initial.get("catalog_missingLabel") === "1");
   const [page, setPage] = useState(Number(initial.get("catalog_page")) || 0);
-  const [data, setData] = useState<CatalogPage | null>(null);
+  const [data, setData] = useState<DisplayCatalogPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<CatalogListItem | null>(null);
-  const [editor,setEditor]=useState<ManagedDetail | { draft:ManagedProduct; barcodeImportId?:string } | "new" | null>(null);
+  const [editor,setEditor]=useState<DisplayCatalogDetail | { draft:ManagedProduct; barcodeImportId?:string } | "new" | null>(null);
   const activeCard = editor && editor!=="new" && !("draft" in editor) ? editor : null;
   const draftEditor = editor && editor !== "new" && "draft" in editor ? editor : null;
   const initialDraft = draftEditor?.draft;
@@ -107,7 +111,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     editorRequest.current?.abort();
     const controller=new AbortController();editorRequest.current=controller;
     setOpening(true);setError('');
-    try {const product=await catalogRequest<ManagedDetail>(`/api/catalog/entry?${params}`,undefined,controller.signal);if(!controller.signal.aborted)setEditor(product);}
+    try {const product=await catalogRequest<DisplayCatalogDetail>(`/api/catalog/entry?${params}`,undefined,controller.signal);if(!controller.signal.aborted)setEditor(product);}
     catch(e){if(!controller.signal.aborted)setError((e as Error).message);}
     finally{if(!controller.signal.aborted)setOpening(false);}
   }, []);
@@ -183,7 +187,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         else url.searchParams.delete(`catalog_${k}`);
       }
       history.replaceState(null, "", url);
-      void catalogRequest<CatalogPage>(
+      void catalogRequest<DisplayCatalogPage>(
         `/api/catalog?${p}`,
         undefined,
         controller.signal,
@@ -377,6 +381,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
                             importId={e.importId}
                             id={e.photoId}
                             sourceUrl={e.photoUrl}
+                            thumbnailUrl={e.thumbnailUrl}
                             sku={e.sku}
                           />
                           <div>
@@ -532,12 +537,12 @@ function CatalogCard({
   onClose(): void;
   onEdit(item:ManagedDetail):void;
 }) {
-  const [data, setData] = useState<CatalogDetail | null>(null);
+  const [data, setData] = useState<WithCatalogThumbnail<CatalogDetail> | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const c = new AbortController();
-    void catalogRequest<CatalogDetail>(
+    void catalogRequest<WithCatalogThumbnail<CatalogDetail>>(
       `/api/catalog/entry?import=${item.importId}&id=${encodeURIComponent(item.id)}`,
       undefined,
       c.signal,
@@ -577,6 +582,7 @@ function CatalogCard({
               importId={data.importId}
               id={data.photoId}
               sourceUrl={data.photoUrl}
+              thumbnailUrl={data.thumbnailUrl}
               sku={data.sku}
             />
             <div>

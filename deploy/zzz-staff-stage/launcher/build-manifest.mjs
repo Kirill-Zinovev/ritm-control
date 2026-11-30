@@ -83,7 +83,7 @@ try {
   const printing = values.printing ? await packPrinting(path.resolve(values.printing)) : current?.printing;
   const assembly = values.assembly ? await packProgram(path.resolve(values.assembly), 'client', ['server/index.mjs']) : current?.assembly;
   const payload = JSON.stringify({ format: 1, files, main, printing, assembly, cutterEmployee, stockSeed: current?.stockSeed,
-    retiredAssemblyShipmentIds: current?.retiredAssemblyShipmentIds }, null, 2) + '\n';
+    retiredAssemblyShipmentIds: current?.retiredAssemblyShipmentIds, catalogPhotoChecks: current?.catalogPhotoChecks }, null, 2) + '\n';
   await writeFile(temp, payload, { flag: 'wx' });
   await rename(temp, manifestPath);
   console.log(createHash('sha256').update(payload).digest('hex'));

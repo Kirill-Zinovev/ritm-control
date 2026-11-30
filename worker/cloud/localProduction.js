@@ -84,7 +84,7 @@ export async function localProductionStatus(store) {
   const operations = localOperations(scope).reverse();
   const busy = await store.leaseIsActive("production");
   return {
-    available: false, busy, mode: "local", reason: "Локальные поставки можно создать в этой вкладке.",
+    ok: true, available: false, busy, mode: "local", reason: "Локальные поставки можно создать в этой вкладке.",
     operations: operations.slice(0, 100).map(publicOperation),
     production: {
       available: true, busy,
