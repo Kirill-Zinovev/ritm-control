@@ -8,8 +8,11 @@ import { parseArgs } from 'node:util';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const paths = ['gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-runtime.mjs', 'runtime/staff-media.mjs', 'runtime/owner-recovery.mjs'];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const { values } = parseArgs({ options: { main: { type: 'string' }, 'cutter-employee': { type: 'string' } } });
-const distPath = values.main;
+const { values } = parseArgs({ options: {
+  main: { type: 'string' },
+  printing: { type: 'string' },
+  'cutter-employee': { type: 'string' },
+} });
 const manifestPath = path.join(root, 'staff-release.json');
 const current = await readFile(manifestPath, 'utf8').then(JSON.parse).catch(error => {
   if (error.code !== 'ENOENT') throw error;
@@ -20,16 +23,24 @@ if (cutterEmployee !== undefined && (typeof cutterEmployee !== 'string' || !cutt
   throw Error('Укажите имя сотрудника для журнала резчика.');
 }
 
-async function packMain(dist) {
-  const names = ['server/index.js'];
-  if (!(await lstat(path.join(dist, 'server'))).isDirectory() || !(await lstat(path.join(dist, 'client'))).isDirectory()) throw Error('Expected built client and server folders.');
-  for (const entry of await readdir(path.join(dist, 'client'), { recursive: true, withFileTypes: true })) {
+const printingFiles = [
+  'printing-app/server/index.mjs', 'printing-app/migrations.json', 'printing-app/release.json',
+  'office-printing-sync.mjs', 'office-print-inbox.mjs', 'office-stock-inbox.mjs', 'office-stock-schema.mjs',
+];
+
+async function packProgram(dist, client, entries) {
+  const names = [...entries];
+  const clientFolder = path.join(dist, client);
+  if (!(await lstat(clientFolder)).isDirectory()) throw Error('Expected a built client folder.');
+  for (const entry of await readdir(clientFolder, { recursive: true, withFileTypes: true })) {
     if (entry.isDirectory()) continue;
     const relative = path.relative(dist, path.join(entry.parentPath, entry.name)).split(path.sep).join('/');
-    if (!entry.isFile() || !/^client\/(?:[a-z0-9_-][a-z0-9_.-]*\/)*[a-z0-9_-][a-z0-9_.-]*\.(?:html|js|css|bin|json|mp4|png|svg|txt|vtt|webp)$/i.test(relative)) throw Error('Unexpected built asset: ' + relative);
+    if (!entry.isFile() || !relative.startsWith(client + '/') ||
+        !/^(?:[a-z0-9_-][a-z0-9_.-]*\/)*[a-z0-9_-][a-z0-9_.-]*\.(?:html|js|css|bin|json|mp4|png|svg|txt|vtt|webp|ico)$/i
+          .test(relative.slice(client.length + 1))) throw Error('Unexpected built asset: ' + relative);
     names.push(relative);
   }
-  if (!names.includes('client/index.html') || names.length > 2000) throw Error('Incomplete or oversized client build.');
+  if (!names.includes(client + '/index.html') || names.length > 2000) throw Error('Incomplete or oversized client build.');
   const files = [];
   for (const name of names.sort()) {
     const file = path.join(dist, name);
@@ -53,13 +64,22 @@ async function packMain(dist) {
     return { sha256: digest, files };
   } finally { await unlink(archive).catch(err => { if (err.code !== 'ENOENT') throw err; }); }
 }
+
+async function packPrinting(dist) {
+  const metadata = JSON.parse(await readFile(path.join(dist, 'printing-app/release.json'), 'utf8'));
+  if (metadata.version !== 30 || metadata.feature !== 'stock-queues' ||
+      metadata.clientCommit !== '7b9b1f6720017315ff07c405a26e9ef6ef4b04bf' ||
+      metadata.workerCommit !== metadata.clientCommit) throw Error('Expected the verified printing stock release.');
+  return packProgram(dist, 'printing-app/client', printingFiles);
+}
 const files = await Promise.all(paths.map(async relative => ({ path: relative,
   sha256: createHash('sha256').update(await readFile(path.join(root, relative))).digest('hex'),
 })));
 const temp = path.join(root, '.staff-release-' + randomUUID() + '.tmp');
 try {
-  const main = distPath && await packMain(path.resolve(distPath));
-  const payload = JSON.stringify({ format: 1, files, main, cutterEmployee }, null, 2) + '\n';
+  const main = values.main ? await packProgram(path.resolve(values.main), 'client', ['server/index.js']) : current?.main;
+  const printing = values.printing ? await packPrinting(path.resolve(values.printing)) : current?.printing;
+  const payload = JSON.stringify({ format: 1, files, main, printing, cutterEmployee, stockSeed: current?.stockSeed }, null, 2) + '\n';
   await writeFile(temp, payload, { flag: 'wx' });
   await rename(temp, manifestPath);
   console.log(createHash('sha256').update(payload).digest('hex'));

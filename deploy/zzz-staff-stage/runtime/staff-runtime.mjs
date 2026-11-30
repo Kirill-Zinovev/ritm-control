@@ -101,8 +101,8 @@ export function stageFeed(feed, active, activatedAt) {
   return { ...feed, activeShipmentIds, supplies, issues: feed.issues.filter(issue => added.has(issue.shipmentId)) };
 }
 
-export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), officeConfig, cutterEmployee,
-  keys, activatedAt, ownerPinKey, intervalMs = 30_000 }) {
+export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot, stockSeed,
+  officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, intervalMs = 30_000 }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -115,10 +115,17 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const { Miniflare, Response: LocalResponse } = createRequire(path.join(kit, "package.json"))("miniflare");
   const { d1Options, compatibilityDate } = await import(pathToFileURL(path.join(kit, "local-schema.mjs")));
   const { localPrintingStateService } = await import(pathToFileURL(path.join(programRoot, "local-printing-state-service.mjs")));
-  const { createPrintingSync } = await import(pathToFileURL(path.join(programRoot, "office", "office-printing-sync.mjs")));
   const settings = Object.fromEntries(["ritm", "printing", "assembly"].map(name => [name, d1Options(name, stageRoot)]));
   const filenames = {};
   for (const [name, config] of Object.entries(settings)) filenames[name] = await seededDatabase(config.d1Persist, stageRoot);
+  const printFolder = printingReleaseRoot ? path.join(printingReleaseRoot, "printing-app") : path.join(programRoot, "printing");
+  const printSyncFolder = printingReleaseRoot ?? path.join(programRoot, "office");
+  const { createPrintingSync } = await import(pathToFileURL(path.join(printSyncFolder, "office-printing-sync.mjs")));
+  if (printingReleaseRoot) {
+    const { ensureOfficeStockSchema } = await import(pathToFileURL(path.join(printingReleaseRoot, "office-stock-schema.mjs")));
+    const migrations = JSON.parse(await readFile(path.join(printFolder, "migrations.json"), "utf8"));
+    await ensureOfficeStockSchema(filenames.printing, migrations);
+  }
   const r2Folder = path.join(stageRoot, "r2-bulk", "storage");
   required(path.relative(r2Folder, await realpath(r2Folder)) === "" &&
     (await readdir(r2Folder)).length > 0, "Медиаархив ещё не восстановлен.");
@@ -213,7 +220,6 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
 
   try {
     const catalogFolder = path.join(programRoot, "assembly126");
-    const printFolder = path.join(programRoot, "printing");
     const mainFolder = mainProgramRoot;
     const entry = folder => ({ modulesRoot: path.join(folder, "server"), scriptPath: path.join(folder, "server", "index.mjs") });
     start("printing", printFolder, entry(printFolder), settings.printing, { bindings: {
@@ -235,6 +241,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       path: path.join(mainFolder, "server", "index.mjs"), contents: await readFile(mainScript, "utf8") }] };
     start("main", mainFolder, mainEntry, settings.ritm, { bindings: {
       RITM_LOCAL_D1_PRODUCTION: "true",
+      ...(stockSeed && { RITM_LOCAL_STOCK_SEED: stockSeed }),
       ...(ownerPinConfigured && { RITM_OWNER_USER_IDS: owners.join(","), RITM_OWNER_PIN_KEY: ownerPinKey }),
       RITM_ASSEMBLY_V2_TARGET_URL: assemblyOrigin, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
       RITM_ZZZ_SUPPLY_SECRET: keys.printing, RITM_PRINTING_D1_WORK_KEY: keys.kpi,

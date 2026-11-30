@@ -8,8 +8,9 @@ type Source = { department: 'roll' | 'box'; destination: 'warehouse' | 'urgent' 
 type Task = Source & { id: string; article: string; quantity: number };
 type CloseTask = Task & { operationId: string };
 type Stage = 'done' | 'partial' | 'not_started' | 'unknown';
-type History = Task & { date: string; manager: string | null; print: Stage; cut: Stage; event?: 'close'; closedAt?: string; readyId?: string };
-type StockTasks = { entries: History[]; ready: Task[]; checking: CloseTask[]; unavailable: Source[] };
+type WorkTask = Task & { print: Stage; cut: Stage };
+type History = WorkTask & { date: string; manager: string | null; event?: 'close'; closedAt?: string; readyId?: string };
+type StockTasks = { entries: History[]; active?: WorkTask[]; ready: Task[]; checking: CloseTask[]; unavailable: Source[] };
 type CloseBatch = { tasks: CloseTask[]; next: number; issues: { id: string; article: string; message: string }[] };
 type CloseReceipt = { id: string; status: 'verified' | 'not_saved' | 'uncertain' | 'writing'; message?: string };
 
@@ -201,6 +202,17 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
         </tbody>
       </table></div> : !loadError && <p className="stock-history-note">{loading?'Проверяем рабочие листы…':'В проверенных листах нет позиций, готовых к завершению.'}</p>}
     </section>
+    {!!tasks.active?.length && <section className="stock-history" aria-labelledby="stock-active-title">
+      <div className="stock-history-heading"><h3 id="stock-active-title">Запасы в работе</h3></div>
+      <div className="stock-table-wrap"><table>
+        <thead><tr><th>Артикул</th><th>Назначение / участок</th><th>План</th><th>Печать</th><th>Порезка</th></tr></thead>
+        <tbody>{tasks.active.map(task => <tr key={task.id}>
+          <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
+          <td><span className={`stock-history-status stock-history-status--${task.print}`}>{labels[task.print]}</span></td>
+          <td><span className={`stock-history-status stock-history-status--${task.cut}`}>{labels[task.cut]}</span></td>
+        </tr>)}</tbody>
+      </table></div>
+    </section>}
     <section className="stock-history" aria-labelledby="stock-history-title">
       <div className="stock-history-heading"><div><h3 id="stock-history-title">История заданий</h3><p>Добавления и завершения за последние 7 дней</p></div></div>
       {tasks.entries.length ? <div className="stock-table-wrap"><table>

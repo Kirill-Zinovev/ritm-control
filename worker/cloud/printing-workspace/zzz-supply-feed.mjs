@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { CloudError, json } from "../access.js";
 import { readConfirmedSupplySource } from "../assemblyV2Feed.js";
 import { cloudConfig, sourceId } from "../config.js";
+import { localProductionEnabled } from "../localProduction.js";
+import { readLocalStockLists } from "../localStocks.js";
 import { matchesSupplyReadSignature } from "../ritmSupplyReadAuth.js";
 import { isPrintingDepartment } from "./printing-departments.mjs";
 import { formatRows, grouped, status } from "./workspace-data.mjs";
@@ -165,15 +167,19 @@ async function stockFeed(bindings, store, department, id, revision) {
       group.orders.push(order);
     }
   }
-  const metadata = { sourceRevision:snapshot.at, at:new Date(snapshot.at).toISOString(), stale:false };
+  return projectStockFeed([...groups.values()], snapshot.at, id);
+}
+
+function projectStockFeed(groups, sourceRevision, id) {
+  const metadata = { sourceRevision, at:new Date(sourceRevision).toISOString(), stale:false };
   if (id) {
-    const selected = [...groups.values()].find(group => group.id === id);
+    const selected = groups.find(group => group.id === id);
     if (!selected) throw new CloudError("unknown_printing_stock", "РИТМ не подтвердил этот список запасов.", 404);
     return { id, ...metadata, detailsAvailable:true, rows:stockRows(selected), archivedUids:selected.archivedUids };
   }
-  const supplies = [...groups.values()].map(group => {
+  const supplies = groups.map(group => {
     const { orders, archivedUids, ...item } = group;
-    const progress = summarizeShipment(stockRows(group).map(row => department === "roll"
+    const progress = summarizeShipment(stockRows(group).map(row => group.department === "roll"
       ? { ...row, cutAvailable:rollCutAvailable(row.rolls,row.printed,row.cut) } : row));
     return { ...item, status:"open", count:orders.length, progress };
   });
@@ -197,7 +203,13 @@ export async function zzzPrintingSupplyFeed(request, bindings, store) {
       (revision !== null && (!id || !/^\d{13}$/.test(revision)))) {
     throw new CloudError("zzz_supply_query_invalid", "Укажите участок, поставку и ревизию для чтения.", 400);
   }
-  if (stock === "1") return json(await stockFeed(bindings, store, department, id, revision));
+  if (stock === "1") {
+    if (!localProductionEnabled(bindings)) return json(await stockFeed(bindings, store, department, id, revision));
+    const { sourceRevision, lists } = await readLocalStockLists(store, department, bindings.RITM_LOCAL_STOCK_SEED);
+    if (revision !== null && Number(revision) !== sourceRevision)
+      throw new CloudError("zzz_stock_revision_changed", "РИТМ обновил запасы. Повторите чтение списка.", 409);
+    return json(projectStockFeed(lists, sourceRevision, id));
+  }
   const result = await readConfirmedSupplySource(bindings, store, (feed, snapshot) => {
     if (revision !== null && Number(revision) !== feed.sourceRevision) {
       throw new CloudError("zzz_supply_revision_changed", "РИТМ обновил состав. Запросите список поставок повторно.", 409);

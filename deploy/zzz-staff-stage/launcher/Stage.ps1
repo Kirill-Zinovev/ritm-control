@@ -267,22 +267,32 @@ function Remove-Scratch([string]$Path) {
     Remove-Item -LiteralPath $actual -Recurse -Force -ErrorAction Stop
 }
 
-function Get-MainFileMap($Main) {
-    if ($Main.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $Main.files.Count -gt 2000) { throw 'Invalid main release manifest.' }
+function Get-ProgramFileMap($Release, [ValidateSet('main','printing')][string]$Kind = 'main') {
+    if ($Release.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $Release.files.Count -gt 2000) { throw 'Invalid program release manifest.' }
+    $client = 'client/'
+    $required = @('server/index.js')
+    if ($Kind -eq 'printing') {
+        $client = 'printing-app/client/'
+        $required = @('printing-app/server/index.mjs','printing-app/migrations.json','printing-app/release.json',
+            'office-printing-sync.mjs','office-print-inbox.mjs','office-stock-inbox.mjs','office-stock-schema.mjs')
+    }
+    $clientPattern = '^' + [regex]::Escape($client) + '(?:[a-z0-9_-][a-z0-9_.-]*/)*[a-z0-9_-][a-z0-9_.-]*\.(?:html|js|css|bin|json|mp4|png|svg|txt|vtt|webp|ico)$'
     $map = @{}
-    foreach ($item in $Main.files) {
+    foreach ($item in $Release.files) {
         $name = [string]$item.path
-        if (($name -cne 'server/index.js' -and $name -notmatch '^client/(?:[a-z0-9_-][a-z0-9_.-]*/)*[a-z0-9_-][a-z0-9_.-]*\.(?:html|js|css|bin|json|mp4|png|svg|txt|vtt|webp)$') -or
+        if (($name -cnotin $required -and $name -notmatch $clientPattern) -or
             $name -match '(?:^|/)(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:[./]|$)|\./' -or
-            $map.ContainsKey($name) -or $item.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Unexpected file in main release manifest.' }
+            $map.ContainsKey($name) -or $item.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Unexpected file in program release manifest.' }
         $map[$name] = [string]$item.sha256
     }
-    if (!$map.ContainsKey('server/index.js') -or !$map.ContainsKey('client/index.html')) { throw 'Main program entry point missing.' }
+    foreach ($name in @($required + ($client + 'index.html'))) {
+        if (!$map.ContainsKey($name)) { throw 'Program release entry point missing.' }
+    }
     return $map
 }
-function Expand-MainProgram([string]$Archive, $Main, [string]$Into) {
-    $files = Get-MainFileMap $Main
-    Assert-Hash $Archive $Main.sha256
+function Expand-Program([string]$Archive, $Release, [string]$Into, [string]$Kind = 'main') {
+    $files = Get-ProgramFileMap $Release $Kind
+    Assert-Hash $Archive $Release.sha256
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
     try {
@@ -292,7 +302,7 @@ function Expand-MainProgram([string]$Archive, $Main, [string]$Into) {
             $name = $entry.FullName
             if (!$files.ContainsKey($name) -or $seen.ContainsKey($name)) { throw 'Unexpected or duplicate ZIP entry.' }
             $size += $entry.Length
-            if ($entry.Length -gt 64MB -or $size -gt 256MB) { throw 'Main program ZIP exceeds limits.' }
+            if ($entry.Length -gt 64MB -or $size -gt 256MB) { throw 'Program ZIP exceeds limits.' }
             $seen[$name] = $true
             $out = Join-Path $Into $name
             Assert-LocalTree $out
@@ -300,10 +310,10 @@ function Expand-MainProgram([string]$Archive, $Main, [string]$Into) {
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $out, $false)
             Assert-Hash $out $files[$name]
         }
-        if ($seen.Count -ne $files.Count) { throw 'Incomplete main program ZIP.' }
+        if ($seen.Count -ne $files.Count) { throw 'Incomplete program ZIP.' }
     } finally { $zip.Dispose() }
 }
-function Test-PrivateMain([string]$Folder, $Files) {
+function Test-PrivateProgram([string]$Folder, $Files) {
     Assert-LocalTree $Folder
     $todo = [Collections.Generic.Stack[string]]::new()
     $todo.Push($Folder)
@@ -311,15 +321,15 @@ function Test-PrivateMain([string]$Folder, $Files) {
     while ($todo.Count) {
         foreach ($file in [IO.Directory]::EnumerateFileSystemEntries($todo.Pop())) {
             $attrs = [IO.File]::GetAttributes($file)
-            if ($attrs -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in main program.' }
+            if ($attrs -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link in program release.' }
             if ($attrs -band [IO.FileAttributes]::Directory) { $todo.Push($file); continue }
             $name = $file.Substring($Folder.Length + 1).Replace('\','/')
-            if (!$Files.ContainsKey($name)) { throw 'Unexpected file in main program.' }
+            if (!$Files.ContainsKey($name)) { throw 'Unexpected file in program release.' }
             Assert-Hash $file $Files[$name]
             $count++
         }
     }
-    if ($count -ne $Files.Count) { throw 'Incomplete private main program.' }
+    if ($count -ne $Files.Count) { throw 'Incomplete private program.' }
 }
 
 function Assert-PhotoSource([string]$Path, [bool]$Directory) {
@@ -388,8 +398,8 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     $manifestFile = Join-Path $Package 'staff-release.json'
     $bytes = [IO.File]::ReadAllBytes($manifestFile)
     $manifest = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff) | ConvertFrom-Json
-    if ($BaselineMain -and $manifest.PSObject.Properties['main']) {
-        $manifest.PSObject.Properties.Remove('main')
+    if ($BaselineMain -and ($manifest.PSObject.Properties['main'] -or $manifest.PSObject.Properties['printing'] -or $manifest.PSObject.Properties['stockSeed'])) {
+        foreach ($kind in @('main','printing','stockSeed')) { $manifest.PSObject.Properties.Remove($kind) }
         $bytes = [Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Compress -Depth 4))
     }
     $sum = [Security.Cryptography.SHA256]::Create()
@@ -398,8 +408,15 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     $allowed = @('gateway/proxy.mjs','gateway/start.mjs','runtime/staff-media.mjs','runtime/staff-runtime.mjs')
     if ($paths -ccontains 'runtime/owner-recovery.mjs') { $allowed = @($allowed + 'runtime/owner-recovery.mjs' | Sort-Object) }
     if ($manifest.format -ne 1 -or $paths.Count -ne $allowed.Count -or ($paths -join '|') -cne ($allowed -join '|')) { throw 'Unexpected staff program release file list.' }
-    $main = $manifest.PSObject.Properties['main']
-    if ($main) { $mainFiles = Get-MainFileMap $main.Value }
+    $programs = @{}
+    foreach ($kind in @('main','printing')) {
+        $program = $manifest.PSObject.Properties[$kind]
+        if ($program) { $programs[$kind] = Get-ProgramFileMap $program.Value $kind }
+    }
+    $seed = $manifest.PSObject.Properties['stockSeed']
+    if ($seed -and ($seed.Value.name -cne 'stock-seed.json' -or
+        $seed.Value.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $seed.Value.sealedSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        $seed.Value.PSObject.Properties['parts'])) { throw 'Invalid stock seed manifest.' }
     $dest = Join-Path $StageHome ('release-' + $digest.Substring(0,16))
     Assert-LocalTree $dest
     if (-not [IO.Directory]::Exists($dest)) {
@@ -412,9 +429,19 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
                 Copy-Item -LiteralPath (Join-Path $Package $entry.path) -Destination $out
                 Assert-Hash $out $entry.sha256
             }
-            if ($main) {
-                $archive = Join-Path $Package ('bundles\' + $main.Value.sha256 + '.zip')
-                Expand-MainProgram $archive $main.Value (Join-Path $scratch 'main')
+            foreach ($kind in $programs.Keys) {
+                $program = $manifest.PSObject.Properties[$kind].Value
+                $archive = Join-Path $Package ('bundles\' + $program.sha256 + '.zip')
+                Expand-Program $archive $program (Join-Path $scratch $kind) $kind
+            }
+            if ($seed) {
+                Add-Type -AssemblyName System.Security
+                $cert = Get-Item -LiteralPath 'Cert:\CurrentUser\My\3D7E15557BFF174789DAD70B3F43F6876690D4ED'
+                try {
+                    if (!$cert.HasPrivateKey) { throw 'Откройте стенд под исходным пользователем Windows на ZZZ.' }
+                    $bundle = Join-Path (Join-Path $Package 'bundles') $seed.Value.sealedSha256
+                    Expand-PrivateBackup $seed.Value $bundle $scratch $cert
+                } finally { $cert.Dispose() }
             }
             [IO.File]::WriteAllBytes((Join-Path $scratch 'staff-release.json'), $bytes)
             $from = (Resolve-Path -LiteralPath $scratch).ProviderPath
@@ -430,7 +457,15 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
         Assert-LocalTree $out
         Assert-Hash $out $entry.sha256
     }
-    if ($main) { Test-PrivateMain (Join-Path $dest 'main') $mainFiles }
+    foreach ($kind in $programs.Keys) {
+        Test-PrivateProgram (Join-Path $dest $kind) $programs[$kind]
+    }
+    if ($seed) {
+        $seedFile = Join-Path $dest 'stock-seed.json'
+        Assert-LocalTree $seedFile
+        Assert-PrivateAcl $seedFile
+        Assert-Hash $seedFile $seed.Value.sha256
+    }
     return $dest
 }
 

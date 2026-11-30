@@ -1,4 +1,4 @@
-﻿param([string]$BuiltDist)
+﻿param([string]$BuiltDist, [string]$PrintingRelease)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $source = [IO.Path]::GetDirectoryName($PSScriptRoot)
@@ -82,32 +82,53 @@ try {
     if ($next -eq $prior -or [IO.File]::ReadAllText((Join-Path $prior 'main\server\index.js')) -ne 'first' -or
         [IO.File]::ReadAllText((Join-Path $next 'main\server\index.js')) -ne 'second') { throw 'Versioned update changed the prior release.' }
     $other = [pscustomobject]@{sha256=$manifest.main.sha256;files=@([pscustomobject]@{path='../outside';sha256=$manifest.main.files[0].sha256})}
-    Expect-Failure { Get-MainFileMap $other } 'Unsafe manifest path was accepted.'
+    Expect-Failure { Get-ProgramFileMap $other } 'Unsafe manifest path was accepted.'
     $other.files = @($manifest.main.files) + @($manifest.main.files[0])
-    Expect-Failure { Get-MainFileMap $other } 'Duplicate manifest member was accepted.'
+    Expect-Failure { Get-ProgramFileMap $other } 'Duplicate manifest member was accepted.'
     $mainDir = Join-Path $next 'main'
     [IO.File]::WriteAllText((Join-Path $mainDir 'unexpected.js'), 'x')
-    Expect-Failure { Test-PrivateMain $mainDir (Get-MainFileMap $update.main) } 'Unexpected local file was accepted.'
+    Expect-Failure { Test-PrivateProgram $mainDir (Get-ProgramFileMap $update.main) } 'Unexpected local file was accepted.'
     [IO.File]::Delete((Join-Path $mainDir 'unexpected.js'))
     [IO.File]::WriteAllText((Join-Path $mainDir 'server\index.js'), 'changed')
     Expect-Failure { Install-PrivateRelease $package $stageHome } 'Changed private worker was accepted.'
     $archive = Join-Path $package ('bundles\' + $manifest.main.sha256 + '.zip')
     $other = [pscustomobject]@{sha256=$manifest.main.sha256;files=@($manifest.main.files | Where-Object path -ne 'client/assets/main.js')}
-    Expect-Failure { Expand-MainProgram $archive $other (Join-Path $root 'unpack') } 'Unexpected ZIP member was accepted.'
+    Expect-Failure { Expand-Program $archive $other (Join-Path $root 'unpack') } 'Unexpected ZIP member was accepted.'
     [IO.File]::WriteAllText($archive, 'corrupt')
-    Expect-Failure { Expand-MainProgram $archive $manifest.main (Join-Path $root 'corrupt') } 'Wrong ZIP hash was accepted.'
+    Expect-Failure { Expand-Program $archive $manifest.main (Join-Path $root 'corrupt') } 'Wrong ZIP hash was accepted.'
     [IO.File]::Delete((Join-Path $package ('bundles\' + $update.main.sha256 + '.zip')))
     $BaselineMain = $true
     $fallback = Install-PrivateRelease $package $stageHome
     if ((Test-Path -LiteralPath (Join-Path $fallback 'main')) -or $fallback -eq $next) { throw 'Baseline rollback referenced the new main.' }
     Write-Output 'PASS versioned install, restart, retained baseline, archive hash, path, duplicate, additional member, changed private worker and rollback without ZIP'
-    if ($BuiltDist) {
-        $dist = (Resolve-Path -LiteralPath $BuiltDist).ProviderPath
+    if ($BuiltDist -or $PrintingRelease) {
+        if ($BuiltDist) { $dist = (Resolve-Path -LiteralPath $BuiltDist).ProviderPath }
+        else { [IO.File]::WriteAllText($server, 'restored-test') }
         $BaselineMain = $false
         $mainRelease = Pack-Fixture
         $verified = Install-PrivateRelease $package $stageHome
-        $null = Test-PrivateMain (Join-Path $verified 'main') (Get-MainFileMap $mainRelease.main)
+        Test-PrivateProgram (Join-Path $verified 'main') (Get-ProgramFileMap $mainRelease.main)
         Write-Output ('PASS built main worker and UI, verified ' + $mainRelease.main.files.Count + ' files')
+    }
+    if ($PrintingRelease) {
+        $printingSource = (Resolve-Path -LiteralPath $PrintingRelease).ProviderPath
+        node (Join-Path $package 'launcher\build-manifest.mjs') --printing $printingSource --cutter-employee 'QA cutter' | Out-Null
+        if ($LASTEXITCODE) { throw 'Cannot pack printing release.' }
+        $manifestPath = Join-Path $package 'staff-release.json'
+        $printingReleaseManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
+        if ($printingReleaseManifest.main.sha256 -cne $mainRelease.main.sha256 -or $printingReleaseManifest.cutterEmployee -cne 'QA cutter') {
+            throw 'Printing update replaced existing main metadata or lost the cutter assignment.'
+        }
+        $installed = Install-PrivateRelease $package $stageHome
+        $privatePrinting = Join-Path $installed 'printing'
+        Test-PrivateProgram $privatePrinting (Get-ProgramFileMap $printingReleaseManifest.printing 'printing')
+        if ((Install-PrivateRelease $package $stageHome) -ne $installed) { throw 'Repeated printing install changed the directory.' }
+        $other = [pscustomobject]@{sha256=$printingReleaseManifest.printing.sha256;files=@($printingReleaseManifest.printing.files |
+            Where-Object path -cne 'office-stock-schema.mjs')}
+        Expect-Failure { Get-ProgramFileMap $other 'printing' } 'Missing stock schema helper was accepted.'
+        [IO.File]::WriteAllText((Join-Path $privatePrinting 'office-stock-schema.mjs'),'changed')
+        Expect-Failure { Install-PrivateRelease $package $stageHome } 'Changed printing schema helper was accepted.'
+        Write-Output ('PASS printing worker, UI, and sync bundle, verified ' + $printingReleaseManifest.printing.files.Count + ' files')
     }
 } finally {
     if ([IO.Directory]::Exists($root) -and [IO.Path]::GetDirectoryName((Resolve-Path -LiteralPath $root).ProviderPath) -ieq $parent -and

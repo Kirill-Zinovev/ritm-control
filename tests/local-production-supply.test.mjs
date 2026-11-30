@@ -84,6 +84,125 @@ async function body(response, status = 200) {
   return data;
 }
 
+test("local stocks keep both lists per department and sync plans, existing work and completion by stable UID", async t => {
+  const { db, api, ownerRequest, open, signed } = setup(t);
+  let positions = [];
+  const RITM_LOCAL_PRINTING_STATE = {
+    async fetch(url) {
+      assert.equal(url, "https://ritm-print-state.internal/positions");
+      return Response.json({ positions });
+    },
+  };
+  const stockApi = (path, input) => api(ownerRequest(path, input), { RITM_LOCAL_PRINTING_STATE });
+  const stockFeed = (department, suffix = "") => signed("/api/printing-workspace-feed?stock=1&department=" + department + suffix);
+  for (const department of ["roll", "box"]) {
+    const list = await body(await stockFeed(department));
+    assert.deepEqual(list.supplies.map(supply => [supply.destination, supply.count, supply.kind]), [
+      ["warehouse", 0, "stock"], ["urgent", 0, "stock"],
+    ]);
+  }
+  const input = { destination: "warehouse", lines: base.lines };
+  await body(await api(ownerRequest("/api/stocks/preview", input, false)), 401);
+  const { preview } = await body(await open("/api/stocks/preview", input));
+  const create = {
+    operationId: randomUUID(), expectedFingerprint: preview.fingerprint,
+    input: { ...input, rounding: [{ article: base.lines[0].article, direction: "up" }] },
+  };
+  assert.equal((await body(await open("/api/stocks", { ...create, expectedFingerprint: "different" }))).notSaved, true);
+  const first = await body(await open("/api/stocks", create));
+  assert.equal(first.operation.status, "verified");
+  assert.deepEqual(await body(await open("/api/stocks", create)), first);
+  const readFirst = async department => {
+    const list = await body(await stockFeed(department));
+    const [warehouse] = list.supplies;
+    const query = "&supply=" + warehouse.id;
+    await body(await stockFeed(department, query + "&revision=" + (list.sourceRevision - 1)), 409);
+    const detail = await body(await stockFeed(department, query + "&revision=" + list.sourceRevision));
+    return { supplyId: warehouse.id, ...detail };
+  };
+  const roll = await readFirst("roll");
+  const box = await readFirst("box");
+  assert.deepEqual(roll.rows.map(row => [row.article, row.plan, row.rolls]), [[base.lines[0].article, 20, []]]);
+  assert.deepEqual(box.rows.map(row => [row.article, row.plan, row.printed, row.cut]), [[base.lines[1].article, 20, 0, 0]]);
+  positions = [roll, box].map(({ supplyId, rows: [row] }, index) => ({
+    department: index ? "box" : "roll", supplyId, rawUid: row.rawUid, article: row.article, plan: 20,
+    printed: 20, cut: index ? 20 : 19,
+  }));
+  const { ready, entries } = await body(await stockApi("/api/stocks/history"));
+  assert.deepEqual(ready.map(row => row.department), ["box"]);
+  assert.deepEqual(entries.map(row => [row.department, row.print, row.cut]), [["box", "done", "done"], ["roll", "done", "partial"]]);
+  positions[0].cut = 20;
+  const completed = await body(await stockApi("/api/stocks/history"));
+  assert.equal(completed.ready.length, 2);
+  const items = completed.ready.map(({ id }) => ({ entryId: id, operationId: randomUUID() }));
+  positions[0].cut = 19; // A changed position must not be closed with the previous UI's proof.
+  const partialClose = await body(await stockApi("/api/stocks/close/batch", { items }));
+  assert.deepEqual(partialClose.results.map(row => row.status), ["verified", "not_saved"]);
+  positions[0].cut = 20;
+  const { operation } = await body(await stockApi("/api/stocks/close", items[1]));
+  assert.equal(operation.status, "verified");
+  assert.deepEqual(await body(await stockApi("/api/stocks/close", items[1])), { ok: true, operation });
+  for (const [department, { rows: [row] }] of [["roll", roll], ["box", box]]) {
+    const detail = await readFirst(department);
+    assert.deepEqual(detail.rows, []);
+    assert.deepEqual(detail.archivedUids, [row.rawUid]);
+  }
+  assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-stock'").get().count, 1);
+});
+
+test("local stock bootstrap accepts verified sources only and never replaces plans after the first local write", async t => {
+  const { db, api, ownerRequest, signed } = setup(t);
+  const H = { roll: "1vzLLRe7oi4IlvzIaWZd08dte7byCkqeXVAL4iSFqhOg", box: "1VWIy6t3cIJzTMHgtwkiZKUbzjHf1TBSDNV1TJSrUMaI" };
+  const target = {
+    roll: [{ gid: 119710351, name: "Запасы склад" }, { gid: 805775441, name: "Срочные 2 этаж" }],
+    box: [{ gid: 122063726, name: "Запасы склад" }, { gid: 1669332875, name: "Срочные 2 этаж" }],
+  };
+  const archiveSource = department => {
+    const [{ gid, name }] = target[department];
+    const source = { spreadsheetId: H[department], sheetId: gid, sheetName: name, sourceId: department + "-printing" };
+    return { status: "available", workspaceReady: true, sheets: target[department], orders: [
+      { ...source, row: 17, rawUid: "legacy-active-" + department, article: base.lines[department === "roll" ? 0 : 1].article,
+        quantity: 20, planningPrinted: 15, planningCut: 5, machine: "2-GO" },
+      { ...source, rawUid: "legacy-archived-" + department, archived: true },
+    ] };
+  };
+  const seed = { at: Date.now() - 5_000, value: { stockBox: archiveSource("box"), stockRoll: archiveSource("roll") } };
+  const stockApi = (path, input, data = seed) => api(ownerRequest(path, input), { RITM_LOCAL_STOCK_SEED: JSON.stringify(data) });
+  const list = "/api/printing-workspace-feed?stock=1&department=roll";
+  const detail = list + "&supply=" + H.roll + ":" + target.roll[0].gid;
+  const signedApi = (path, data = seed) => {
+    const at = String(Date.now()), nonce = randomUUID();
+    return api(new Request(origin + path, { headers: {
+      "x-assembly-v2-at": at, "x-assembly-v2-nonce": nonce,
+      "x-assembly-v2-signature": feedSignature(feedSecret, { path, at, nonce }),
+    } }), { RITM_LOCAL_STOCK_SEED: JSON.stringify(data) });
+  };
+  const inactive = structuredClone(seed);
+  inactive.value.stockRoll.workspaceReady = false;
+  await body(await signedApi(list, inactive), 503);
+  const accidental = structuredClone(seed);
+  accidental.value.stockRoll.orders[0].rawUid = accidental.value.stockRoll.orders[1].rawUid;
+  await body(await signedApi(list, accidental), 503);
+  const listContents = await body(await signedApi(detail));
+  assert.deepEqual(listContents.archivedUids, ["legacy-archived-roll"]);
+  assert.deepEqual(listContents.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut]), [["legacy-active-roll", 20, 15, 5]]);
+  assert.equal(await new CloudStore(db).readMeta("localStockState"), null);
+  const input = { destination: "warehouse", lines: base.lines };
+  const { preview } = await body(await stockApi("/api/stocks/preview", input));
+  assert.deepEqual(preview.changes.map(row => row.action), ["increase", "increase"]);
+  const write = await body(await stockApi("/api/stocks", {
+    operationId: randomUUID(), expectedFingerprint: preview.fingerprint,
+    input: { ...input, rounding: [{ article: base.lines[0].article, direction: "up" }] },
+  }));
+  assert.equal(write.operation.status, "verified");
+  const replacement = structuredClone(seed);
+  replacement.value.stockRoll.orders[0].quantity = 3;
+  const after = await body(await signedApi(detail, replacement));
+  assert.deepEqual(after.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut]), [["legacy-active-roll", 40, 15, 5]]);
+  const noSeed = await body(await signed(detail));
+  assert.equal(noSeed.rows[0].plan, 40);
+});
+
 test("the current UI API creates and splits a real local supply, with no Google credentials or requests", async t => {
   const { db, api, ownerRequest, open, signed, outbound } = setup(t);
   const previewPath = "/api/roll-supplies/preview";

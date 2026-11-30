@@ -27,6 +27,7 @@ import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingAre
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply } from "./localProduction.js";
+import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalStockHistory } from "./localStocks.js";
 import { localPrintingRevision, readLocalPrintingState } from "./local-printing-state.mjs";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
 import { assertSameOrigin, changeManagerPin, createManagerUser, listManagerUsers, loginWithPin, logoutWithPin, readOwnerPinSettings, removeOwnerPin, resetManagerPin, resolvePrincipal, ritmOwnerAccount, saveOwnerPin, setManagerStatus } from "./auth.js";
@@ -530,7 +531,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         try {
           return await zzzPrintingSupplyFeed(request, bindings, store);
         } catch (error) {
-          if (["zzz_stock_snapshot_stale", "zzz_stock_snapshot_unavailable"].includes(error.code)) {
+          if (!localProduction && ["zzz_stock_snapshot_stale", "zzz_stock_snapshot_unavailable"].includes(error.code)) {
             scheduleStockSnapshotRefresh(ctx, bindings, store, fetcher);
           }
           throw error;
@@ -711,6 +712,29 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     }
     if (localProduction) {
       const store = new CloudStore(bindings.DB);
+      if (["/api/stocks", "/api/stocks/preview", "/api/stocks/history", "/api/stocks/close", "/api/stocks/close/batch"].includes(path)) {
+        if (!principal || !["owner", "manager"].includes(principal.role))
+          throw new CloudError("stock_manager_scope_required", "Раздел доступен только из РИТМ.", 403);
+        const service = bindings.RITM_LOCAL_PRINTING_STATE;
+        if (path === "/api/stocks/history") {
+          methods(request, ["GET", "POST"]);
+          if (request.method === "POST") {
+            const input = await readJson(request, 1024);
+            if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length)
+              throw new CloudError("stock_catalog_invalid", "Обновление не принимает данные для записи.", 400);
+          }
+          return json({ ok: true, ...await readLocalStockHistory(store, service, bindings.RITM_LOCAL_STOCK_SEED) });
+        }
+        methods(request, ["POST"]);
+        const input = await readJson(request, path === "/api/stocks/close/batch" ? 8192 : undefined);
+        const manager = principal.displayName || principal.username || "РИТМ";
+        if (path === "/api/stocks/preview")
+          return json({ ok: true, preview: await previewLocalStocks(input, bindings, store, fetcher) });
+        if (path === "/api/stocks")
+          return json({ ok: true, ...await createLocalStocks(input, bindings, store, fetcher, manager) });
+        return json({ ok: true, ...await closeLocalStocks(input, store, service, manager,
+          path === "/api/stocks/close/batch", bindings.RITM_LOCAL_STOCK_SEED) });
+      }
       if (path === "/api/roll-supplies/status" || path === "/api/roll-supplies/operations") {
         methods(request, ["GET"]);
         if (url.searchParams.get("departmentMoves") === "1") return json({ ok: true, moves: [] });

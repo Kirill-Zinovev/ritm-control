@@ -25,17 +25,19 @@ async function stopServer(server) {
   try { await drained; } finally { clearTimeout(timeout); }
 }
 
-async function recordStartup(stageRoot,runtime,mainVersion) {
+async function recordStartup(stageRoot,runtime,mainVersion,printingVersion) {
   const sync = await runtime.sync();
   const printing = sync.printing.status === "fulfilled" ? sync.printing.value : {};
   const printVerified = result => result?.status === "fulfilled" && result.value.deferred === false;
   const started = {
-    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion,
+    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion,
     catalogPhotoCache:runtime.photoCacheInfo,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
       cutterConfigured:runtime.cutterConfigured,assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
       assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true, boxFeed:printVerified(printing.box),
-      rollFeed:printVerified(printing.roll)},
+      rollFeed:printVerified(printing.roll),
+      ...(printingVersion !== "baseline" && { stockBoxFeed:printVerified(printing.stocks?.box),
+        stockRollFeed:printVerified(printing.stocks?.roll) })},
   };
   const data = JSON.stringify(started,null,2);
   const file = "last-start-ZZZ.json";
@@ -50,6 +52,9 @@ async function recordStartup(stageRoot,runtime,mainVersion) {
   if (!started.checks.assemblyFeed || !started.checks.assemblyWorkDelivery || !started.checks.boxFeed || !started.checks.rollFeed) {
     console.log("Один из обменов ещё не подтверждён. Подробности есть в отчёте запуска.");
   }
+  if (printingVersion !== "baseline" && (!started.checks.stockBoxFeed || !started.checks.stockRollFeed)) {
+    console.log("Одна из очередей запасов ещё не подтверждена. Подробности есть в отчёте запуска.");
+  }
 }
 
 async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
@@ -62,6 +67,9 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   assert.equal(path.relative("D:\\RITM\\pilot-20261124\\kit", await realpath(kit)), "", "Не найден установленный комплект на ZZZ.");
   assert.equal(path.relative(await realpath(packageRoot), await realpath(fileURLToPath(new URL("../",import.meta.url)))), "");
   const release = await json(path.join(packageRoot,"staff-release.json"));
+  const stockSeed = release.stockSeed ? await readFile(path.join(packageRoot,"stock-seed.json"), "utf8") : undefined;
+  const printingVersion = release.printing?.sha256 ?? "baseline";
+  if (printingVersion !== "baseline") assert.match(printingVersion, /^[a-f0-9]{64}$/);
   if (mainVersion !== "baseline") {
     assert.match(mainVersion, /^[a-f0-9]{64}$/);
     assert.equal(mainVersion, release.main?.sha256, "Не совпала версия главного РИТМа.");
@@ -97,6 +105,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     delete process.env.RITM_OWNER_PIN_KEY;
     runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig,
       mainProgramRoot:mainVersion === "baseline" ? undefined : path.join(packageRoot,"main"),
+      printingReleaseRoot:printingVersion === "baseline" ? undefined : path.join(packageRoot,"printing"), stockSeed,
       cutterEmployee:release.cutterEmployee ?? cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
     const routes = {main:"/api/runtime", printing:"/api/printing-access", assembly:"/api/access"};
     for (const [app,route] of Object.entries(routes)) {
@@ -106,7 +115,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       if (app === "main") assert.ok(state.mode === "cloud" && state.authorized === false, "Проверьте штатный вход главного РИТМа.");
     }
     ready = true;
-    await recordStartup(stageRoot,runtime,mainVersion);
+    await recordStartup(stageRoot,runtime,mainVersion,printingVersion);
     console.log("Проверочный стенд запущен. Все операции сохраняются в отдельных копиях.");
     for (const [app,port] of Object.entries(ports)) console.log(`${names[app]}  https://zzz:${port}/`);
     if (!runtime.ownerPinConfigured) console.log("Вход владельца главного РИТМа требует исходного ключа проверки PIN. Менеджеры входят со своими данными из среза.");
