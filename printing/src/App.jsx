@@ -168,9 +168,12 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     const controller = new AbortController();
     setError('');
     api(department,'',controller.signal,{fresh:reload>0}).then(value => {
-      if (!controller.signal.aborted) setMetadata(current => current?.summaryLoaded && current.at === value.at
+      if (controller.signal.aborted) return;
+      setMetadata(current => current?.summaryLoaded && current.at === value.at
         ? {...value,supplies:current.supplies,summaryLoaded:true}
         : value);
+      const supplies = value.supplies || [];
+      setChosenSupply(current => current || supplies.find(item => item.status === 'open')?.id || supplies[0]?.id || '');
     }).catch(failure => {
       if (controller.signal.aborted) return;
       if (failure.status === 401) onSessionExpired();
@@ -178,6 +181,19 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     });
     return () => controller.abort();
   }, [department,onSessionExpired,reload,summaryReload]);
+
+  useEffect(() => {
+    if (page !== 'jobs' || metadata?.working !== true) return;
+    const refreshList = () => {
+      if (document.visibilityState === 'visible' && !writing.current) setSummaryReload(value => value + 1);
+    };
+    const timer = setInterval(refreshList,45_000);
+    document.addEventListener('visibilitychange',refreshList);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange',refreshList);
+    };
+  },[page,metadata?.working]);
 
   useEffect(() => {
     if (!canLoadSummary) {
