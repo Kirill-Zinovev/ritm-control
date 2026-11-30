@@ -11,9 +11,10 @@ const managed = /^RITM-SUPPLY-[a-f0-9-]{36}$/i;
 const sheetRow = ({ sheetId, row }) => `${sheetId}:${row}`;
 const positive = value => Number.isFinite(value) && value > 0;
 
-function confirmedGroups(feed, snapshot, department) {
+function confirmedGroups(feed, snapshot, department, since) {
   const confirmed = new Map();
-  for (const supply of feed.supplies.filter(supply => managed.test(supply.shipmentId))) {
+  for (const supply of feed.supplies) {
+    if (!managed.test(supply.shipmentId) || (since !== null && !(Date.parse(supply.createdAt) >= Number(since)))) continue;
     for (const position of supply.positions) {
       if (position.sourceId !== `${department}-printing`) continue;
       const sheet = confirmed.get(position.sheetId) || { supply, positions: new Map() };
@@ -38,7 +39,7 @@ function confirmedGroups(feed, snapshot, department) {
     if (positions.some(position => !position) || positions.length !== match.positions.size) {
       throw new CloudError("zzz_supply_conflict", "Состав участка требует проверки в РИТМе.", 409);
     }
-    return [{ group, positions, shipmentId: match.supply.shipmentId, market: match.supply.market }];
+    return [{ group, positions, shipmentId: match.supply.shipmentId, market: match.supply.market, createdAt: match.supply.createdAt }];
   });
 }
 
@@ -101,8 +102,10 @@ export async function zzzPrintingSupplyFeed(request, bindings, store) {
   const department = values.get("department");
   const id = values.get("supply");
   const revision = values.get("revision");
-  if ([...values].some(([name]) => !["department", "supply", "revision"].includes(name) || values.getAll(name).length !== 1) ||
+  const since = values.get("since");
+  if ([...values].some(([name]) => !["department", "supply", "revision", "since"].includes(name) || values.getAll(name).length !== 1) ||
       !isPrintingDepartment(department) || (id !== null && !validSupplyId(id)) ||
+      (since !== null && !/^\d{13}$/.test(since)) ||
       (revision !== null && (!id || !/^\d{13}$/.test(revision)))) {
     throw new CloudError("zzz_supply_query_invalid", "Укажите участок, поставку и ревизию для чтения.", 400);
   }
@@ -110,17 +113,18 @@ export async function zzzPrintingSupplyFeed(request, bindings, store) {
     if (revision !== null && Number(revision) !== feed.sourceRevision) {
       throw new CloudError("zzz_supply_revision_changed", "РИТМ обновил состав. Запросите список поставок повторно.", 409);
     }
-    const groups = confirmedGroups(feed, snapshot, department);
+    const groups = confirmedGroups(feed, snapshot, department, since);
     const metadata = { sourceRevision: feed.sourceRevision, at: feed.sourceAt, stale: false };
     if (id) {
       const selected = groups.find(({ group }) => group.id === id);
       if (!selected) throw new CloudError("unknown_printing_supply", "РИТМ пока не подтвердил эту поставку.", 404);
       return { id, ...metadata, detailsAvailable: true, rows: workspaceRows(selected) };
     }
-    const supplies = groups.map(({ group: { orders, ...item }, shipmentId, market }) => ({
+    const supplies = groups.map(({ group: { orders, ...item }, shipmentId, market, createdAt }) => ({
       ...item,
       shipmentId,
       market,
+      createdAt,
       count: orders.length,
       status: status(orders),
       progress: summarizeShipment(orders.map(order => {
@@ -131,6 +135,6 @@ export async function zzzPrintingSupplyFeed(request, bindings, store) {
       })),
     }));
     return { ...metadata, supplies };
-  });
+  }, true);
   return json(result);
 }

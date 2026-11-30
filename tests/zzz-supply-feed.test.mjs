@@ -16,6 +16,8 @@ const legacyAssemblySecret = "f1".repeat(32);
 const legacyPrintingSecret = "fe".repeat(32);
 const shipmentId = "RITM-SUPPLY-12345678-1234-4234-8234-123456789012";
 const name = "OZON Тестовая поставка";
+const opId = shipmentId.slice("RITM-SUPPLY-".length);
+const createdAt = "2026-11-24T11:01:00.000Z";
 const printing = "/api/printing-workspace-feed";
 const assembly = "/api/assembly-v2/feed";
 const neverFetch = () => assert.fail("Reading the signed office feed must not access Google or work gateways");
@@ -86,8 +88,10 @@ async function setup(t) {
   const snapshot = { ok: true, sheets, supplies, quality: { status: "valid" }, productionSupplyRevision: "test-1" };
   await store.withScope(scope => {
     scope.meta("migrationReady", true);
-    scope.meta("productionSupplyRevision", "test-1");
     scope.meta("productionSupplies", [{ id: shipmentId, name, parts }]);
+    scope.putOperation("production", { id: opId, shipmentId, action: "create", status: "verified", createdAt });
+    scope.putOperation("production", { id: randomUUID(), shipmentId, action: "append", status: "verified", createdAt: "2026-11-24T11:02:00.000Z" });
+    scope.meta("productionSupplyRevision", "test-1");
   });
   async function save(data, at = Date.now()) {
     const lease = await store.acquire("test-printing-snapshot");
@@ -125,6 +129,7 @@ test("a newly confirmed mixed RITM supply is delivered to both printing queues a
   const { get, roll, box, at } = await setup(t);
   const roster = await body(await get(assembly));
   const managed = roster.supplies.find(supply => supply.shipmentId === shipmentId);
+  assert.equal(managed.createdAt, createdAt);
   assert.deepEqual(managed.positions.map(position => [position.sourceId, position.sku, position.quantity]).sort(), [
     ["box-printing", "CT0001.A0105", 20],
     ["roll-printing", "CT0001.A0105", 20],
@@ -132,6 +137,9 @@ test("a newly confirmed mixed RITM supply is delivered to both printing queues a
   for (const { department, documentId, sheetId } of [roll, box]) {
     const endpoint = printing + "?department=" + department;
     const list = await body(await get(endpoint));
+    assert.equal(list.supplies[0].createdAt, createdAt);
+    assert.equal((await body(await get(endpoint + "&since=" + Date.parse(createdAt)))).supplies.length, 1);
+    assert.deepEqual((await body(await get(endpoint + "&since=" + (Date.parse(createdAt) + 1)))).supplies, []);
     assert.deepEqual(list.supplies.map(item => [item.id, item.name, item.department, item.status, item.count, item.shipmentId, item.progress.toPrint]), [
       [documentId + ":" + sheetId, name, department, "open", 1, shipmentId, 1],
     ]);
@@ -161,7 +169,8 @@ test("the independent credential grants neither legacy write/refresh/events nor 
   const { api, get, roll } = await setup(t);
   const endpoint = printing + "?department=roll";
   const original = await body(await api(signed(assembly, legacyAssemblySecret)));
-  assert.deepEqual(original, await body(await get(assembly)));
+  const office = await body(await get(assembly));
+  assert.deepEqual(original, { ...office, supplies: office.supplies.map(({ createdAt, ...supply }) => supply) });
   const legacy = new Request(origin + endpoint + "&preview=1&supply=" + roll.documentId + ":10", {
     headers: { authorization: "Bearer " + legacyPrintingSecret, "content-type": "application/json" },
   });

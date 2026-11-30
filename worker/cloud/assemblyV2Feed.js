@@ -78,6 +78,7 @@ export function buildAssemblyV2Feed({
   now,
   maxAgeMs = 300000,
   documents,
+  withCreationTime = false,
 }) {
   if (scope.meta("migrationReady") !== true)
     fail(
@@ -121,6 +122,15 @@ export function buildAssemblyV2Feed({
   // twice can exhaust the Worker while a fresh snapshot is already in memory.
   const productionRows = operations.filter(row => row.kind === "production");
   const productionOperations = productionRows.length ? productionRows.map(row => row.value) : scope.meta("productionSupplyOperations") || [];
+  const creationTimes = new Map();
+  if (withCreationTime) {
+    for (const operation of productionOperations) {
+      const at = Date.parse(operation.createdAt);
+      if (operation.action === "create" && operation.shipmentId === `RITM-SUPPLY-${operation.id}` &&
+          Number.isFinite(at) && at <= now + 60000)
+        creationTimes.set(operation.shipmentId, new Date(at).toISOString());
+    }
+  }
   const pendingProduction = productionOperations.filter(productionOperationPending);
   // During a confirmed removal delivery, safe compositions can advance while
   // a different, precisely identified production request is still in review.
@@ -449,6 +459,7 @@ export function buildAssemblyV2Feed({
         const schedule = assemblySchedule(g, planning, scheduleOrders.get(g.shipmentId) || []);
         return {
           ...g,
+          ...(creationTimes.has(g.shipmentId) ? { createdAt: creationTimes.get(g.shipmentId) } : {}),
           ...(schedule ? { schedule } : {}),
           positions: g.positions.sort((a, b) => a.positionId.localeCompare(b.positionId)),
         };
@@ -458,7 +469,7 @@ export function buildAssemblyV2Feed({
   };
 }
 
-export async function readConfirmedSupplySource(bindings, store, project = feed => feed) {
+export async function readConfirmedSupplySource(bindings, store, project = feed => feed, withCreationTime = false) {
   const snapshotReadAllowed = async () => typeof store.productionSnapshotReadAllowed === "function"
     ? await store.productionSnapshotReadAllowed()
     : !await store.leaseIsActive("production");
@@ -474,6 +485,7 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
     scope,
     now: store.now(),
     maxAgeMs: cloudConfig(bindings).snapshotMaxAgeMs,
+    withCreationTime,
     documents: {
       "roll-printing": sourceId(bindings, "rollPrintingId"),
       "box-printing": sourceId(bindings, "boxPrintingId"),
@@ -490,7 +502,8 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
 
 export async function assemblyV2Feed(request, bindings, store) {
   verifyAssemblyV2Feed(request, bindings, store.now());
-  const feed = await readConfirmedSupplySource(bindings, store);
+  const office = matchesSupplyReadSignature(request, bindings.RITM_ZZZ_SUPPLY_SECRET, store.now());
+  const feed = await readConfirmedSupplySource(bindings, store, undefined, office);
   const body = JSON.stringify(feed);
   const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
   const headers = { etag, "cache-control": "no-store", "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" };
