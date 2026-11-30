@@ -59,5 +59,22 @@ test("assembly can check its feed from a signed-in workplace", async t => {
   assert.equal((await call("/api/ritm/sync","POST",headers,'{"force":false}')).status,200);
   assert.equal((await call("/api/ritm/sync","POST",headers,'{"other":true}')).status,400);
   assert.equal((await call("/api/ritm/deliver","POST",headers,'{}')).status,404);
+  assert.equal((await call("/api/ritm/retire-shipments","POST",headers,'{}')).status,404);
   assert.equal(fetched,2);
+});
+
+test("the stage forwards the manager link session only in the Assembly namespace", async t => {
+  const call = await openGateway(t,"assembly",8672,async (_app,req) => {
+    if (new URL(req.url).pathname === "/api/access/manager/link")
+      return Response.json({role:"manager"},{headers:{"set-cookie":"__Host-av2-manager-link=fixture; Path=/; HttpOnly; Secure; SameSite=Strict"}});
+    return Response.json({role:req.headers.get("cookie")==="__Host-av2-manager-link=fixture" ? "manager" : null});
+  });
+  assert.equal((await call("/api/access/manager/link","POST",{origin:"https://zzz:8671"})).status,403);
+  const login=await call("/api/access/manager/link","POST",{origin:"https://zzz:8672","content-type":"application/json"},"{}");
+  assert.equal(login.status,200);
+  const cookie=login.headers["set-cookie"][0].split(";")[0];
+  assert.equal(cookie,"__Host-zzz-stage-assembly-av2-manager-link=fixture");
+  const state=async cookie=>JSON.parse((await call("/api/access","GET",{cookie})).body);
+  assert.deepEqual(await state(cookie),{role:"manager"});
+  assert.deepEqual(await state("__Host-av2-manager-link=fixture"),{role:null});
 });

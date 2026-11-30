@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed } from "../runtime/current-supply.mjs";
+import { stageFeed } from "../runtime/staff-runtime.mjs";
 
 const shipmentId = "RITM-SUPPLY-35ab4247-de2c-420d-8a0c-cd8ddd5cae12";
 const capturedAt = 1796042364614;
@@ -53,6 +54,23 @@ test("adds the shipment to Assembly exactly once, retaining known active and ret
   assert.deepEqual(next.activeShipmentIds, [old.shipmentId, shipmentId]);
   assert.equal(appendCurrentAssemblySupply(next, seed, []), next);
   assert.equal(appendCurrentAssemblySupply(feed, seed, [shipmentId]), feed);
+});
+
+test("a confirmed archive suppresses exactly its shipment IDs and never re-adds them from the local feed", () => {
+  const archivedLegacy = "RITM-ROLL-1794";
+  const untouchedLegacy = "RITM-BOX-2357";
+  const fresh = "RITM-SUPPLY-64158ddd-f9f1-49da-bd96-3391720a024a";
+  const make = id => ({shipmentId:id,createdAt:new Date(capturedAt).toISOString()});
+  const feed = { activeShipmentIds:[shipmentId,fresh], supplies:[make(shipmentId),make(fresh)],
+    issues:[{shipmentId},{shipmentId:fresh}] };
+  const older = [archivedLegacy,untouchedLegacy,shipmentId];
+  const retired = new Set([shipmentId,archivedLegacy]);
+  const next = stageFeed(feed,older,capturedAt,retired);
+  assert.deepEqual(next.activeShipmentIds,[untouchedLegacy,fresh].sort());
+  assert.deepEqual(next.supplies,[make(fresh)]);
+  assert.deepEqual(next.issues,[{shipmentId:fresh}]);
+  assert.deepEqual(stageFeed(feed,next.activeShipmentIds,capturedAt,retired),next);
+  assert.deepEqual(stageFeed(feed,older,capturedAt).activeShipmentIds,[...older,fresh].sort());
 });
 
 test("Printing import retries retain live progress and fail closed on an identity conflict", async t => {

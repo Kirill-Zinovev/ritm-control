@@ -11,23 +11,38 @@ export type AccessRole = "owner" | "manager" | "collector";
 const RoleContext = createContext<AccessRole>("owner");
 export const useAccess = () => useContext(RoleContext);
 let initialAccess: Promise<AccessRole | null> | undefined;
-async function currentRole(): Promise<AccessRole | null> {
+async function currentAccess(): Promise<{ role: AccessRole | null; managerLinkEnabled: boolean }> {
   const response = await fetch("/api/access", { cache: "no-store" });
   if (!response.ok)
     throw new Error("Не удалось проверить рабочую ссылку. Повторите загрузку.");
   const data = await response.json();
-  return ['owner','manager','collector'].includes(data.role) ? data.role : null;
+  return {
+    role: ['owner','manager','collector'].includes(data.role) ? data.role : null,
+    managerLinkEnabled: data.managerLinkEnabled === true,
+  };
 }
 
 export async function openWorkplace(): Promise<AccessRole | null> {
-  const fragment = new URLSearchParams(location.hash.slice(1)),
-    token = fragment.get("access");
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const managerToken = fragment.get("manager-access");
+  const collectorToken = fragment.get("access");
+  const manager = managerToken !== null;
+  const token = manager ? managerToken : collectorToken;
   // Keep an existing workplace session and its device identity when reopening
-  // or sharing the link. The fragment remains local to the browser.
-  const existing = await currentRole();
-  if (existing || !token) return existing;
+  // a collector link unless the local link switches a manager to collector.
+  if (!manager) {
+    const existing = await currentAccess();
+    if (!token || (existing.role && !(existing.role === "manager" && existing.managerLinkEnabled))) return existing.role;
+  } else {
+    const clean = new URL(location.href);
+    fragment.delete("manager-access");
+    fragment.delete("access");
+    clean.hash = fragment.toString();
+    history.replaceState(history.state, "", clean);
+    if (!token || collectorToken !== null) throw new Error("Откройте отдельную ссылку менеджера.");
+  }
 
-  const response = await fetch("/api/access/collector", {
+  const response = await fetch(manager ? "/api/access/manager/link" : "/api/access/collector", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ token }),
@@ -37,8 +52,8 @@ export async function openWorkplace(): Promise<AccessRole | null> {
     throw new Error(body.error || "Не удалось открыть рабочую ссылку.");
   }
 
-  const role = await currentRole();
-  if (!role)
+  const { role } = await currentAccess();
+  if (role !== (manager ? "manager" : "collector"))
     throw new Error(
       "Браузер не сохранил рабочий доступ. Разрешите файлы cookie для этого сайта и повторите попытку.",
     );
@@ -75,7 +90,8 @@ export function Access({ children }: { children: ReactNode }) {
     }
     // Opening a bookmark on an already open Assembly changes only the fragment.
     function openLink() {
-      if (new URLSearchParams(location.hash.slice(1)).has("access")) {
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      if (fragment.has("access") || fragment.has("manager-access")) {
         setRole(undefined);
         checkAccess(true);
       }

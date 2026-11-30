@@ -18,12 +18,13 @@ const hexKey = /^[a-f0-9]{64}$/;
 const sha = value => createHash("sha256").update(value).digest("hex");
 const hmac = (key, value) => createHmac("sha256", key).update(value).digest("hex");
 const supplyId = /^RITM-SUPPLY-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const legacySupplyId = /^RITM-(?:ROLL|BOX)-\d{1,15}$/;
 const catalogReads = new Set(["/api/catalog", "/api/catalog/entry", "/api/catalog/photo", "/api/catalog/media", "/api/labels/file", "/api/labels/image"]);
 const mainToAssembly = new Set([
   "POST /api/ritm/production-catalog", "POST /api/ritm/production-extensions",
   "POST /api/ritm/arkady-catalog", "POST /api/ritm/arkady/catalog/wb-intake",
   "GET /api/ritm/work-report", "POST /api/ritm/dispatch-report", "GET /api/ritm/warehouse",
-  "POST /api/ritm/warehouse/dispatch",
+  "POST /api/ritm/warehouse/dispatch", "POST /api/ritm/retire-shipments",
 ]);
 const browserHeaders = new Set(["accept", "accept-language", "content-type", "cookie", "if-none-match",
   "if-modified-since", "range", "origin", "referer", "sec-fetch-site"]);
@@ -87,7 +88,7 @@ function signed(key, method, route, body) {
 
 // The restored roster predates this local source. The native importer retires
 // omitted IDs; protect that roster while allowing updates to new local tasks.
-export function stageFeed(feed, active, activatedAt) {
+export function stageFeed(feed, active, activatedAt, retired = new Set()) {
   required(Array.isArray(feed?.supplies) && feed.supplies.length <= 1000 &&
     Array.isArray(feed.activeShipmentIds) && feed.activeShipmentIds.length <= 1000 &&
     Array.isArray(feed.issues), "Главный РИТМ не подтвердил состав поставок.");
@@ -95,15 +96,16 @@ export function stageFeed(feed, active, activatedAt) {
   required(feed.supplies.every(s => typeof s?.shipmentId === "string" && all.has(s.shipmentId)) &&
     new Set(feed.supplies.map(s => s.shipmentId)).size === feed.supplies.length,
   "Главный РИТМ передал неоднозначный состав.");
-  const supplies = feed.supplies.filter(s => supplyId.test(s.shipmentId) && Date.parse(s.createdAt) >= activatedAt);
+  const supplies = feed.supplies.filter(s => supplyId.test(s.shipmentId) && !retired.has(s.shipmentId) && Date.parse(s.createdAt) >= activatedAt);
   const added = new Set(supplies.map(s => s.shipmentId));
-  const activeShipmentIds = [...new Set([...active, ...added])].sort();
+  const activeShipmentIds = [...new Set([...active.filter(id => !retired.has(id)), ...added])].sort();
   required(activeShipmentIds.length <= 1000, "Превышен лимит активных поставок Сборки.");
   return { ...feed, activeShipmentIds, supplies, issues: feed.issues.filter(issue => added.has(issue.shipmentId)) };
 }
 
-export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot, stockSeed,
-  officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, intervalMs = 30_000 }) {
+export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
+  assemblyReleaseRoot, assemblyManagerToken, stockSeed,
+  retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, intervalMs = 30_000 }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -111,6 +113,13 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   required(["assembly","printing","kpi"].every(k => hexKey.test(keys?.[k] || "")) &&
     new Set([keys.assembly, keys.printing, keys.kpi]).size === 3,
   "Не найдены отдельные служебные ключи стенда.");
+  required(Array.isArray(retiredAssemblyShipmentIds) && retiredAssemblyShipmentIds.length <= 1000 &&
+    retiredAssemblyShipmentIds.every(id => typeof id === "string" && (supplyId.test(id) || legacySupplyId.test(id))),
+  "Не подтверждены идентификаторы поставок для архива Сборки.");
+  const retired = new Set(retiredAssemblyShipmentIds);
+  required(Boolean(assemblyReleaseRoot) === Boolean(assemblyManagerToken) &&
+    (!assemblyManagerToken || (hexKey.test(assemblyManagerToken) && assemblyManagerToken !== officeConfig?.collectorToken)),
+  "Не подтверждена ссылка менеджера Сборки.");
   stageRoot = await realpath(stageRoot);
   const stageAccess = checkOffice(officeConfig, cutterEmployee);
   const { Miniflare, Response: LocalResponse } = createRequire(path.join(kit, "package.json"))("miniflare");
@@ -182,11 +191,12 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const upstream = await fetchWorker("main", req, signed(keys.printing, "GET", assemblyFeed));
       if (!upstream.ok) return asLocal(upstream);
       const { results } = await assemblyDb.prepare("SELECT DISTINCT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id IS NOT NULL AND source_active=1").all();
-      const live = stageFeed(await upstream.json(), results.map(r => r.id), activatedAt);
+      const live = stageFeed(await upstream.json(), results.map(r => r.id), activatedAt, retired);
       const known = currentSupply ? await assemblyDb.prepare(
         "SELECT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id=? UNION SELECT shipment_id AS id FROM av2_ritm_links WHERE shipment_id=? LIMIT 1")
         .bind(currentSupply.assembly.shipmentId, currentSupply.assembly.shipmentId).all() : { results: [] };
-      const payload = JSON.stringify(appendCurrentAssemblySupply(live, currentSupply, known.results.map(r => r.id)));
+      const supplemental = retired.has(currentSupply?.assembly.shipmentId) ? undefined : currentSupply;
+      const payload = JSON.stringify(appendCurrentAssemblySupply(live, supplemental, known.results.map(r => r.id)));
       const etag = '"' + sha(payload) + '"';
       if (etag === req.headers.get("if-none-match")) return new LocalResponse(null, { status: 304, headers: { etag } });
       return new LocalResponse(payload, { headers: { "content-type": "application/json", etag } });
@@ -207,10 +217,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       return req.url.startsWith(mainOrigin + "/api/printing-workspace-feed?") && req.method === "GET"
         ? fetchWorker("main", req) : Promise.reject(new Error("Неизвестный адрес ленты Печати."));
     } });
-  function sync() {
+  function sync(forceAssembly = false) {
     if (closed) return Promise.reject(new Error("Стенд остановлен."));
     if (!running) running = Promise.allSettled([
-      assemblyService("/api/ritm/sync", '{"force":false}'),
+      assemblyService("/api/ritm/sync", JSON.stringify({force:forceAssembly})),
       syncPrinting(),
       assemblyService("/api/ritm/deliver", "{}"),
     ]).then(([assembly, printing, delivery]) => ({ assembly, printing, delivery })).finally(() => { running = undefined; });
@@ -231,7 +241,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   }
 
   try {
-    const catalogFolder = path.join(programRoot, "assembly126");
+    const catalogFolder = assemblyReleaseRoot ?? path.join(programRoot, "assembly126");
     const mainFolder = mainProgramRoot;
     const entry = folder => ({ modulesRoot: path.join(folder, "server"), scriptPath: path.join(folder, "server", "index.mjs") });
     start("printing", printFolder, entry(printFolder), settings.printing, { bindings: {
@@ -244,6 +254,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       bindings: {
         AV2_SESSION_SECRET: hmac(keys.assembly, "staff-stage-sessions:v1"),
         AV2_COLLECTOR_ACCESS_HASH: sha(officeConfig.collectorToken), AV2_COLLECTOR_ACCESS_TOKEN: officeConfig.collectorToken,
+        ...(assemblyManagerToken && { AV2_MANAGER_LINK_TOKEN: assemblyManagerToken }),
         RITM_ASSEMBLY_V2_FEED_URL: mainOrigin + assemblyFeed, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
       },
     });
@@ -263,7 +274,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     [printingDb, assemblyDb] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
       getBucket:() => apps.get("assembly").getR2Bucket("BUCKET")});
-    void sync();
+    if (retired.size) await sync(true);
+    else void sync();
     timer = setInterval(() => void sync(), intervalMs);
     timer.unref();
     async function dispatch(app, req, remoteAddress) {
@@ -301,7 +313,17 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       }));
       return { assembly: assembly?.ready === 1, printing: Object.fromEntries(printing), stock: stock.every(Boolean) };
     }
-    return { dispatch, sync, close, importStatus, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
+    async function assemblyArchiveStatus() {
+      if (!retired.size) return undefined;
+      const { results } = await assemblyDb.prepare(`SELECT s.origin_shipment_id AS id, max(s.source_active) AS active,
+        max(CASE WHEN p.source_active=1 OR p.ready=1 THEN 1 ELSE 0 END) AS visiblePositions
+        FROM av2_supplies s LEFT JOIN av2_positions p ON p.supply_id=s.id
+        WHERE s.origin_shipment_id IN (SELECT value FROM json_each(?)) GROUP BY s.origin_shipment_id`)
+        .bind(JSON.stringify([...retired])).all();
+      const stillActive=results.filter(row => row.active === 1 || row.visiblePositions === 1).length;
+      return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
+    }
+    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
     await close();

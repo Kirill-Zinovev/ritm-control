@@ -1,14 +1,40 @@
 import type { SqlStore } from './database';
-import { authenticate, hmac, sameOrigin, type AccessEnv, type Principal } from './access';
+import { authenticate, equal, hmac, sameOrigin, type AccessEnv, type Principal } from './access';
 import { json } from './api';
+import { digest } from '../shared/catalog';
 
 const cookieName='__Host-av2-manager';
+const linkCookieName='__Host-av2-manager-link';
 const sessionSeconds=30*24*60*60;
+const linkToken=/^[a-f0-9]{64}$/;
 const iterations=100000;
 const encoder=new TextEncoder();
 type Settings={salt:string;passwordHash:string;version:string;updatedAt:string};
 const hex=(bytes:ArrayBuffer)=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
-function equal(a:string,b:string){if(a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;}
+const managerCookie=(name:string,value:string,maxAge:number)=>
+  `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+export const managerLinkEnabled=(env:AccessEnv)=>!!env.AV2_SESSION_SECRET&&linkToken.test(env.AV2_MANAGER_LINK_TOKEN||'');
+
+export function clearManagerSessions(response:Response,env:AccessEnv){
+  response.headers.append('set-cookie',managerCookie(cookieName,'',0));
+  if(managerLinkEnabled(env)) response.headers.append('set-cookie',managerCookie(linkCookieName,'',0));
+}
+
+function readSession(request:Request,name:string,now:number){
+  const cookie=(request.headers.get('cookie')||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
+  const [v,expires,device,mac,...rest]=cookie.split('.');
+  if(rest.length||v!=='1'||!/^\d{10}$/.test(expires||'')||Number(expires)<=Math.floor(now/1000)||Number(expires)>Math.floor(now/1000)+sessionSeconds+60||!/^[a-f0-9-]{36}$/i.test(device||'')||!linkToken.test(mac||''))return null;
+  return {prefix:[v,expires,device].join('.'),device,mac};
+}
+
+async function issueSession(secret:string,name:string,scope:string){
+  const expires=String(Math.floor(Date.now()/1000)+sessionSeconds);
+  const prefix=`1.${expires}.${crypto.randomUUID()}`;
+  const mac=await hmac(secret,`${prefix}.${scope}`);
+  const response=json({role:'manager'});
+  response.headers.set('set-cookie',managerCookie(name,`${prefix}.${mac}`,sessionSeconds));
+  return response;
+}
 async function settings(store:SqlStore){return (await store.all<Settings>('select salt,password_hash,version,updated_at from av2_manager_access where id=1'))[0];}
 async function passwordHash(password:string,salt:string){
   const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);
@@ -16,18 +42,37 @@ async function passwordHash(password:string,salt:string){
 }
 export async function authenticateManager(request:Request,env:AccessEnv,store:SqlStore,now=Date.now()):Promise<Principal|null>{
   if(!env.AV2_SESSION_SECRET)return null;
-  const cookie=(request.headers.get('cookie')||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='))?.slice(cookieName.length+1)||'';
-  const [v,expires,device,mac,...rest]=cookie.split('.');
-  if(rest.length||v!=='1'||!/^\d{10}$/.test(expires||'')||Number(expires)<=Math.floor(now/1000)||Number(expires)>Math.floor(now/1000)+sessionSeconds+60||!/^[a-f0-9-]{36}$/i.test(device||'')||!/^[a-f0-9]{64}$/.test(mac||''))return null;
+  if(managerLinkEnabled(env)){
+    const session=readSession(request,linkCookieName,now);
+    if(session){
+      const hash=await digest(env.AV2_MANAGER_LINK_TOKEN!);
+      const expected=await hmac(env.AV2_SESSION_SECRET,`${session.prefix}.${hash}.manager-link`);
+      if(equal(session.mac,expected))return {role:'manager',actor:'manager:'+session.device};
+    }
+  }
+  const session=readSession(request,cookieName,now);
+  if(!session)return null;
   const config=await settings(store);if(!config?.passwordHash)return null;
-  const expected=await hmac(env.AV2_SESSION_SECRET,[v,expires,device,config.version,'manager'].join('.'));
-  return equal(mac,expected)?{role:'manager',actor:'manager:'+device}:null;
+  const expected=await hmac(env.AV2_SESSION_SECRET,`${session.prefix}.${config.version}.manager`);
+  return equal(session.mac,expected)?{role:'manager',actor:'manager:'+session.device}:null;
 }
 export async function managerAccessApi(request:Request,env:AccessEnv,store:SqlStore):Promise<Response>{
   const path=new URL(request.url).pathname;
   if(request.method!=='GET'&&!sameOrigin(request))return json({error:'Недопустимый источник запроса.'},403);
   if(path==='/api/access/manager/logout'&&request.method==='POST'){
-    const response=json({ok:true});response.headers.set('set-cookie',`${cookieName}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);return response;
+    const response=json({ok:true});
+    clearManagerSessions(response,env);
+    return response;
+  }
+  if(path==='/api/access/manager/link'&&request.method==='POST'&&managerLinkEnabled(env)){
+    const raw=await request.text();
+    let token:unknown;
+    if(raw.length<=300)try{token=JSON.parse(raw)?.token;}catch{/* Invalid links grant no session. */}
+    const hash=await digest(env.AV2_MANAGER_LINK_TOKEN!);
+    if(typeof token!=='string'||!linkToken.test(token)||
+        !equal(await digest(token),hash)||equal(hash,env.AV2_COLLECTOR_ACCESS_HASH||''))
+      return json({error:'Ссылка менеджера недействительна. Откройте ссылку, полученную от руководителя.'},403);
+    return issueSession(env.AV2_SESSION_SECRET!,linkCookieName,hash+'.manager-link');
   }
   if(path==='/api/access/manager/settings'){
     if((await authenticate(request,env))?.role!=='owner')return json({error:'Настройки доступа доступны только владельцу.'},403);
@@ -58,7 +103,5 @@ export async function managerAccessApi(request:Request,env:AccessEnv,store:SqlSt
   if(Number(attempts[2][0].attempts)>10){const r=json({error:'Слишком много попыток. Повторите через 15 минут.'},429);r.headers.set('retry-after','900');return r;}
   if(!equal(await passwordHash(password,config.salt),config.passwordHash))return json({error:'Неверный PIN.'},403);
   await store.batch([{sql:'update av2_manager_attempts set attempts=max(0,attempts-1) where id=? and window=?',args:[key,window]}]);
-  const device=crypto.randomUUID(),expires=String(Math.floor(Date.now()/1000)+sessionSeconds),prefix=`1.${expires}.${device}`;
-  const mac=await hmac(env.AV2_SESSION_SECRET,[prefix,config.version,'manager'].join('.'));
-  const response=json({role:'manager'});response.headers.set('set-cookie',`${cookieName}=${prefix}.${mac}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${sessionSeconds}`);return response;
+  return issueSession(env.AV2_SESSION_SECRET,cookieName,config.version+'.manager');
 }

@@ -3,7 +3,7 @@ import { pipeline } from "node:stream/promises";
 
 const cookieNames = {
   main: ["__Host-ritm_session", "__Host-ritm_owner_session"],
-  assembly: ["__Host-av2-workplace", "__Host-av2-manager"],
+  assembly: ["__Host-av2-workplace", "__Host-av2-manager", "__Host-av2-manager-link"],
   printing: ["__Host-ritm-print-d1"],
 };
 const requestHeaders = ["accept", "content-type", "origin", "range", "if-none-match", "if-modified-since", "sec-fetch-site"];

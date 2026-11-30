@@ -86,3 +86,34 @@ test("при ошибке рабочий адрес не теряется", asyn
   await assert.rejects(openWorkplace(), /Неверная рабочая ссылка/);
   assert.equal(url.hash, `#access=${testToken}`);
 });
+
+test("ссылка менеджера открывает справочник и убирает секрет из адреса", async (t) => {
+  const { url, calls } = mockBrowser(t, [
+    { body: { role: "manager" } },
+    { body: { role: "manager", managerLinkEnabled: true } },
+  ]);
+  url.href = `https://assembly.test/?view=catalog#manager-access=${testToken}`;
+  assert.equal(await openWorkplace(), "manager");
+  assert.equal(url.href, "https://assembly.test/?view=catalog");
+  assert.deepEqual(calls, [
+    { path: "/api/access/manager/link", method: "POST" },
+    { path: "/api/access", method: "GET" },
+  ]);
+});
+
+test("явная ссылка сборщика переключает браузер с менеджера только на ZZZ", async (t) => {
+  const { calls } = mockBrowser(t, [
+    { body: { role: "manager" } },
+    { body: { role: "manager", managerLinkEnabled: true } },
+    { body: { role: "collector" } },
+    { body: { role: "collector", managerLinkEnabled: true } },
+  ]);
+  assert.equal(await openWorkplace(), "manager");
+  assert.equal(await openWorkplace(), "collector");
+  assert.deepEqual(calls, [
+    { path: "/api/access", method: "GET" },
+    { path: "/api/access", method: "GET" },
+    { path: "/api/access/collector", method: "POST" },
+    { path: "/api/access", method: "GET" },
+  ]);
+});

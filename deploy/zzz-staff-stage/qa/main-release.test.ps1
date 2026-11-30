@@ -76,8 +76,31 @@ try {
     $manifest = Pack-Fixture
     $prior = Install-PrivateRelease $package $stageHome
     if ((Install-PrivateRelease $package $stageHome) -ne $prior) { throw 'Repeat install was not idempotent.' }
+    $assemblyDist = Join-Path $root 'assembly-dist'
+    foreach ($name in @('server','client')) { [void][IO.Directory]::CreateDirectory((Join-Path $assemblyDist $name)) }
+    [IO.File]::WriteAllText((Join-Path $assemblyDist 'server\index.mjs'), 'assembly-worker')
+    [IO.File]::WriteAllText((Join-Path $assemblyDist 'client\index.html'), '<title>Assembly</title>')
+    $retired = 'RITM-BOX-123456789'
+    $manifest | Add-Member -NotePropertyName retiredAssemblyShipmentIds -NotePropertyValue @($retired)
+    $manifestPath = Join-Path $package 'staff-release.json'
+    [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    node (Join-Path $package 'launcher\build-manifest.mjs') --assembly $assemblyDist | Out-Null
+    if ($LASTEXITCODE) { throw 'Cannot pack assembly release.' }
+    $assemblyManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($assemblyManifest.main.sha256 -cne $manifest.main.sha256 -or
+        @($assemblyManifest.retiredAssemblyShipmentIds).Count -ne 1 -or
+        $assemblyManifest.retiredAssemblyShipmentIds[0] -cne $retired) { throw 'Assembly update lost existing release metadata.' }
+    $privateAssembly = Install-PrivateRelease $package $stageHome
+    Test-PrivateProgram (Join-Path $privateAssembly 'assembly') (Get-ProgramFileMap $assemblyManifest.assembly 'assembly')
+    if ((Install-PrivateRelease $package $stageHome) -ne $privateAssembly -or
+        (Test-Path -LiteralPath (Join-Path $prior 'assembly'))) { throw 'Assembly update changed the prior release or its reinstall path.' }
+    $other = [pscustomobject]@{sha256=$assemblyManifest.assembly.sha256;files=@($assemblyManifest.assembly.files |
+        Where-Object path -cne 'server/index.mjs')}
+    Expect-Failure { Get-ProgramFileMap $other 'assembly' } 'Missing assembly worker was accepted.'
+    Write-Output 'PASS versioned assembly worker and UI, retained main and retirement metadata'
     [IO.File]::WriteAllText($server, 'second')
     $update = Pack-Fixture
+    if ($update.assembly.sha256 -cne $assemblyManifest.assembly.sha256) { throw 'Main update dropped the existing assembly release.' }
     $next = Install-PrivateRelease $package $stageHome
     if ($next -eq $prior -or [IO.File]::ReadAllText((Join-Path $prior 'main\server\index.js')) -ne 'first' -or
         [IO.File]::ReadAllText((Join-Path $next 'main\server\index.js')) -ne 'second') { throw 'Versioned update changed the prior release.' }
@@ -99,7 +122,10 @@ try {
     [IO.File]::Delete((Join-Path $package ('bundles\' + $update.main.sha256 + '.zip')))
     $BaselineMain = $true
     $fallback = Install-PrivateRelease $package $stageHome
-    if ((Test-Path -LiteralPath (Join-Path $fallback 'main')) -or $fallback -eq $next) { throw 'Baseline rollback referenced the new main.' }
+    if ((Test-Path -LiteralPath (Join-Path $fallback 'main')) -or
+        (Test-Path -LiteralPath (Join-Path $fallback 'assembly')) -or $fallback -eq $next) {
+        throw 'Baseline rollback referenced an optional program.'
+    }
     Write-Output 'PASS versioned install, restart, retained baseline, archive hash, path, duplicate, additional member, changed private worker and rollback without ZIP'
     if ($BuiltDist -or $PrintingRelease) {
         if ($BuiltDist) { $dist = (Resolve-Path -LiteralPath $BuiltDist).ProviderPath }

@@ -12,6 +12,7 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const { values } = parseArgs({ options: {
   main: { type: 'string' },
   printing: { type: 'string' },
+  assembly: { type: 'string' },
   'cutter-employee': { type: 'string' },
 } });
 const manifestPath = path.join(root, 'staff-release.json');
@@ -80,7 +81,9 @@ const temp = path.join(root, '.staff-release-' + randomUUID() + '.tmp');
 try {
   const main = values.main ? await packProgram(path.resolve(values.main), 'client', ['server/index.js']) : current?.main;
   const printing = values.printing ? await packPrinting(path.resolve(values.printing)) : current?.printing;
-  const payload = JSON.stringify({ format: 1, files, main, printing, cutterEmployee, stockSeed: current?.stockSeed }, null, 2) + '\n';
+  const assembly = values.assembly ? await packProgram(path.resolve(values.assembly), 'client', ['server/index.mjs']) : current?.assembly;
+  const payload = JSON.stringify({ format: 1, files, main, printing, assembly, cutterEmployee, stockSeed: current?.stockSeed,
+    retiredAssemblyShipmentIds: current?.retiredAssemblyShipmentIds }, null, 2) + '\n';
   await writeFile(temp, payload, { flag: 'wx' });
   await rename(temp, manifestPath);
   console.log(createHash('sha256').update(payload).digest('hex'));

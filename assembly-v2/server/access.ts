@@ -1,12 +1,15 @@
 import { json } from "./api";
 import { digest } from "../shared/catalog";
 import type { SqlStore } from "./database";
-import { authenticateManager, managerAccessApi } from "./manager-access";
+import {
+  authenticateManager, clearManagerSessions, managerAccessApi, managerLinkEnabled,
+} from "./manager-access";
 export interface AccessEnv {
   AV2_OWNER_USER_ID?: string;
   AV2_OWNER_API_TOKEN?: string;
   AV2_COLLECTOR_ACCESS_HASH?: string;
   AV2_COLLECTOR_ACCESS_TOKEN?: string;
+  AV2_MANAGER_LINK_TOKEN?: string;
   AV2_SESSION_SECRET?: string;
   RITM_ASSEMBLY_V2_FEED_SECRET?: string;
 }
@@ -142,7 +145,7 @@ export async function accessApi(
   if(url.pathname.startsWith('/api/access/manager/'))return store ? managerAccessApi(request,env,store) : json({error:'База доступа недоступна.'},503);
   if (request.method === "GET" && url.pathname === "/api/access") {
     const p = await authenticate(request, env, Date.now(), store);
-    return json({ role: p?.role || null });
+    return json({ role: p?.role || null, ...(managerLinkEnabled(env) && { managerLinkEnabled: true }) });
   }
   if (request.method === "GET" && url.pathname === "/api/access/link") {
     const principal = await authenticate(request, env);
@@ -199,6 +202,7 @@ export async function accessApi(
       "set-cookie",
       `${cookieName}=${prefix}.${mac}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${duration}`,
     );
+    if (managerLinkEnabled(env)) clearManagerSessions(response, env);
     return response;
   }
   return json({ error: "Страница не найдена." }, 404);

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { readFile, realpath, rename, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 import { hostname, networkInterfaces } from "node:os";
 import path from "node:path";
@@ -25,17 +25,39 @@ async function stopServer(server) {
   try { await drained; } finally { clearTimeout(timeout); }
 }
 
-async function recordStartup(stageRoot,runtime,mainVersion,printingVersion) {
+async function confirmManagerLink(runtime,token) {
+  const base = "https://zzz:8672";
+  const login = await runtime.dispatch("assembly",new Request(base+"/api/access/manager/link",{
+    method:"POST",headers:{origin:base,"content-type":"application/json"},body:JSON.stringify({token}),
+  }));
+  const cookie = login.headers.getSetCookie().find(line=>line.startsWith("__Host-av2-manager-link="))?.split(";")[0];
+  if (!login.ok || !cookie) return false;
+  const session = await runtime.dispatch("assembly",new Request(base+"/api/access",{headers:{cookie}}));
+  return session.ok && (await session.json()).role === "manager";
+}
+
+async function saveAssemblyLinks(stageRoot,collectorToken,managerToken) {
+  const location = path.join(stageRoot,"Ссылки-Сборки.txt");
+  const temp = path.join(stageRoot,".assembly-links-"+randomUUID()+".tmp");
+  await writeFile(temp,"\uFEFFСборщики\r\nhttps://zzz:8672/#access="+collectorToken+
+    "\r\n\r\nМенеджеры и справочник\r\nhttps://zzz:8672/?view=catalog#manager-access="+managerToken+"\r\n",{flag:"wx",mode:0o600});
+  await rename(temp,location);
+}
+
+async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved) {
   const sync = await runtime.sync();
   const printing = sync.printing.status === "fulfilled" ? sync.printing.value : {};
   const printVerified = result => result?.status === "fulfilled" && result.value.deferred === false;
   const imported = await runtime.importStatus().catch(() => ({ verified: false }));
+  const assemblyArchive = await runtime.assemblyArchiveStatus().catch(() => ({ verified:false }));
   const started = {
-    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion,
-    catalogPhotoCache:runtime.photoCacheInfo, imported,
+    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion, assemblyVersion,
+    catalogPhotoCache:runtime.photoCacheInfo, imported, assemblyArchive,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
       cutterConfigured:runtime.cutterConfigured,assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
-      assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true, boxFeed:printVerified(printing.box),
+      assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true,
+      ...(assemblyVersion !== "baseline" && {assemblyManagerLink,assemblyLinksSaved}),
+      boxFeed:printVerified(printing.box),
       rollFeed:printVerified(printing.roll),
       ...(printingVersion !== "baseline" && { stockBoxFeed:printVerified(printing.stocks?.box),
         stockRollFeed:printVerified(printing.stocks?.roll) })},
@@ -52,6 +74,9 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion) {
   catch { console.log("Отчёт запуска сохранён в закрытой папке стенда. Общая папка для отчёта недоступна."); }
   if (!started.checks.assemblyFeed || !started.checks.assemblyWorkDelivery || !started.checks.boxFeed || !started.checks.rollFeed) {
     console.log("Один из обменов ещё не подтверждён. Подробности есть в отчёте запуска.");
+  }
+  if (assemblyArchive?.stillActive || assemblyArchive?.verified === false) {
+    console.log("Архив Сборки ещё не полностью сверён. Проверьте отчёт запуска.");
   }
   if (printingVersion !== "baseline" && (!started.checks.stockBoxFeed || !started.checks.stockRollFeed)) {
     console.log("Одна из очередей запасов ещё не подтверждена. Подробности есть в отчёте запуска.");
@@ -70,7 +95,9 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   const release = await json(path.join(packageRoot,"staff-release.json"));
   const stockSeed = release.stockSeed ? await readFile(path.join(packageRoot,"stock-seed.json"), "utf8") : undefined;
   const printingVersion = release.printing?.sha256 ?? "baseline";
+  const assemblyVersion = release.assembly?.sha256 ?? "baseline";
   if (printingVersion !== "baseline") assert.match(printingVersion, /^[a-f0-9]{64}$/);
+  if (assemblyVersion !== "baseline") assert.match(assemblyVersion, /^[a-f0-9]{64}$/);
   if (mainVersion !== "baseline") {
     assert.match(mainVersion, /^[a-f0-9]{64}$/);
     assert.equal(mainVersion, release.main?.sha256, "Не совпала версия главного РИТМа.");
@@ -84,6 +111,8 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     readFile(path.join(office,"tls","server.pfx")), readFile(path.join(office,"tls","server-key.txt"),"utf8"),
   ]);
   const servers = [];
+  const assemblyManagerToken = assemblyVersion === "baseline" ? undefined :
+    createHmac("sha256",service.assembly).update("zzz-staff-assembly-manager-link:v1").digest("hex");
   let runtime, ready = false, resolveStop;
   const stopped = new Promise(resolve => {resolveStop = resolve;});
   process.once("SIGINT",resolveStop);
@@ -105,6 +134,8 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     const ownerPinKey = process.env.RITM_OWNER_PIN_KEY;
     delete process.env.RITM_OWNER_PIN_KEY;
     runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig,
+      retiredAssemblyShipmentIds:release.retiredAssemblyShipmentIds,
+      assemblyReleaseRoot:assemblyManagerToken ? path.join(packageRoot,"assembly") : undefined,assemblyManagerToken,
       mainProgramRoot:mainVersion === "baseline" ? undefined : path.join(packageRoot,"main"),
       printingReleaseRoot:printingVersion === "baseline" ? undefined : path.join(packageRoot,"printing"), stockSeed,
       cutterEmployee:release.cutterEmployee ?? cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
@@ -115,12 +146,22 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       const state = await response.json();
       if (app === "main") assert.ok(state.mode === "cloud" && state.authorized === false, "Проверьте штатный вход главного РИТМа.");
     }
+    const assemblyManagerLink = assemblyManagerToken ? await confirmManagerLink(runtime,assemblyManagerToken).catch(()=>false) : undefined;
+    let assemblyLinksSaved = false;
+    if (assemblyManagerLink) {
+      try {
+        await saveAssemblyLinks(stageRoot,officeConfig.collectorToken,assemblyManagerToken);
+        assemblyLinksSaved = true;
+      } catch { console.log("Не удалось сохранить рабочие ссылки в закрытой папке Сборки."); }
+    }
     ready = true;
-    await recordStartup(stageRoot,runtime,mainVersion,printingVersion);
+    await recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved);
     console.log("Проверочный стенд запущен. Все операции сохраняются в отдельных копиях.");
     for (const [app,port] of Object.entries(ports)) console.log(`${names[app]}  https://zzz:${port}/`);
     if (!runtime.ownerPinConfigured) console.log("Вход владельца главного РИТМа требует исходного ключа проверки PIN. Менеджеры входят со своими данными из среза.");
     if (!runtime.cutterConfigured) console.log("Для входа резчика требуется сохранённое назначение сотрудника на ZZZ.");
+    if (assemblyLinksSaved) console.log("Рабочие ссылки Сборки сохранены в закрытом профиле: "+path.join(stageRoot,"Ссылки-Сборки.txt"));
+    if (assemblyManagerLink === false) console.log("Вход менеджера по ссылке ещё не подтверждён. Подробности есть в отчёте запуска.");
     console.log("Для остановки проверочного стенда нажмите Ctrl+C.");
     const cause = await stopped;
     if (cause instanceof Error) throw cause;

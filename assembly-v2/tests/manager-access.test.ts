@@ -11,6 +11,38 @@ const base={AV2_OWNER_API_TOKEN:'local-only-owner',AV2_SESSION_SECRET:'12'.repea
 const post=(path:string,body:object,headers:Record<string,string>={})=>new Request(origin+path,{method:'POST',headers:{origin,'content-type':'application/json',...headers},body:JSON.stringify(body)});
 const settings='/api/access/manager/settings',login='/api/access/manager/login';
 
+test('a separate local manager link needs no PIN and rotating it revokes its cookie',async t=>{
+  const db=await openDatabase(); t.after(()=>db.sqlite.close());
+  const collectorToken='34'.repeat(32),managerToken='56'.repeat(32);
+  const configured={...base,AV2_MANAGER_LINK_TOKEN:managerToken};
+  const link='/api/access/manager/link';
+  const call=(request:Request,env=configured)=>accessApi(request,env,db.store);
+  assert.equal((await call(post(link,{token:managerToken}),{...configured,AV2_MANAGER_LINK_TOKEN:''})).status,404);
+  assert.equal((await call(post(link,{token:managerToken},{origin:'https://foreign.test'}))).status,403);
+  assert.equal((await call(post(link,{token:collectorToken}))).status,403);
+  assert.equal((await call(post(link,{token:collectorToken}),{...configured,AV2_MANAGER_LINK_TOKEN:collectorToken})).status,403);
+  const response=await call(post(link,{token:managerToken}));
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{role:'manager'});
+  assert.deepEqual(db.sqlite.prepare('select id from av2_manager_access').all(),[]);
+  const setCookie=response.headers.get('set-cookie')!;
+  assert.match(setCookie,/^__Host-av2-manager-link=.*Path=\/; HttpOnly; Secure; SameSite=Lax/);
+  assert(!setCookie.includes(managerToken));
+  const cookie=setCookie.split(';')[0];
+  const request=new Request(origin+'/api/access',{headers:{cookie}});
+  assert.deepEqual(await (await call(request)).json(),{role:'manager',managerLinkEnabled:true});
+  assert.equal((await call(new Request(origin+settings,{headers:{cookie}}))).status,403);
+  assert.equal(await authenticate(request,{...configured,AV2_MANAGER_LINK_TOKEN:'78'.repeat(32)},Date.now(),db.store),null);
+  assert.equal(await authenticate(request,configured,Date.now()+31*86400000,db.store),null);
+  const switchRole=await call(post('/api/access/collector',{token:collectorToken},{cookie}));
+  assert.deepEqual(await switchRole.json(),{role:'collector'});
+  const [workplace,pin,manager]=switchRole.headers.getSetCookie();
+  assert.match(pin,/^__Host-av2-manager=;.*Max-Age=0$/);
+  assert.match(manager,/^__Host-av2-manager-link=;.*Max-Age=0$/);
+  const workplaceRequest=new Request(origin+'/api/access',{headers:{cookie:workplace.split(';')[0]}});
+  assert.deepEqual(await (await call(workplaceRequest)).json(),{role:'collector',managerLinkEnabled:true});
+});
+
 test('existing manager credential keeps working until the owner sets a PIN',async t=>{
   const db=await openDatabase();t.after(()=>db.sqlite.close());
   const oldPassword='Previous-local-test-password',salt=crypto.randomUUID();

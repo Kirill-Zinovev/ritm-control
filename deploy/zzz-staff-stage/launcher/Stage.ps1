@@ -267,7 +267,7 @@ function Remove-Scratch([string]$Path) {
     Remove-Item -LiteralPath $actual -Recurse -Force -ErrorAction Stop
 }
 
-function Get-ProgramFileMap($Release, [ValidateSet('main','printing')][string]$Kind = 'main') {
+function Get-ProgramFileMap($Release, [ValidateSet('main','printing','assembly')][string]$Kind = 'main') {
     if ($Release.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $Release.files.Count -gt 2000) { throw 'Invalid program release manifest.' }
     $client = 'client/'
     $required = @('server/index.js')
@@ -276,6 +276,7 @@ function Get-ProgramFileMap($Release, [ValidateSet('main','printing')][string]$K
         $required = @('printing-app/server/index.mjs','printing-app/migrations.json','printing-app/release.json',
             'office-printing-sync.mjs','office-print-inbox.mjs','office-stock-inbox.mjs','office-stock-schema.mjs')
     }
+    if ($Kind -eq 'assembly') { $required = @('server/index.mjs') }
     $clientPattern = '^' + [regex]::Escape($client) + '(?:[a-z0-9_-][a-z0-9_.-]*/)*[a-z0-9_-][a-z0-9_.-]*\.(?:html|js|css|bin|json|mp4|png|svg|txt|vtt|webp|ico)$'
     $map = @{}
     foreach ($item in $Release.files) {
@@ -398,8 +399,9 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     $manifestFile = Join-Path $Package 'staff-release.json'
     $bytes = [IO.File]::ReadAllBytes($manifestFile)
     $manifest = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff) | ConvertFrom-Json
-    if ($BaselineMain -and ($manifest.PSObject.Properties['main'] -or $manifest.PSObject.Properties['printing'] -or $manifest.PSObject.Properties['stockSeed'])) {
-        foreach ($kind in @('main','printing','stockSeed')) { $manifest.PSObject.Properties.Remove($kind) }
+    if ($BaselineMain -and ($manifest.PSObject.Properties['main'] -or $manifest.PSObject.Properties['printing'] -or
+        $manifest.PSObject.Properties['assembly'] -or $manifest.PSObject.Properties['stockSeed'])) {
+        foreach ($kind in @('main','printing','assembly','stockSeed')) { $manifest.PSObject.Properties.Remove($kind) }
         $bytes = [Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Compress -Depth 4))
     }
     $sum = [Security.Cryptography.SHA256]::Create()
@@ -410,7 +412,7 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     if ($paths -ccontains 'runtime/current-supply.mjs') { $allowed = @($allowed + 'runtime/current-supply.mjs' | Sort-Object) }
     if ($manifest.format -ne 1 -or $paths.Count -ne $allowed.Count -or ($paths -join '|') -cne ($allowed -join '|')) { throw 'Unexpected staff program release file list.' }
     $programs = @{}
-    foreach ($kind in @('main','printing')) {
+    foreach ($kind in @('main','printing','assembly')) {
         $program = $manifest.PSObject.Properties[$kind]
         if ($program) { $programs[$kind] = Get-ProgramFileMap $program.Value $kind }
     }
