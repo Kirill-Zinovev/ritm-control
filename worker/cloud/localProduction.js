@@ -1,0 +1,203 @@
+import { createHash } from "node:crypto";
+import { DEPARTMENTS, ProductionSupplyService, routeAssemblyCatalogLines, shipmentMarketplace } from "../../agent/productionSupplies.js";
+import { CloudError } from "./access.js";
+import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
+
+const kind = "local-production-supply";
+const previewTtl = 600_000;
+const departments = ["roll", "box"];
+const idPattern = /^[a-f0-9-]{36}$/i;
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+export const localProductionEnabled = bindings => bindings.RITM_LOCAL_D1_PRODUCTION === "true";
+export const localPrintingDocuments = Object.freeze({
+  "roll-printing": "RITM_LOCAL_D1_ROLL_PRINTING",
+  "box-printing": "RITM_LOCAL_D1_BOX_PRINTING",
+});
+
+function assertCreate(input) {
+  if (input?.action !== "create") {
+    throw new CloudError("local_production_action_unavailable", "В локальной версии доступно создание поставок.", 409);
+  }
+}
+
+class LocalSupplyPlan extends ProductionSupplyService {
+  constructor(scope, bindings, fetcher) {
+    super(scope, { writers: { roll: true, box: true }, recoverInterrupted: false, now: scope.store.now });
+    this.bindings = bindings;
+    this.fetcher = fetcher;
+  }
+
+  async routedLines(payload) {
+    const market = shipmentMarketplace(payload.name);
+    if (!market) throw new CloudError("supply_marketplace_unknown", "Укажите в названии поставки OZON или WB.", 400);
+    const entries = await readAssemblyProductionCatalog(
+      this.bindings, market, payload.lines.map(line => line.article), this.fetcher,
+      { includePhotos: true, includeProductDetails: true },
+    );
+    const details = routeAssemblyCatalogLines(payload.lines, entries, payload.name, { stock: true });
+    return routeAssemblyCatalogLines(payload.lines, entries, payload.name).map((line, index) => ({
+      ...line,
+      ...details[index].stockDetails,
+      sheetsInProduct: details[index].sheetsPerUnit || null,
+      photoUrl: details[index].photoUrl || "",
+    }));
+  }
+}
+
+const localOperations = scope => [...scope.operations.values()].filter(row => row.kind === kind).map(row => row.value);
+const publicOperation = operation => operation.result;
+
+export async function localProductionStatus(store) {
+  const scope = await store.localProductionScope();
+  const operations = localOperations(scope).reverse();
+  const busy = await store.leaseIsActive("production");
+  return {
+    available: false, busy, mode: "local", reason: "Локальные поставки можно создать в этой вкладке.",
+    operations: operations.slice(0, 100).map(publicOperation),
+    production: {
+      available: true, busy,
+      operations: operations.slice(0, 100).map(publicOperation), supplies: operations.map(operation => operation.supply),
+    },
+  };
+}
+
+export async function previewLocalSupply(input, bindings, store, fetcher) {
+  assertCreate(input);
+  return store.withRoutingPreview(scope => new LocalSupplyPlan(scope, bindings, fetcher).preview(input));
+}
+
+function productionParts(groups, scope) {
+  let last = scope.meta("localProductionSheetSequence") || 0;
+  const parts = groups.map(department => ({
+    department, documentId: localPrintingDocuments[department + "-printing"], sheetId: ++last,
+  }));
+  scope.meta("localProductionSheetSequence", last);
+  return parts;
+}
+
+export async function createLocalSupply(input, bindings, store, fetcher, manager) {
+  return store.withScope(async scope => {
+    if (input?.action === "resume") {
+      const prior = scope.operations.get(kind + ":" + input.operationId)?.value;
+      if (!prior || input.explicitWriteApproval !== true || !idPattern.test(input.operationId || "")) {
+        throw new CloudError("production_operation_missing", "Поставка не найдена.", 404);
+      }
+      return publicOperation(prior);
+    }
+    assertCreate(input);
+    const plan = new LocalSupplyPlan(scope, bindings, fetcher);
+    const { payload, previewId, decisions } = plan.normalize(input);
+    const requestHash = digest([payload, [...decisions.roll].sort(), [...decisions.xerox].sort()]);
+    const prior = scope.operations.get(kind + ":" + payload.operationId)?.value;
+    if (prior) {
+      if (prior.requestHash !== requestHash) throw new CloudError("production_operation_conflict", "Этот ID уже использован для другого состава.", 409);
+      return publicOperation(prior);
+    }
+    const preview = idPattern.test(previewId || "") ? plan.previewById(previewId) : null;
+    if (!preview || store.now() - preview.at > previewTtl || preview.hash !== digest(payload)) {
+      throw new CloudError("production_preview_required", "Проверьте распределение текущего состава перед записью.", 409);
+    }
+    if (localOperations(scope).some(operation => operation.supply.name.toLocaleLowerCase("ru") === payload.name.toLocaleLowerCase("ru"))) {
+      throw new CloudError("local_production_name_conflict", "Поставка с таким названием уже есть.", 409);
+    }
+    const lines = await plan.confirmRouting(payload, preview, decisions);
+    const active = departments.filter(department => lines.some(line => line.department === department));
+    const parts = productionParts(active, scope);
+    const revision = Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1);
+    const at = new Date(revision).toISOString();
+    const shipmentId = "RITM-SUPPLY-" + payload.operationId;
+    const supply = {
+      id: shipmentId, name: payload.name, parts, createdAt: at, planning: payload.planning,
+      catalogStores: Object.fromEntries(lines.filter(line => line.department).map(line => [line.article.trim().normalize("NFC").toUpperCase(), line.store])),
+    };
+    const steps = parts.map(part => ({
+      department: part.department, name: DEPARTMENTS[part.department].name, spreadsheetUrl: "",
+      rows: lines.filter(line => line.department === part.department).length, status: "verified", message: null,
+    }));
+    const result = {
+      id: payload.operationId, action: "create", status: "verified", name: payload.name,
+      shipmentId, sheetId: parts.find(part => part.department === "roll")?.sheetId ?? null,
+      rows: lines.filter(line => line.department).length, skippedLines: lines.filter(line => !line.department),
+      steps, message: null, spreadsheetUrl: "", updatedAt: at, retryTarget: null,
+    };
+    scope.putOperation(kind, {
+      id: payload.operationId, action: "create", status: "verified", createdAt: at, updatedAt: at,
+      requestHash, supply, lines, result, manager,
+    });
+    scope.meta("localProductionRevision", revision);
+    if (payload.lockAfterCreate) {
+      // The first confirmed feed includes the canonical lock in the same transaction.
+      scope.putOperation("production-shipment-lock", {
+        id: shipmentId, shipmentId, shipmentIds: [shipmentId], name: payload.name, status: "locked",
+        targetLocked: true, eventId: crypto.randomUUID(), sourceOperationId: payload.operationId,
+        changedAt: at, changedBy: manager, confirmedAt: at, deferDelivery: true,
+      });
+    }
+    return result;
+  }, { waitMs: 5000, reportAdmission: true });
+}
+
+function localOrder(operation, part, line, index) {
+  const dimensions = line.size
+    ? line.size.split(/[xх×]/iu).map(value => Number(value.trim().replace(",", ".")) / 100)
+    : [];
+  const [widthM, heightM] = dimensions;
+  const areaKnown = widthM > 0 && heightM > 0 && line.sheetsInProduct > 0;
+  const rawUid = `ritm-${operation.id}-${index + 1}`;
+  const sourceId = part.department + "-printing";
+  return {
+    sourceId, sourceName: DEPARTMENTS[part.department].name, localD1: true, sheetId: part.sheetId,
+    spreadsheetId: part.documentId, sheetName: operation.supply.name, assemblyShipmentId: operation.supply.id,
+    printingSupplyId: `${part.documentId}:${part.sheetId}`,
+    printingPositionId: `${part.sheetId}::${rawUid}:${index + 5}`,
+    rawUid, uid: `${part.sheetId}::${rawUid}`, row: index + 5, article: line.article, quantity: line.quantity,
+    machine: line.machine, machineSource: "catalog", sourceMachine: line.machine, extension: line.extension,
+    productName: line.name || "", photoUrl: line.photoUrl, workspaceLayout: "unknown", workspaceTaken: 0,
+    widthM: widthM || null, heightM: heightM || null, sheetsInProduct: line.sheetsInProduct,
+    multiplicity: line.rollMultiplicity ?? line.xeroxMultiplicity ?? null,
+    shop: line.store, shopCatalogStatus: line.store ? "matched" : "missing",
+    plannedArea: areaKnown ? widthM * heightM * line.sheetsInProduct * line.quantity : 0, areaKnown,
+    areaIssue: areaKnown ? null : "В справочнике не заполнен размер или листы на изделие.",
+    printProgress: 0, cutProgress: 0, remainingPrint: line.quantity,
+    planningPrinted: 0, planningCut: 0, planningPhysicalUnits: false, productionTabComplete: false,
+  };
+}
+
+export async function localProductionSource(store) {
+  const source = await store.localProductionScope();
+  const operations = localOperations(source);
+  const registry = operations.map(operation => operation.supply);
+  const revision = source.meta("localProductionRevision") || store.now();
+  const at = new Date(revision).toISOString();
+  const localIds = new Set(registry.map(supply => supply.id));
+  const localLocks = [...source.operations].filter(([, row]) => row.kind === "production-shipment-lock" && localIds.has(row.value.shipmentId));
+  const verifiedOperations = operations.map(({ id, action, status, createdAt, updatedAt, supply }) => [
+    "production:" + id,
+    { kind: "production", value: { id, action, status, createdAt, updatedAt, shipmentId: supply.id } },
+  ]);
+  const scopes = {
+    operations: new Map([...verifiedOperations, ...localLocks]),
+    meta(key) {
+      if (key === "migrationReady") return true;
+      if (key === "productionSupplies") return registry;
+      if (key === "productionSupplyRevision") return revision;
+      if (key === "productionPlanning") return source.meta(key);
+      return null;
+    },
+    syncEvents: () => [],
+  };
+  const snapshot = {
+    ok: true, schemaVersion: 2, updatedAt: at, snapshotAt: new Date(store.now()).toISOString(), stale: false,
+    quality: { status: "valid", invalidRecords: 0 }, issues: [], events: [], cutEvents: [],
+    productionSupplyRevision: revision,
+    sheets: registry.flatMap(supply => supply.parts.map(part => ({
+      sheetId: part.sheetId, name: supply.name, assemblyShipmentId: supply.id, localD1: true,
+      sourceId: part.department + "-printing", sourceName: DEPARTMENTS[part.department].name,
+      spreadsheetId: part.documentId,
+    }))),
+    supplies: operations.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
+      .filter(line => line.department === part.department).map((line, index) => localOrder(operation, part, line, index)))),
+  };
+  return { snapshot: { at: revision, value: snapshot }, scope: scopes };
+}

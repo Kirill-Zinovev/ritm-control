@@ -9,6 +9,7 @@ const grid = (block) => (block?.rowData || []).map(row => (row.values || []).map
 const norm = (s) => String(s ?? '').trim().toLocaleLowerCase('ru');
 
 function detailUrl(row) {
+  if (row.localD1 === true) return '';
   if (!/^[A-Za-z0-9_-]+$/.test(row.spreadsheetId) || !Number.isInteger(row.sheetId)) return '';
   return `https://docs.google.com/spreadsheets/d/${row.spreadsheetId}/edit#gid=${row.sheetId}${row.row > 0 ? '&range=A'+row.row : ''}`;
 }

@@ -6,6 +6,8 @@ import { boxRemovalKind } from "./boxPositionRemoval.js";
 import { physicalShipmentId, productionOperationPending, productionOperationTarget } from "./productionOperationTarget.js";
 import { readPlanning } from "./productionPlanning.js";
 import { isSupplyReadSecret, matchesSupplyReadSignature } from "./ritmSupplyReadAuth.js";
+import { localPrintingDocuments, localProductionEnabled, localProductionSource } from "./localProduction.js";
+import { readLocalPrintingState } from "./local-printing-state.mjs";
 
 export { feedSignature } from "./ritmSupplyReadAuth.js";
 
@@ -469,7 +471,7 @@ export function buildAssemblyV2Feed({
   };
 }
 
-export async function readConfirmedSupplySource(bindings, store, project = feed => feed, withCreationTime = false) {
+export async function readConfirmedSupplySource(bindings, store, project = feed => feed, withCreationTime = false, forAssembly = false) {
   const snapshotReadAllowed = async () => typeof store.productionSnapshotReadAllowed === "function"
     ? await store.productionSnapshotReadAllowed()
     : !await store.leaseIsActive("production");
@@ -478,15 +480,25 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
       "assembly_v2_source_busy",
       "В РИТМ выполняется изменение поставок. Предыдущие данные нового Assembly сохранены.",
     );
-  const snapshot = await (store.assemblySourceSnapshot ? store.assemblySourceSnapshot() : store.snapshot("printing")),
-    scope = await (store.assemblyFeedContext ? store.assemblyFeedContext() : store.scope());
+  const local = localProductionEnabled(bindings);
+  const { snapshot, scope } = local ? await localProductionSource(store) : {
+    snapshot: await (store.assemblySourceSnapshot ? store.assemblySourceSnapshot() : store.snapshot("printing")),
+    scope: await (store.assemblyFeedContext ? store.assemblyFeedContext() : store.scope()),
+  };
+  const now = store.now();
+  // Assembly verifies the time of the authoritative read, even if nobody has
+  // changed the local roster. Printing list/detail keeps its own stable revision.
+  const assemblySnapshot = local && forAssembly ? {
+    at: Math.max(snapshot.at, Math.floor(now / 60_000) * 60_000),
+    value: await readLocalPrintingState(snapshot.value, bindings.RITM_LOCAL_PRINTING_STATE),
+  } : snapshot;
   const feed = buildAssemblyV2Feed({
-    snapshot,
+    snapshot: assemblySnapshot,
     scope,
-    now: store.now(),
-    maxAgeMs: cloudConfig(bindings).snapshotMaxAgeMs,
+    now,
+    maxAgeMs: local ? Infinity : cloudConfig(bindings).snapshotMaxAgeMs,
     withCreationTime,
-    documents: {
+    documents: local ? localPrintingDocuments : {
       "roll-printing": sourceId(bindings, "rollPrintingId"),
       "box-printing": sourceId(bindings, "boxPrintingId"),
     },
@@ -503,7 +515,7 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
 export async function assemblyV2Feed(request, bindings, store) {
   verifyAssemblyV2Feed(request, bindings, store.now());
   const office = matchesSupplyReadSignature(request, bindings.RITM_ZZZ_SUPPLY_SECRET, store.now());
-  const feed = await readConfirmedSupplySource(bindings, store, undefined, office);
+  const feed = await readConfirmedSupplySource(bindings, store, undefined, office, true);
   const body = JSON.stringify(feed);
   const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
   const headers = { etag, "cache-control": "no-store", "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" };

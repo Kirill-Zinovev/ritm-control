@@ -105,9 +105,9 @@ export function projectD1PrintingWork(work, stockRollId = "") {
   return { rollPrint, rollCut, boxPrint, boxCut, corrections };
 }
 
-export async function readD1PrintingWork(bindings, store, month, fetcher) {
+export async function readD1PrintingWork(bindings, store, month, fetcher, { local = false } = {}) {
   const key = bindings.RITM_PRINTING_D1_WORK_KEY;
-  const cacheKey = "printing-d1-staff-work:" + month;
+  const cacheKey = (local ? "local-printing-d1-staff-work:" : "printing-d1-staff-work:") + month;
   const stockRollId = sourceId(bindings, "stockRollPrintingId");
   const today = moscowDay.format(new Date(store.now()));
   const freshness = month < today.slice(0, 7) ? 3_600_000 : freshFor;

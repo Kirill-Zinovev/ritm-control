@@ -923,6 +923,34 @@ export class ProductionSupplyService {
     }
     return this.previews.get(id) || null;
   }
+  async confirmRouting(payload, preview, decisions) {
+    const fresh = await this.routedLines(payload);
+    if (digest(fresh) !== digest(preview?.routed))
+      fail(
+        "production_routing_changed",
+        "Станки или параметры кратности изменились. Проверьте распределение заново.",
+      );
+    const confirmed = fresh.map(line => {
+      if (!line.rounding) return line;
+      const article = articleKey(line.article);
+      const isRoll = line.department === "roll";
+      const selected = isRoll ? decisions.roll : decisions.xerox;
+      const choice = line.rounding.choices.find(option => option.direction === selected.get(article));
+      if (!choice)
+        fail(isRoll ? "production_roll_rounding_required" : "production_xerox_rounding_required",
+          isRoll ? `Выберите количество для «${line.article}» в рулонной печати.` : `Выберите количество Xerox для «${line.article}».`);
+      selected.delete(article);
+      return { ...line, quantity: choice.quantity, department: choice.quantity ? line.department : null };
+    });
+    if (decisions.roll.size || decisions.xerox.size)
+      fail(decisions.roll.size ? "production_roll_rounding_required" : "production_xerox_rounding_required",
+        "Список округлений изменился. Проверьте распределение заново.");
+    if (!confirmed.some(line => line.department))
+      fail(fresh.some(line => line.department === "roll" && line.rounding)
+        ? "production_roll_rounding_required"
+        : "production_xerox_rounding_required", "Добавьте хотя бы одну позицию с количеством больше нуля.");
+    return confirmed;
+  }
   async prepare(payload, routed) {
     const registry = this.store.meta(registryKey) || [];
     const selectedDepartment = payload.department || "roll";
@@ -1210,31 +1238,7 @@ export class ProductionSupplyService {
     if (this.legacy) this.legacy.busy = true;
     try {
       if (!op) {
-        const fresh = await this.routedLines(payload);
-        if (digest(fresh) !== digest(this.previewById(input.previewId)?.routed))
-          fail(
-            "production_routing_changed",
-            "Станки или параметры кратности изменились. Проверьте распределение заново.",
-          );
-        const confirmed = fresh.map(line => {
-          if (!line.rounding) return line;
-          const article = articleKey(line.article);
-          const isRoll = line.department === "roll";
-          const selected = isRoll ? decisions.roll : decisions.xerox;
-          const choice = line.rounding.choices.find(option => option.direction === selected.get(article));
-          if (!choice)
-            fail(isRoll ? "production_roll_rounding_required" : "production_xerox_rounding_required",
-              isRoll ? `Выберите количество для «${line.article}» в рулонной печати.` : `Выберите количество Xerox для «${line.article}».`);
-          selected.delete(article);
-          return { ...line, quantity: choice.quantity, department: choice.quantity ? line.department : null };
-        });
-        if (decisions.roll.size || decisions.xerox.size)
-          fail(decisions.roll.size ? "production_roll_rounding_required" : "production_xerox_rounding_required",
-            "Список округлений изменился. Проверьте распределение заново.");
-        if (!confirmed.some(line => line.department))
-          fail(fresh.some(line => line.department === "roll" && line.rounding)
-            ? "production_roll_rounding_required"
-            : "production_xerox_rounding_required", "Добавьте хотя бы одну позицию с количеством больше нуля.");
+        const confirmed = await this.confirmRouting(payload, this.previewById(input.previewId), decisions);
         // Preflight every destination before the first production write.
         op = await this.prepare(payload, confirmed);
         op.requestHash = requestHash;

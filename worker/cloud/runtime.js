@@ -25,6 +25,8 @@ import { printingReadModel } from "./printing-workspace/read-model.mjs";
 import { isPrintingWorkMonth, readD1PrintingWork } from "./printingD1Work.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
+import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply } from "./localProduction.js";
+import { localPrintingRevision, readLocalPrintingState } from "./local-printing-state.mjs";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
 import { assertSameOrigin, changeManagerPin, createManagerUser, listManagerUsers, loginWithPin, logoutWithPin, readOwnerPinSettings, removeOwnerPin, resetManagerPin, resolvePrincipal, ritmOwnerAccount, saveOwnerPin, setManagerStatus } from "./auth.js";
 import { createServices } from "./services.js";
@@ -509,11 +511,14 @@ async function requirePrintingWorkspaceAccess(request,bindings,key) {
 
 export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {}) {
   const url = new URL(request.url), path = url.pathname;
+  const localProduction = localProductionEnabled(bindings);
+  const localRouteUnavailable = () => new CloudError("local_production_route_unavailable", "Этот раздел пока не подключён к локальным данным.", 503);
   try {
     if (path === '/api/printing-workspace-feed') {
       methods(request,['GET']);
       if (!request.headers.has("authorization") && !request.headers.has("x-ritm-bridge-id") && hasSupplyReadSignature(request))
         return await zzzPrintingSupplyFeed(request, bindings, new CloudStore(bindings.DB));
+      if (localProduction) throw localRouteUnavailable();
       await requirePrintingWorkspaceAccess(request,bindings,'RITM_PRINTING_WORKSPACE_TOKEN');
       const sourceUrl = new URL('/api/printing',url);
       const store = new CloudStore(bindings.DB);
@@ -537,6 +542,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       },printingReadModel(store));
     }
     if (path === '/api/printing-workspace-write') {
+      if (localProduction) throw localRouteUnavailable();
       methods(request,['POST']);
       await requirePrintingWorkspaceAccess(request,bindings,'RITM_PRINTING_WORKSPACE_WRITE_TOKEN');
       const sourceUrl = new URL('/api/printing',url);
@@ -556,7 +562,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       try {
         return await assemblyV2Feed(request, bindings, store);
       } catch (error) {
-        if (ctx?.waitUntil && ["assembly_v2_source_stale", "assembly_v2_snapshot_pending"].includes(error.code) &&
+        if (!localProduction && ctx?.waitUntil && ["assembly_v2_source_stale", "assembly_v2_snapshot_pending"].includes(error.code) &&
             matchesSupplyReadSignature(request, bindings.RITM_ZZZ_SUPPLY_SECRET, store.now())) {
           ctx.waitUntil((async () => {
             if (!await store.productionSnapshotReadAllowed() || await store.leaseIsActive("refresh:printing")) return;
@@ -568,6 +574,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       }
     }
     if (path === '/api/assembly-v2/refresh') {
+      if (localProduction) throw localRouteUnavailable();
       const store = new CloudStore(bindings.DB);
       return await refreshAssemblyV2Source(request, bindings, store, async () => {
         const report = await refreshSnapshot('printing', bindings, store, {fetcher, assemblyOnly:true});
@@ -577,6 +584,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     }
     if (path === '/api/assembly-v2/events') return await receiveAssemblyV2Events(request,bindings,new CloudStore(bindings.DB));
     if (path === '/api/assembly-v2/stock-catalog-sync') {
+      if (localProduction) throw localRouteUnavailable();
       const store = new CloudStore(bindings.DB);
       await verifyAssemblyV2EmptyCommand(request, bindings, store, 'stock-catalog-sync');
       const stock = syncProductionSheetCatalog(bindings, store, { fetcher, dryRun: false, stockOnly: true });
@@ -594,6 +602,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       return json({ ok: result.ok }, result.ok ? 200 : 503);
     }
     if (path === "/api/machine-layout-photos/sync") {
+      if (localProduction) throw localRouteUnavailable();
       methods(request, ["POST"]);
       await requireAccessOwner(request, bindings);
       return json(await syncMachineLayoutPhotos(bindings, new CloudStore(bindings.DB), { fetcher, dryRun: false }));
@@ -643,7 +652,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       methods(request, ["GET"]);
       const principal = await resolvePrincipal(request, bindings);
       const authorized = principal?.role === "owner" || principal?.role === "manager";
-      if (authorized && ctx?.waitUntil && cloudConfig(bindings).configured)
+      if (!localProduction && authorized && ctx?.waitUntil && cloudConfig(bindings).configured)
         ctx.waitUntil(drainBitrixNotifications(bindings, new CloudStore(bindings.DB), fetcher).catch(() => {}));
       return json({ ok: true, mode: "cloud", authenticated: !!principal, authorized, role: authorized ? principal.role : null, displayName: authorized ? principal.displayName : null, username: authorized ? principal.username : null, mustChangePin: authorized && principal.role === "manager" ? principal.mustChangePin : false, signInPath: signIn });
     }
@@ -681,6 +690,68 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (!principal || !["owner", "manager"].includes(principal.role))
         throw new CloudError("production_dispatch_forbidden", "Войдите в РИТМ, чтобы увидеть отгрузки.", 403);
       return json(await readAssemblyDispatchReport(await readJson(request, 8192), bindings, { fetcher }));
+    }
+    if (localProduction) {
+      const store = new CloudStore(bindings.DB);
+      if (path === "/api/roll-supplies/status" || path === "/api/roll-supplies/operations") {
+        methods(request, ["GET"]);
+        if (url.searchParams.get("departmentMoves") === "1") return json({ ok: true, moves: [] });
+        return json(await localProductionStatus(store));
+      }
+      if (path === "/api/roll-supplies/preview" || path === "/api/roll-supplies") {
+        methods(request, ["POST"]);
+        if (!["owner", "manager"].includes(principal?.role)) {
+          throw new CloudError("local_production_forbidden", "Войдите как руководитель РИТМ.", 403);
+        }
+        const input = await readJson(request);
+        if (path.endsWith("/preview")) return json({ ok: true, preview: await previewLocalSupply(input, bindings, store, fetcher) });
+        return json({ ok: true, operation: await createLocalSupply(input, bindings, store, fetcher, principal.displayName || "РИТМ") });
+      }
+      if (path === "/api/printing/revision") {
+        methods(request, ["GET"]);
+        const [revision, printingRevision] = await Promise.all([
+          store.readMeta("localProductionRevision"),
+          localPrintingRevision(bindings.RITM_LOCAL_PRINTING_STATE),
+        ]);
+        return json({ ok: true, revision: `${revision || 0}:${printingRevision || "unavailable"}`, refreshNeeded: false });
+      }
+      if (path === "/api/printing") {
+        methods(request, ["GET"]);
+        const view = url.searchParams.get("view");
+        if (view === "work") {
+          const month = url.searchParams.get("month");
+          if (!isPrintingWorkMonth(month)) throw new CloudError("printing_work_month_invalid", "Укажите месяц журнала.", 400);
+          return json(await readD1PrintingWork(bindings, store, month, fetcher, { local: true }));
+        }
+        if (view === "box-sheets") return json({ status: "unavailable", entered: 0, total: null, rows: [] });
+        const [{ snapshot }, previous, assemblyEvents] = await Promise.all([
+          localProductionSource(store),
+          store.snapshot("printing"),
+          readAssemblyV2Events(store),
+        ]);
+        const saved = previous?.value || {};
+        const current = snapshot.value;
+        const baseline = {
+          ...saved,
+          ...current,
+          supplies: [...(saved.supplies || []), ...current.supplies],
+          sheets: [...(saved.sheets || []), ...current.sheets],
+          events: saved.events || [],
+          cutEvents: saved.cutEvents || [],
+          ...(previous && { archivedSnapshotAt: new Date(previous.at).toISOString(),
+            quality: saved.quality || current.quality, issues: saved.issues || current.issues }),
+        };
+        const production = await readLocalPrintingState(baseline, bindings.RITM_LOCAL_PRINTING_STATE);
+        if (saved._assemblyStages) return json(overlayPrintingV2(production, assemblyEvents));
+        // Only newly created local positions have a known empty journal baseline.
+        // Keep historical rows as they were when the archived journal is missing.
+        const historicalCount = saved.supplies?.length || 0;
+        const local = overlayPrintingV2({ ...production, supplies: production.supplies.slice(historicalCount),
+          _assemblyStages: { checkedAt: current.snapshotAt } }, assemblyEvents);
+        return json({ ...local, supplies: [...production.supplies.slice(0, historicalCount), ...local.supplies] });
+      }
+      // This local adapter has no write path to Google and no fallback to the former sources.
+      throw localRouteUnavailable();
     }
     const config = cloudConfig(bindings);
     if (!config.configured) throw new CloudError("cloud_not_configured", "Облачное подключение источников и хранилища ещё не настроено.");

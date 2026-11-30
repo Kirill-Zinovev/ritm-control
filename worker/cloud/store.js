@@ -210,6 +210,18 @@ export class CloudStore {
     // Read-only status requests must not hydrate every historical write plan.
     return new CloudScope(this, null, [{results:[]}, result, {results:[]}, {results:[]}]);
   }
+  async localProductionScope() {
+    const [state, operations] = await this.db.batch([
+      this.db.prepare("SELECT key,value FROM cloud_state WHERE key IN ('localProductionRevision','productionPlanning')"),
+      this.db.prepare(`SELECT kind,id,payload,ordinal,created_at FROM cloud_operations
+        WHERE kind='local-production-supply' OR (kind='production-shipment-lock' AND
+          id IN (SELECT 'RITM-SUPPLY-' || id FROM cloud_operations WHERE kind='local-production-supply'))
+        ORDER BY ordinal,created_at,id`),
+    ]);
+    for (const row of rows(state)) row.value = await unpack(row.value);
+    for (const row of rows(operations)) row.payload = await unpack(row.payload);
+    return new CloudScope(this, null, [state, operations, { results: [] }, { results: [] }]);
+  }
   async snapshotContext() {
     // Refresh only reads the registry, move guards and explicit transfer links.
     // Historical supply write plans and notification payloads can be much
