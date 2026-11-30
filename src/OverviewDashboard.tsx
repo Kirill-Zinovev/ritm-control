@@ -11,6 +11,8 @@ import "./overviewDashboard.css";
 type Props = {
   live: LivePrinting | null;
   liveError: string;
+  printEvents?: LivePrinting["events"];
+  printJournalPending?: boolean;
   assembly: LiveAssembly | null;
   assemblyError: string;
   date: string;
@@ -36,7 +38,7 @@ function Progress({ fact, plan, label, unit = "" }: { fact: Fact; plan: number; 
   </div>;
 }
 
-export function OverviewDashboard({ live, liveError, assembly, assemblyError, date, period, go }: Props) {
+export function OverviewDashboard({ live, liveError, printEvents, printJournalPending = false, assembly, assemblyError, date, period, go }: Props) {
   const groups = useMemo(() => buildProductionGroups(live), [live]);
   const machines = useMemo(() => {
     const keyed = new Map<string, WorkloadMachine[]>();
@@ -61,8 +63,9 @@ export function OverviewDashboard({ live, liveError, assembly, assemblyError, da
   });
   const plan = orders.reduce((sum, order) => sum + order.quantity, 0);
   const packed = productionFact(orders.map((order) => order.packed));
-  const periodEvents = live?.events.filter((event) => inPeriod(event.date, date, period)) || [];
-  const printedArea = live && (!printingPartial || periodEvents.length) ? periodEvents.reduce((sum, event) => sum + event.area, 0) : null;
+  const periodEvents = (printEvents ?? live?.events ?? []).filter((event) => inPeriod(event.date, date, period));
+  const journalPartial = !live || printingPartial || printJournalPending;
+  const printedArea = periodEvents.length || !journalPartial ? periodEvents.reduce((sum, event) => sum + event.area, 0) : null;
   const assignedMachines = machines.filter((machine) => machine.id !== "unknown");
   const machineWithRemaining = assignedMachines.filter((machine) => (machine.printRemaining.value ?? 0) > 0);
   const uncertainMachines = assignedMachines.filter((machine) => !machine.printRemaining.complete && (machine.printRemaining.value ?? 0) === 0).length;
@@ -94,7 +97,7 @@ export function OverviewDashboard({ live, liveError, assembly, assemblyError, da
     <section className="ov-metrics" aria-label="Общие показатели">
       <Metric label="Поставки рулона и бокса" value={live ? num(groups.length) : "—"} note="Объединены по общему ID" icon={<Truck size={24} />} />
       <Metric label="Упаковано по поставкам" value={packed.value === null ? "—" : `${num(packed.value)} шт.`} note={packed.value === null ? "Нет подтверждённых данных" : packed.complete ? `${num(plan)} шт. по плану · ${plan ? percentText(packed.value / plan * 100) : "план не указан"}` : `Частично: ${num(packed.known)} из ${num(packed.expected)} позиций`} icon={<Package size={24} />} tone="teal" />
-      <Metric label={`Напечатано ${periodName}`} value={printedArea === null ? "—" : `${num(printedArea, 1)} м²`} note={printingPartial ? "По доступным записям журнала" : "По журналу печати"} icon={<Printer size={24} />} />
+      <Metric label={`Напечатано ${periodName}`} value={printedArea === null ? "—" : `${num(printedArea, 1)} м²`} note={journalPartial ? "По доступным записям журнала" : "По журналу печати"} icon={<Printer size={24} />} />
       <Metric label="Станки с остатком" value={live ? num(machineWithRemaining.length) : "—"} note={uncertainMachines ? `Ещё ${num(uncertainMachines)} без полного факта` : "По подтверждённым данным"} icon={<Factory size={24} />} tone="teal" />
     </section>
     <section className="ov-panel ov-supplies">

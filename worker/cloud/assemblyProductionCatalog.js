@@ -4,11 +4,11 @@ import { marketplaceForSupply, normalizeCatalogArticle } from "../printing.js";
 
 const exactArticle = article => String(article ?? "").trim().normalize("NFC").toLocaleUpperCase("ru-RU");
 
-export async function readAssemblyProductionCatalog(bindings, market, articles, fetcher, { includePhotos = false, includeProductDetails = false } = {}) {
+export async function readAssemblyProductionCatalog(bindings, market, articles, fetcher, { includePhotos = false, includeProductDetails = false, timeout = 15000 } = {}) {
   try {
     const response = await callAssemblyV2(bindings, "/api/ritm/production-catalog", {
       method: "POST", body: JSON.stringify({ market, articles, ...(includePhotos ? { includePhotos } : {}), ...(includeProductDetails ? { includeProductDetails } : {}) }),
-      fetcher, timeout: 15000,
+      fetcher, timeout,
     });
     if (!response.ok) throw new Error("catalog status");
     const data = await response.json();

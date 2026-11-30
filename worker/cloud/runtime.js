@@ -23,6 +23,7 @@ import { zzzPrintingSupplyFeed } from "./printing-workspace/zzz-supply-feed.mjs"
 import { hasSupplyReadSignature, matchesSupplyReadSignature } from "./ritmSupplyReadAuth.js";
 import { printingReadModel } from "./printing-workspace/read-model.mjs";
 import { isPrintingWorkMonth, readD1PrintingWork } from "./printingD1Work.js";
+import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingArea.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply } from "./localProduction.js";
@@ -738,7 +739,11 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         if (view === "work") {
           const month = url.searchParams.get("month");
           if (!isPrintingWorkMonth(month)) throw new CloudError("printing_work_month_invalid", "Укажите месяц журнала.", 400);
-          return json(await readD1PrintingWork(bindings, store, month, fetcher, { local: true }));
+          const work = await readD1PrintingWork(bindings, store, month, fetcher, { local: true });
+          if (!workNeedsLocalArea(work)) return json(work);
+          const [{ snapshot }, previous] = await Promise.all([localProductionSource(store), store.snapshot("printing")]);
+          const source = {...previous?.value, supplies: [...(previous?.value?.supplies || []), ...snapshot.value.supplies]};
+          return json(await recoverLocalPrintingArea(source, work, bindings, fetcher));
         }
         if (view === "box-sheets") return json({ status: "unavailable", entered: 0, total: null, rows: [] });
         const [{ snapshot }, previous, assemblyEvents] = await Promise.all([
@@ -758,7 +763,8 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           ...(previous && { archivedSnapshotAt: new Date(previous.at).toISOString(),
             quality: saved.quality || current.quality, issues: saved.issues || current.issues }),
         };
-        const production = await readLocalPrintingState(baseline, bindings.RITM_LOCAL_PRINTING_STATE);
+        const measured = await recoverLocalPrintingArea(baseline, null, bindings, fetcher);
+        const production = await readLocalPrintingState(measured, bindings.RITM_LOCAL_PRINTING_STATE);
         if (saved._assemblyStages) return json(overlayPrintingV2(production, assemblyEvents));
         // Only newly created local positions have a known empty journal baseline.
         // Keep historical rows as they were when the archived journal is missing.

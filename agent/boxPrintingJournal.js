@@ -114,6 +114,7 @@ function boxOperationEvents(rows, orders, action, history = null, corrections = 
     if(area!==null&&(!Number.isFinite(area)||area<0))throw new Error('Некорректная площадь бокса');
     const areaSource = {};
     if (area === null) {
+      if (Number.isSafeInteger(sheetsPerKit) && sheetsPerKit > 0) areaSource.sheetsPerKit = sheetsPerKit;
       areaSource.areaOrigin = historical ? 'historical' : 'journal';
       const sourceRow = journal?.rowById.get(e.id);
       if (sourceRow) areaSource.journalUrl = `${journal.url}&range=P${sourceRow}`;

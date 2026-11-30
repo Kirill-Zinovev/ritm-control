@@ -236,7 +236,7 @@ function AppShell() {
   const live = useLivePrinting(page !== "intelligence" && page !== "help", {
     refreshOnOpen: page === "overview" && mode === "imported",
   });
-  const d1PrintingWork = useD1PrintingWork(page === "printing" && mode === "imported", date, period);
+  const d1PrintingWork = useD1PrintingWork((page === "printing" || page === "overview") && mode === "imported", date, period);
   const printingReport = useMemo(() => printingWorkView(live.value, d1PrintingWork), [live.value, d1PrintingWork]);
   const refreshLivePrinting = useCallback(() => live.reload(true), [live.reload]);
   const assemblyOnly = cloudAuth.mode === "cloud";
@@ -1178,7 +1178,9 @@ function AppShell() {
         {page === "arkady" && <Suspense fallback={<section className="panel"><Busy label="Открываю настройки…" /></section>}><ArkadySettings /></Suspense>}
         {page === "reserves" && <Suspense fallback={<section className="panel"><Busy label="Загружаю запасы…" /></section>}><StockWorkspace /></Suspense>}
         {page === "overview" && mode === "imported" && (
-          <OverviewDashboard live={live.value} liveError={live.error} assembly={assemblyLive.value} assemblyError={assemblyLive.error} date={date} period={period} go={go} />
+          <OverviewDashboard live={live.value} liveError={live.error}
+            printEvents={printingReport?.events} printJournalPending={!d1PrintingWork || ["syncing", "stale"].includes(d1PrintingWork.state)}
+            assembly={assemblyLive.value} assemblyError={assemblyLive.error} date={date} period={period} go={go} />
         )}
         {page === "overview" && mode === "demo" && (
           <>

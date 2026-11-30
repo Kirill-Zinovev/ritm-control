@@ -13,7 +13,7 @@ export const isPrintingWorkMonth = value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value
 const isQuantity = value => typeof value === "number" && Number.isFinite(value) && value > 0;
 const hasText = (value, length) => typeof value === "string" && value.trim() && value.length <= length;
 
-function validEvent(row) {
+function validEvent(row, allowMissingRollArea) {
   return row && hasText(row.id, 100) && hasText(row.receiptId, 80) &&
     row.id.startsWith(row.receiptId + ":") && Number.isFinite(Date.parse(row.at)) &&
     typeof row.supplyId === "string" && supplyPattern.test(row.supplyId) &&
@@ -21,7 +21,7 @@ function validEvent(row) {
     ["box", "roll"].includes(row.department) && ["print", "cut"].includes(row.operation) &&
     (row.correction === true || (
       hasText(row.employee, 140) && isQuantity(row.pieces) &&
-      (row.department === "box" || Number.isSafeInteger(row.pieces) && isQuantity(row.area)) &&
+      (row.department === "box" || Number.isSafeInteger(row.pieces) && (isQuantity(row.area) || allowMissingRollArea && row.area === null)) &&
       (row.area === null || isQuantity(row.area)) && (row.sheets === null || isQuantity(row.sheets))
     ));
 }
@@ -33,7 +33,7 @@ function keyOf(value) {
   return pair.every(Number.isSafeInteger) ? pair : null;
 }
 
-async function pullWork(fetcher, key, month, previous) {
+async function pullWork(fetcher, key, month, previous, local) {
   const rows = new Map(previous.work.map(row => [row.id, row]));
   let { next, through, complete } = previous;
   for (let page = 0; page < pageCount; page++) {
@@ -54,7 +54,7 @@ async function pullWork(fetcher, key, month, previous) {
         after[0] > data.through || after[0] < before[0] ||
         after[0] === before[0] && after[1] < before[1] ||
         typeof data.complete !== "boolean" || (data.complete && after[0] !== data.through) ||
-        !Array.isArray(data.work) || data.work.length > 250 || data.work.some(row => !validEvent(row))) {
+        !Array.isArray(data.work) || data.work.length > 250 || data.work.some(row => !validEvent(row, local))) {
       throw new Error("Unconfirmed printing journal response");
     }
     if (!data.complete && (data.next === next || data.work.length === 0))
@@ -88,6 +88,7 @@ export function projectD1PrintingWork(work, stockRollId = "") {
       id: "ritm-print:" + row.id, nativeReceiptId: row.receiptId,
       article: row.article, employee, date: moscowDay.format(new Date(row.at)),
       quantity: row.pieces, area: row.area, sheetId: Number(sheet), spreadsheetId,
+      ...(row.area === null && row.rowId && {nativeRowId: row.rowId}),
     };
     if (row.department === "box") {
       (row.operation === "print" ? boxPrint : boxCut).push({
@@ -125,7 +126,7 @@ export async function readD1PrintingWork(bindings, store, month, fetcher, { loca
     const previous = await store.snapshot(cacheKey);
     if (previous && store.now() - previous.at < (previous.value.complete ? freshness : freshFor))
       return report(previous.value.complete ? "ready" : "syncing", previous);
-    const value = await pullWork(fetcher, key, month, previous?.value || empty);
+    const value = await pullWork(fetcher, key, month, previous?.value || empty, local);
     const at = store.now();
     await store.saveSnapshot(cacheKey, value, lease, at);
     return report(value.complete ? "ready" : "syncing", { value, at });

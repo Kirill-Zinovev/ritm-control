@@ -168,6 +168,7 @@ function collectJournalOperation(index, journal, options, operation) {
       machine: order.historical ? null : order.machine || null,
       quantity,
       area: area > 0 ? area : 0,
+      ...(area === 0 && order.sourceId === "roll-printing" && !String(r[11] ?? "").trim() && { areaMissing: true }),
       article: order.article,
       sheetId: order.sheetId,
       sheetName: order.sheetName,
