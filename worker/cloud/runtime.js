@@ -357,7 +357,7 @@ async function readSupplyForWrite(bindings, store, scope, reader, target) {
   return overlayPrintingV2(source, await readAssemblyV2Events(store));
 }
 
-export async function refreshSnapshot(kind, bindings, store, { scope = null, fetcher = fetch, assemblyOnly = false, queueAssembly = true } = {}) {
+export async function refreshSnapshot(kind, bindings, store, { scope = null, fetcher = fetch, assemblyOnly = false, isolatedAssemblyCache = false } = {}) {
   if (kind !== "printing") throw new CloudError("snapshot_kind_invalid", "Неизвестный источник рабочего снимка.", 400);
   const previous = await store.snapshot(kind);
   // Source reads are short. A canceled browser request must not block refreshes
@@ -414,9 +414,9 @@ export async function refreshSnapshot(kind, bindings, store, { scope = null, fet
     // keeps its previous verified data while a move is being reconciled.
     if (heldMoves.length) value.assemblyHeldMoves = heldMoves;
     if (heldRemovals.length) value.assemblyHeldRemovals = heldRemovals;
-    const assemblyScoped = heldMoves.length || heldRemovals.length;
+    const assemblyScoped = isolatedAssemblyCache || heldMoves.length || heldRemovals.length;
     await store.saveSnapshot(assemblyScoped ? "assembly-printing" : kind, value, lease,capturedAt);
-    if(kind==='printing' && !assemblyScoped && queueAssembly)await queueSnapshotDelivery(store,value,capturedAt);
+    if(kind==='printing' && !assemblyScoped)await queueSnapshotDelivery(store,value,capturedAt);
     return { ...value, stale: false, snapshotAt: new Date(store.now()).toISOString(), refreshFailed: false, refreshInProgress: false };
   } catch (error) {
     if (!previous) throw error;
@@ -560,8 +560,9 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
             matchesSupplyReadSignature(request, bindings.RITM_ZZZ_SUPPLY_SECRET, store.now())) {
           ctx.waitUntil((async () => {
             if (!await store.productionSnapshotReadAllowed() || await store.leaseIsActive("refresh:printing")) return;
-            await refreshSnapshot("printing", bindings, store, { fetcher, assemblyOnly: true, queueAssembly: false });
-          })().catch(() => {}));
+            const report = await refreshSnapshot("printing", bindings, store, { fetcher, assemblyOnly: true, isolatedAssemblyCache: true });
+            if (report.refreshFailed) console.warn("zzz_supply_refresh", report.refreshFailure?.code || "refresh_failed");
+          })().catch(failure => console.warn("zzz_supply_refresh", failure?.code || "refresh_failed")));
         }
         throw error;
       }
