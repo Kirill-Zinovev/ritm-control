@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { CloudError, json } from "../access.js";
 import { readConfirmedSupplySource } from "../assemblyV2Feed.js";
+import { cloudConfig, sourceId } from "../config.js";
 import { matchesSupplyReadSignature } from "../ritmSupplyReadAuth.js";
 import { isPrintingDepartment } from "./printing-departments.mjs";
 import { formatRows, grouped, status } from "./workspace-data.mjs";
@@ -10,6 +11,7 @@ import { validSupplyId } from "./workspace-write.mjs";
 const managed = /^RITM-SUPPLY-[a-f0-9-]{36}$/i;
 const sheetRow = ({ sheetId, row }) => `${sheetId}:${row}`;
 const positive = value => Number.isFinite(value) && value > 0;
+const stockLists = new Map([["Запасы склад", "warehouse"], ["Срочные 2 этаж", "urgent"]]);
 
 function confirmedGroups(feed, snapshot, department, since) {
   const confirmed = new Map();
@@ -94,6 +96,90 @@ function workspaceRows({ group, positions }) {
   });
 }
 
+function stockRows(group) {
+  return formatRows(group).rows.map((row, index) => {
+    const order = group.orders[index];
+    const facts = workspaceFacts(order, group.department);
+    const rolls = order.workspaceRolls ?? null;
+    const rollTotal = field => rolls?.reduce((sum, roll) => sum + roll[field], 0);
+    const areaPerPiece = order.areaKnown === true && positive(order.plannedArea)
+      ? order.plannedArea / row.plan : null;
+    const projected = {
+      ...row, id: order.rawUid, rawUid: order.rawUid, row: order.row,
+      layout: order.workspaceLayout || "unknown", material: order.workspaceMaterial || row.material,
+      store: order.shop || "", storeStatus: order.shopCatalogStatus || "missing", areaPerPiece,
+      size: positive(order.widthM) && positive(order.heightM)
+        ? [order.widthM, order.heightM].map(value => Number((value * 100).toFixed(3))).join(" × ") : "",
+      printed: rollTotal("printed") ?? facts.printed, cut: rollTotal("cut") ?? facts.cut,
+      rolls,
+    };
+    if (group.department === "roll") {
+      return { ...projected, cutEmployeeCode: order.workspaceCutEmployee ?? (rolls ? "" : null) };
+    }
+    return {
+      ...projected,
+      taken: order.workspaceTaken ?? null,
+      fingerprint: createHash("sha256").update(JSON.stringify([
+        group.id, row.article, order.rawUid, row.plan, row.machine, row.sheetsInProduct, row.multiplicity, areaPerPiece,
+      ])).digest("hex"),
+    };
+  });
+}
+
+async function stockFeed(bindings, store, department, id, revision) {
+  const snapshot = await (store.assemblySourceSnapshot ? store.assemblySourceSnapshot() : store.snapshot("printing"));
+  const now = store.now();
+  if (!Number.isSafeInteger(snapshot?.at) || snapshot.at > now + 60_000 || now - snapshot.at >= cloudConfig(bindings).snapshotMaxAgeMs ||
+      snapshot.value?.ok !== true || snapshot.value?.stale === true) {
+    throw new CloudError("zzz_stock_snapshot_stale", "РИТМ ещё не подтвердил свежий список запасов.", 503);
+  }
+  if (revision !== null && Number(revision) !== snapshot.at) {
+    throw new CloudError("zzz_stock_revision_changed", "РИТМ обновил запасы. Повторите чтение списка.", 409);
+  }
+  const source = snapshot.value[department === "box" ? "stockBox" : "stockRoll"];
+  const documentId = sourceId(bindings, department === "box" ? "stockBoxPrintingId" : "stockRollPrintingId");
+  const unconfirmed = () => new CloudError("zzz_stock_snapshot_unavailable", "РИТМ не подтвердил листы и состав запасов участка.", 503);
+  if (!documentId || source?.status !== "available" || source.workspaceReady !== true ||
+      !Array.isArray(source.sheets) || source.sheets.length !== stockLists.size || !Array.isArray(source.orders)) throw unconfirmed();
+  const groups = new Map();
+  const names = new Set();
+  for (const { gid, name } of source.sheets) {
+    const listId = `${documentId}:${gid}`;
+    const destination = stockLists.get(name);
+    if (!validSupplyId(listId) || !Number.isSafeInteger(gid) || !destination || names.has(name) || groups.has(gid)) throw unconfirmed();
+    names.add(name);
+    groups.set(gid, { id:listId, name, department, destination, kind:"stock", market:"OZON", orders:[], archivedUids:[] });
+  }
+  const uids = new Set();
+  for (const order of source.orders) {
+    const group = groups.get(order?.sheetId);
+    const key = JSON.stringify([order?.sheetId, order?.rawUid]);
+    if (!group || order.sheetName !== group.name || order.spreadsheetId !== documentId || order.sourceId !== `${department}-printing` ||
+        typeof order.rawUid !== "string" || !order.rawUid.trim() || order.rawUid.length > 240 || uids.has(key)) throw unconfirmed();
+    uids.add(key);
+    if (order.archived === true) group.archivedUids.push(order.rawUid);
+    else {
+      if (!Number.isSafeInteger(order.quantity) || order.quantity <= 0 || typeof order.article !== "string" ||
+          !order.article.trim() || order.article.startsWith("#") || order.article.length > 160 ||
+          !Number.isSafeInteger(order.row) || order.row < 5) throw unconfirmed();
+      group.orders.push(order);
+    }
+  }
+  const metadata = { sourceRevision:snapshot.at, at:new Date(snapshot.at).toISOString(), stale:false };
+  if (id) {
+    const selected = [...groups.values()].find(group => group.id === id);
+    if (!selected) throw new CloudError("unknown_printing_stock", "РИТМ не подтвердил этот список запасов.", 404);
+    return { id, ...metadata, detailsAvailable:true, rows:stockRows(selected), archivedUids:selected.archivedUids };
+  }
+  const supplies = [...groups.values()].map(group => {
+    const { orders, archivedUids, ...item } = group;
+    const progress = summarizeShipment(stockRows(group).map(row => department === "roll"
+      ? { ...row, cutAvailable:rollCutAvailable(row.rolls,row.printed,row.cut) } : row));
+    return { ...item, status:"open", count:orders.length, progress };
+  });
+  return { ...metadata, supplies };
+}
+
 export async function zzzPrintingSupplyFeed(request, bindings, store) {
   if (!matchesSupplyReadSignature(request, bindings.RITM_ZZZ_SUPPLY_SECRET, store.now())) {
     throw new CloudError("zzz_supply_forbidden", "Служебный доступ ZZZ не подтверждён.", 403);
@@ -103,12 +189,15 @@ export async function zzzPrintingSupplyFeed(request, bindings, store) {
   const id = values.get("supply");
   const revision = values.get("revision");
   const since = values.get("since");
-  if ([...values].some(([name]) => !["department", "supply", "revision", "since"].includes(name) || values.getAll(name).length !== 1) ||
+  const stock = values.get("stock");
+  if ([...values].some(([name]) => !["department", "supply", "revision", "since", "stock"].includes(name) || values.getAll(name).length !== 1) ||
       !isPrintingDepartment(department) || (id !== null && !validSupplyId(id)) ||
+      (stock !== null && stock !== "1") ||
       (since !== null && !/^\d{13}$/.test(since)) ||
       (revision !== null && (!id || !/^\d{13}$/.test(revision)))) {
     throw new CloudError("zzz_supply_query_invalid", "Укажите участок, поставку и ревизию для чтения.", 400);
   }
+  if (stock === "1") return json(await stockFeed(bindings, store, department, id, revision));
   const result = await readConfirmedSupplySource(bindings, store, (feed, snapshot) => {
     if (revision !== null && Number(revision) !== feed.sourceRevision) {
       throw new CloudError("zzz_supply_revision_changed", "РИТМ обновил состав. Запросите список поставок повторно.", 409);

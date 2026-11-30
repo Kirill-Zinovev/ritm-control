@@ -509,6 +509,14 @@ async function requirePrintingWorkspaceAccess(request,bindings,key) {
   await verifyPrintingWorkspaceBridge(request,bindings);
 }
 
+function scheduleStockSnapshotRefresh(ctx, bindings, store, fetcher) {
+  if (!ctx?.waitUntil || !bindings.RITM_ZZZ_SUPPLY_SECRET || localProductionEnabled(bindings)) return;
+  ctx.waitUntil((async () => {
+    if (!await store.productionSnapshotReadAllowed() || await store.leaseIsActive("refresh:printing")) return;
+    await refreshSnapshot("printing", bindings, store, { fetcher, assemblyOnly: true, isolatedAssemblyCache: true });
+  })().catch(failure => console.warn("zzz_stock_refresh", failure?.code || "refresh_failed")));
+}
+
 export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {}) {
   const url = new URL(request.url), path = url.pathname;
   const localProduction = localProductionEnabled(bindings);
@@ -516,8 +524,17 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
   try {
     if (path === '/api/printing-workspace-feed') {
       methods(request,['GET']);
-      if (!request.headers.has("authorization") && !request.headers.has("x-ritm-bridge-id") && hasSupplyReadSignature(request))
-        return await zzzPrintingSupplyFeed(request, bindings, new CloudStore(bindings.DB));
+      if (!request.headers.has("authorization") && !request.headers.has("x-ritm-bridge-id") && hasSupplyReadSignature(request)) {
+        const store = new CloudStore(bindings.DB);
+        try {
+          return await zzzPrintingSupplyFeed(request, bindings, store);
+        } catch (error) {
+          if (["zzz_stock_snapshot_stale", "zzz_stock_snapshot_unavailable"].includes(error.code)) {
+            scheduleStockSnapshotRefresh(ctx, bindings, store, fetcher);
+          }
+          throw error;
+        }
+      }
       if (localProduction) throw localRouteUnavailable();
       await requirePrintingWorkspaceAccess(request,bindings,'RITM_PRINTING_WORKSPACE_TOKEN');
       const sourceUrl = new URL('/api/printing',url);
@@ -989,6 +1006,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           throw new CloudError('stock_close_unavailable',message,409);
         }
       },{waitMs:3000});
+      if (operation.status === "verified") scheduleStockSnapshotRefresh(ctx, bindings, store, fetcher);
       return json({ok:true,operation});
     }
     if(path==='/api/stocks/close/batch') {
@@ -1004,6 +1022,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         for(const receipt of receipts)if(receipt.status==='verified'&&!alreadyClosed.has(receipt.id))appendAudit(scope,principal,path,receipt);
         return receipts.map(({id,status,message})=>({id,status,message}));
       },{waitMs:3000});
+      if (results.some(result => result.status === "verified")) scheduleStockSnapshotRefresh(ctx, bindings, store, fetcher);
       return json({ok:true,results});
     }
     if (path === '/api/stocks/preview') {
@@ -1045,6 +1064,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         }
       });
       if(result.operation?.status==='verified' && ctx?.waitUntil)ctx.waitUntil(drainBitrixNotifications(bindings,store,fetcher).catch(()=>{}));
+      if (result.operation?.status === "verified") scheduleStockSnapshotRefresh(ctx, bindings, store, fetcher);
       return json({ok:true,...result});
     }
     if (path === "/api/cloud/export") { methods(request,["GET"]);return json(await exportCloud(bindings,store)); }

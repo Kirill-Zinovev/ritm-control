@@ -52,11 +52,15 @@ const qty = value => typeof value === 'number' && Number.isFinite(value) ? value
 export const rowKey = order => order.uid + ':' + order.row;
 
 function lookupRolls(sheets) {
-  const byName = new Map(sheets.map(sheet => [sheet.properties.title,sheet.data?.[0]]));
+  const byName = new Map(sheets.map(sheet => [sheet.properties.title,grid(sheet.data?.[0])]));
+  return lookupRollsBySheet(byName);
+}
+
+export function lookupRollsBySheet(byName) {
   if (!byName.has('ROLLS_V2') && !byName.has('_SYSTEM_ROLLS')) return () => null;
   const index = (name, key) => {
     const entries = new Map();
-    for (const row of grid(byName.get(name)).slice(1)) {
+    for (const row of (byName.get(name) || []).slice(1)) {
       const id = key(row);
       if (id == null) continue;
       const existing = entries.get(id);
@@ -70,7 +74,7 @@ function lookupRolls(sheets) {
   const legacy = index('_SYSTEM_ROLLS', row => row[8] ? row[0] : null);
   const indexJournal = (name,idCol,opCol,qtyCol) => {
     const entries = new Map();
-    for (const entry of grid(byName.get(name)).slice(1)) {
+    for (const entry of (byName.get(name) || []).slice(1)) {
       if (!entry[idCol]) continue;
       const operation = norm(entry[opCol]).replace(/^порезка$/, 'резка');
       const key = JSON.stringify([entry[idCol],operation]);

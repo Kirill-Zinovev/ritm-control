@@ -1,5 +1,6 @@
 import { sourceTimestamp } from "./timestamps.js";
 import { privateGoogleSource } from "./privateGoogleConfig.js";
+import { lookupRollsBySheet } from "./cloud/printing-workspace/workspace-data.mjs";
 const RITM_BRIDGE = { timezone: "Europe/Moscow" };
 function ritmBridgeNumber_(v) {
   var n =
@@ -352,16 +353,18 @@ export function indexOrders(sheets) {
       assemblyShipmentId = null,
       stockUidColumn = null,
       stockHistoryAllows = null,
+      stockWorkspace = false,
     } = sheet;
     const headers = rows[headerRow - 1] || [];
     const managedWorkspace = /^RITM-SUPPLY-[a-f0-9-]{36}$/i.test(assemblyShipmentId || "");
-    const workspaceColumn = (...names) => managedWorkspace
+    const workspaceColumn = (...names) => managedWorkspace || stockWorkspace
       ? headers.findIndex((header) => names.includes(normal(header)))
       : -1;
     const workspaceLayoutColumn = workspaceColumn("макет", "наличие макета", "макеты");
     const workspaceMaterialColumn = workspaceColumn("материал", "материал печати");
     const workspaceTakenColumn = workspaceColumn("взяли в работу", "взяли в рабоу", "взят в работу");
     const workspaceTakenAtColumn = workspaceColumn("дата взятия в работу");
+    const workspaceCutterColumn = workspaceColumn("код сотрудника порезки", "сотрудник порезки", "резчик");
     const shopColumn = headers.findIndex((header) => normal(header) === "магазин");
     const machineColumn = headers.findIndex((header) => normal(header) === "станок");
     const photoColumn = headers.findIndex((header) => normal(header) === "фото");
@@ -396,29 +399,31 @@ export function indexOrders(sheets) {
       const found = findColumn(...names);
       return found >= 0 ? found : legacyLayout ? fallback : -1;
     };
-    const sheetsColumn = fieldColumn(5, "Кол-во листов");
+    const sheetsColumn = fieldColumn(5, "Кол-во листов", ...(stockWorkspace ? ["Листов на изделие", "Количество листов"] : []));
     const multiplicityColumn = fieldColumn(-1, "Кратность");
     const widthColumn = fieldColumn(7, "Ширина");
     const heightColumn = fieldColumn(8, "Высота");
     const areaColumn = fieldColumn(9, "Объем на все кол-во скинули");
     const rollPrintColumn = fieldColumn(19, "Прогресс печати");
-    const namedRollCutColumn = findColumn("Прогресс порезки");
+    const namedRollCutColumn = findColumn("Прогресс порезки", ...(stockWorkspace ? ["Прогресс резки"] : []));
     const rollCutColumn = namedRollCutColumn >= 0 ? namedRollCutColumn : legacyLayout ? 20 : -1;
-    const rollRemainingColumn = fieldColumn(23, "Остаток по печати:", "Остаток по печати");
+    const rollRemainingColumn = fieldColumn(23, "Остаток по печати:", "Остаток по печати", ...(stockWorkspace ? ["Остаток по печати шт", "Остаток печати"] : []));
     // The stock-only header can occur more than once on unrelated seasonal
     // templates. Resolve it only when the stock history proof is available.
     const stockRemainingColumn = typeof stockHistoryAllows === 'function' ? findColumn("Кол-во осталось") : -1;
-    const rollStartEvidenceColumns = [findColumn('Печать'),findColumn('Порезка'),findColumn('Дата готовности печати'),findColumn('Дата готовности порезки'),findColumn('Рулоны')];
+    const rollStartEvidenceColumns = [findColumn('Печать'),findColumn('Порезка', ...(stockWorkspace ? ['Резка'] : [])),findColumn('Дата готовности печати'),findColumn('Дата готовности порезки', ...(stockWorkspace ? ['Дата готовности резки'] : [])),findColumn('Рулоны')];
     const boxPrintColumn = fieldColumn(
       17,
       "Готовность печати",
       "Завершил печать",
+      ...(stockWorkspace ? ["Завершили печать"] : []),
       "Печать завершена",
       "Завершена печать",
     );
     const namedBoxCutColumn = findColumn(
       "Готовность порезки",
       "Завершил порезку",
+      ...(stockWorkspace ? ["Завершили порезку"] : []),
       "Порезка завершена",
       "Завершена порезка",
     );
@@ -579,12 +584,15 @@ export function indexOrders(sheets) {
         machineSource: machineColumn >= 0 && String(r[machineColumn] || "").trim() ? "supply" : null,
         productName: nameColumn >= 0 ? String(r[nameColumn] || "").trim() : "",
         photoUrl: safeWorkloadPhoto(photoColumn >= 0 ? r[photoColumn] : ""),
-        ...(managedWorkspace && {
+        ...((managedWorkspace || stockWorkspace) && {
           workspaceLayout,
           workspaceMaterial: String(r[workspaceMaterialColumn] ?? "").trim(),
           ...(sourceId === "box-printing" && {
             workspaceTaken: workspaceTaken === "true" ? quantity : untouchedBox ? 0 : null,
           }),
+        }),
+        ...(stockWorkspace && sourceId === 'roll-printing' && {
+          workspaceCutEmployee: workspaceCutterColumn >= 0 ? String(r[workspaceCutterColumn] ?? '').trim() : null,
         }),
         assemblyShipmentId,
         quantity,
@@ -962,12 +970,31 @@ export async function loadStockRollPrinting(fetcher, printing, {spreadsheetId, s
       }
       if(!unidentifiable)stockHistoryAllows=(uid,sheetName,article)=>!uids.has(uid)&&!pairs.has(JSON.stringify([sheetName,article]))&&!ambiguousArticles.has(article);
     }
-    const index=indexOrders(exports.map(sheet=>({...sheet,headerRow:4,dataStartRow:5,uidHeaderRow:1,journalAliases:[],sourceId:'roll-printing',sourceName:'Запасы · рулонная печать',site:'Запасы · рулонная печать',spreadsheetId,sourceUrl:sheetUrl(spreadsheetId,sheet.gid),stockHistoryAllows})));
+    const index=indexOrders(exports.map(sheet=>({...sheet,headerRow:4,dataStartRow:5,uidHeaderRow:1,journalAliases:[],sourceId:'roll-printing',sourceName:'Запасы · рулонная печать',site:'Запасы · рулонная печать',spreadsheetId,sourceUrl:sheetUrl(spreadsheetId,sheet.gid),stockWorkspace:true,stockHistoryAllows})));
+    if (historyValid) {
+      const rollsFor = lookupRollsBySheet(new Map([
+        ['ROLLS_V2',histories[0]], ['ROLLS_V2_PROGRESS',histories[1]], ['Журнал выпуска',journal],
+      ]));
+      for (const order of index.orders) {
+        const rolls = rollsFor(order).map(roll => ({ ...roll, number: Number(roll.number) || 1 }));
+        const assigned = new Set(rolls.map(roll => roll.id));
+        const coherent = rolls.every(roll => roll.name && Number.isSafeInteger(roll.quantity) && Number.isSafeInteger(roll.number) && roll.number > 0 &&
+          Number.isSafeInteger(roll.cut) && Number.isSafeInteger(roll.printed) &&
+          roll.cut <= roll.printed && roll.printed <= roll.quantity) && assigned.size === rolls.length;
+        if (rolls.length && coherent &&
+            ['printed','cut'].every((key,index) => {
+              const observed = index === 0 ? order.printProgress : order.cutProgress;
+              return observed == null || Math.abs(observed - rolls.reduce((sum,roll) => sum + roll[key],0)) < 1e-8;
+            })) order.workspaceRolls = rolls;
+        else if (!rolls.length && order.planningPhysicalUnits === false && order.planningPrinted === 0 &&
+            order.planningCut === 0) order.workspaceRolls = [];
+      }
+    }
     await appendStockArchivedOrders(fetcher,index,{spreadsheetId,sheets,archiveId,sourceId:'roll-printing'});
     const common={name:'Журнал запасов · рулонная печать',sourceId:'roll-printing'};
     const facts=collectJournalPrinting(index,journal.slice(1),{...common,eventIdPrefix:'journal:stock-roll:'});
     const cuts=collectJournalCutting(index,journal.slice(1),{...common,eventIdPrefix:'journal:stock-roll:cut:'});
-    return {...printing,events:[...printing.events,...facts.events],cutEvents:[...printing.cutEvents,...cuts.events],issues:[...(printing.issues||[]),...facts.issues,...cuts.issues],stockRoll:{status:'available',orders:index.orders,reason:null}};
+    return {...printing,events:[...printing.events,...facts.events],cutEvents:[...printing.cutEvents,...cuts.events],issues:[...(printing.issues||[]),...facts.issues,...cuts.issues],stockRoll:{status:'available',orders:index.orders,reason:null,sheets,workspaceReady:index.issues.length===0}};
   } catch(error) {
     return {...printing,stockRoll:{status:'unavailable',orders:[],reason:'Журнал запасов рулонной печати недоступен или не подтверждён.'}};
   }
@@ -989,12 +1016,12 @@ export async function loadStockBoxOrders(fetcher, printing, {spreadsheetId, shee
           String(header[29] || '').trim() || (uidHeader >= 0 && uidHeader !== 29) ||
           (String(top[29] || '').trim() && String(top[29]).trim() !== 'UID'))
         throw new Error('stock uid schema changed');
-      return {...s,rows,headerRow:4,dataStartRow:5,uidHeaderRow:1,stockUidColumn:29,journalAliases:[],sourceId:'box-printing',sourceName:'Запасы · бокс',site:'Бокс',spreadsheetId,sourceUrl:sheetUrl(spreadsheetId,s.gid)};
+      return {...s,rows,headerRow:4,dataStartRow:5,uidHeaderRow:1,stockUidColumn:29,stockWorkspace:true,journalAliases:[],sourceId:'box-printing',sourceName:'Запасы · бокс',site:'Бокс',spreadsheetId,sourceUrl:sheetUrl(spreadsheetId,s.gid)};
     }));
     const index=indexOrders(exports);
     if(index.issues.length)throw new Error('stock source invalid');
     await appendStockArchivedOrders(fetcher,index,{spreadsheetId,sheets,archiveId,sourceId:'box-printing'});
-    return {...printing,stockBox:{status:'available',orders:index.orders,reason:null}};
+    return {...printing,stockBox:{status:'available',orders:index.orders,reason:null,sheets,workspaceReady:true}};
   } catch(error) {return {...printing,stockBox:{status:'unavailable',orders:[],reason:'Планы запасов бокса недоступны или не подтверждены.'}};}
 }
 

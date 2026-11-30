@@ -165,6 +165,48 @@ test("a newly confirmed mixed RITM supply is delivered to both printing queues a
   }
 });
 
+test("signed stock feed keeps physical lists, stable row identities and confirmed roll composition", async t => {
+  const { api, snapshot, save, roll, box } = await setup(t);
+  const stockBoxId = "test-box-stock-dedicated-book";
+  const stockRollId = "test-roll-stock-dedicated-book";
+  const env = { RITM_GOOGLE_STOCK_BOX_PRINTING_ID:stockBoxId, RITM_GOOGLE_STOCK_ROLL_PRINTING_ID:stockRollId };
+  const lists = [{gid:21,name:"Запасы склад"},{gid:22,name:"Срочные 2 этаж"}];
+  const common = { sheetId:21,sheetName:lists[0].name,rawUid:"confirmed-stock-uid",row:9,quantity:20 };
+  const currentRoll = { id:"roll-1",name:"п347",number:1,quantity:8,printed:8,cut:2 };
+  const stock = (part, document, fields) => ({ status:"available", workspaceReady:true,sheets:lists,orders:[{
+    ...indexOrders([part.sheet]).orders[0], ...common,...fields,spreadsheetId:document,
+  },{
+    archived:true,rawUid:"verified-archived-stock-uid",sheetId:21,sheetName:lists[0].name,sourceId:part.sourceId,spreadsheetId:document,
+  }] });
+  const data = { ...snapshot,
+    stockRoll:stock(roll,stockRollId,{workspaceRolls:[currentRoll]}),
+    stockBox:stock(box,stockBoxId,{workspaceTaken:20,planningPrinted:2,planningCut:1}),
+  };
+  const at = await save(data);
+  const get = (department, params = "") => api(signed(`${printing}?department=${department}&stock=1${params}`), env);
+  for (const [department, document] of [["box",stockBoxId],["roll",stockRollId]]) {
+    const list = await body(await get(department,"&since="+String(at+1)));
+    assert.deepEqual(list.supplies.map(item => [item.id,item.kind,item.destination,item.count]), [
+      [document+":21","stock","warehouse",1],[document+":22","stock","urgent",0],
+    ]);
+    const details = await body(await get(department,`&supply=${document}:21&revision=${at}`));
+    assert.deepEqual(details.archivedUids,["verified-archived-stock-uid"]);
+    assert.equal(details.rows[0].id, common.rawUid);
+    assert.equal(details.rows[0].row, common.row);
+    if (department === "roll") {
+      assert.deepEqual(details.rows[0].rolls,[currentRoll]);
+      assert.deepEqual([details.rows[0].printed,details.rows[0].cut],[8,2]);
+    } else {
+      assert.deepEqual([details.rows[0].taken,details.rows[0].printed,details.rows[0].cut],[20,10,5]);
+    }
+    const empty = await body(await get(department,`&supply=${document}:22&revision=${at}`));
+    assert.deepEqual(empty.rows,[]);
+  }
+  await body(await get("box",`&supply=${stockBoxId}:21&revision=${at-1}`),409);
+  await save({...data,stockRoll:{...data.stockRoll,workspaceReady:false}},at+1);
+  await body(await get("roll"),503);
+});
+
 test("the independent credential grants neither legacy write/refresh/events nor authenticated work queries", async t => {
   const { api, get, roll } = await setup(t);
   const endpoint = printing + "?department=roll";
