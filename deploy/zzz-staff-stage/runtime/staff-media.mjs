@@ -229,6 +229,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     return serve(Number.isInteger(index) && index >= 0 && index < 300 && list?.[index === 0 ? 0 : index + 1],req);
   }
   function rewriteable(app,u,method) {
+    if (method === "POST") return app === "main" && u.pathname === "/api/stocks/preview";
     if (method !== "GET") return false;
     if (app === "main") return /^\/api\/(?:printing|production|production-jobs|warehouse)(?:\/|$)/.test(u.pathname);
     if (app === "printing") return ["/api/printing-workspace","/api/printing-cutter"].includes(u.pathname);

@@ -76,7 +76,8 @@ async function fixture(t,{cache=true}={}) {
   } finally { a.close(); p.close(); }
   media = await staffMedia({stageRoot:root,filenames,key:Buffer.alloc(32,3),
     getBucket:async()=>({get:async key=>key==="catalog/images/"+hash(other) ? {size:png.length,arrayBuffer:async()=>png} : null}),
-    fetchWorker:async()=>Response.json({department:"box"})});
+    fetchWorker:async(app)=>Response.json(app === "main" ?
+      {authorized:true,role:"manager"} : {department:"box"})});
   async function rows(articles,supply="spb") {
     const request = new Request(origin+"/api/printing-workspace?supply="+supply,{headers:{cookie}});
     const rows = articles.map(article=>({article,id:rowId,photo:""}));
@@ -119,4 +120,29 @@ test("an older stage without supplemental cache can still serve original R2 phot
   const [row]=(await result.json()).rows;
   assert.ok(row.photo.includes("/images/"+hash(other)+"/"));
   assert.deepEqual(Buffer.from(await (await image(row.photo)).arrayBuffer()),png);
+});
+
+test("stock preview returns only session-bound local photos for available catalog images",async t => {
+  const {media} = await fixture(t);
+  const url = "https://zzz:8671/api/stocks/preview";
+  const mainCookie = "__Host-ritm_session=fixture-only";
+  const payload = {preview:{fingerprint:"unchanged",changes:[
+    {article:"MATCH",photoUrl:source},
+    {article:"MISSING",photoUrl:"https://images.example.test/missing.png"},
+  ]}};
+  const preview = new Request(url,{method:"POST",headers:{cookie:mainCookie}});
+  const response = await media.decorate("main",preview,Response.json(payload));
+  const value = await response.json();
+  const [cached,missing] = value.preview.changes;
+  assert.equal(value.preview.fingerprint,"unchanged");
+  assert.match(cached.photoUrl,new RegExp("^/api/staff-media/images/" + hash(source) + "/[a-f0-9]{64}$"));
+  assert.equal(missing.photoUrl,"");
+  const image = await media.image("main",new Request(new URL(cached.photoUrl,url),{headers:{cookie:mainCookie}}));
+  assert.equal(image.status,200);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()),png);
+  const error = Response.json({message:"Check the draft"},{status:409});
+  assert.equal(await media.decorate("main",preview,error),error);
+  const save = new Request("https://zzz:8671/api/stocks",{method:"POST",headers:{cookie:mainCookie}});
+  const saved = Response.json(payload);
+  assert.equal(await media.decorate("main",save,saved),saved);
 });

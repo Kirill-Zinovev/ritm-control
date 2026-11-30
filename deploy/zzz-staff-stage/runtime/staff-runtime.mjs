@@ -280,9 +280,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         const browser = new Request(req.url,{method:req.method,headers:safe});
         const localImage = await media.image(app,browser);
         if (localImage) return localImage;
-        return media.decorate(app,browser,await fetchWorker(app,req,safe));
       }
-      return fetchWorker(app, req, safe);
+      return media.decorate(app,req,await fetchWorker(app,req,safe));
     }
     async function importStatus() {
       if (!currentSupply) return undefined;
