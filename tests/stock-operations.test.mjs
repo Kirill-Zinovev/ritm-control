@@ -153,6 +153,38 @@ test('an ambiguous increase cannot advance or write the next department',async()
  assert.equal(checks,0);assert.deepEqual(f.writes,['roll']);
 });
 
+test('confirmed Roll catalog readback resumes the original Box step without replaying Roll',async()=>{
+ const f=fixture(),input={destination:'warehouse',lines:[{article:'A',quantity:5},{article:'B',quantity:6},{article:'C',quantity:8}]};
+ const catalog=f.service.catalog;
+ f.service.catalog=async lines=>{
+  const source=await catalog(lines);
+  source.OZON.push(['C','C','2-GO']);
+  source.extensions.push(['C','UF']);
+  return source;
+ };
+ f.adapters.roll.read=async()=>[{row:5,article:'B',quantity:10}];
+ const preview=await f.service.preview(input),request={operationId:randomUUID(),input,expectedFingerprint:preview.fingerprint};
+ f.adapters.roll.write=async(_plan,id)=>{f.writes.push({department:'roll',id});throw new Error('lost reply');};
+ f.adapters.roll.inspect=async()=>({status:'uncertain'});
+ f.adapters.roll.verify=async()=>false;
+ let confirmed=false;
+ f.adapters.roll.verifyCatalogCommit=async plan=>{
+  assert.deepEqual(plan.entries.map(entry=>entry.action),['increase','insert']);
+  return confirmed;
+ };
+ f.adapters.box.write=async(_plan,id)=>{
+  assert.deepEqual(f.saved.get(id).steps.map(step=>step.status),['verified','writing']);
+  f.writes.push({department:'box',id});
+ };
+ assert.equal((await f.service.execute(request)).status,'uncertain');
+ assert.equal((await f.service.execute(request)).status,'uncertain');
+ assert.deepEqual(f.writes.map(write=>write.department),['roll']);
+ confirmed=true;
+ assert.equal((await f.service.execute(request)).status,'verified');
+ assert.equal((await f.service.execute(request)).status,'verified');
+ assert.deepEqual(f.writes.map(write=>[write.department,write.id]),[['roll',request.operationId],['box',request.operationId]]);
+});
+
 test('failed retry preflight after an uncertain dispatch never clears the original request',async()=>{
  const f=fixture(),input={destination:'urgent',lines:[{article:'A',quantity:5}]};
  f.adapters.box.read=async()=>[{row:5,article:'A',quantity:10}];

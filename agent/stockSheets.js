@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { stockCellRequests } from './stockCells.js';
 import { boxStockXeroxFormat } from './stockReadiness.js';
+import { sheetCatalogFormula } from './productionCatalogSheet.js';
 const targetName = destination => destination==='warehouse'?'Запасы склад':destination==='urgent'?'Срочные 2 этаж':'';
 const fail = message => { throw Object.assign(new Error(message),{code:'stock_source_unavailable',status:409}); };
 const entered=(cell)=>cell?.userEnteredValue?.stringValue??cell?.userEnteredValue?.numberValue??cell?.userEnteredValue?.boolValue??'';
@@ -46,6 +47,29 @@ const enteredValue = cell => {
   return value?.stringValue === '' ? null : value ?? null;
 };
 const articleKey = article => String(article||'').trim().toUpperCase().replace(/\(OZ\)$/u,'').trim();
+const stockCatalogColumns = new Map([[1,1],[3,6],[6,2],[7,3],[12,4],[13,5],[26,8]]);
+
+function catalogFormula(scope,row,column) {
+  const field=stockCatalogColumns.get(column);
+  return field ? sheetCatalogFormula(scope,row,field) : null;
+}
+
+function hasCommittedRollCatalog(snapshot,entries,scope){
+  const additions=entries.filter(entry=>entry.action==='insert');
+  if(!additions.length || !entries.some(entry=>entry.action==='increase'))return false;
+  const positionsByUid=new Map();
+  for(const [index,data] of snapshot.data.entries()){
+    const uid=entered(data?.values?.[29]);
+    if(typeof uid==='string' && uid)positionsByUid.set(uid,positionsByUid.has(uid)?null:index+1);
+  }
+  return entries.every(entry=>entry.department==='roll' && entry.uid &&
+    positionsByUid.get(entry.uid)===entry.row &&
+    Number.isSafeInteger(entry.previousQuantity) && entry.newQuantity>entry.previousQuantity) &&
+    additions.every(entry=>entry.assemblyCatalog===true && /^ritm-[a-f0-9-]{36}-\d+$/i.test(entry.uid) &&
+      [...stockCatalogColumns.keys()].every(column=>
+        snapshot.data[entry.row-1]?.values?.[column]?.userEnteredValue?.formulaValue===catalogFormula(scope,entry.row,column)));
+}
+
 export class StockSheetsAdapter {
   constructor({reader,writer,spreadsheetId,department,readiness,layouts}){
     if(!reader||!writer||!spreadsheetId||!['roll','box'].includes(department)||!readiness||!layouts)throw new TypeError('Stock adapter requires source, journal and layout readers');
@@ -104,20 +128,38 @@ export class StockSheetsAdapter {
     if(plan.spreadsheetId!==this.spreadsheetId||typeof this.writer.inspectStockPlan!=='function')return null;
     return this.writer.inspectStockPlan({operationId,sheetId:plan.sheetId,entries:plan.entries});
   }
-  async verify(plan){
+  async verifyCatalogCommit(plan){
+    if(this.department!=='roll')return false;
+    return this.verify(plan,{catalogRecovery:true});
+  }
+  async verify(plan,{catalogRecovery=false}={}){
+    if(plan.spreadsheetId!==this.spreadsheetId)return false;
     const fresh=await readStockSnapshot(this.reader,this.spreadsheetId,plan.destination);
     if(fresh.sheetId!==plan.sheetId)return false;
-    for (const request of plan.requests.filter(request => plan.entries.some(entry => entry.action==='insert' && entry.row-1===request.updateCells?.start?.rowIndex))) {
+    const scope={market:'OZON',shop:'',department:this.department,stock:true};
+    if(catalogRecovery && !hasCommittedRollCatalog(fresh,plan.entries,scope))return false;
+    const additions=new Map(plan.entries.filter(entry=>entry.action==='insert').map(entry=>[entry.row-1,entry]));
+    for (const request of plan.requests) {
       const update = request.updateCells;
       const start = update?.start;
+      const entry = additions.get(start?.rowIndex);
+      if(!entry)continue;
       const expected = update?.rows?.[0]?.values?.[0];
+      if(start.sheetId!==plan.sheetId || !expected)return false;
+      const cell=fresh.data[start.rowIndex]?.values?.[start.columnIndex];
+      const actual=enteredValue(cell);
       // The stock gateway can enrich an initially empty extension from the
       // catalog. This does not change the identity or quantity of the insert.
-      if (!plan.entries.find(entry=>entry.row-1===start?.rowIndex)?.assemblyCatalog &&
-          start?.sheetId === plan.sheetId && start.columnIndex === 5 && expected?.userEnteredValue?.stringValue === '' &&
-          fresh.data[start.rowIndex]?.values?.[5]?.userEnteredValue?.stringValue?.trim()) continue;
-      if (!start || start.sheetId !== plan.sheetId || !expected ||
-          JSON.stringify(enteredValue(fresh.data[start.rowIndex]?.values?.[start.columnIndex])) !== JSON.stringify(enteredValue(expected))) return false;
+      if (!entry.assemblyCatalog && start.columnIndex===5 && expected.userEnteredValue?.stringValue==='' &&
+          actual?.stringValue?.trim())continue;
+      if(entry.assemblyCatalog && expected.userEnteredValue?.formulaValue && actual?.formulaValue &&
+          actual.formulaValue===catalogFormula(scope,entry.row,start.columnIndex))continue;
+      // Older Roll rows may lack layout and width after a catalog refresh.
+      // Only recovery with the full catalog profile and unique saved UIDs
+      // can establish completion despite these auxiliary fields being blank.
+      if(catalogRecovery && (start.columnIndex===2 || start.columnIndex===8) &&
+          !actual && !cell?.effectiveValue)continue;
+      if(JSON.stringify(actual)!==JSON.stringify(enteredValue(expected)))return false;
     }
     for(const entry of plan.entries){
       const current=fresh.rows.find(row=>row.row===entry.row&&row.article===entry.article&&row.quantity===entry.newQuantity);

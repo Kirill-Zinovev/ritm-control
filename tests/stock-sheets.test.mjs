@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readStockRows,StockSheetsAdapter} from '../agent/stockSheets.js';
 import {stockCellRequests} from '../agent/stockCells.js';
+import {sheetCatalogFormula} from '../agent/productionCatalogSheet.js';
 
 function fixture(){
  const rows=Array.from({length:6},()=>({values:Array(30).fill(null)}));
@@ -54,12 +55,67 @@ test('readback rejects a missing readiness update even when the plan was saved',
 test('insert verification accepts an automatically populated extension but still checks the ID and plan',async()=>{
  const f=fixture(),adapter=new StockSheetsAdapter({reader:f.reader,writer:{request:async()=>{}},spreadsheetId:'book',department:'box',layouts:async()=>new Set(),readiness:async()=>({})});
  const entry={row:6,article:'B',newQuantity:3,action:'insert',uid:'ritm-11111111-1111-4111-8111-111111111111-1',department:'box',layoutPresent:true};
- const plan={destination:'warehouse',sheetId:7,entries:[entry],requests:stockCellRequests(7,[entry])};
+ const plan={destination:'warehouse',spreadsheetId:'book',sheetId:7,entries:[entry],requests:stockCellRequests(7,[entry])};
  for(const request of plan.requests){const {start,rows}=request.updateCells;f.rows[start.rowIndex].values[start.columnIndex]=rows[0].values[0];}
  f.rows[5].values[5]={userEnteredValue:{stringValue:'XPA'}};
  assert.equal(await adapter.verify(plan),true);
  f.rows[5].values[29]={userEnteredValue:{stringValue:'other-id'}};
  assert.equal(await adapter.verify(plan),false);
+});
+
+function catalogCommitFixture(department) {
+ const f=fixture();
+ const readiness={remainingPrint:15,printing:{actual:0,complete:false,percent:0},cutting:{actual:0,complete:false,percent:0}};
+ const adapter=new StockSheetsAdapter({reader:f.reader,writer:{},spreadsheetId:'book',department,
+  layouts:async()=>new Set(),readiness:async()=>department==='roll'?readiness:{printing:false,cutting:false}});
+ const insert={row:6,article:'B',previousQuantity:0,newQuantity:3,action:'insert',department,
+  uid:'ritm-11111111-1111-4111-8111-111111111111-1',layoutPresent:true,assemblyCatalog:true,
+  machine:department==='roll'?'2-GO':'XEROX',store:'1',extension:'UF',sheetsPerUnit:1,stockMultiplicity:1,
+  photoUrl:'https://images.example.test/product.jpg',stockDetails:{size:'28x20',printFolder:'Напечатать'}};
+ const increase={row:5,article:'A',previousQuantity:12,newQuantity:15,action:'increase',department,
+  uid:'ritm-22222222-2222-4222-8222-222222222222-1',
+  readiness:department==='roll'?readiness:{printing:false,cutting:false}};
+ const entries=[insert,increase];
+ const plan={destination:'warehouse',spreadsheetId:'book',sheetId:7,entries,requests:stockCellRequests(7,entries)};
+ for(const {updateCells:{start,rows}} of plan.requests)f.rows[start.rowIndex].values[start.columnIndex]=rows[0].values[0];
+ f.rows[4].values[29]={userEnteredValue:{stringValue:increase.uid}};
+ const cells=f.rows[5].values;
+ for(const [column,field] of [[2,1],[7,2],[8,3],[13,4],[14,5],[4,6],[27,8]]) {
+  cells[column-1]={userEnteredValue:{formulaValue:sheetCatalogFormula({market:'OZON',shop:'',department,stock:true},6,field)}};
+ }
+ return {adapter,cells,f,insert,increase,plan};
+}
+
+for(const department of ['roll','box'])test(department+' readback accepts the current stock catalog formulas at the correct row',async()=>{
+ const {adapter,cells,plan}=catalogCommitFixture(department);
+ assert.equal(await adapter.verify(plan),true);
+ cells[3]={userEnteredValue:{formulaValue:sheetCatalogFormula({market:'OZON',shop:'',department,stock:true},5,6)}};
+ assert.equal(await adapter.verify(plan),false,'a formula linked to a different product row must not pass');
+});
+
+test('the Roll catalog proof accepts a complete mixed write and rejects conflicting source data',async()=>{
+ const {adapter,cells,f,insert,plan}=catalogCommitFixture('roll');
+ cells[2]=null;
+ cells[8]=null;
+ assert.equal(await adapter.verify(plan),false,'ordinary readback still requires layout and width');
+ assert.equal(await adapter.verifyCatalogCommit(plan),true);
+
+ const duplicate={values:Array(30).fill(null)};
+ duplicate.values[29]={userEnteredValue:{stringValue:insert.uid}};
+ f.rows.push(duplicate);
+ assert.equal(await adapter.verifyCatalogCommit(plan),false,'the same UID in an archived row is still ambiguous');
+ f.rows.pop();
+
+ const originalUid=cells[29];
+ cells[29]={userEnteredValue:{stringValue:'other-row'}};
+ assert.equal(await adapter.verifyCatalogCommit(plan),false,'the article and quantity alone do not prove a new row');
+ cells[29]=originalUid;
+ const catalogMachine=cells[3];
+ cells[3]={userEnteredValue:{formulaValue:sheetCatalogFormula({market:'OZON',shop:'',department:'roll',stock:true},5,6)}};
+ assert.equal(await adapter.verifyCatalogCommit(plan),false,'only that row’s exact live formula is proof');
+ cells[3]=catalogMachine;
+ f.rows[4].values[15]={userEnteredValue:{numberValue:12}};
+ assert.equal(await adapter.verifyCatalogCommit(plan),false,'a missed increase blocks continuation');
 });
 
 for(const department of ['box','roll'])test(department+' stock allocation skips archived UID and orphaned cells without changing them',async()=>{

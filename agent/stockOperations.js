@@ -85,11 +85,16 @@ export class StockOperations {
         if(!await this.writeStep(operation,step,{previouslyAttempted:true}))return;
         continue;
       }
+      let confirmed=false;
       if(receipt?.status==='verified'||step.plan?.entries?.every(entry=>entry.action==='insert' && entry.uid)){
-        let confirmed=false;
         try { confirmed=await this.adapters[step.department].verify(step.plan); } catch { /* leave uncertain */ }
-        if(confirmed){step.status='verified';this.store.put(operation);await this.checkpoint();continue;}
       }
+      if(!confirmed && step.department==='roll'){
+        // A completed write can outlive its gateway receipt. Do not resend it:
+        // the adapter must prove every original position from the live sheet.
+        try { confirmed=await this.adapters.roll.verifyCatalogCommit?.(step.plan); } catch { /* leave uncertain */ }
+      }
+      if(confirmed){step.status='verified';this.store.put(operation);await this.checkpoint();continue;}
       await this.saveUncertain(operation,'Не удалось подтвердить предыдущую запись. Список сохранён для сверки; повторное добавление заблокировано.');
       return;
     }
