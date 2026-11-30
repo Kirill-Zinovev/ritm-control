@@ -154,6 +154,72 @@ test("подтверждение магазина Ozon переносит одн
   assert.equal(f.db.sqlite.prepare("select qty from av2_allocations where position_id=?").get(before.id)?.qty,9);
 });
 
+test("подтверждение использует существующую позицию магазина и сохраняет её выработку и короба", async t => {
+  const f = await setup();
+  t.after(() => f.db.sqlite.close());
+  const shipmentId = "RITM-ROLL-66";
+  const sku = "KD-STORE-DUPLICATE";
+  const position = (article: string, store = ""): RitmSupply["positions"][number] => ({
+    positionId: shipmentId + "|uid:" + article + "|" + article,
+    sku: article, name: article, quantity: 10, sourceId: "roll-printing",
+    sheetId: 66, row: 2, rawUid: article,
+    store, storeStatus: store ? "matched" : "missing",
+  });
+  const original = position(sku);
+  const source: RitmSupply = {
+    shipmentId, title: "OZON СПБ 2-й магазин", market: "OZON", locked: false,
+    positions: [original, position("OTHER-UNCONFIRMED"), position("KEEP-CHECKING"), position("ALREADY-CONFIRMED", "2")],
+  };
+  const sync = async (revision: number) => f.cmd("ritm.import", {
+    source, sourceRevision: revision, fingerprint: await digest(JSON.stringify(source)),
+  });
+  await sync(10);
+  const before = f.db.sqlite.prepare("select id,supply_id from av2_positions where external_id=?").get(original.positionId)!;
+  const blocked = f.db.sqlite.prepare("select id,external_id from av2_positions where sku='KEEP-CHECKING'").get()!;
+  const target = f.db.sqlite.prepare("select id from av2_supplies where origin_shipment_id=? and store='2'").get(shipmentId)!;
+  const card = f.add(sku, "OZON", "2");
+  f.add("KEEP-CHECKING", "OZON", "2");
+  const addDuplicate = f.db.sqlite.prepare(`insert into av2_positions
+    (id,supply_id,external_id,sku,name,barcode,department,plan,units_per_box,ready,cut_operation,catalog_import_id,catalog_entry_id,source_active)
+    select ?,?,external_id,sku,name,barcode,department,plan,100,1,cut_operation,?,?,1 from av2_positions where external_id=?`);
+  const confirmedId = crypto.randomUUID();
+  addDuplicate.run(confirmedId, target.id, f.importId, card.id, original.positionId);
+  addDuplicate.run(crypto.randomUUID(), target.id, f.importId, JSON.stringify(["OZON", "2", "KEEP-CHECKING"]), blocked.external_id);
+  f.shift();
+  await f.cmd("work.save", {positionId:confirmedId, employeeId:f.employee.id, operation:"packing", qty:10});
+  await f.cmd("allocation.place", {positionId:confirmedId, qty:2, newCarton:true});
+  const workAndBoxes = () => ({
+    work: f.db.sqlite.prepare("select * from av2_work where position_id=?").all(confirmedId),
+    boxes: f.db.sqlite.prepare("select * from av2_allocations where position_id=?").all(confirmedId),
+    events: f.db.sqlite.prepare("select * from av2_ritm_work_outbox").all(),
+  });
+  await f.cmd("work.save", {positionId:blocked.id, employeeId:f.employee.id, operation:"cut", qty:1});
+  const history = workAndBoxes();
+  const payload = {shipmentId, expectedStore:"2", reason:"Подтверждение из карточки позиции"};
+  await assert.rejects(f.cmd("quality.confirmPositionStore", {...payload, positionId:blocked.id, sku:"KEEP-CHECKING"}), /есть выработка/);
+  const result = await f.cmd("quality.confirmPositionStore", {...payload, positionId:before.id, sku});
+  assert.equal(result.positionId, confirmedId);
+  assert.equal(result.supplyId, target.id);
+  assert.deepEqual(workAndBoxes(), history);
+  const rows = () => f.db.sqlite.prepare("select id,supply_id,source_active,ready,plan from av2_positions where external_id=? order by source_active")
+    .all(original.positionId);
+  const repairedRows = rows();
+  assert.deepEqual(repairedRows.map(row => [row.id, row.supply_id, row.source_active, row.ready, row.plan]),
+    [[before.id, before.supply_id, 0, 0, 10], [confirmedId, target.id, 1, 1, 10]]);
+  assert.equal(f.db.sqlite.prepare("select entity_id from av2_quality_repairs where kind='position.storeDuplicate'").get()?.entity_id, before.id);
+  assert.equal(((await f.db.snapshot(String(before.supply_id), true, true)) as Snapshot).positions.some(position => position.id === before.id), false);
+  const search = await f.db.searchPositions!(new URL("https://test/api/positions/search?q=" + sku));
+  assert.deepEqual(search.items.map(item => item.id), [confirmedId]);
+  assert.deepEqual((await f.db.store.all<{id:string;barcode:string}>(`select id,barcode from av2_positions where id=?`, [confirmedId]))[0],
+    {id:confirmedId, barcode:card.barcode});
+
+  await sync(11);
+  assert.deepEqual(rows(), repairedRows);
+  assert.deepEqual(workAndBoxes(), history);
+  await f.cmd("allocation.place", {positionId:confirmedId, qty:8, newCarton:true});
+  assert.equal(f.db.sqlite.prepare("select sum(qty) qty from av2_allocations where position_id=?").get(confirmedId)?.qty, 10);
+});
+
 test("две Дачи сгруппированы по магазинам, подтверждённые позиции WB подтягивают карточку", async t => {
   const f = await setup();
   t.after(() => f.db.sqlite.close());

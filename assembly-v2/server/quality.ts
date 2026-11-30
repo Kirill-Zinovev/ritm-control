@@ -14,6 +14,7 @@ import {
 } from "./catalog-store";
 import { enqueueCancellation, enqueueNormRepair } from "./ritm-outbox";
 import { ritmShipmentId, unconfirmedStoreArticle, type RitmIssue, type RitmSupply } from "../shared/ritm";
+import { positionIsStoreDuplicateSql } from "./position-search";
 
 const q = (sql: string, ...args: (string | number | null)[]): Statement => ({ sql, args });
 const string = (value: unknown, max = 500): string => {
@@ -126,6 +127,7 @@ export async function qualityPlan(
         where s.origin_shipment_id=? and s.market=? and s.store='Не подтверждён'
           and s.is_demo=0 and p.source_active=p.ready
           and (? is null or (p.id=? and s.source_active=1))
+          and not ${positionIsStoreDuplicateSql}
           and not exists(select 1 from av2_quality_repairs r
             where r.kind='ritm.manualRetired' and r.entity_id=p.external_id)`,
       [shipmentId, source.market, positionId, positionId]);
@@ -161,31 +163,58 @@ export async function qualityPlan(
     );
     check(targets.length === 1, "Однозначное активное направление этого магазина не найдено.");
     const [target] = targets;
-    check(!(await store.all(`select p.id from av2_positions p join av2_supplies s on s.id=p.supply_id
-      where s.origin_shipment_id=? and p.external_id=? and p.id<>? limit 1`,
-      [shipmentId, before.externalId, before.id])).length, "Эта исходная позиция уже есть в другом направлении.");
-    const activity = await one<{ placed: number; workElsewhere: number; works: number }>(
+    const duplicates = await store.all<{
+      id: string; supplyId: string; sku: string; plan: number; name: string; barcode: string;
+      unitsPerBox: number | null; catalogImportId: string | null; catalogEntryId: string | null;
+      ready: number; sourceActive: number;
+    }>(`select p.id,p.supply_id,p.sku,p.plan,p.name,p.barcode,p.units_per_box,
+        p.catalog_import_id,p.catalog_entry_id,p.ready,p.source_active
+      from av2_positions p join av2_supplies s on s.id=p.supply_id
+      where s.origin_shipment_id=? and s.is_demo=0 and p.external_id=? and p.id<>?
+        and not ${positionIsStoreDuplicateSql} limit 2`,
+      [shipmentId, before.externalId, before.id]);
+    const activity = await one<{ placed: number; workElsewhere: number; works: number; totals: number }>(
       `select (exists(select 1 from av2_all_allocations where position_id=?) or
           exists(select 1 from av2_warehouse_receipts where position_id=?)) placed,
         exists(select 1 from av2_work where position_id=? and supply_id is not ?) work_elsewhere,
-        (select count(*) from av2_work where position_id=?) works`,
-      [before.id, before.id, before.id, before.supplyId, before.id], "Не удалось проверить историю позиции.",
+        (select count(*) from av2_work where position_id=?) works,
+        (exists(select 1 from av2_position_totals where position_id=? and (cut<>0 or assembly<>0 or packing<>0 or boxed<>0))
+          or exists(select 1 from av2_team_totals where position_id=? and (cut<>0 or assembly<>0 or packing<>0))) totals`,
+      [before.id, before.id, before.id, before.supplyId, before.id, before.id, before.id],
+      "Не удалось проверить историю позиции.",
     );
     check(!activity.placed && !activity.workElsewhere, "У позиции есть история коробов, склада или другого направления. Требуется сверка.");
 
     const after = {supplyId: target.id, store: entry.store, catalogImportId: importId,
       catalogEntryId: entry.id, barcode: entry.barcode, unitsPerBox: entry.unitsPerBox, ready: 1, sourceActive: 1};
-    audit("position.confirmStore", before.id, before, after, {shipmentId, sourceRevision: link.sourceRevision, works: activity.works});
+    const duplicate = duplicates[0];
+    if (duplicate) {
+      check(duplicates.length === 1 && duplicate.supplyId === target.id &&
+        catalogKey(duplicate.sku) === sku && duplicate.plan === before.plan &&
+        (!duplicate.barcode || duplicate.barcode === entry.barcode),
+        `Исходная позиция найдена в нескольких направлениях. Сверьте артикул, магазин ${entry.store}, план и штрихкод.`);
+      check(!activity.works && !activity.totals,
+        `У неподтверждённой позиции уже есть выработка. Сверьте её с историей позиции магазина ${entry.store} перед объединением.`);
+      audit("position.storeDuplicate", before.id, before,
+        {ready: 0, sourceActive: 0, positionId: duplicate.id, supplyId: target.id},
+        {shipmentId, sourceRevision: link.sourceRevision, confirmedPosition: duplicate});
+      statements.push(q("update av2_positions set ready=0,source_active=0 where id=?", before.id));
+    } else {
+      audit("position.confirmStore", before.id, before, after,
+        {shipmentId, sourceRevision: link.sourceRevision, works: activity.works});
+      statements.push(q("update av2_work set supply_id=? where position_id=? and supply_id=?",
+        target.id, before.id, before.supplyId));
+    }
+    const confirmedId = duplicate?.id ?? before.id;
     statements.push(
       q(`update av2_positions set supply_id=?,catalog_import_id=?,catalog_entry_id=?,barcode=?,units_per_box=?,
           name=?,ready=1,source_active=1 where id=?`,
-        target.id, importId, entry.id, entry.barcode, entry.unitsPerBox, entry.name || before.name, before.id),
-      q("update av2_work set supply_id=? where position_id=? and supply_id=?", target.id, before.id, before.supplyId),
+        target.id, importId, entry.id, entry.barcode, entry.unitsPerBox, entry.name || before.name, confirmedId),
       q("update av2_supplies set source_active=0 where id=? and not exists(select 1 from av2_positions where supply_id=? and source_active=1)",
         before.supplyId, before.supplyId),
       q("update av2_ritm_links set issues=? where shipment_id=?", JSON.stringify(issues.filter(i => !isIssue(i))), shipmentId),
     );
-    return { statements, result: {positionId: before.id, store: entry.store, updatedWorks: activity.works,
+    return { statements, result: {positionId: confirmedId, store: entry.store, updatedWorks: activity.works,
       ...(positionId ? {supplyId: target.id} : {})} };
   }
 

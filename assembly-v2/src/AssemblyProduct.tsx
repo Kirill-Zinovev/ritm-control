@@ -230,7 +230,7 @@ function ProductDetails({
           <strong>Добавление в короб недоступно.</strong> {boxBlock}
           {canConfirmStore ? (
             <div className="store-confirm-action">
-              <Button className="button-quiet" disabled={w.busy || w.loading || w.selectionPending}
+              <Button className="details-action" disabled={w.busy || w.loading || w.selectionPending}
                 onClick={() => void confirmStore()}>Подтвердить магазин {catalogStore}</Button>
               {storeError && <p role="alert">{storeError}</p>}
             </div>

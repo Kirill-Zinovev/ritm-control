@@ -14,10 +14,14 @@ const skuSuffix = `substr(case when substr(upper(trim(p.sku)), -4)='(OZ)'
   then rtrim(substr(trim(p.sku), 1, length(trim(p.sku)) - 4))
   else trim(p.sku) end, -4)=?`;
 
+export const positionIsStoreDuplicateSql = `exists(select 1 from av2_quality_repairs r
+  where r.kind='position.storeDuplicate' and r.entity_id=p.id)`;
+
 // A row can still belong to the current RITM order while packing is blocked
 // pending store confirmation. Removed source rows retain their history only.
 export const positionNeedsStoreReviewSql = `p.source_active=0 and p.ready=0
   and s.source_active=1 and s.origin_shipment_id is not null
+  and not ${positionIsStoreDuplicateSql}
   and not exists(select 1 from av2_quality_repairs r
     where r.kind='ritm.manualRetired' and r.entity_id=p.external_id)
   and exists(select 1 from av2_ritm_links l join json_each(l.payload,'$.positions') original

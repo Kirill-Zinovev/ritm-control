@@ -5,12 +5,21 @@ import type { SupplyImport, Position } from "../shared/model";
 import type { RitmSupply, RitmIssue } from "../shared/ritm";
 import { ritmShipmentId } from "../shared/ritm";
 import { requireCatalog as check, findCatalogAliases } from "./catalog-store";
+import { positionIsStoreDuplicateSql } from "./position-search";
 type Previous = Position & {
   groupExternalId: string;
   store: string;
   destination: string;
   originShipmentId: string;
   catalogBindingRetired: number;
+  isStoreDuplicate: number;
+};
+type PreviousGroup = {
+  externalId: string;
+  store: string;
+  destination: string;
+  sourceVersion: number;
+  sourceActive: number;
 };
 const storeNumber = (v: string): string | null => {
   const m = v.trim().match(/^(?:магазин\s*)?([1-9]\d*)$/iu);
@@ -39,20 +48,43 @@ export async function prepareRitmImport(
   );
   const previous = await store.all<Previous>(
     `select p.*,s.external_id group_external_id,s.store,s.destination,s.origin_shipment_id,
-      json_extract(c.data,'$.retiredIdentity') is not null catalog_binding_retired
+      json_extract(c.data,'$.retiredIdentity') is not null catalog_binding_retired,
+      ${positionIsStoreDuplicateSql} is_store_duplicate
       from av2_positions p join av2_supplies s on s.id=p.supply_id
       left join av2_catalog_products c on c.entry_id=p.catalog_entry_id where s.origin_shipment_id=?`,
     [source.shipmentId],
   );
-  const byPosition = new Map(previous.map((p) => [p.externalId, p]));
+  const previousGroups = await store.all<PreviousGroup>(
+    `select external_id,store,destination,source_version,source_active from av2_supplies
+      where origin_shipment_id=? order by source_active desc,external_id`,
+    [source.shipmentId],
+  );
+  const incomingIds = new Set(source.positions.map(p => p.positionId));
+  const ambiguousIds = new Set<string>();
+  const byPosition = new Map<string, Previous>();
+  for (const old of previous) {
+    if (old.isStoreDuplicate) continue;
+    if (byPosition.has(old.externalId)) ambiguousIds.add(old.externalId);
+    byPosition.set(old.externalId, old);
+  }
+  for (const externalId of ambiguousIds) byPosition.delete(externalId);
+  const archivedOnlyIds = new Set(previous.filter(p => p.isStoreDuplicate &&
+    !byPosition.has(p.externalId) && !ambiguousIds.has(p.externalId)).map(p => p.externalId));
+  const preservedIds = new Set([...ambiguousIds, ...archivedOnlyIds]);
   for (const groupId of new Set(previous.filter(p => !storeNumber(p.store)).map(p => p.groupExternalId))) {
     const members = previous.filter(p => p.groupExternalId === groupId);
+    if (members.some(p => p.isStoreDuplicate || preservedIds.has(p.externalId))) continue;
     const confirmed = members.map(old => source.positions.find(p => p.positionId === old.externalId)).map(p => p?.storeStatus === 'matched' ? storeNumber(p.store) : null);
     const shop = confirmed[0];
     if (!shop || confirmed.some(s => s !== shop)) continue;
+    // A shop may already have a physical group, including an empty one after
+    // an owner repair. Promoting another group must not merge their row IDs.
+    if (previousGroups.some(g => g.externalId !== groupId && storeNumber(g.store) === shop)) continue;
     const activity = await store.all<{n:number}>(`select (select count(*) from av2_work where position_id in (select value from json_each(?)))+(select count(*) from av2_all_allocations where position_id in (select value from json_each(?)))+(select count(*) from av2_warehouse_receipts where position_id in (select value from json_each(?))) n`, Array(3).fill(JSON.stringify(members.map(p => p.id))));
     if (activity[0]?.n !== 0) continue;
     for (const old of members) old.store = shop;
+    const group = previousGroups.find(g => g.externalId === groupId);
+    if (group) group.store = shop;
   }
   const found = await findCatalogAliases(store,source.market,source.positions.map(p=>catalogKey(p.sku)));
   const candidates = new Map<string, CatalogEntry[]>();
@@ -71,25 +103,27 @@ export async function prepareRitmImport(
         message,
       });
   };
-  const destination = previous[0]?.destination || source.title;
-  const groupFor = (shop: string): SupplyImport => {
-    let group = groups.get(shop);
+  const destination = previousGroups[0]?.destination || source.title;
+  const groupFor = (shop: string, position?: Previous): SupplyImport => {
+    const old = position
+      ? previousGroups.find(g => g.externalId === position.groupExternalId)
+      : previousGroups.find(g => g.store === shop);
+    const externalId = position?.groupExternalId || old?.externalId ||
+      `RITM-V2:${source.shipmentId}:${encodeURIComponent(shop)}`;
+    let group = groups.get(externalId);
     if (!group) {
-      const old = previous.find((p) => p.store === shop);
       group = {
-        externalId:
-          old?.groupExternalId ||
-          `RITM-V2:${source.shipmentId}:${encodeURIComponent(shop)}`,
+        externalId,
         originShipmentId: source.shipmentId,
         title: source.title,
         market: source.market,
         store: shop,
-        destination,
+        destination: old?.destination || destination,
         sourceVersion: 1,
         sourceActive: true,
         positions: [],
       };
-      groups.set(shop, group);
+      groups.set(externalId, group);
     }
     return group;
   };
@@ -107,6 +141,10 @@ export async function prepareRitmImport(
         ["roll-printing", "box-printing", "assembly-only"].includes(p.sourceId),
       "Не подтверждены артикул, количество или происхождение позиции РИТМ.",
     );
+    if (preservedIds.has(p.positionId)) {
+      warn(`${p.sku}: у исходной позиции нет однозначной действующей привязки. Прежние записи и работа сохранены; требуется сверка магазина.`);
+      continue;
+    }
     const old = byPosition.get(p.positionId);
     const matches = [
       ...new Map(
@@ -152,7 +190,7 @@ export async function prepareRitmImport(
     }
     const inStore = choices.filter((e) => e.store === shop);
     const entry = inStore.length === 1 ? inStore[0] : null;
-    const group = groupFor(shop);
+    const group = groupFor(shop, old);
     group.positions.push({
       externalId: p.positionId,
       sku: p.sku,
@@ -181,8 +219,10 @@ export async function prepareRitmImport(
   }
   // Retire source rows reversibly; preserve their IDs, facts and carton history.
   for (const old of previous)
-    if (!source.positions.some((p) => p.positionId === old.externalId)) {
-      const group = groupFor(old.store);
+    if (old.isStoreDuplicate || preservedIds.has(old.externalId) || !incomingIds.has(old.externalId)) {
+      // An audited duplicate remains historical even while the canonical
+      // source position is still incoming under its owner's confirmed group.
+      const group = groupFor(old.store, old);
       group.positions.push({
         externalId: old.externalId,
         sku: old.sku,
@@ -191,9 +231,11 @@ export async function prepareRitmImport(
         department: old.department,
         plan: old.plan,
         unitsPerBox: old.unitsPerBox,
-        ready: false,
+        ready: !old.isStoreDuplicate && preservedIds.has(old.externalId) && incomingIds.has(old.externalId)
+          ? Boolean(old.ready) : false,
         cutOperation: old.cutOperation,
-        sourceActive: false,
+        sourceActive: !old.isStoreDuplicate && preservedIds.has(old.externalId) && incomingIds.has(old.externalId)
+          ? Boolean(old.sourceActive) : false,
       });
     }
   for (const g of groups.values()) {
@@ -201,14 +243,11 @@ export async function prepareRitmImport(
       g.positions.length <= 500,
       `В магазине ${g.store} поставки «${source.title}» больше 500 позиций. Предыдущий состав сохранён целиком.`,
     );
-    g.sourceActive = g.positions.some((p) => p.sourceActive);
+    const existing = previousGroups.find(old => old.externalId === g.externalId);
+    g.sourceActive = existing && g.positions.every(p => ambiguousIds.has(p.externalId) && incomingIds.has(p.externalId))
+      ? Boolean(existing.sourceActive)
+      : g.positions.some((p) => p.sourceActive);
     g.positions.sort((a, b) => a.externalId.localeCompare(b.externalId));
-    const existing = (
-      await store.all<{ sourceVersion: number }>(
-        "select source_version from av2_supplies where external_id=?",
-        [g.externalId],
-      )
-    )[0];
     g.sourceVersion = (existing?.sourceVersion || 0) + 1;
   }
   return { groups: [...groups.values()], issues };
