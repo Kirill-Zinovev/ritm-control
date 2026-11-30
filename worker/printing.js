@@ -354,6 +354,14 @@ export function indexOrders(sheets) {
       stockHistoryAllows = null,
     } = sheet;
     const headers = rows[headerRow - 1] || [];
+    const managedWorkspace = /^RITM-SUPPLY-[a-f0-9-]{36}$/i.test(assemblyShipmentId || "");
+    const workspaceColumn = (...names) => managedWorkspace
+      ? headers.findIndex((header) => names.includes(normal(header)))
+      : -1;
+    const workspaceLayoutColumn = workspaceColumn("макет", "наличие макета", "макеты");
+    const workspaceMaterialColumn = workspaceColumn("материал", "материал печати");
+    const workspaceTakenColumn = workspaceColumn("взяли в работу", "взяли в рабоу", "взят в работу");
+    const workspaceTakenAtColumn = workspaceColumn("дата взятия в работу");
     const shopColumn = headers.findIndex((header) => normal(header) === "магазин");
     const machineColumn = headers.findIndex((header) => normal(header) === "станок");
     const photoColumn = headers.findIndex((header) => normal(header) === "фото");
@@ -540,6 +548,18 @@ export function indexOrders(sheets) {
         /^ritm-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[1-9]\d*$/i.test(raw) &&
         (remainingPrint === quantity || stockRemainingConfirmed) && rollPrintColumn >= 0 && rollCutColumn >= 0 &&
         [rollPrintColumn,rollCutColumn,...rollStartEvidenceColumns].every(empty);
+      // Store only recognizable workspace facts in the managed supply snapshot.
+      const layout = normal(r[workspaceLayoutColumn]);
+      const workspaceLayout = /^(?:есть(?:\s|$)|готов)/iu.test(layout) ? "available"
+        : /нет макета|не в таблице макетов|^нет$/iu.test(layout) ? "missing" : "unknown";
+      const workspaceTaken = normal(r[workspaceTakenColumn]);
+      const zero = column => empty(column) || (column >= 0 && optionalNonnegative(r[column]) === 0);
+      const untouchedBox = sourceId === "box-printing" &&
+        empty(workspaceTakenAtColumn) &&
+        (!workspaceTaken || workspaceTaken === "false") &&
+        (empty(boxPrintColumn) || boxProgress(r[boxPrintColumn]) === 0) &&
+        (empty(boxCutColumn) || boxProgress(r[boxCutColumn]) === 0) &&
+        zero(planningPrintColumn) && zero(planningCutColumn);
       const o = {
         uid,
         rawUid: raw || null,
@@ -559,6 +579,13 @@ export function indexOrders(sheets) {
         machineSource: machineColumn >= 0 && String(r[machineColumn] || "").trim() ? "supply" : null,
         productName: nameColumn >= 0 ? String(r[nameColumn] || "").trim() : "",
         photoUrl: safeWorkloadPhoto(photoColumn >= 0 ? r[photoColumn] : ""),
+        ...(managedWorkspace && {
+          workspaceLayout,
+          workspaceMaterial: String(r[workspaceMaterialColumn] ?? "").trim(),
+          ...(sourceId === "box-printing" && {
+            workspaceTaken: workspaceTaken === "true" ? quantity : untouchedBox ? 0 : null,
+          }),
+        }),
         assemblyShipmentId,
         quantity,
         productionTabComplete,

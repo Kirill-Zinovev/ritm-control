@@ -19,6 +19,8 @@ import { loadSource, validateApi } from "../../agent/adapters.js";
 import { cloudConfig, sourceId } from "./config.js";
 import { CloudSheetsReader } from "./googleSheets.js";
 import { printingWorkspaceFeed, printingWorkspaceWrite } from "./printing-workspace/feed.mjs";
+import { zzzPrintingSupplyFeed } from "./printing-workspace/zzz-supply-feed.mjs";
+import { hasSupplyReadSignature } from "./ritmSupplyReadAuth.js";
 import { printingReadModel } from "./printing-workspace/read-model.mjs";
 import { isPrintingWorkMonth, readD1PrintingWork } from "./printingD1Work.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
@@ -510,6 +512,8 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
   try {
     if (path === '/api/printing-workspace-feed') {
       methods(request,['GET']);
+      if (!request.headers.has("authorization") && !request.headers.has("x-ritm-bridge-id") && hasSupplyReadSignature(request))
+        return await zzzPrintingSupplyFeed(request, bindings, new CloudStore(bindings.DB));
       await requirePrintingWorkspaceAccess(request,bindings,'RITM_PRINTING_WORKSPACE_TOKEN');
       const sourceUrl = new URL('/api/printing',url);
       const store = new CloudStore(bindings.DB);

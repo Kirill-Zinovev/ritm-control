@@ -1,10 +1,13 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash } from "node:crypto";
 import { CloudError } from "./access.js";
 import { cloudConfig, sourceId } from "./config.js";
 import { shipmentLock } from "./shipmentLocks.js";
 import { boxRemovalKind } from "./boxPositionRemoval.js";
 import { physicalShipmentId, productionOperationPending, productionOperationTarget } from "./productionOperationTarget.js";
 import { readPlanning } from "./productionPlanning.js";
+import { isSupplyReadSecret, matchesSupplyReadSignature } from "./ritmSupplyReadAuth.js";
+
+export { feedSignature } from "./ritmSupplyReadAuth.js";
 
 const PATH = "/api/assembly-v2/feed";
 function assemblyPhoto(value) {
@@ -24,45 +27,18 @@ const shipmentId = /^RITM-(?:ROLL-\d+|BOX-\d+|SUPPLY-[a-f0-9-]{36})$/i;
 const fail = (code, message, status = 409) => {
   throw new CloudError(code, message, status);
 };
-export function feedSignature(secret, { path, at, nonce }) {
-  return createHmac("sha256", secret)
-    .update(JSON.stringify([1, "GET", path, at, nonce]))
-    .digest("hex");
-}
 export function verifyAssemblyV2Feed(request, bindings, now = Date.now()) {
-  const url = new URL(request.url),
-    secret = bindings.RITM_ASSEMBLY_V2_FEED_SECRET;
+  const url = new URL(request.url);
+  const secrets = [bindings.RITM_ASSEMBLY_V2_FEED_SECRET, bindings.RITM_ZZZ_SUPPLY_SECRET];
   if (request.method !== "GET" || url.pathname !== PATH)
     fail("method_not_allowed", "Метод запроса не поддерживается.", 405);
-  if (!/^[a-f0-9]{64}$/.test(secret || ""))
+  if (!secrets.some(isSupplyReadSecret))
     fail(
       "assembly_v2_unconfigured",
       "Отдельная связь с новым Assembly ещё не настроена.",
       503,
     );
-  const at = request.headers.get("x-assembly-v2-at") || "",
-    nonce = request.headers.get("x-assembly-v2-nonce") || "",
-    signature = request.headers.get("x-assembly-v2-signature") || "";
-  if (
-    !/^\d{13}$/.test(at) ||
-    Math.abs(now - Number(at)) > 120000 ||
-    !/^[a-f0-9-]{36}$/i.test(nonce) ||
-    !/^[a-f0-9]{64}$/.test(signature)
-  )
-    fail(
-      "assembly_v2_forbidden",
-      "Служебная связь с новым Assembly не подтверждена.",
-      403,
-    );
-  const expected = feedSignature(secret, {
-    path: url.pathname + url.search,
-    at,
-    nonce,
-  });
-  let mismatch = 0;
-  for (let i = 0; i < 64; i++)
-    mismatch |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
-  if (mismatch)
+  if (!secrets.some((secret) => matchesSupplyReadSignature(request, secret, now)))
     fail(
       "assembly_v2_forbidden",
       "Служебная связь с новым Assembly не подтверждена.",
@@ -482,8 +458,7 @@ export function buildAssemblyV2Feed({
   };
 }
 
-export async function assemblyV2Feed(request, bindings, store) {
-  verifyAssemblyV2Feed(request, bindings, store.now());
+export async function readConfirmedSupplySource(bindings, store, project = feed => feed) {
   const snapshotReadAllowed = async () => typeof store.productionSnapshotReadAllowed === "function"
     ? await store.productionSnapshotReadAllowed()
     : !await store.leaseIsActive("production");
@@ -504,11 +479,18 @@ export async function assemblyV2Feed(request, bindings, store) {
       "box-printing": sourceId(bindings, "boxPrintingId"),
     },
   });
+  const result = await project(feed, snapshot.value);
   if (!await snapshotReadAllowed())
     fail(
       "assembly_v2_source_busy",
       "Состав РИТМ изменяется. Повторим чтение после подтверждения.",
     );
+  return result;
+}
+
+export async function assemblyV2Feed(request, bindings, store) {
+  verifyAssemblyV2Feed(request, bindings, store.now());
+  const feed = await readConfirmedSupplySource(bindings, store);
   const body = JSON.stringify(feed);
   const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
   const headers = { etag, "cache-control": "no-store", "content-type": "application/json; charset=utf-8", "x-content-type-options": "nosniff" };
