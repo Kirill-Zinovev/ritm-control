@@ -92,9 +92,11 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       await bound;
       listener.on("error",resolveStop);
     }
+    const ownerPinKey = process.env.RITM_OWNER_PIN_KEY;
+    delete process.env.RITM_OWNER_PIN_KEY;
     runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig,
       mainProgramRoot:mainVersion === "baseline" ? undefined : path.join(packageRoot,"main"),
-      cutterEmployee:cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey:process.env.RITM_OWNER_PIN_KEY});
+      cutterEmployee:cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
     const routes = {main:"/api/runtime", printing:"/api/printing-access", assembly:"/api/access"};
     for (const [app,route] of Object.entries(routes)) {
       const response = await runtime.dispatch(app,new Request(`https://zzz:${ports[app]}${route}`));

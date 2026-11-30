@@ -1,0 +1,19 @@
+@echo off
+setlocal
+set "RITM_RESTORE_PACKAGE=%~f0"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command ^
+ "$ErrorActionPreference='Stop'; try {" ^
+ "if ([Environment]::MachineName -ine 'ZZZ') {throw 'Run this file on ZZZ.'};" ^
+ "$user=[Security.Principal.WindowsIdentity]::GetCurrent(); if (!([Security.Principal.WindowsPrincipal]::new($user)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {throw 'Right-click the local file and choose Run as administrator.'};" ^
+ "$local=[Environment]::GetFolderPath('LocalApplicationData'); $stage=Join-Path $local 'RITM-ZZZ\staff-stage-20261130'; if (![IO.Directory]::Exists((Join-Path $stage 'current'))) {throw 'Open the original Windows account on ZZZ.'};" ^
+ "$tools=Join-Path $stage 'recovery-tools'; $p=$tools; while ($p) {if ([IO.Directory]::Exists($p) -and ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint)) {throw 'Unexpected link in the stage path.'}; $p=[IO.Path]::GetDirectoryName($p)};" ^
+ "$allowed=@($user.User.Value,'S-1-5-18','S-1-5-32-544'); foreach($p in @($stage,$tools)) { if (![IO.Directory]::Exists($p)) {continue}; $acl=Get-Acl -LiteralPath $p; if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $allowed) {throw 'Unexpected folder owner.'}; foreach($r in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {if($r.AccessControlType -eq 'Allow' -and $r.IdentityReference.Value -notin $allowed) {throw 'The stage folder is not private.'}} };" ^
+ "$bytes=[Convert]::FromBase64String((Get-Content -LiteralPath $env:RITM_RESTORE_PACKAGE -Tail 1)); $sha=[Security.Cryptography.SHA256]::Create(); try {$digest=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')} finally {$sha.Dispose()}; if ($digest -cne '@ZIP_SHA256@') {throw 'Package integrity check failed.'};" ^
+ "$d=Join-Path $tools ([guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($d); $zip=Join-Path $d 'approved.zip'; [IO.File]::WriteAllBytes($zip,$bytes); Expand-Archive -LiteralPath $zip -DestinationPath $d;" ^
+ "$ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'; & $ps -NoProfile -ExecutionPolicy RemoteSigned -File (Join-Path $d 'launcher\Stage.ps1') -Action RecoverOwner; exit $LASTEXITCODE" ^
+ "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
+set "ritmRecoveryResult=%ERRORLEVEL%"
+pause
+exit /b %ritmRecoveryResult%
+:RITM_ENCRYPTED_PACKAGE
+@ZIP_BASE64@

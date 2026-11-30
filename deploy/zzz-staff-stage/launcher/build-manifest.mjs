@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const paths = ['gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-runtime.mjs', 'runtime/staff-media.mjs'];
+const paths = ['gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-runtime.mjs', 'runtime/staff-media.mjs', 'runtime/owner-recovery.mjs'];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const [option, distPath, ...extra] = process.argv.slice(2);
 if ((option !== undefined && (option !== '--main' || !distPath)) || extra.length) throw Error('Usage: build-manifest.mjs [--main <dist directory>]');

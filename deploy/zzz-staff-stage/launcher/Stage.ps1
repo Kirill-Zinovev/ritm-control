@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([ValidateSet('Prepare','Start')][string]$Action = 'Prepare', [switch]$BaselineMain)
+param([ValidateSet('Prepare','Start','RecoverOwner')][string]$Action = 'Prepare', [switch]$BaselineMain)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -47,6 +47,184 @@ function New-PrivateStage([string]$Path) {
     $dir = [IO.DirectoryInfo]::new($Path)
     if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::Create($dir, $acl) }
     else { $dir.Create($acl) }
+}
+
+function Assert-RecoveryContext([string]$Package, [string]$StageHome) {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+        ![Environment]::UserInteractive -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        throw 'Для восстановления откройте локальную консоль ZZZ от имени администратора в исходной учётной записи Windows.'
+    }
+    if ($env:RITM_OWNER_PIN_KEY) { throw 'В профиле запуска уже задан исходный ключ владельца. Используйте действующий вход.' }
+    $toolsFolder = Join-Path $StageHome 'recovery-tools'
+    if ([IO.Path]::GetDirectoryName($Package) -ine $toolsFolder -or [IO.Path]::GetFileName($Package) -notmatch '\A(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\z') {
+        throw 'Используйте проверенный комплект восстановления, установленный в закрытый профиль ZZZ.'
+    }
+    foreach ($path in @($toolsFolder,$Package,(Join-Path $Package 'launcher'),(Join-Path $Package 'launcher\Stage.ps1'),
+        (Join-Path $Package 'runtime'),(Join-Path $Package 'runtime\owner-recovery.mjs'),(Join-Path $Package 'owner-recovery-approval.p7m'))) {
+        Assert-LocalTree $path
+        Assert-PrivateAcl $path
+    }
+}
+
+function Get-LocalOwnerKey([string]$StageRoot, [switch]$Create) {
+    Add-Type -AssemblyName System.Security
+    $file = Join-Path $StageRoot 'owner-pin-local.dpapi'
+    $receipt = Join-Path $StageRoot 'stage.json'
+    Assert-LocalTree $file
+    Assert-LocalTree $receipt
+    Assert-PrivateAcl $StageRoot
+    Assert-PrivateAcl $receipt
+    $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
+    $utf8 = [Text.UTF8Encoding]::new($false,$true)
+    $receiptHash = (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash
+    $entropy = $utf8.GetBytes(('RITM-ZZZ/owner-pin/1|' + $sid.Value + '|' + $receiptHash))
+    if (![IO.File]::Exists($file)) {
+        if (!$Create) { throw 'В защищённом профиле отсутствует сохранённый ключ владельца.' }
+        $random = [byte[]]::new(32)
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($random) } finally { $rng.Dispose() }
+        $plain = $utf8.GetBytes([BitConverter]::ToString($random).Replace('-','').ToLowerInvariant())
+        [Array]::Clear($random,0,$random.Length)
+        try { $sealed = [Security.Cryptography.ProtectedData]::Protect($plain,$entropy,$scope) }
+        finally { [Array]::Clear($plain,0,$plain.Length) }
+        $temp = Join-Path $StageRoot ('.owner-' + [guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            $stream = [IO.File]::Open($temp,'CreateNew','Write','None')
+            try { $stream.Write($sealed,0,$sealed.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+            Assert-PrivateAcl $temp
+            [IO.File]::Move($temp,$file)
+        } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+    }
+    Assert-PrivateAcl $file
+    if ([IO.FileInfo]::new($file).Length -gt 8KB) { throw 'Повреждён защищённый файл ключа владельца.' }
+    $plain = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($file),$entropy,$scope)
+    try {
+        $key = $utf8.GetString($plain)
+        if ($key -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Защищённый файл содержит неподходящий ключ.' }
+        return $key
+    } finally { [Array]::Clear($plain,0,$plain.Length) }
+}
+
+function Read-PrivatePin([string]$Prompt) {
+    $secure = Read-Host $Prompt -AsSecureString
+    try {
+        $buffer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($buffer) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($buffer) }
+    } finally { $secure.Dispose() }
+}
+
+function Assert-OwnerPin([string]$Pin, [string]$Confirm) {
+    if ($Pin -cne $Confirm) { throw 'Введённые PIN не совпали.' }
+    if ($Pin -cnotmatch '\A[0-9]{4}\z' -or $Pin -match '^([0-9])\1{3}$' -or
+        '0123456789012'.Contains($Pin) -or '9876543210987'.Contains($Pin)) {
+        throw 'Выберите четыре цифры без простого повтора или последовательности.'
+    }
+}
+
+function Invoke-PrivateNode([string[]]$Arguments, [string]$InputJson, [string]$OwnerKey) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $nodeExe
+    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Arguments[0])
+    if ($OwnerKey) { $info.WorkingDirectory = [IO.Path]::GetDirectoryName($info.WorkingDirectory) }
+    # Arguments are fixed actions/paths. Confidential values go only to the child.
+    if ($Arguments | Where-Object { $_ -match '["\r\n\x00]' -or $_.EndsWith('\') }) { throw 'Invalid private runtime argument.' }
+    $info.Arguments = (($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' ')
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = [bool]$InputJson
+    foreach ($name in @('NODE_OPTIONS','NODE_PATH','NODE_DEBUG','NODE_DEBUG_NATIVE','NODE_V8_COVERAGE','NODE_COMPILE_CACHE','SSLKEYLOGFILE','RITM_OWNER_PIN_KEY')) {
+        $info.EnvironmentVariables.Remove($name)
+    }
+    if (!$OwnerKey) {
+        $info.EnvironmentVariables['PATH'] = [Environment]::SystemDirectory
+        $info.EnvironmentVariables['ComSpec'] = [IO.Path]::Combine([Environment]::SystemDirectory,'cmd.exe')
+    }
+    if ($OwnerKey) { $info.EnvironmentVariables['RITM_OWNER_PIN_KEY'] = $OwnerKey }
+    $proc = [Diagnostics.Process]::Start($info)
+    try {
+        if ($InputJson) {
+            $proc.StandardInput.WriteLine($InputJson)
+            $proc.StandardInput.Close()
+        }
+        $proc.WaitForExit()
+        return $proc.ExitCode
+    } finally {
+        $info.EnvironmentVariables.Remove('RITM_OWNER_PIN_KEY')
+        if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+        $proc.Dispose()
+    }
+}
+
+function Open-PrivateGrant([string]$Package, $Certificate, [string]$ExpectedCertHash) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($hash.ComputeHash($Certificate.RawData)).Replace('-','') } finally { $hash.Dispose() }
+    if (!$Certificate.HasPrivateKey -or $digest -cne $ExpectedCertHash) { throw 'Нужен исходный сертификат профиля ZZZ для этого разрешения.' }
+    $file = Join-Path $Package 'owner-recovery-approval.p7m'
+    Assert-LocalTree $file
+    Assert-PrivateAcl $file
+    if ([IO.FileInfo]::new($file).Length -gt 16KB) { throw 'Недопустимый размер зашифрованного разрешения.' }
+    $cms = [Security.Cryptography.Pkcs.EnvelopedCms]::new()
+    $cms.Decode([IO.File]::ReadAllBytes($file))
+    if ($cms.RecipientInfos.Count -ne 1) { throw 'У разрешения должен быть один получатель ZZZ.' }
+    $recipient = $cms.RecipientInfos[0]
+    if ($recipient.RecipientIdentifier.Type -ne 'IssuerAndSerialNumber' -or
+        $recipient.RecipientIdentifier.Value.IssuerName -ine $Certificate.Issuer -or
+        $recipient.RecipientIdentifier.Value.SerialNumber -ine $Certificate.SerialNumber) { throw 'Разрешение зашифровано для другого получателя.' }
+    $cms.Decrypt($recipient,[Security.Cryptography.X509Certificates.X509Certificate2Collection]::new($Certificate))
+    $bytes = $cms.ContentInfo.Content
+    $stream = $null
+    try {
+        $path = Join-Path $Package ('.owner-approval-' + [guid]::NewGuid().ToString('N') + '.json')
+        $stream = [IO.FileStream]::new($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,([IO.FileShare]::Read -bor [IO.FileShare]::Delete),4096,[IO.FileOptions]::DeleteOnClose)
+        Assert-PrivateAcl $path
+        $stream.Write($bytes,0,$bytes.Length)
+        $stream.Flush($true)
+        return $stream
+    } catch { if ($stream) { $stream.Dispose() }; throw }
+    finally { [Array]::Clear($bytes,0,$bytes.Length) }
+}
+
+function Invoke-OwnerRecovery([string]$Package, [string]$StageRoot) {
+    Add-Type -AssemblyName System.Security
+    $tool = Join-Path $Package 'runtime\owner-recovery.mjs'
+    Assert-ApprovedOwnerTool $tool
+    $certificate = Get-Item -LiteralPath 'Cert:\CurrentUser\My\3D7E15557BFF174789DAD70B3F43F6876690D4ED'
+    try { $grantFile = Open-PrivateGrant $Package $certificate 'B45B83EA307042DE39713D5E69F0DDF745D3101E4DDA6C18D7744E1D2617C93D' }
+    finally { $certificate.Dispose() }
+    try { Complete-OwnerRecovery $tool $StageRoot $grantFile.Name }
+    finally { $grantFile.Dispose() }
+}
+
+function Assert-ApprovedOwnerTool([string]$Tool) {
+    Assert-LocalTree $Tool
+    Assert-PrivateAcl $Tool
+    Assert-Hash $Tool 'FED314E4B90EC9C09C9EAE8DACB559C08886096D6FFF84CD0647F242FC937B92'
+}
+
+function Complete-OwnerRecovery([string]$Tool, [string]$StageRoot, [string]$Grant) {
+    $status = Invoke-PrivateNode @($tool,'check',$StageRoot,$grant) '' ''
+    if ($status -eq 3) {
+        $key = Get-LocalOwnerKey $StageRoot
+        if ((Invoke-PrivateNode @($tool,'active',$StageRoot) (@{key=$key} | ConvertTo-Json -Compress) '') -ne 0) {
+            throw 'Разрешение уже использовано. Проверьте состояние восстановленной копии.'
+        }
+        Write-Host 'Восстановление уже завершено. Действует PIN, заданный при восстановлении.'
+        return
+    }
+    if ($status -ne 0) { throw 'Восстановление отклонено при проверке разрешения и локальной учётной записи.' }
+    $pin = Read-PrivatePin 'Новый PIN владельца этой копии (4 цифры)'
+    $confirm = Read-PrivatePin 'Ещё раз введите PIN'
+    try {
+        Assert-OwnerPin $pin $confirm
+        $key = Get-LocalOwnerKey $StageRoot -Create
+        $payload = @{pin=$pin;key=$key} | ConvertTo-Json -Compress
+        if ((Invoke-PrivateNode @($tool,'apply',$StageRoot,$grant) $payload '') -ne 0) {
+            throw 'Изменение не подтверждено. Для проверки результата повторно откройте восстановление с тем же разрешением.'
+        }
+        Write-Host 'PIN владельца проверочной копии восстановлен. Закройте окно администратора и запустите стенд обычным способом.'
+    } finally { $pin = $null; $confirm = $null; $key = $null; $payload = $null }
 }
 function Expand-PrivateBackup($Item, [string]$Source, [string]$Into, $Certificate) {
     $parted = $null -ne $Item.PSObject.Properties['parts']
@@ -216,8 +394,9 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     }
     $sum = [Security.Cryptography.SHA256]::Create()
     try { $digest = [BitConverter]::ToString($sum.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() } finally { $sum.Dispose() }
-    $allowed = @('gateway/proxy.mjs','gateway/start.mjs','runtime/staff-media.mjs','runtime/staff-runtime.mjs')
     $paths = @($manifest.files | ForEach-Object { $_.path } | Sort-Object)
+    $allowed = @('gateway/proxy.mjs','gateway/start.mjs','runtime/staff-media.mjs','runtime/staff-runtime.mjs')
+    if ($paths -ccontains 'runtime/owner-recovery.mjs') { $allowed = @($allowed + 'runtime/owner-recovery.mjs' | Sort-Object) }
     if ($manifest.format -ne 1 -or $paths.Count -ne $allowed.Count -or ($paths -join '|') -cne ($allowed -join '|')) { throw 'Unexpected staff program release file list.' }
     $main = $manifest.PSObject.Properties['main']
     if ($main) { $mainFiles = Get-MainFileMap $main.Value }
@@ -267,13 +446,25 @@ $stageHome = Join-Path $profileRoot 'staff-stage-20261130'
 $current = Join-Path $stageHome 'current'
 Assert-LocalTree $stageHome
 if (-not [IO.Directory]::Exists($profileRoot)) { throw 'Не найден профиль офисного РИТМа. Войдите в Windows под учётной записью, которую использовали на ZZZ.' }
+if ($Action -eq 'RecoverOwner') {
+    Assert-RecoveryContext $packageRoot $stageHome
+    Assert-LocalTree $current
+    Assert-PrivateAcl $current
+    Assert-LocalTree $nodeExe
+    Assert-Hash $nodeExe 'D702DAA815EABBFF763C7D3808E235CF031CF2CA70211B56847BC72F51E240E5'
+}
 if (-not [IO.Directory]::Exists($stageHome)) { New-PrivateStage $stageHome }
 Assert-PrivateAcl $stageHome
 $lockFile = Join-Path $stageHome 'operation.lock'
 Assert-LocalTree $lockFile
-try { $lock = [IO.File]::Open($lockFile, 'OpenOrCreate','ReadWrite','None') }
+$lockMode = if ($Action -eq 'RecoverOwner') { 'Open' } else { 'OpenOrCreate' }
+try { $lock = [IO.File]::Open($lockFile, $lockMode,'ReadWrite','None') }
 catch [IO.IOException] { throw 'Стенд уже подготавливается или работает. Если другое окно запуска закрыто, проверьте права на папку стенда.' }
 try {
+    if ($Action -eq 'RecoverOwner') {
+        Invoke-OwnerRecovery $packageRoot $current
+        return
+    }
     $privateRelease = Install-PrivateRelease $packageRoot $stageHome
     if (-not [IO.Directory]::Exists($current)) {
         $parentPackage = [IO.Path]::GetDirectoryName($packageRoot)
@@ -335,7 +526,27 @@ try {
         $mainVersion = 'baseline'
         $releaseManifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $privateRelease 'staff-release.json') | ConvertFrom-Json
         if (!$BaselineMain -and $releaseManifest.PSObject.Properties['main']) { $mainVersion = $releaseManifest.main.sha256 }
-        try { Invoke-Node @((Join-Path $privateRelease 'gateway\start.mjs'),$current,$kit,$privateRelease,$mainVersion) }
+        try {
+            $argsForGateway = @((Join-Path $privateRelease 'gateway\start.mjs'),$current,$kit,$privateRelease,$mainVersion)
+            $file = Join-Path $current 'owner-pin-local.dpapi'
+            Assert-LocalTree $file
+            if ([IO.File]::Exists($file)) {
+                $localOwnerKey = Get-LocalOwnerKey $current
+                try {
+                    if ($env:RITM_OWNER_PIN_KEY -and $env:RITM_OWNER_PIN_KEY -cne $localOwnerKey) {
+                        throw 'В профиле и в проверочной копии заданы разные ключи владельца. Проверьте конфигурацию запуска.'
+                    }
+                    $recover = Join-Path $privateRelease 'runtime\owner-recovery.mjs'
+                    Assert-ApprovedOwnerTool $recover
+                    $activeArgs = @($recover,'active',$current)
+                    if (!($releaseManifest.files | Where-Object path -CEQ 'runtime/owner-recovery.mjs') -or
+                        (Invoke-PrivateNode $activeArgs (@{key=$localOwnerKey} | ConvertTo-Json -Compress) '') -ne 0) {
+                        throw 'Состояние восстановленного входа не подтверждено. Завершите локальное восстановление владельца.'
+                    }
+                    if ((Invoke-PrivateNode $argsForGateway '' $localOwnerKey) -ne 0) { throw 'Запуск стенда завершился ошибкой.' }
+                } finally { $localOwnerKey = $null }
+            } else { Invoke-Node $argsForGateway }
+        }
         finally { Pop-Location }
     }
 } finally { $lock.Dispose() }
