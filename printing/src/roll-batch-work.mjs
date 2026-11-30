@@ -2,12 +2,29 @@ import { matchesRoll, rollEmployee, rollTitle, workRemaining } from './printing-
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
+export function rollQueueStage(row, records = []) {
+  let extraPrinted = 0;
+  const printedByRoll = new Map();
+  for (const record of records) {
+    if (record.operation !== 'print' || !Number.isFinite(record.pieces) || record.pieces <= 0) continue;
+    extraPrinted += record.pieces;
+    printedByRoll.set(record.rollId, (printedByRoll.get(record.rollId) ?? 0) + record.pieces);
+  }
+
+  if (count(row.plan) && row.plan > 0 && Number.isFinite(row.printed) && row.printed >= 0 &&
+      row.printed + extraPrinted >= row.plan) return 'completed';
+
+  const assigned = Array.isArray(row.rolls) && row.rolls.some(roll => !roll.legacyOnly && count(roll.quantity) && roll.quantity > 0 &&
+    (!count(roll.printed) || roll.printed + (printedByRoll.get(roll.id) ?? 0) < roll.quantity));
+  return assigned ? 'printing' : 'to-print';
+}
+
 export function rollUnassigned(row) {
   if (!Array.isArray(row.rolls) || !count(row.plan)) return 0;
   return Math.max(0, row.plan - row.rolls.reduce((sum, roll) => sum + roll.quantity, 0));
 }
 
-export function rollWorkChoice(row, query, working) {
+export function rollWorkChoice(row, query, working, {includeCut = true} = {}) {
   const unassigned = rollUnassigned(row);
   const needsAssignment = !query.trim() && unassigned > 0 && (!count(row.printed) || row.printed < row.plan);
   const matchingPrint = !query.trim() || row.rolls?.some(roll =>
@@ -17,7 +34,7 @@ export function rollWorkChoice(row, query, working) {
   return {
     row, printRemaining, unassigned, needsAssignment,
     print:working ? rollBatchEntries(row,'print',query) : [],
-    cut:working ? rollBatchEntries(row,'cut',query) : [],
+    cut:working && includeCut ? rollBatchEntries(row,'cut',query) : [],
   };
 }
 

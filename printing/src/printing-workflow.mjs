@@ -1,6 +1,11 @@
 const EPSILON = 1e-8;
 export const MAX_ROLLS = 500;
 export const normalize = value => String(value ?? '').trim().toLocaleLowerCase('ru');
+export function rollSizeLabel(value) {
+  return typeof value === 'string' ? value.trim().replace(/\s+/gu,' ')
+    .replace(/(\d)\s*[xх×]\s*(?=\d)/giu,'$1 × ') : '';
+}
+
 export const operationNames = {take:'В работу',print:'Печать',cut:'Порезка'};
 
 export function matchesArticle(row, query) {
@@ -28,10 +33,12 @@ export function rollTitle(roll) {
 }
 
 export function matchesRoll(roll, query) {
-  const value = normalize(query).replace(/\s+/gu, '');
+  const value = normalize(query);
   if (!value) return false;
-  const title = normalize(rollTitle(roll)).replace(/\s+/gu, '');
-  return title.includes(value);
+  if (normalize(roll.name) === value) return true;
+  const spacingAroundNumber = /\s*№\s*/gu;
+  return value.includes('№') &&
+    normalize(rollTitle(roll)).replace(spacingAroundNumber,'№') === value.replace(spacingAroundNumber,'№');
 }
 
 export const isXerox = row => /^(xerox|ксерокс|x|х)$/iu.test(normalize(row.machine));
@@ -92,6 +99,25 @@ export function boxTakeBlockReason(row, records, working) {
   if (remaining <= 1e-8) return 'Уже взято в работу';
   if (working && !row.fingerprint) return 'Строка не подтверждена журналом';
   return '';
+}
+
+const clipboardQuantity = new Intl.NumberFormat('ru-RU', {
+  useGrouping:false, maximumFractionDigits:8,
+});
+
+export function boxSelectionText(rows, entryForRow) {
+  const lines = [];
+  for (const row of rows) {
+    const entry = entryForRow(row);
+    if (!Number.isFinite(entry?.pieces) || entry.pieces <= 0) {
+      return {error:row.article+' — '+(entry?.error || 'Количество не подтверждено.')};
+    }
+    const article = String(row.article ?? '').trim();
+    if (!article || /[\t\r\n]/u.test(article)) return {error:'Проверьте артикул выбранной позиции.'};
+    const cell = /^[=+\-@]/u.test(article) ? "'"+article : article;
+    lines.push(cell+'\t'+clipboardQuantity.format(entry.pieces));
+  }
+  return {text:lines.join('\n')};
 }
 
 export function takeEntry(row, records, draft = {}) {

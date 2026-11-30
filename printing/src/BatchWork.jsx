@@ -1,5 +1,5 @@
 import React from 'react';
-import { MAX_ROLLS, isXerox, operationNames, rollDraft, takeRemaining, unitFactor } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxSelectionText, isXerox, rollDraft, takeRemaining, unitFactor } from './printing-workflow.mjs';
 
 export const quantityText = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:3});
 export const showAmount = value => value == null ? '—' : quantityText.format(value);
@@ -9,6 +9,35 @@ export function ProductPhoto({url, loading = 'lazy'}) {
   return url && !failed
     ? <img className="photo" alt="" src={url} loading={loading} referrerPolicy="no-referrer" onError={() => setFailed(true)}/>
     : <span className="photo missing">Нет фото</span>;
+}
+
+export function PrintExtension({value}) {
+  const extension = typeof value === 'string' ? value.trim() : '';
+  return <small className="print-extension" title={extension ? 'Расширение печати' : 'Расширение печати не указано'}>
+    <span className="sr-only">Расширение печати </span>{extension || '—'}
+  </small>;
+}
+
+export function CopyBoxSelection({rows, entryForRow, disabled}) {
+  const [feedback, setFeedback] = React.useState(null);
+  async function copy() {
+    const result = boxSelectionText(rows,entryForRow);
+    if (result.error) {
+      setFeedback({error:result.error});
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(result.text);
+      setFeedback({message:'Скопировано позиций: '+rows.length});
+    } catch {
+      setFeedback({error:'Не удалось скопировать. Проверьте доступ к буферу обмена.'});
+    }
+  }
+  return <>
+    <button className="link" type="button" disabled={disabled} onClick={copy}>Скопировать артикулы и количество (шт.)</button>
+    {feedback?.message && <small className="quiet" role="status">{feedback.message}</small>}
+    {feedback?.error && <small className="error" role="alert">{feedback.error}</small>}
+  </>;
 }
 
 export function SelectionBar({eligible, count, onSelectAll, onClear, children, disabled}) {
@@ -64,33 +93,27 @@ export function BoxBatchDock({count, employee, setEmployee, action, employees, b
   </form>;
 }
 
-export function RollBatchWork({selection, operation, onOperation, onAssign, onOpen, onSave, blocked}) {
-  const entries = selection.flatMap(item => item[operation]);
+export function RollBatchWork({selection, onAssign, onOpen, onSave, blocked}) {
+  const entries = selection.flatMap(item => item.print);
   const pieces = entries.reduce((total, item) => total + item.quantity, 0);
   const tooMany = entries.length > MAX_ROLLS;
-  const action = operation === 'print' ? 'Записать печать' : 'Записать порезку';
-  const needsRolls = operation === 'print' && selection.some(item => item.unassigned > 0);
+  const needsRolls = selection.some(item => item.unassigned > 0);
   return <>
-    <h2 className="panel-title">Печать и порезка по выбранным</h2>
-    <div className="segments" role="group" aria-label="Массовая операция по рулонам">
-      {['print','cut'].map(key => <button key={key} type="button" aria-pressed={operation === key} disabled={blocked}
-        onClick={() => onOperation(key)}>{operationNames[key]}</button>)}
-    </div>
+    <h2 className="panel-title">Печать по выбранным</h2>
     {selection.length ? <ul className="box-selection">
-      {selection.map(({row,[operation]:work,unassigned,printRemaining}) => <li key={row.id}>
+      {selection.map(({row,print:work,unassigned,printRemaining}) => <li key={row.id}>
         <button className="product" type="button" onClick={() => onOpen(row.id)}>
           <ProductPhoto key={row.photo} url={row.photo}/>
-          <span className="product-copy"><strong>{row.article}</strong><small className="product-name" title={row.name}>{row.name}</small></span>
+          <span className="product-copy"><span className="product-heading"><strong>{row.article}</strong><PrintExtension value={row.extension}/></span><small className="product-name" title={row.name}>{row.name}</small></span>
         </button>
         <div className="take-fields">
           {work.map(item => <small key={item.rollId}>{item.name || 'Рулон'} · <strong>{showAmount(item.quantity)} шт.</strong> · {item.employee}</small>)}
-          {operation === 'print' && unassigned > 0
+          {unassigned > 0
             ? <small>Нужно назначить рулон · <strong>{showAmount(Math.min(unassigned,printRemaining || unassigned))} шт.</strong></small>
             : !work.length && <small className="quiet">Проверьте данные рулона в карточке артикула.</small>}
         </div>
       </li>)}
-    </ul> : <p className="notice">{operation === 'print'
-      ? 'Среди отмеченных артикулов нет остатка к печати.' : 'Среди отмеченных артикулов нет остатка к порезке.'}</p>}
+    </ul> : <p className="notice">Среди отмеченных артикулов нет остатка к печати.</p>}
     <div className="batch-dock">
       {selection.length > 0 && <strong>Артикулов {selection.length}
         {entries.length > 0 && ' · рулонов '+entries.length+' · '+showAmount(pieces)+' шт.'}</strong>}
@@ -98,7 +121,7 @@ export function RollBatchWork({selection, operation, onOperation, onAssign, onOp
         onClick={onAssign}>Назначить рулоны по выбранным</button>}
       {tooMany && <p className="error" role="alert">За один раз можно записать до {MAX_ROLLS} рулонов.</p>}
       {(entries.length > 0 || !needsRolls) && <button className="primary" type="button" disabled={blocked || !entries.length || tooMany}
-        onClick={() => onSave(entries)}>{action}{pieces ? ' · '+showAmount(pieces)+' шт.' : ''}</button>}
+        onClick={() => onSave(entries)}>Записать печать{pieces ? ' · '+showAmount(pieces)+' шт.' : ''}</button>}
     </div>
   </>;
 }
@@ -132,7 +155,7 @@ export function RollAllocation({rows, drafts, changeDraft, mode, setMode, shared
       const field = (key,label,attrs) => <label>{label}<input aria-label={label+' '+row.article}
         value={value[key] ?? ''} onChange={event => changeDraft(row.id,{[key]:event.target.value})} {...attrs}/></label>;
       return <li key={row.id}>
-        <div className="allocation-product"><ProductPhoto url={row.photo}/><span className="product-copy"><strong>{row.article}</strong>
+        <div className="allocation-product"><ProductPhoto url={row.photo}/><span className="product-copy"><span className="product-heading"><strong>{row.article}</strong><PrintExtension value={row.extension}/></span>
           {row.name && <small className="product-name" title={row.name}>{row.name}</small>}
           <small>В рулонах {showAmount(row.rolls?.reduce((sum,roll) => sum + roll.quantity,0))} из {showAmount(row.plan)} шт.</small>
         </span></div>

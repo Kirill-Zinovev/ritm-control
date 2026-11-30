@@ -5,9 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import worker from '../worker/index.mjs';
 import { fingerprint } from '../worker/import-data.mjs';
+import { refreshCatalog } from '../worker/catalog.mjs';
 import { correctionPlan, progressFacts } from '../worker/workflow.mjs';
 import { transferPrinting } from '../scripts/import-snapshot.mjs';
-import { boxTakeBlockReason, boxWorkEntry, rollEmployee } from '../src/printing-workflow.mjs';
+import { boxSelectionText, boxTakeBlockReason, boxWorkEntry, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
+import { buildJobFilterIndex, filterJobRows, selectedJobRows } from '../src/job-filters.mjs';
 import { rollBatchEntries, rollChoiceMatches, rollWorkChoice } from '../src/roll-batch-work.mjs';
 
 const boxSupply='fixture-workspace-box-0001:1';
@@ -70,16 +72,20 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t) {
+function host(t, {cutterConfigured=true}={}) {
   const sql=new DatabaseSync(':memory:');
   t.after(()=>sql.close());
-  sql.exec(readFileSync(new URL('../drizzle/0000_printing.sql',import.meta.url),'utf8'));
-  const configs={box:'2580',roll:'1479'};
+  const migrations = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json',import.meta.url),'utf8'));
+  for (const {tag} of migrations.entries) {
+    sql.exec(readFileSync(new URL('../drizzle/'+tag+'.sql',import.meta.url),'utf8'));
+  }
+  const configs={box:'2580',roll:'1479',cutter:'3692'};
   const pins=Object.fromEntries(Object.entries(configs).map(([key,pin])=>{
     const salt='d'.repeat(32);
     return [key,{salt,hash:scryptSync(pin,salt,32).toString('hex')}];
   }));
   const env={DB:binding(sql),PRINTING_IMPORT_KEY:'b'.repeat(64),PRINTING_KPI_READ_KEY:'e'.repeat(64),PRINTING_PINS:JSON.stringify({version:1,pins})};
+  if (cutterConfigured) env.PRINTING_CUTTER_PIN=JSON.stringify({...pins.cutter,employee:'Резчик теста'});
   async function call(route, body, headers={}) {
     const init=body?{method:'POST',headers:{Origin:url,'Content-Type':'application/json',...headers},body:JSON.stringify(body)}:{headers};
     const result=await worker.fetch(new Request(url+route,init),env,{});
@@ -98,7 +104,10 @@ function host(t) {
 
 const list='/api/printing-workspace?department=';
 const write='/api/printing-write';
+const cutter='/api/printing-cutter';
+const cutterWork=cutter+'/work';
 const use = cookie => ({Cookie:cookie});
+const rollSelection = rolls => rolls.map(({id,revision})=>({id,revision}));
 
 test('roll operation selection includes unprinted articles awaiting rolls and keeps cutting separate', ()=>{
   const base={plan:50,areaPerPiece:0.063,cutEmployeeCode:'лукман'};
@@ -121,9 +130,30 @@ test('roll operation selection includes unprinted articles awaiting rolls and ke
   assert.equal(rollChoiceMatches(rollWorkChoice(assigned,'а5',true),'print'),false);
 });
 
-test('direct Box and Roll URLs serve the app without a redirect to the home URL', async ()=>{
+test('roll search and batch operations match complete names without regard to case', ()=>{
+  const base={quantity:20,printed:10,cut:0};
+  const rolls=[
+    {...base,id:'exact',name:'Д1'},
+    {...base,id:'prefix',name:'д11'},
+    {...base,id:'suffix',name:'ад1'},
+    {...base,id:'numbered',name:'д1',number:2},
+    {...base,id:'spaced',name:'д 1'},
+  ];
+  const row={id:'a',plan:100,printed:50,cut:0,areaPerPiece:0.03,cutEmployeeCode:'лукман',rolls};
+  assert.deepEqual(rolls.filter(roll=>matchesRoll(roll,' д1 ')).map(roll=>roll.id),['exact','numbered']);
+  assert.deepEqual(rolls.filter(roll=>matchesRoll(roll,'Д1 №2')).map(roll=>roll.id),['numbered']);
+  assert.deepEqual(rolls.filter(roll=>matchesRoll(roll,'д1№2')).map(roll=>roll.id),['numbered']);
+  assert.equal(matchesRoll(rolls[0],'д'),false);
+  assert.equal(matchesRoll(rolls[0],'  '),false);
+  for (const operation of ['print','cut']) {
+    assert.deepEqual(rollBatchEntries(row,operation,'д1').map(entry=>entry.rollId),['exact','numbered']);
+    assert.deepEqual(rollBatchEntries(row,operation,'Д11').map(entry=>entry.rollId),['prefix']);
+  }
+});
+
+test('direct Box, Roll, and Cutter URLs serve the app without a redirect to the home URL', async ()=>{
   const assets={fetch:request=>new URL(request.url).pathname==='/' ? new Response('print app') : Response.redirect(url)};
-  for (const section of ['/box','/roll']) {
+  for (const section of ['/box','/roll','/cutter','/cutter/']) {
     const response=await worker.fetch(new Request(url+section),{ASSETS:assets});
     assert.equal(response.status,200);
     assert.equal(await response.text(),'print app');
@@ -143,9 +173,146 @@ test('imports position state and existing receipts, preserves shop scope, and bl
   assert.equal((await h.call(list+'roll',null,use(login.cookie))).status,401);
   const detail=await h.call(list+'box&supply='+encodeURIComponent(boxSupply),null,use(login.cookie));
   assert.equal(detail.value.rows[0].name,'Карточка магазина 2');
+  assert.equal(detail.value.rows[0].extension,'DTF');
   const replay=await h.call(write,{department:'box',supplyId:boxSupply,command:'work',items:[data.old[1]]},use(login.cookie));
   assert.equal(replay.value.results[0].repeated,true);
   assert.equal((await h.call(list+'box&journal=1',null,use(login.cookie))).value.work.length,1);
+});
+
+test('fully printed imported roll supplies appear as completed even with an unconfirmed source status', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(true),h.admin);
+  h.sql.prepare("UPDATE printing_supplies SET status='unknown' WHERE id=?").run(rollSupply);
+  const setPrinted=h.sql.prepare(`UPDATE printing_positions
+    SET printed=?,payload=json_set(payload,'$.printed',?) WHERE supply_id=? AND row_id=?`);
+  setPrinted.run(2,2,rollSupply,'b');
+  setPrinted.run(null,null,rollSupply,'c');
+  const {cookie}=await h.login('roll');
+  const summary=async()=> (await h.call(list+'roll',null,use(cookie))).value.supplies[0];
+  assert.equal((await summary()).status,'unknown');
+
+  setPrinted.run(3,3,rollSupply,'c');
+  const printed=await summary();
+  assert.equal(printed.status,'completed');
+  assert.deepEqual([printed.progress.printed,printed.progress.total,printed.progress.cut],[2,2,0]);
+  const detail=await h.call(list+'roll&supply='+encodeURIComponent(rollSupply),null,use(cookie));
+  assert.equal(detail.value.writeReady,false);
+  assert.equal(h.sql.prepare('SELECT status FROM printing_supplies WHERE id=?').get(rollSupply).status,'unknown');
+});
+
+test('roll sizes group equivalent separators without mixing units or orientation', ()=>{
+  assert.equal(rollSizeLabel(' 40х60 мм '),'40 × 60 мм');
+  assert.equal(rollSizeLabel('40 X 60  мм'),rollSizeLabel('40×60 мм'));
+  assert.notEqual(rollSizeLabel('40×60 мм'),rollSizeLabel('40×60 см'));
+  assert.notEqual(rollSizeLabel('40×60 мм'),rollSizeLabel('60×40 мм'));
+  assert.equal(rollSizeLabel(undefined),'');
+});
+
+test('multiple sizes combine with machine, layout and extension and scope bulk selection', ()=>{
+  const rows = [
+    {id:'a',size:'40х60 мм',machine:'УФ',layout:'available',extension:'PDF'},
+    {id:'b',size:'75×100 мм',machine:'УФ',layout:'available',extension:'PDF'},
+    {id:'c',size:'75 X 100 мм',machine:'Латекс',layout:'available',extension:'PDF'},
+    {id:'d',size:'40×60 мм',machine:'УФ',layout:'missing',extension:'PDF'},
+    {id:'e',size:'40×60 мм',machine:'УФ',layout:'available',extension:'TIFF'},
+    {id:'f',size:'100×200 мм',machine:'УФ',layout:'available',extension:'PDF'},
+    {id:'g',machine:'УФ',layout:'available',extension:'PDF'},
+  ];
+  const groups = [
+    ['size','Размеры',row=>rollSizeLabel(row.size)],
+    ['machine','Станок',row=>row.machine],['layout','Макет',row=>row.layout],
+    ['extension','Расширение',row=>row.extension],
+  ];
+  const indexed = buildJobFilterIndex(rows,groups);
+  assert.deepEqual(indexed.options.size,['40 × 60 мм','75 × 100 мм','100 × 200 мм']);
+  const filters={size:['40 × 60 мм','75 × 100 мм'],machine:['УФ'],layout:['available'],extension:['PDF']};
+  const matching = filterJobRows(indexed,filters,()=>true);
+  assert.deepEqual(matching.map(row=>row.id),['a','b']);
+  assert.deepEqual(filterJobRows(indexed,{...filters,size:['75 × 100 мм']},()=>true).map(row=>row.id),['b']);
+  assert.deepEqual(filterJobRows(indexed,filters,row=>row.id!=='a').map(row=>row.id),['b']);
+  assert.deepEqual(filterJobRows(indexed,{},()=>true),rows);
+  const refreshed = buildJobFilterIndex(rows.slice(2),groups);
+  assert.deepEqual(filterJobRows(refreshed,{...filters,size:['75 × 100 мм']},()=>true),[]);
+  assert.deepEqual(selectedJobRows(matching,new Set(rows.map(row=>row.id)),new Set(['a','c','f'])).map(row=>row.id),['a']);
+});
+
+test('catalog upgrade refreshes sizes and keeps the existing market and store scope', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(true),h.admin);
+  const {cookie}=await h.login('roll');
+  const route=list+'roll&supply='+encodeURIComponent(rollSupply);
+  assert.equal((await h.call(route,null,use(cookie))).value.rows[0].size,undefined);
+
+  const position=h.sql.prepare('SELECT payload FROM printing_positions WHERE supply_id=? AND row_id=?');
+  const stored=JSON.parse(position.get(rollSupply,'b').payload);
+  h.sql.prepare('UPDATE printing_positions SET payload=? WHERE supply_id=? AND row_id=?')
+    .run(JSON.stringify({...stored,catalogStore:'2'}),rollSupply,'b');
+  h.sql.prepare('UPDATE printing_catalog_sync SET page=7,updated_at=? WHERE singleton=1')
+    .run(new Date().toISOString());
+
+  const cards=[
+    ['b-1','SKU-B','1','90×100 мм'],['b-2','SKU-B','2',' 40х60 мм '],
+    ['c-1','SKU-C','1','10×20 мм'],['c-2','SKU-C','2','30×40 мм'],
+  ].map(([id,sku,store,size])=>({id,sku,store,size,market:'OZON',importId:'fixture-catalog'}));
+  const pages=[];
+  t.mock.method(globalThis,'fetch',async url=>{
+    const target=new URL(url);
+    if (target.pathname==='/api/access/collector') {
+      return new Response(null,{headers:{'set-cookie':'__Host-av2-workplace=fixture; Secure; Path=/'}});
+    }
+    assert.equal(target.pathname,'/api/catalog');
+    pages.push(target.searchParams.get('page'));
+    return Response.json({active:{id:'fixture-catalog'},page:0,total:cards.length,items:cards});
+  });
+  const jobs=[];
+  const state=await refreshCatalog(binding(h.sql),'f'.repeat(64),false,{waitUntil:job=>jobs.push(job)});
+  assert.equal(state.refreshing,true);
+  await Promise.all(jobs);
+  assert.deepEqual(pages,['0']);
+  assert.equal(h.sql.prepare('SELECT format_version FROM printing_catalog_sync').get().format_version,2);
+
+  const result=await h.call(route,null,use(cookie));
+  assert.equal(result.status,200);
+  assert.deepEqual(result.value.rows.map(({id,size})=>[id,size]),[['b','40х60 мм'],['c',undefined]]);
+});
+
+test('catalog retry remains pending during backoff and resumes after a temporary upstream error', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const jobs=[], log=[];
+  const ctx={waitUntil:job=>jobs.push(job)};
+  const db=binding(h.sql);
+  let unavailable=true, calls=0;
+  t.mock.method(console,'error',(...args)=>log.push(args));
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    calls++;
+    assert.equal(init.redirect,'manual');
+    const path=new URL(url).pathname;
+    if (path==='/api/access/collector') {
+      return unavailable ? new Response(null,{status:503}) :
+        new Response(null,{headers:{'set-cookie':'__Host-av2-workplace=fixture; Secure; Path=/'}});
+    }
+    assert.equal(path,'/api/catalog');
+    return Response.json({active:{id:'fixture-catalog'},page:0,total:1,
+      items:[{id:'sku-b',sku:'SKU-B',store:'2',market:'OZON',importId:'fixture-catalog',size:'40×60 мм'}]});
+  });
+
+  const token='b'.repeat(64);
+  assert.equal((await refreshCatalog(db,token,false,ctx)).refreshing,true);
+  await Promise.all(jobs.splice(0));
+  assert.deepEqual(log,[['Printing catalog sync paused',{stage:'collector_http',status:503}]]);
+  const paused=await refreshCatalog(db,token,false,ctx);
+  assert.equal(paused.refreshing,true);
+  assert.ok(paused.retryAfterMs>0 && paused.retryAfterMs<=30_000);
+  assert.equal(jobs.length,0);
+  assert.equal(calls,1);
+
+  unavailable=false;
+  h.sql.prepare('UPDATE printing_catalog_sync SET retry_at=0 WHERE singleton=1').run();
+  assert.equal((await refreshCatalog(db,token,false,ctx)).refreshing,true);
+  await Promise.all(jobs.splice(0));
+  assert.equal(h.sql.prepare('SELECT size FROM printing_catalog_cards WHERE sku_key=?').get('SKU-B').size,'40×60 мм');
+  assert.equal((await refreshCatalog(db,token,false,ctx)).refreshing,false);
 });
 
 test('article search shows current progress from other supplies in the signed-in department', async t=>{
@@ -159,7 +326,7 @@ test('article search shows current progress from other supplies in the signed-in
   const rollRow={...JSON.parse(roll[3]),article:'SKU-A'};
   roll[3]=JSON.stringify(rollRow);
   data.parts.supplies[0].push([otherRoll,'OZON Другие рулоны','roll','open',3,'OZON']);
-  const confirmedRoll={...rollRow,plan:12,printed:9,cut:4,rolls:[{id:'roll-1',name:'д1',quantity:5,printed:5,cut:4}]};
+  const confirmedRoll={...rollRow,plan:12,printed:9,cut:4,extension:'PDF',rolls:[{id:'roll-1',name:'д1',quantity:5,printed:5,cut:4}]};
   const unknownRoll={...confirmedRoll,id:'unconfirmed',rolls:[]};
   data.parts.positions[0].push([otherRoll,confirmedRoll.id,0,JSON.stringify(confirmedRoll),12,9,4,1],
     [otherRoll,unknownRoll.id,1,JSON.stringify(unknownRoll),12,9,4,null]);
@@ -175,7 +342,7 @@ test('article search shows current progress from other supplies in the signed-in
   assert.equal(initial.status,200);
   assert.deepEqual(initial.value,{
     hits:[{supplyId:otherBox,supplyName:'OZON Другая поставка',rowId:boxRow.id,article:'SKU-A',
-      name:boxRow.name,plan:12,printed:8,cut:4,cutAvailable:4}],total:1,
+      name:boxRow.name,plan:12,printed:8,cut:4,cutAvailable:4,extension:'DTF'}],total:1,
   });
   assert.equal((await h.call(search+encodeURIComponent('БЛОКНОТА'),null,use(cookie))).value.hits[0].supplyId,otherBox);
   const cut=await h.call(write,{department:'box',supplyId:otherBox,command:'work',
@@ -189,6 +356,16 @@ test('article search shows current progress from other supplies in the signed-in
   const rollSearch=await h.call(list+'roll&supply='+encodeURIComponent(rollSupply)+'&search=sku-a',null,use(rollLogin.cookie));
   assert.equal(rollSearch.status,200);
   assert.deepEqual(rollSearch.value.hits.map(hit=>[hit.supplyId,hit.cutAvailable]),[[otherRoll,1],[otherRoll,null]]);
+  assert.deepEqual(rollSearch.value.hits.map(hit=>hit.extension),['PDF','PDF']);
+});
+
+test('Box selection copies the selected operation amounts as spreadsheet columns in pieces', ()=>{
+  const xerox = {id:'a',article:'SKU-A',machine:'Xerox',plan:30,taken:0,printed:0,sheetsInProduct:1,multiplicity:3};
+  const other = {id:'b',article:'SKU-B',machine:'Laser',plan:1500,taken:230,printed:50,cut:24};
+  assert.deepEqual(boxSelectionText([other,xerox],row=>takeEntry(row,[],row.id==='a'
+    ? {quantity:'2',unit:'sheets'} : undefined)),{text:'SKU-B\t1270\nSKU-A\t6'});
+  assert.deepEqual(boxSelectionText([other],row=>boxWorkEntry(row,[],'cut',false)),{text:'SKU-B\t26'});
+  assert.match(boxSelectionText([xerox],row=>takeEntry(row,[],{quantity:'99'})).error,/SKU-A.*доступный остаток/u);
 });
 
 test('atomic Box write retries cannot exceed the plan or duplicate an existing receipt', async t=>{
@@ -275,10 +452,13 @@ test('Box corrections reopen completed work, preserve history and reject stale t
   const {cookie}=await h.login('box');
   const send=(command,items,requestId)=>h.call(write,{department:'box',supplyId:boxSupply,command,items,requestId},use(cookie));
   const record=action=>send('work',[{rowId:'a',requestId:randomUUID(),action,unit:'sheets',employeeId:'e1',fingerprint:hash,quantity:1}]);
-  assert.equal((await record('print')).value.results[0].workRevision,1);
-  assert.equal((await record('cut')).value.results[0].workRevision,2);
   const feed=list+'box&supply='+encodeURIComponent(boxSupply);
+  assert.equal((await record('print')).value.results[0].workRevision,1);
+  assert.equal((await h.call(list+'box',null,use(cookie))).value.supplies[0].status,'open');
+  assert.equal((await h.call(feed,null,use(cookie))).value.writeReady,true);
+  assert.equal((await record('cut')).value.results[0].workRevision,2);
   const complete=await h.call(feed,null,use(cookie));
+  assert.equal((await h.call(list+'box',null,use(cookie))).value.supplies[0].status,'completed');
   assert.equal(complete.value.writeReady,false);
   assert.equal(complete.value.correctionReady,true);
   assert.equal(complete.value.rows[0].workRevision,2);
@@ -319,19 +499,20 @@ test('roll corrections rename and resize a roll and reset article progress indep
     rowId:'b',rollId:roll.id,quantity,expectedQuantity:2,expectedActual:0,
   }],operation);
   await log('print',first,2);
-  await log('print',second,2);
+  const printed=await log('print',second,2);
   const cut=await log('cut',first,1);
-  const revision=cut.value.patches[0].workRevision;
+  assert.equal(cut.status,403);
+  assert.equal(cut.value.rejected,true);
+  const revision=printed.value.patches[0].workRevision;
   const edit={rowId:'b',rollId:first.id,revision,name:'а52',quantity:3,printed:1};
   const changed=await send('correct',[edit]);
   const saved=changed.value.patches[0];
-  assert.deepEqual([saved.printed,saved.cut,saved.rolls[0].name,saved.rolls[0].quantity],[3,1,'а52',3]);
+  assert.deepEqual([saved.printed,saved.cut,saved.rolls[0].name,saved.rolls[0].quantity],[3,0,'а52',3]);
   assert.equal(rollEmployee(saved.rolls[0],saved,'print'),'Андрей');
   assert.equal((await send('correct',[{...edit,revision:saved.workRevision,quantity:5}])).status,409);
-  const clearCut=(await send('correct',[{rowId:'b',revision:saved.workRevision,reset:'cut'}])).value.patches[0];
-  assert.equal(clearCut.printed,3);
-  assert.ok(clearCut.rolls.every(roll=>roll.cut===0));
-  const clearPrint=(await send('correct',[{rowId:'b',revision:clearCut.workRevision,reset:'print'}])).value.patches[0];
+  assert.equal((await send('correct',[{rowId:'b',revision:saved.workRevision,reset:'cut'}])).status,403);
+  assert.equal((await send('correct',[{rowId:'b',rollId:first.id,revision:saved.workRevision,cut:1}])).status,403);
+  const clearPrint=(await send('correct',[{rowId:'b',revision:saved.workRevision,reset:'print'}])).value.patches[0];
   assert.deepEqual([clearPrint.printed,clearPrint.cut],[0,0]);
   assert.deepEqual(clearPrint.rolls.map(roll=>[roll.name,roll.quantity,roll.printed]),[['а52',3,0],['д13',2,0]]);
   const {work}=(await h.call(list+'roll&journal=1',null,use(cookie))).value;
@@ -347,7 +528,9 @@ test('corrections preserve historical rolls and the planned cap for imported ove
   const change=(position,patch)=>correctionPlan({row:position,revision:0},{department:'roll',items:[{revision:0,...patch}]}).changes[0].row;
   const smaller=change(row,{rollId:'live',printed:12,cut:12});
   assert.deepEqual([smaller.printed,smaller.cut],[10,10]);
-  const reset=change(smaller,{reset:'print'});
+  assert.throws(()=>change(smaller,{reset:'print'}),/порезка уже записана/);
+  const uncut=change(smaller,{rollId:'live',cut:0});
+  const reset=change(uncut,{reset:'print'});
   assert.deepEqual([reset.printed,reset.cut,reset.rolls[0].printed],[0,0,0]);
   assert.deepEqual(reset.rolls[1],row.rolls[1]);
   assert.equal(progressFacts(reset,'roll').cutAvailable,0);
@@ -373,16 +556,21 @@ test('roll assignment and counted print are stored once with the automatic emplo
   assert.equal(journal[0].area,0.04);
 });
 
-test('batch print and cut handle several articles and rolls atomically', async t=>{
+test('batch print, cutter take and completion handle several articles and rolls atomically', async t=>{
   const h=host(t);
   await transferPrinting(snapshot(true),h.admin);
   const {cookie}=await h.login('roll');
+  const cutterLogin=await h.login('cutter');
+  assert.equal(cutterLogin.status,200);
+  assert.equal(cutterLogin.value.cutterConfigured,true);
+  const cuttingAsCutter=body=>h.call(body ? cutterWork : cutter,body,use(cutterLogin.cookie));
   const send=body=>h.call(write,{department:'roll',supplyId:rollSupply,...body},use(cookie));
   const detail=()=>h.call(list+'roll&supply='+encodeURIComponent(rollSupply),null,use(cookie));
+  const rollSummary=async ()=>(await h.call(list+'roll',null,use(cookie))).value.supplies[0];
   const journal=()=>h.call(list+'roll&journal=1',null,use(cookie));
   const assigned=await send({command:'create',requestId:randomUUID(),items:[
     {rowId:'b',name:'д3',quantity:1,count:2,expectedPlan:2,expectedAllocated:0},
-    {rowId:'c',name:'а2',quantity:3,count:1,expectedPlan:3,expectedAllocated:0},
+    {rowId:'c',name:'Д3',quantity:3,count:1,expectedPlan:3,expectedAllocated:0},
   ]});
   assert.equal(assigned.status,200);
   let rows=(await detail()).value.rows;
@@ -392,24 +580,225 @@ test('batch print and cut handle several articles and rolls atomically', async t
   const printing={command:'work-many',requestId:randomUUID(),operation:'print',items};
   const duplicate=await send({...printing,items:[...items,items[0]]});
   assert.equal(duplicate.status,409);
+  const earlyPrint=await send({...printing,requestId:randomUUID(),items:[items[0]]});
+  assert.equal(earlyPrint.status,200);
+  assert.equal((await rollSummary()).status,'open');
+  assert.equal((await detail()).value.writeReady,true);
+  assert.deepEqual((await cuttingAsCutter()).value.ready,[]);
+  assert.deepEqual((await cuttingAsCutter()).value.inProgress,[]);
+  printing.items=items.slice(1);
   const print=await send(printing);
   assert.equal(print.status,200);
   assert.deepEqual(print.value.patches.map(row=>row.printed),[2,3]);
+  const printedSupply=await rollSummary();
+  assert.equal(printedSupply.status,'completed');
+  assert.equal(printedSupply.progress.cut,0);
+  const printedDetail=(await detail()).value;
+  assert.equal(printedDetail.writeReady,false);
+  assert.equal(printedDetail.correctionReady,true);
   assert.equal((await send(printing)).value.confirmed,2);
   assert.equal((await journal()).value.work.length,3);
 
+  const {ready,supplies}= (await cuttingAsCutter()).value;
+  assert.equal(supplies.find(supply=>supply.id===rollSupply).remaining,2);
+  assert.deepEqual(ready.map(roll=>[roll.name,roll.number,roll.quantity,roll.items.length]),[['д3',1,4,2],['д3',2,1,1]]);
   rows=(await detail()).value.rows;
-  const cutting={command:'work-many',requestId:randomUUID(),operation:'cut',items:rows.flatMap(row=>rollBatchEntries(row,'cut'))};
-  const wrong=[...cutting.items.slice(0,-1),{...cutting.items.at(-1),quantity:4}];
-  assert.equal((await send({...cutting,items:wrong})).status,409);
+  const oldCutting={command:'work-many',requestId:randomUUID(),operation:'cut',items:rows.flatMap(row=>rollBatchEntries(row,'cut'))};
+  assert.equal((await send(oldCutting)).status,403);
+  assert.equal((await h.call(cutter,null,use(cookie))).status,403);
+  assert.equal((await h.call(write,{department:'roll',supplyId:rollSupply,...printing},use(cutterLogin.cookie))).status,403);
+  const taking={action:'take',requestId:randomUUID(),rolls:rollSelection(ready)};
+  assert.equal((await h.call(cutterWork,taking,use(cookie))).status,403);
+  assert.equal((await h.call(cutterWork,null,use(cutterLogin.cookie))).status,405);
+  assert.equal((await h.call(cutterWork,{requestId:taking.requestId,rolls:taking.rolls},use(cutterLogin.cookie))).status,400);
+  assert.equal((await h.call(cutter,{requestId:taking.requestId,rolls:taking.rolls},use(cutterLogin.cookie))).status,409);
+  assert.equal((await cuttingAsCutter({...taking,action:'cut'})).status,409);
+  const wrong=[taking.rolls[0],{...taking.rolls[1],revision:hash}];
+  assert.equal((await cuttingAsCutter({...taking,rolls:wrong})).status,409);
+  assert.equal((await cuttingAsCutter()).value.ready.length,2);
+  assert.equal((await cuttingAsCutter()).value.inProgress.length,0);
+  const [taken,takenRetry]=await Promise.all([cuttingAsCutter(taking),cuttingAsCutter(taking)]);
+  assert.equal(taken.status,200);
+  assert.equal(takenRetry.status,200);
+  assert.deepEqual(taken.value,takenRetry.value);
+  assert.deepEqual([taken.value.recorded,taken.value.quantity],[2,5]);
+  const secondCutter=await h.login('cutter');
+  const active=(await h.call(cutter,null,use(secondCutter.cookie))).value;
+  assert.equal(active.supplies.find(supply=>supply.id===rollSupply).remaining,2);
+  assert.equal(active.ready.length,0);
+  assert.equal(active.completed.length,0);
+  assert.equal(active.inProgress.length,2);
+  assert.ok(active.inProgress.every(roll=>Number.isFinite(Date.parse(roll.startedAt))));
+  assert.notDeepEqual(rollSelection(active.inProgress),taking.rolls);
+  assert.equal((await journal()).value.work.length,3);
   assert.deepEqual((await detail()).value.rows.map(row=>row.cut),[0,0]);
-  const cut=await send(cutting);
+  const cutting={action:'cut',requestId:randomUUID(),rolls:rollSelection(active.inProgress)};
+  assert.equal((await cuttingAsCutter({...cutting,requestId:taking.requestId})).status,409);
+  assert.equal((await cuttingAsCutter({...cutting,rolls:[cutting.rolls[0],{...cutting.rolls[1],revision:hash}]})).status,409);
+  assert.deepEqual((await detail()).value.rows.map(row=>row.cut),[0,0]);
+  const [cut,retried]=await Promise.all([cuttingAsCutter(cutting),cuttingAsCutter(cutting)]);
   assert.equal(cut.status,200);
-  assert.deepEqual(cut.value.patches.map(row=>row.cut),[2,3]);
+  assert.equal(retried.status,200);
+  assert.deepEqual(cut.value,retried.value);
+  assert.equal(cut.value.recorded,2);
+  assert.equal(cut.value.quantity,5);
+  const current=(await detail()).value.rows;
+  assert.deepEqual(current.map(row=>row.cut),[2,3]);
+  assert.equal((await send({command:'correct',requestId:randomUUID(),items:[{rowId:'b',revision:current[0].workRevision,reset:'print'}]})).status,409);
+  assert.equal((await cuttingAsCutter({...cutting,requestId:randomUUID()})).status,409);
+  const completed=(await cuttingAsCutter()).value;
+  assert.equal(completed.supplies.find(supply=>supply.id===rollSupply).remaining,0);
+  assert.equal(completed.ready.length,0);
+  assert.equal(completed.inProgress.length,0);
+  assert.equal(completed.completed.length,2);
+  assert.ok(completed.completed.every(roll=>roll.remaining===0 && Number.isFinite(Date.parse(roll.completedAt))));
   const work=(await journal()).value.work;
   assert.equal(work.length,6);
-  assert.equal(work.filter(entry=>entry.operation==='cut' && entry.employee==='Лукман').length,3);
+  assert.equal(work.filter(entry=>entry.operation==='cut' && entry.employee==='Резчик теста').length,3);
   assert.ok(work.every(entry=>entry.area===entry.pieces*0.04));
+});
+
+test('cutter loads legacy history and records a selection across supplies with separate journal receipts', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const other='fixture-workspace-roll-002:3';
+  const insertSupply=h.sql.prepare('INSERT INTO printing_supplies VALUES (?,?,?,?,?,?)');
+  insertSupply.run(other,'WB Рулоны','roll','open',2,'WB');
+  const add=h.sql.prepare('INSERT INTO printing_positions VALUES (?,?,?,?,?,?,?,?,?)');
+  const amend=h.sql.prepare('UPDATE printing_positions SET payload=?,plan=?,printed=?,cut=?,cut_available=? WHERE supply_id=? AND row_id=?');
+  const current=(id,rolls)=>({id,article:'SKU-'+id,name:'Позиция '+id,plan:rolls.length,printed:rolls.length,cut:0,rolls});
+  const roll=(id,name)=>({id,name,number:1,quantity:1,printed:1,cut:0});
+  const active=roll('active','п1'), additional=roll('additional','п1');
+  const historical={...roll('old','п2'),cut:1,legacyOnly:true};
+  const first={...current('b',[active,historical]),cut:1};
+  amend.run(JSON.stringify(first),2,2,1,1,rollSupply,'b');
+  add.run(other,'b',0,JSON.stringify(current('b',[additional])),1,1,0,1,0);
+  const importCut=h.sql.prepare('INSERT INTO printing_receipts VALUES (?,?,?,?,?,?,?,?)');
+  importCut.run(randomUUID(),rollSupply,'imported',at,'[]','{}',
+    JSON.stringify([{operation:'cut',pieces:1,rollId:historical.id}]),'sqlite-import');
+  const login=await h.login('cutter');
+  const read=()=>h.call(cutter,null,use(login.cookie));
+  const initial=(await read()).value;
+  assert.deepEqual(initial.supplies.map(s=>s.remaining),[1,1]);
+  assert.deepEqual(initial.completed.map(({name,completedAt})=>[name,completedAt]),[['п2',at]]);
+  assert.equal(initial.ready.length,2);
+  assert.notEqual(initial.ready[0].id,initial.ready[1].id);
+  const oldRequest={requestId:randomUUID(),rolls:[{
+    id:initial.completed[0].id,revision:fingerprint([['b',historical.id,1,1,0]]),
+  }]};
+  const oldResult={message:'Порезка записана.',recorded:1,quantity:1};
+  importCut.run(oldRequest.requestId,rollSupply,
+    fingerprint(['cutter',oldRequest.rolls.map(({id,revision})=>[id,revision]).sort()]),at,'[]',
+    JSON.stringify(oldResult),'[]','earlier-worker');
+  assert.deepEqual((await h.call(cutter,oldRequest,use(login.cookie))).value,oldResult);
+  assert.equal((await h.call(cutter,{...oldRequest,rolls:rollSelection(initial.ready)},use(login.cookie))).status,409);
+  assert.deepEqual((await read()).value.supplies.map(s=>s.remaining),[1,1]);
+  const take=await h.call(cutterWork,{action:'take',requestId:randomUUID(),rolls:rollSelection(initial.ready)},use(login.cookie));
+  assert.equal(take.status,200);
+  const activeFeed=(await read()).value;
+  assert.deepEqual(activeFeed.supplies.map(s=>s.remaining),[1,1]);
+  assert.equal(activeFeed.ready.length,0);
+  assert.equal(activeFeed.inProgress.length,2);
+  const input={action:'cut',requestId:randomUUID(),rolls:rollSelection(activeFeed.inProgress)};
+  const result=await h.call(cutterWork,input,use(login.cookie));
+  assert.equal(result.status,200);
+  assert.deepEqual([result.value.recorded,result.value.quantity],[2,2]);
+  const combined=h.sql.prepare('SELECT id,supply_id FROM printing_receipts WHERE id=? OR id=? ORDER BY id').all(input.requestId,input.requestId+':1');
+  assert.deepEqual(combined.map(row=>row.supply_id),[rollSupply,other]);
+  assert.deepEqual((await read()).value.supplies.map(s=>s.remaining),[0,0]);
+});
+
+test('cutter must take a changed roll composition again before completion', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(true),h.admin);
+  const printedRoll={name:'д7',number:1,quantity:1,printed:1,cut:0};
+  const amend=h.sql.prepare('UPDATE printing_positions SET payload=?,plan=1,printed=1,cut=0,cut_available=1,revision=revision+1 WHERE supply_id=? AND row_id=?');
+  const row=id=>({id,article:'SKU-'+id,plan:1,printed:1,cut:0,rolls:[{...printedRoll,id:'roll-'+id}]});
+  amend.run(JSON.stringify(row('b')),rollSupply,'b');
+  const {cookie}=await h.login('cutter');
+  const read=async()=>(await h.call(cutter,null,use(cookie))).value;
+  const send=(action,rolls)=>h.call(cutterWork,{action,requestId:randomUUID(),rolls:rollSelection(rolls)},use(cookie));
+  assert.equal((await send('take',(await read()).ready)).status,200);
+  const first=(await read()).inProgress;
+  assert.equal(first[0].items.length,1);
+  amend.run(JSON.stringify(row('c')),rollSupply,'c');
+  assert.equal((await send('cut',first)).status,409);
+  const updated=await read();
+  assert.equal(updated.inProgress.length,0);
+  assert.equal(updated.ready[0].items.length,2);
+  assert.equal((await send('cut',updated.ready)).status,409);
+  assert.equal((await send('take',updated.ready)).status,200);
+  let active=await read();
+  assert.equal(active.inProgress[0].items.length,2);
+
+  // Returning to a previously taken composition must still require a new take.
+  const printer=await h.login('roll');
+  const detail=async()=>(await h.call(list+'roll&supply='+encodeURIComponent(rollSupply),null,use(printer.cookie))).value;
+  for (const name of ['д8','д7']) {
+    const current=(await detail()).rows.find(row=>row.id==='b');
+    const renamed=await h.call(write,{department:'roll',supplyId:rollSupply,command:'correct',requestId:randomUUID(),
+      items:[{rowId:'b',rollId:'roll-b',revision:current.workRevision,name}]},use(printer.cookie));
+    assert.equal(renamed.status,200);
+  }
+  assert.equal((await send('cut',active.inProgress)).status,409);
+  const reopened=await read();
+  assert.equal(reopened.inProgress.length,0);
+  assert.equal(reopened.ready[0].items.length,2);
+  assert.equal((await send('take',reopened.ready)).status,200);
+  const previousRevision=active.inProgress[0].revision;
+  active=await read();
+  assert.notEqual(active.inProgress[0].revision,previousRevision);
+  const cut=await send('cut',active.inProgress);
+  assert.equal(cut.status,200);
+  assert.deepEqual([cut.value.recorded,cut.value.quantity],[1,2]);
+  assert.ok((await detail()).rows.every(row=>row.rolls.every(roll=>!roll.cutterStart)));
+});
+
+test('cutter shows catalog names for ready and completed rolls in the matching market and shop', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const wb='fixture-workspace-roll-002:3';
+  const unscoped='fixture-workspace-roll-003:4';
+  h.sql.prepare('UPDATE printing_supplies SET name=? WHERE id=?').run('OZON Рулоны 1 магазин',rollSupply);
+  const supply=h.sql.prepare('INSERT INTO printing_supplies VALUES (?,?,?,?,?,?)');
+  supply.run(wb,'WB Рулоны 2 магазин','roll','open',2,'WB');
+  supply.run(unscoped,'OZON Рулоны без магазина','roll','open',3,'OZON');
+  h.sql.prepare(`INSERT INTO printing_catalog_cards(id,market,sku,sku_key,store,name,extension,photo,photo_id,import_id)
+    VALUES ('wb-a','WB','SKU-A','SKU-A','2','Карточка WB','','','','catalog-v1')`).run();
+  h.sql.prepare('DELETE FROM printing_positions WHERE supply_id=?').run(rollSupply);
+  const position=h.sql.prepare('INSERT INTO printing_positions VALUES (?,?,?,?,?,?,?,?,?)');
+  function add(supplyId,id,article,name,rollName,cut,catalogStore) {
+    const row={id,article,name,catalogStore,plan:1,printed:1,cut,
+      rolls:[{id:'roll-'+id,name:rollName,number:1,quantity:1,printed:1,cut}]};
+    position.run(supplyId,id,0,JSON.stringify(row),1,1,cut,1-cut,0);
+  }
+  add(rollSupply,'override','sku-a(oz)','','д1',0,'2');
+  add(rollSupply,'history','sku-a','','д2',1);
+  add(rollSupply,'missing','SKU-UNKNOWN','Название из поставки','д3',0);
+  add(wb,'wb','SKU-A','','д4',0);
+  add(unscoped,'ambiguous','SKU-A','Название без магазина','д5',0);
+
+  const {cookie}=await h.login('cutter');
+  const feed=await h.call(cutter,null,use(cookie));
+  assert.equal(feed.status,200);
+  assert.deepEqual(feed.value.ready.map(({name,items})=>[name,items[0].name]),[
+    ['д1','Карточка магазина 2'],
+    ['д3','Название из поставки'],
+    ['д4','Карточка WB'],
+    ['д5','Название без магазина'],
+  ]);
+  assert.deepEqual(feed.value.completed.map(({name,items})=>[name,items[0].name]),[['д2','Чужая карточка']]);
+});
+
+test('missing cutter PIN leaves existing sign-ins available and cutter access fails closed', async t=>{
+  const h=host(t,{cutterConfigured:false});
+  await transferPrinting(snapshot(),h.admin);
+  const user=await h.login('roll');
+  assert.equal(user.status,200);
+  assert.equal(user.value.cutterConfigured,false);
+  assert.equal((await h.login('cutter')).status,503);
+  assert.equal((await h.call(cutter)).status,401);
+  assert.equal((await h.call(cutter,null,use(user.cookie))).status,403);
 });
 
 test('batch quantities are limited by the article and include only matching printed rolls', ()=>{

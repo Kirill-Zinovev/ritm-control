@@ -1,28 +1,109 @@
-import React, { useEffect, useState } from 'react';
-import { ProductPhoto, showAmount } from './BatchWork.jsx';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { PrintExtension, ProductPhoto, showAmount } from './BatchWork.jsx';
 import { Meter } from './InlineWork.jsx';
-import { localTotal, matchesRoll, normalize, rollTitle, workRemaining } from './printing-workflow.mjs';
-import { rollCutAvailable } from './shipment-progress.mjs';
+import { SearchField } from './PrintingChrome.jsx';
+import { localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет', missing:'Нет макета', unknown:'Не проверено'};
 
-export function JobFilters({groups, rows, filters, onToggle, onReset}) {
+const quickFilters = new Set(['size','machine','layout','extension']);
+const sizeSearchKey = value => normalize(value).replace(/\s+/gu,'').replace(/[xх]/gu,'×');
+
+function availableChoices(options = [], selected = []) {
+  return [...new Set([...options,...selected])];
+}
+
+function FilterChoices({label, options, selected = [], onToggle, disabled}) {
+  const chosen = new Set(selected);
+  return <fieldset disabled={disabled}>
+    <legend>{label}</legend>
+    {options.map(option => <label key={option}>
+      <input type="checkbox" checked={chosen.has(option)} onChange={() => onToggle(option)}/>
+      <span>{option}</span>
+    </label>)}
+  </fieldset>;
+}
+
+export function JobFilters({groups, options, filters, onToggle, onReset, disabled}) {
   const count = Object.values(filters).reduce((total, values) => total + values.length, 0);
   return <details className="filter-menu">
     <summary className="outline">Фильтры{count ? ' · '+count : ''}</summary>
     <div className="filter-options">
-      {groups.map(([key,label,value]) => <fieldset key={key}>
-        <legend>{label}</legend>
-        {[...new Set(rows.map(value))].sort((a,b) => a.localeCompare(b,'ru')).map(option => <label key={option}>
-          <input type="checkbox" checked={filters[key]?.includes(option) || false} onChange={() => onToggle(key,option)}/>{option}
-        </label>)}
-      </fieldset>)}
-      {count > 0 && <button className="link" type="button" onClick={onReset}>Сбросить фильтры</button>}
+      {groups.map(([key,label]) => <FilterChoices key={key} label={label}
+        options={availableChoices(options[key],filters[key])} selected={filters[key]}
+        disabled={disabled} onToggle={option => onToggle(key,option)}/>)}
+      {count > 0 && <button className="link" type="button" disabled={disabled}
+        onClick={() => onReset()}>Сбросить фильтры</button>}
     </div>
   </details>;
 }
 
-export function ShipmentPicker({supplies, current, loading, stale, busy, onPick}) {
+export function RollJobFilters({groups, options, filters, onToggle, onReset, disabled, catalog}) {
+  const [opened,setOpened] = useState('');
+  const [query,setQuery] = useState('');
+  const menu = useRef(null);
+  const trigger = useRef(null);
+  const panelId = useId();
+  const controls = groups.filter(([key]) => quickFilters.has(key)).map(group => [group[0],group[1],[group]]);
+  controls.push(['more','Ещё',groups.filter(([key]) => !quickFilters.has(key))]);
+  const active = Object.values(filters).some(values => values.length);
+
+  useEffect(() => {
+    if (!opened) return;
+    function closeOutside(event) {
+      if (!menu.current?.contains(event.target)) setOpened('');
+    }
+    document.addEventListener('pointerdown',closeOutside,true);
+    return () => document.removeEventListener('pointerdown',closeOutside,true);
+  },[opened]);
+
+  return <div className="queue-filters roll-filter-bar" role="group" aria-label="Фильтры рулонной печати" ref={menu}
+    onKeyDown={event => {
+      if (!opened || event.key !== 'Escape') return;
+      event.preventDefault();
+      setOpened('');
+      trigger.current?.focus();
+    }}>
+    {controls.map(([key,label,fields]) => {
+      const count = fields.reduce((sum,[field]) => sum+(filters[field]?.length || 0),0);
+      return <React.Fragment key={key}>
+        <button className="outline roll-filter-button" type="button" disabled={disabled}
+          data-active={count > 0} aria-expanded={opened === key} aria-controls={opened === key ? panelId : undefined}
+          aria-label={count ? label+', выбрано '+count : label}
+          onClick={event => {
+            trigger.current = event.currentTarget;
+            setQuery('');
+            setOpened(previous => previous === key ? '' : key);
+          }}>
+          {label}{count > 0 && <span className="filter-count" aria-hidden="true">{count}</span>}
+        </button>
+        {opened === key && <div className="filter-options roll-filter-panel" id={panelId}>
+          {key === 'size' && options.size.length > 8 && <SearchField label="Найти размер" className="size-search"
+            value={query} onChange={event => setQuery(event.target.value)}/>}
+          {fields.map(([field,title]) => {
+            const choices = availableChoices(options[field],filters[field]);
+            if (!choices.length) {
+              return <p className="quiet" key={field} role="status">{field === 'size' && catalog?.refreshing
+                ? (catalog.retryAfterMs ? 'Повтор загрузки размеров…' : 'Размеры загружаются…')
+                : 'Значения для этой поставки пока недоступны.'}</p>;
+            }
+            const needle = sizeSearchKey(query);
+            const visible = field === 'size' && needle ? choices.filter(option => sizeSearchKey(option).includes(needle)) : choices;
+            return visible.length ? <FilterChoices key={field} label={title} options={visible}
+              selected={filters[field]} disabled={disabled} onToggle={option => onToggle(field,option)}/>
+              : <p className="quiet" key={field} role="status">Размеры не найдены.</p>;
+          })}
+          {key !== 'more' && count > 0 && <button className="link" type="button"
+            disabled={disabled} onClick={() => onReset(key)}>Снять выбор</button>}
+        </div>}
+      </React.Fragment>;
+    })}
+    {active && <button className="link reset-roll-filters" type="button"
+      disabled={disabled} onClick={() => onReset()}>Сбросить фильтры</button>}
+  </div>;
+}
+
+export function ShipmentPicker({supplies, current, loading, stale, busy, onPick, isRoll}) {
   const currentTab = current?.status === 'completed' ? 'completed' : 'open';
   const [status, setStatus] = useState(currentTab);
   const [query, setQuery] = useState('');
@@ -32,14 +113,14 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick}
   const open = supplies.filter(item => item.status === 'open');
   const completed = supplies.filter(item => item.status === 'completed');
   const visible = (status === 'open' ? open : completed).filter(matches);
-  const unconfirmed = status === 'open' ? supplies.filter(item => item.status === 'unknown' && matches(item)) : [];
+  const unconfirmed = !isRoll && status === 'open' ? supplies.filter(item => item.status === 'unknown' && matches(item)) : [];
 
   function item(supply) {
     const selected = supply.id === current?.id;
     const progress = supply.progress;
-    const complete = progress?.total > 0 && progress.printed === progress.total && progress.cut === progress.total;
+    const complete = progress?.total > 0 && progress.printed === progress.total && (isRoll || progress.cut === progress.total);
     const incompleteData = progress?.total > 0 && (progress.printKnown < progress.total ||
-      progress.cutKnown < progress.total || progress.cutAvailabilityUnknown > 0);
+      (!isRoll && (progress.cutKnown < progress.total || progress.cutAvailabilityUnknown > 0)));
     return <li key={supply.id}>
       <button className="shipment-row" type="button" aria-current={selected ? 'true' : undefined} disabled={busy}
         onClick={() => onPick(supply)}>
@@ -47,10 +128,10 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick}
         <span className="shipment-caret" aria-hidden="true"/>
         <span className="shipment-count">{showAmount(supply.count)} поз.</span>
         <ShipmentMeter label="Печать" total={supply.count} done={progress?.printed} known={progress?.printKnown}/>
-        <ShipmentMeter label="Порезка" total={supply.count} done={progress?.cut} known={progress?.cutKnown}/>
+        {!isRoll && <ShipmentMeter label="Порезка" total={supply.count} done={progress?.cut} known={progress?.cutKnown}/>}
         <span className="shipment-remaining">
-          {complete ? <strong className="shipment-done">Всё готово</strong> : <>
-            {progress?.canCut > 0 && <strong>Можно порезать {showAmount(progress.canCut)} поз.</strong>}
+          {complete ? <strong className="shipment-done">{isRoll ? 'Всё напечатано' : 'Всё готово'}</strong> : <>
+            {!isRoll && progress?.canCut > 0 && <strong>Можно порезать {showAmount(progress.canCut)} поз.</strong>}
             {progress?.toPrint > 0 && <span>К печати {showAmount(progress.toPrint)} поз.</span>}
             {(!progress || incompleteData) && <small>Данные неполные</small>}
             {progress && !progress.total && <small>Нет позиций</small>}
@@ -63,8 +144,8 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick}
   return <section aria-labelledby="shipment-title">
     <div className="shipment-toolbar">
       <h2 id="shipment-title">Поставки</h2>
-      <input className="shipment-search" type="search" aria-label="Найти поставку" placeholder="Найти поставку"
-        value={query} onChange={event => setQuery(event.target.value)}/>
+      <SearchField label="Найти поставку" className="shipment-search" value={query}
+        onChange={event => setQuery(event.target.value)}/>
       <div className="segments shipment-tabs" aria-label="Статус поставки">
         <button type="button" aria-pressed={status === 'open'} onClick={() => setStatus('open')}>Открытые <strong>{open.length}</strong></button>
         <button type="button" aria-pressed={status === 'completed'} onClick={() => setStatus('completed')}>Завершённые <strong>{completed.length}</strong></button>
@@ -104,7 +185,7 @@ function RemainingQuantity({label, amount}) {
   </small>;
 }
 
-export function OtherShipmentMatches({result, busy, onOpen}) {
+export function OtherShipmentMatches({result, busy, onOpen, isRoll}) {
   return <section className="article-search-results" aria-labelledby="other-supplies-title">
     <h2 className="search-section-title" id="other-supplies-title">В других поставках</h2>
     {!result ? <p className="quiet" role="status">Ищем артикулы…</p> : result.error ?
@@ -113,17 +194,20 @@ export function OtherShipmentMatches({result, busy, onOpen}) {
         <ul className="article-matches">
           {result.hits.map(hit => <li key={JSON.stringify([hit.supplyId,hit.rowId])}>
             <button className="article-match" type="button" disabled={busy} onClick={() => onOpen(hit)}>
-              <span className="match-product"><strong>{hit.article}</strong><small>{hit.supplyName}</small></span>
+              <span className="match-product">
+                <span className="product-heading"><strong>{hit.article}</strong><PrintExtension value={hit.extension}/></span>
+                <small>{hit.supplyName}</small>
+              </span>
               <span>
                 <small className="quiet" aria-hidden="true">Печать</small>
                 <Meter label="Печать" value={hit.printed} plan={hit.plan}/>
                 <RemainingQuantity label="К печати" amount={workRemaining('print',hit.plan,hit.printed)}/>
               </span>
-              <span>
+              {!isRoll && <span>
                 <small className="quiet" aria-hidden="true">Порезка</small>
                 <Meter cut label="Порезка" value={hit.cut} plan={hit.plan}/>
                 <RemainingQuantity label="Можно порезать" amount={hit.cutAvailable}/>
-              </span>
+              </span>}
             </button>
           </li>)}
         </ul>
@@ -132,35 +216,34 @@ export function OtherShipmentMatches({result, busy, onOpen}) {
   </section>;
 }
 
-export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible, activeId, onOpen, onChoose, recordsForRow, rollQuery, rollOperation, rollChoices, boxChoices, showTake, isBox, showRemaining, emptyMessage = 'По выбранным условиям нет артикулов.'}) {
-  const columns = showChecks ? 5 : 4;
+export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible, activeId, onOpen, onChoose, recordsForRow, rollQuery, rollStages, rollChoices, boxChoices, showTake, isBox, showRemaining, emptyMessage = 'По выбранным условиям нет артикулов.'}) {
+  const columns = 3 + Number(showChecks) + Number(isBox);
   return <table className="job-table" data-selectable={showChecks}>
     <colgroup>{showChecks && <col className="job-check"/>}<col/><col className="job-machine"/>
-      <col className="job-meter"/><col className="job-meter"/></colgroup>
+      <col className="job-meter"/>{isBox && <col className="job-meter"/>}</colgroup>
     <thead><tr>{showChecks && <th scope="col"><span className="sr-only">Выбор</span></th>}
       <th scope="col">Изделие</th><th scope="col" className="machine-cell">Станок</th>
-      <th scope="col" className="meter-cell">Печать</th><th scope="col" className="meter-cell">Порезка</th>
+      <th scope="col" className="meter-cell">Печать</th>{isBox && <th scope="col" className="meter-cell">Порезка</th>}
     </tr></thead>
     <tbody>
       {rows.map(row => {
         const active = activeId === row.id;
+        const size = !isBox && rollSizeLabel(row.size);
         const records = recordsForRow(row.id);
         const fact = (value,operation) => value == null ? null : value +
           records.reduce((sum,entry) => entry.operation === operation ? sum + entry.pieces : sum,0);
         const printed = fact(row.printed,'print');
-        const cut = fact(row.cut,'cut');
+        const cut = isBox ? fact(row.cut,'cut') : null;
         const taken = isBox ? fact(row.taken,'take') : null;
-        const ready = row.plan > 0 && printed >= row.plan && cut >= row.plan;
+        const rollStage = rollStages?.get(row.id);
+        const ready = isBox ? row.plan > 0 && printed >= row.plan && cut >= row.plan : rollStage === 'completed';
         const fullyTaken = row.machine && Number.isSafeInteger(row.plan) && row.plan > 0 && taken >= row.plan - 1e-8;
         const found = rollQuery.trim() ? row.rolls?.filter(roll => matchesRoll(roll,rollQuery)) : null;
-        const rollAssigned = !isBox && row.plan > 0 && row.rolls?.length > 0 &&
-          row.rolls.reduce((total,roll) => total + roll.quantity,0) >= row.plan;
-        const needsRoll = rollOperation === 'print' && rollChoices?.get(row.id)?.needsAssignment;
+        const needsRoll = rollStage === 'to-print' && rollChoices?.get(row.id)?.needsAssignment;
         const blockReason = isBox ? boxChoices?.get(row.id)?.error :
-          ready ? 'Печать и порезка завершены.' :
+          ready ? 'Печать завершена.' :
           !Array.isArray(row.rolls) ? 'Список рулонов недоступен.' :
-          !eligible.has(row.id) ? (rollOperation ? 'Артикул недоступен для выбранной операции.' :
-            'Откройте артикул, чтобы проверить остаток по рулонам.') : undefined;
+          !eligible.has(row.id) ? 'Откройте артикул, чтобы проверить остаток по рулонам.' : undefined;
         return <tr key={row.id} className={active ? 'selected' : undefined}>
           {showChecks && <td className="check-cell" title={blockReason || undefined}><input type="checkbox" aria-label={'Выбрать '+row.article}
             checked={chosen.has(row.id) && eligible.has(row.id)} disabled={selectionDisabled || !eligible.has(row.id)} onChange={() => onChoose(row.id)}/></td>}
@@ -169,28 +252,30 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
             <ProductPhoto key={row.photo} url={row.photo}/>
             <span className="product-copy">
               <span className="product-heading">
-                <strong>{row.article}</strong>
-                {ready ? <small className="job-state done">Готово</small> :
-                  needsRoll ? <small className="quiet">Нужно назначить рулон</small> : rollAssigned ?
-                  <small className="quiet">Рулоны назначены</small> : taken > 0 &&
+                <strong>{row.article}</strong><PrintExtension value={row.extension}/>
+                {ready ? <small className="job-state done">{isBox ? 'Готово' : 'Напечатано'}</small> :
+                  rollStage === 'printing' ? <small className="job-state">На печати</small> :
+                  needsRoll ? <small className="quiet">Нужно назначить рулон</small> : taken > 0 &&
                   <small className="job-state">В работе · {showAmount(taken)} / {showAmount(row.plan)}</small>}
               </span>
               {row.name && <small className="product-name" title={row.name}>{row.name}</small>}
+              {size && <small className="job-size mobile-job-size">Размер {size}</small>}
               {showTake && blockReason && !fullyTaken && <small className="quiet">{blockReason}</small>}
               {found?.length > 0 && <small className="roll-match">Рулоны: {found.map(rollTitle).join(', ')}</small>}
             </span>
           </button></td>
-          <td className="machine-cell">{row.machine || '—'}</td>
+          <td className="machine-cell">
+            {row.machine || '—'}
+            {size && <small className="job-size">Размер {size}</small>}
+          </td>
           <td className="meter-cell">
             <Meter label="Печать" value={printed} plan={row.plan}/>
             {showRemaining && <RemainingQuantity label="К печати" amount={workRemaining('print',row.plan,printed)}/>}
           </td>
-          <td className="meter-cell">
+          {isBox && <td className="meter-cell">
             <Meter cut label="Порезка" value={cut} plan={row.plan}/>
-            {showRemaining && <RemainingQuantity label="Можно порезать" amount={isBox
-              ? workRemaining('cut',row.plan,printed,cut)
-              : rollCutAvailable(row.rolls,printed,cut)}/>}
-          </td>
+            {showRemaining && <RemainingQuantity label="Можно порезать" amount={workRemaining('cut',row.plan,printed,cut)}/>}
+          </td>}
         </tr>;
       })}
       {!rows.length && <tr><td colSpan={columns} className="notice">{emptyMessage}</td></tr>}
@@ -199,15 +284,17 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
 }
 
 export function ArticleSummary({row, records, isRoll}) {
-  const specs = [row.machine,row.material,row.extension].filter(Boolean);
+  const specs = [row.machine,row.material].filter(Boolean);
+  const size = isRoll && rollSizeLabel(row.size);
   return <>
     <div className="article-summary">
       <ProductPhoto key={row.photo} url={row.photo} loading="eager"/>
       <div className="article-copy">
-        <h2>{row.article}</h2>
+        <div className="product-heading"><h2>{row.article}</h2><PrintExtension value={row.extension}/></div>
         {row.name && <p className="article-name">{row.name}</p>}
         <div className="article-specs">
           {specs.length > 0 && <strong>{specs.join(' · ')}</strong>}
+          {size && <span>Размер <strong>{size}</strong></span>}
           {row.layoutUrl ? <a className="layout available" href={row.layoutUrl} target="_blank" rel="noreferrer">Открыть макет</a> :
             <span className={'layout '+row.layout}>{layouts[row.layout] || layouts.unknown}</span>}
           <span>План <strong>{showAmount(row.plan)} шт.</strong></span>

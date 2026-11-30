@@ -1,27 +1,52 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BoxBatchDock, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
+import { BoxBatchDock, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
 import { InlineWork } from './InlineWork.jsx';
-import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, ShipmentPicker } from './WorkspaceViews.jsx';
+import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
+import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker } from './WorkspaceViews.jsx';
+import { buildJobFilterIndex, filterJobRows, selectedJobRows } from './job-filters.mjs';
 import { printingDepartments } from './printing-departments.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
-import { rollChoiceMatches, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxTakeBlockReason, boxWorkEntry, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
+import { MAX_ROLLS, boxTakeBlockReason, boxWorkEntry, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено'};
 const unknown = 'Не указано';
 const readiness = row => row.printed == null ? 'Не подтверждена' : row.printed >= row.plan ? 'Готово' : row.printed ? 'В работе' : 'Не начата';
-const groups = [
-  ['material','Материал',row=>row.material||unknown],
-  ['layout','Наличие макета',row=>layouts[row.layout]||layouts.unknown],
-  ['extension','Расширение печати',row=>row.extension||unknown],
-  ['readiness','Готовность печати',readiness],
+const materialGroup = ['material','Материал',row => row.material || unknown];
+const readinessGroup = ['readiness','Готовность печати',readiness];
+const layoutLabel = row => layouts[row.layout] || layouts.unknown;
+const extensionLabel = row => row.extension || unknown;
+const boxGroups = [
+  materialGroup,
+  ['layout','Наличие макета',layoutLabel],
+  ['extension','Расширение печати',extensionLabel],
+  readinessGroup,
+];
+const rollGroups = [
+  ['size','Размеры',row => rollSizeLabel(row.size)],
+  ['machine','Станок',row => row.machine || unknown],
+  ['layout','Макет',layoutLabel],
+  ['extension','Расширение',extensionLabel],
+  materialGroup,
+  readinessGroup,
 ];
 const workKey = 'ritm-printing-local-work-v1';
 const rollKey = 'ritm-printing-local-rolls-v1';
 const previousPendingKey = 'ritm-printing-pending-v1';
 const empty = [];
+const rollQueues = [
+  ['all','Все артикулы'],
+  ['to-print','К печати'],
+  ['printing','На печати'],
+  ['completed','Завершено'],
+];
+const rollQueueEmpty = {
+  'to-print':'Нет артикулов, которым нужно назначить рулоны.',
+  printing:'Нет назначенных рулонов с остатком печати.',
+  completed:'Нет артикулов с завершённой печатью.',
+};
 
 function pendingOperation(key) {
   try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; }
@@ -111,7 +136,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const [batchView, setBatchView] = useState(true);
   const [allocate, setAllocate] = useState(false);
   const [rollMode, setRollMode] = useState('individual');
-  const [rollOperation, setRollOperation] = useState('');
+  const [rollStage, setRollStage] = useState('all');
   const [sharedName, setSharedName] = useState('');
   const [feedback, setFeedback] = useState(null);
   const [currentPending, setPendingWork] = useState(() => pendingOperation(pendingKey));
@@ -234,7 +259,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
           if (attempt < 12) next = setTimeout(() => load(attempt+1,data.retryFresh !== false),data.retryAfterMs);
           else setDetailError('РИТМ ещё обновляет поставку. Повторите обновление.');
         } else if (data.catalog?.refreshing && attempt < 30) {
-          next = setTimeout(() => load(attempt+1,false),4000);
+          const delay = Math.max(4000,Math.min(30_000,data.catalog.retryAfterMs || 0));
+          next = setTimeout(() => load(attempt+1,false),delay);
         }
       }).catch(failure => {
         if (controller.signal.aborted) return;
@@ -272,42 +298,49 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const boxCorrections = !isRoll && activeBoxMode === 'correct' && canCorrect;
   const boxAction = showTake ? 'take' : boxOperation;
   const boxSubmitLabel = showTake ? 'Взять в работу' : boxOperation === 'cut' ? 'Записать порезку' : 'Записать печать';
-  const matchingRows = rows.filter(row => {
+  const groups = isRoll ? rollGroups : boxGroups;
+  const filterIndex = useMemo(() => buildJobFilterIndex(rows,groups),[rows,groups]);
+  const matchingRows = useMemo(() => filterJobRows(filterIndex,filters,row => {
     if (machine && row.machine !== machine) return false;
     if (keyword && !matchesArticle(row,keyword)) return false;
-    if (isRoll && rollQuery.trim() && !row.rolls?.some(roll => matchesRoll(roll,rollQuery))) return false;
-    return groups.every(([key,,value]) => !filters[key]?.length || filters[key].includes(value(row)));
-  });
-  const machines = [...new Set(rows.map(row => row.machine).filter(Boolean))].sort((a,b) => a.localeCompare(b,'ru'));
-  const boxChoices = showTake || showBoxWork ? new Map(matchingRows.map(row => {
+    return !isRoll || !rollQuery.trim() || row.rolls?.some(roll => matchesRoll(roll,rollQuery));
+  }),[filterIndex,filters,machine,keyword,isRoll,rollQuery]);
+  const machines = useMemo(() => isRoll ? empty : [...new Set(rows.map(row => row.machine).filter(Boolean))]
+    .sort((a,b) => a.localeCompare(b,'ru')),[isRoll,rows]);
+
+  const boxChoices = useMemo(() => showTake || showBoxWork ? new Map(matchingRows.map(row => {
     const records = rowRecords(draftWork,id,row.id);
     return [row.id,showTake ? {error:boxTakeBlockReason(row,records,working)} :
       boxWorkEntry(row,records,boxOperation,working)];
-  })) : null;
-  const rollChoices = editable && isRoll
-    ? new Map(matchingRows.map(row => [row.id,rollWorkChoice(row,rollQuery,working)])) : null;
-  const selectable = !!(boxChoices || rollChoices);
-  const eligible = new Set((selectable ? matchingRows : [])
-    .filter(row => {
-      if (!isRoll) return !boxChoices.get(row.id).error;
-      return rollChoiceMatches(rollChoices.get(row.id),rollOperation);
-    })
-    .map(row => row.id));
-  const queueOperation = showBoxWork ? boxOperation : rollChoices ? rollOperation : '';
-  const visible = boxChoices || queueOperation ? matchingRows.filter(row => eligible.has(row.id)) : matchingRows;
-  const emptyQueue = showTake ? 'Нет доступных артикулов для взятия в работу.' : queueOperation
-    ? (queueOperation === 'cut' ? 'Нет доступного остатка для порезки.' : 'Нет доступного остатка для печати.') : undefined;
-  const selected = visible.filter(row => checked.has(row.id) && eligible.has(row.id));
+  })) : null,[showTake,showBoxWork,matchingRows,draftWork,id,working,boxOperation]);
+  const rollChoices = useMemo(() => editable && isRoll
+    ? new Map(rows.map(row => [row.id,rollWorkChoice(row,rollQuery,working,{includeCut:false})])) : null,
+    [editable,isRoll,rows,rollQuery,working]);
+  const rollStages = useMemo(() => isRoll
+    ? new Map(matchingRows.map(row => [row.id,rollQueueStage(row,rowRecords(draftWork,id,row.id))])) : null,
+    [isRoll,matchingRows,draftWork,id]);
+  const queueRows = useMemo(() => rollStages && rollStage !== 'all'
+    ? matchingRows.filter(row => rollStages.get(row.id) === rollStage) : matchingRows,
+    [rollStages,rollStage,matchingRows]);
+  const selectable = !!(boxChoices || (rollChoices && rollStage !== 'completed'));
+  const eligible = useMemo(() => new Set((selectable ? queueRows : [])
+    .filter(row => isRoll
+      ? rollStages.get(row.id) !== 'completed' && rollChoiceMatches(rollChoices.get(row.id),'print')
+      : !boxChoices.get(row.id).error)
+    .map(row => row.id)),[selectable,queueRows,isRoll,rollStages,rollChoices,boxChoices]);
+  const queueOperation = showBoxWork ? boxOperation : isRoll && rollStage === 'printing' ? 'print' : '';
+  const visible = boxChoices ? queueRows.filter(row => eligible.has(row.id)) : queueRows;
+  const emptyQueue = showTake ? 'Нет доступных артикулов для взятия в работу.' : showBoxWork
+    ? (boxOperation === 'cut' ? 'Нет доступного остатка для порезки.' : 'Нет доступного остатка для печати.')
+    : isRoll ? rollQueueEmpty[rollStage] : undefined;
+  const selected = selectedJobRows(visible,checked,eligible);
   const activeRow = rows.find(row => row.id === articleId);
   const recordsForRow = rowId => rowRecords(draftWork,id,rowId);
   const blocked = !!pendingWork || busy;
   const boxBatch = !!boxChoices && selected.length > 0 && batchView;
-  const rollSelection = rollChoices
-    ? [...rollChoices.values()].filter(choice => checked.has(choice.row.id) && rollChoiceMatches(choice)) : empty;
-  const selectedRollOperation = rollOperation || (rollSelection.some(choice => choice.cut.length) ? 'cut' : 'print');
-  const rollWorkSelection = rollSelection.filter(choice => rollChoiceMatches(choice,selectedRollOperation));
-  const assignmentSelection = rollOperation === 'cut' ? empty : rollOperation ? rollWorkSelection : rollSelection;
-  const assignmentRows = assignmentSelection.filter(choice => choice.unassigned > 0).map(choice => choice.row);
+  const rollSelection = rollChoices ? selected.map(row => rollChoices.get(row.id)) : empty;
+  const rollWorkSelection = rollSelection.filter(choice => rollChoiceMatches(choice,'print'));
+  const assignmentRows = rollSelection.filter(choice => choice.unassigned > 0).map(choice => choice.row);
   const allocationOpen = allocate && assignmentRows.length > 0;
   const rollBatch = working && rollSelection.length > 0 && batchView && !allocationOpen;
   const batchDetails = boxBatch || rollBatch || allocationOpen;
@@ -331,11 +364,12 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     queuePane.current?.scrollTo(0,0);
   }
 
-  function chooseRollOperation(operation) {
-    if (rollOperation === operation) return;
-    setRollOperation(operation);
-    setAllocate(false);
-    setFeedback(null);
+  function chooseRollStage(stage) {
+    if (rollStage === stage) return;
+    clearSelection();
+    setArticleId('');
+    setDetailOpen(false);
+    setRollStage(stage);
     queuePane.current?.scrollTo(0,0);
   }
 
@@ -388,6 +422,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       return;
     }
     chooseSupply(item,true);
+    if (isRoll) setRollStage('all');
     openArticle(match.rowId);
   }
 
@@ -396,8 +431,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     detailButton.current?.focus({preventScroll:true});
   }
 
-  function openRollAllocation(operation) {
-    if (operation) setRollOperation(operation);
+  function openRollAllocation() {
     setAllocate(true);
     setDetailOpen(true);
     setFeedback(null);
@@ -417,8 +451,17 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     });
   }
 
-  function toggleFilter(key,value) {
+  function resetJobFilters(key) {
+    if (busy) return;
     clearSelection();
+    setFilters(previous => key ? {...previous,[key]:[]} : {});
+    queuePane.current?.scrollTo(0,0);
+  }
+
+  function toggleFilter(key,value) {
+    if (busy) return;
+    clearSelection();
+    queuePane.current?.scrollTo(0,0);
     setFilters(previous => {
       const options = previous[key] || [];
       return {...previous,[key]:options.includes(value) ? options.filter(option => option !== value) : [...options,value]};
@@ -475,6 +518,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
         throw new Error(reply.message || 'Журнал отклонил запись.');
       }
       workGeneration.current++;
+      if (isRoll && request.supplyId === id) setChosenSupply(id);
       setLoaded(current => {
         if (current?.id !== request.supplyId) return current;
         const patches = new Map((reply.patches || []).map(patch => [patch.id,patch]));
@@ -573,10 +617,13 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
         items:batches.map(({row,valid}) => ({rowId:row.id,...valid,expectedPlan:row.plan,
           expectedAllocated:row.rolls.reduce((sum,roll) => sum+roll.quantity,0)}))});
       const previousIds = new Set(batches.flatMap(({row}) => row.rolls.map(roll => roll.id)));
-      return (result.patches || []).flatMap(patch => patch.rolls.filter(roll => !previousIds.has(roll.id)));
+      const created = (result.patches || []).flatMap(patch => patch.rolls.filter(roll => !previousIds.has(roll.id)));
+      if (created.length) setRollStage('printing');
+      return created;
     }
     const created = batches.flatMap(({row,valid}) => newRolls(row,valid,id));
     commit(rollKey,[...previous,...created],setLocalRolls);
+    if (created.length) setRollStage('printing');
     return created;
   }
 
@@ -584,16 +631,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     if (!allocationOpen || blocked) return;
     try {
       const result = await handleCreate(assignmentRows.map(row => ({rowId:row.id,draft:drafts[row.id]})),rollMode === 'shared' ? sharedName : undefined);
-      if (rollOperation === 'print') {
-        setAllocate(false);
-        setDrafts({});
-        setSharedName('');
-        setBatchView(true);
-      } else {
-        clearSelection();
-        setRollQuery('');
-        setArticleId(assignmentRows[0].id);
-      }
+      setAllocate(false);
+      setDrafts({});
+      setSharedName('');
+      setBatchView(true);
       setFeedback({value:(working ? 'Создано рулонов: ' : 'Локально создано рулонов: ')+result.length+'. Артикулов: '+assignmentRows.length+'.'});
     } catch (failure) { setFeedback({error:true,value:failure.message || 'Не удалось создать рулоны.'}); }
   }
@@ -604,12 +645,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       ({rowId,rollId,quantity,expectedQuantity,expectedActual}));
     try {
       const result = await sendWork({
-        supplyId:id,command:'work-many',requestId:crypto.randomUUID(),operation:selectedRollOperation,items,
+        supplyId:id,command:'work-many',requestId:crypto.randomUUID(),operation:'print',items,
       });
       const total = items.reduce((sum,item) => sum + item.quantity,0);
       clearSelection();
-      const action = selectedRollOperation === 'print' ? 'Печать записана' : 'Порезка записана';
-      setFeedback({value:action+' · '+showAmount(total)+' шт. · позиций '+result.confirmed});
+      setFeedback({value:'Печать записана · '+showAmount(total)+' шт. · позиций '+result.confirmed});
     } catch (failure) {
       setFeedback({error:true,value:failure.message || 'Не удалось записать работу по выбранным рулонам.'});
     }
@@ -618,6 +658,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   async function saveWork(entry) {
     const source = sourceRows?.find(row => row.id === entry.rowId);
     if (!source || !editable || entry.supplyId !== id) throw new Error('Откройте артикул заново.');
+    if (isRoll && entry.operation !== 'print') throw new Error('Порезку рулонов записывает резчик.');
     const previous = working ? empty : readLocal(workKey);
     const records = rowRecords(previous,id,entry.rowId);
     const row = mergeRolls(source,working ? empty : readLocal(rollKey),id);
@@ -650,18 +691,14 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   }
 
   return <>
-    <header className="header">
-      <div className="brand"><b>RITM /</b> Печать</div>
-      <span className="department-title">{printingDepartments[department]}</span>
-      <div className="header-actions">
-        {themeControl}
-        {!readOnly && <button className="link" type="button" aria-pressed={page === 'journal'} onClick={() => setPage(page === 'journal' ? 'jobs' : 'journal')}>
-          {page === 'journal' ? 'К заданиям' : 'Журнал печати'}
-        </button>}
-        <button className="link" type="button" disabled={busy || loggingOut} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
-      </div>
-    </header>
-    <main className="print-main">
+    <PrintingHeader title={printingDepartments[department]}>
+      {themeControl}
+      {!readOnly && <button className="link" type="button" aria-pressed={page === 'journal'} onClick={() => setPage(page === 'journal' ? 'jobs' : 'journal')}>
+        {page === 'journal' ? 'К заданиям' : 'Журнал печати'}
+      </button>}
+      <button className="link" type="button" disabled={busy || loggingOut} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
+    </PrintingHeader>
+    <main className="print-main" data-department={department}>
       {accessError && <p className="notice error" role="alert">{accessError}</p>}
       {pendingWork && <p className="notice" role="status">{busy ? 'Ждём подтверждение из журнала.' : 'Нужно проверить результат предыдущей записи.'}{' '}
         <button className="outline" disabled={busy || !working} onClick={retryWork}>Повторить тот же запрос</button></p>}
@@ -688,7 +725,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
           <aside className="shipment-sidebar" id="shipment-picker" aria-label="Поставки" hidden={!shipmentsOpen}
             onKeyDown={event => { if (event.key === 'Escape') closeShipments(); }}>
             {metadata && <ShipmentPicker key={department} supplies={pickerSupplies} current={supply}
-              loading={summaryLoading} stale={metadata.stale || !!error} busy={busy} onPick={chooseSupply}/>}
+              loading={summaryLoading} stale={metadata.stale || !!error} busy={busy} onPick={chooseSupply} isRoll={isRoll}/>}
           </aside>
           <section className="queue-pane" id="article-queue" aria-labelledby="queue-title" ref={queuePane} hidden={!queueOpen}>
               <div className="queue-toolbar">
@@ -698,29 +735,32 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                     onClick={() => { clearSelection();setReload(value => value+1); }}>Обновить</button>
                 </div>
                 {id && <div className="queue-search">
-                    {isRoll && <input type="search" aria-label="Поиск по рулонам" placeholder="Поиск по рулонам"
+                    {isRoll && <SearchField label="Поиск по рулонам"
                       value={rollQuery} onChange={event => { clearSelection();setRollQuery(event.target.value); }}/>}
-                    <input type="search" aria-label="Артикул или название" placeholder="Артикул или название" value={query}
+                    <SearchField label="Артикул или название" value={query}
                       maxLength={160} onChange={event => {
                         clearSelection();
                         setQuery(event.target.value);
                         queuePane.current?.scrollTo(0,0);
                       }}/>
-                    {details && <div className="queue-filters">
-                      <select aria-label="Станок" value={machine} disabled={busy}
-                        onChange={event => { clearSelection();setMachine(event.target.value); }}>
-                        <option value="">Все станки</option>
-                        {machines.map(option => <option key={option}>{option}</option>)}
-                      </select>
-                      <JobFilters groups={groups} rows={rows} filters={filters} onToggle={toggleFilter}
-                        onReset={() => { clearSelection();setFilters({}); }}/>
-                    </div>}
+                    {details && (isRoll ?
+                      <RollJobFilters key={id} groups={groups} options={filterIndex.options} filters={filters}
+                        onToggle={toggleFilter} onReset={resetJobFilters} disabled={busy} catalog={loadedDetails?.catalog}/> :
+                      <div className="queue-filters">
+                        <select aria-label="Станок" value={machine} disabled={busy}
+                          onChange={event => { clearSelection();setMachine(event.target.value); }}>
+                          <option value="">Все станки</option>
+                          {machines.map(option => <option key={option}>{option}</option>)}
+                        </select>
+                        <JobFilters groups={groups} options={filterIndex.options} filters={filters} onToggle={toggleFilter}
+                          onReset={resetJobFilters} disabled={busy}/>
+                      </div>)}
                 </div>}
-                  {rollChoices && <div className="queue-mode-controls">
+                   {isRoll && details && <div className="queue-mode-controls">
                     <div className="segments" role="group" aria-label="Режим списка рулонной печати">
-                      {[['','Все артикулы'],['print','Печать'],['cut','Порезка']].map(([operation,label]) =>
-                        <button key={operation} type="button" aria-pressed={rollOperation === operation} disabled={busy}
-                          onClick={() => chooseRollOperation(operation)}>{label}</button>)}
+                       {rollQueues.map(([stage,label]) =>
+                         <button key={stage} type="button" aria-pressed={rollStage === stage} disabled={busy}
+                           onClick={() => chooseRollStage(stage)}>{label}</button>)}
                     </div>
                   </div>}
                   {!isRoll && (editable || canCorrect) && <div className="queue-mode-controls">
@@ -750,7 +790,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   {details ? (isRoll ? 'Подгружаем рулоны и журнал…' : 'Подгружаем рабочий журнал…') : 'Загружаем артикулы поставки…'}</p>}
                 {detailError && <p className="notice error" role="alert">{detailError}</p>}
                 {searchKey && <OtherShipmentMatches result={searchResults?.key === searchKey ? searchResults : null}
-                  busy={busy} onOpen={openSearchMatch}/>}
+                  busy={busy} onOpen={openSearchMatch} isRoll={isRoll}/>}
                 {details && <>
                   {!details.partial && !details.detailsAvailable && <p className="notice">Дополнительные поля из таблицы пока недоступны.</p>}
                   {details.writeMessage && <p className="notice error" role="alert">{details.writeMessage}</p>}
@@ -758,6 +798,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   <div className="queue-tools">
                     {selectable && <SelectionBar eligible={eligible.size} count={selected.length} disabled={busy}
                       onSelectAll={() => { setChecked(new Set(eligible));setBatchView(true);setDetailOpen(true);setFeedback(null); }} onClear={clearSelection}>
+                      {!isRoll && selected.length > 0 && <CopyBoxSelection rows={selected} disabled={busy}
+                        entryForRow={row => showTake ? takeEntry(row,recordsForRow(row.id),drafts[row.id]) : boxChoices.get(row.id)}/>}
                       {assignmentRows.length > 0 && <button className="link" type="button" disabled={allocationOpen || blocked}
                         onClick={() => openRollAllocation()}>Назначить рулоны</button>}
                       {selected.length > 0 && (!isRoll || working) && <button className="link" type="button" disabled={busy}
@@ -767,7 +809,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   </div>
                   <JobQueue rows={visible} showChecks={selectable} selectionDisabled={busy} chosen={checked} eligible={eligible} emptyMessage={emptyQueue}
                     activeId={detailVisible ? detailArticle?.id : undefined} onOpen={openArticle} onChoose={toggleCheck} recordsForRow={recordsForRow}
-                    rollQuery={rollQuery} rollOperation={rollOperation} rollChoices={rollChoices} boxChoices={boxChoices}
+                    rollQuery={rollQuery} rollStages={rollStages} rollChoices={rollChoices} boxChoices={boxChoices}
                     showTake={showTake} isBox={!isRoll} showRemaining={!!keyword}/>
                 </>}
           </section>
@@ -779,9 +821,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
             {allocationOpen ? <RollAllocation rows={assignmentRows} drafts={drafts} changeDraft={changeDraft}
               mode={rollMode} setMode={setRollMode} sharedName={sharedName} setSharedName={setSharedName}
               onSave={saveSelectedRolls} onBack={() => setAllocate(false)} blocked={blocked}/> : rollBatch ?
-              <RollBatchWork selection={rollWorkSelection} operation={selectedRollOperation}
-                onOperation={chooseRollOperation}
-                onAssign={() => openRollAllocation('print')} onOpen={openArticle} onSave={saveRollBatch} blocked={blocked}/> :
+              <RollBatchWork selection={rollWorkSelection}
+                onAssign={openRollAllocation} onOpen={openArticle} onSave={saveRollBatch} blocked={blocked}/> :
               boxBatch ? <>
                 <h2 className="panel-title">{showTake ? 'Взять в работу' : operationNames[boxOperation]+' по выбранным'}</h2>
                 <ul className="box-selection">{selected.map(row => {
@@ -789,7 +830,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   return <li key={row.id}>
                     <button className="product" type="button" onClick={() => openArticle(row.id)}>
                       <ProductPhoto key={row.photo} url={row.photo}/>
-                      <span className="product-copy"><strong>{row.article}</strong><small className="product-name" title={row.name}>{row.name}</small></span>
+                      <span className="product-copy"><span className="product-heading"><strong>{row.article}</strong><PrintExtension value={row.extension}/></span><small className="product-name" title={row.name}>{row.name}</small></span>
                     </button>
                     {showTake ? <TakeFields row={row} records={recordsForRow(row.id)} draft={drafts[row.id]}
                       checked={!blocked} onChange={patch => changeDraft(row.id,patch)}/> :
