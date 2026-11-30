@@ -1,0 +1,129 @@
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+const cookieNames = {
+  main: ["__Host-ritm_session", "__Host-ritm_owner_session"],
+  assembly: ["__Host-av2-workplace", "__Host-av2-manager"],
+  printing: ["__Host-ritm-print-d1"],
+};
+const requestHeaders = ["accept", "content-type", "origin", "range", "if-none-match", "if-modified-since", "sec-fetch-site"];
+const responseHeaders = ["content-type", "content-disposition", "content-range", "accept-ranges", "last-modified", "retry-after"];
+const printApis = new Set(["/api/printing-access", "/api/printing-workspace", "/api/printing-write", "/api/printing-cutter", "/api/printing-cutter/work"]);
+const internalMain = /^\/api\/(?:assembly-v2|cloud|bridge|agent|machine-layout-photos)(?:\/|$)|^\/api\/printing-workspace-(?:feed|write)$/;
+const internalAssembly = /^\/api\/(?:ritm|backup|legacy|assembly-v2)(?:\/|$)|^\/api\/access\/link(?:\/|$)/;
+const policy = "default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob:; base-uri 'self'; form-action 'self'";
+const badge = '<aside aria-label="Режим сервера" style="padding:3px 12px;text-align:center;background:#fff3d8;color:#513507;font:600 12px system-ui">Проверка на ZZZ · копия данных</aside>';
+
+function externalCookie(app, native) {
+  return "__Host-zzz-stage-" + app + "-" + native.slice("__Host-".length);
+}
+
+function requestCookies(app, input = "") {
+  const parts = input.split(/;\s*/);
+  const allowed = [];
+  for (const native of cookieNames[app]) {
+    const prefix = externalCookie(app, native) + "=";
+    const matches = parts.filter(part => part.startsWith(prefix));
+    if (matches.length === 1) allowed.push(native + "=" + matches[0].slice(prefix.length));
+  }
+  return allowed.join("; ");
+}
+
+function responseCookies(app, headers) {
+  const output = [];
+  for (const line of headers.getSetCookie()) {
+    const index = line.indexOf("=");
+    const name = line.slice(0, index);
+    if (cookieNames[app].includes(name) && !/;\s*domain=/i.test(line)) {
+      output.push(externalCookie(app, name) + line.slice(index));
+    }
+  }
+  return output;
+}
+
+async function readBody(req, limit) {
+  let bytes = 0;
+  const parts = [];
+  if (Number(req.headers["content-length"]) > limit) throw new RangeError("body");
+  for await (const part of req.iterator({destroyOnReturn: false})) {
+    bytes += part.length;
+    if (bytes > limit) throw new RangeError("body");
+    parts.push(part);
+  }
+  return Buffer.concat(parts, bytes);
+}
+
+function error(res, status, message) {
+  if (res.headersSent) { res.destroy(); return; }
+  res.writeHead(status, {"content-type":"application/json; charset=utf-8", "cache-control":"no-store"});
+  res.end(JSON.stringify({ok:false, message}));
+}
+
+export function staffHandler({app, origin, dispatch}) {
+  const expected = new URL(origin);
+  if (!Object.hasOwn(cookieNames, app) || expected.protocol !== "https:" || origin !== expected.origin) throw new Error("Invalid stage endpoint");
+  return async (req, res) => {
+    try {
+      const target = req.url || "";
+      if (req.headers.host?.toLowerCase() !== expected.host || !target.startsWith("/") || target.startsWith("//") || /[\\\u0000-\u001f]/.test(target)) {
+        return error(res, 421, "Откройте приложение по адресу проверочного стенда.");
+      }
+      const url = new URL(target, origin);
+      const read = req.method === "GET" || req.method === "HEAD";
+      if (url.origin !== origin || /%(?:2f|5c|25)/i.test(url.pathname)) return error(res, 400, "Некорректный путь.");
+      if (!read && !["POST","PATCH","PUT","DELETE"].includes(req.method)) return error(res, 405, "Метод недоступен.");
+      if (!read && (req.headers.origin !== origin || req.headers["sec-fetch-site"] === "cross-site")) return error(res, 403, "Откройте действие в этой вкладке РИТМа.");
+      if (url.pathname === "/signin-with-chatgpt") return error(res, 403, "На ZZZ используйте штатную форму входа по PIN.");
+      const assemblySync = app === "assembly" && req.method === "POST" && url.pathname === "/api/ritm/sync";
+      const assemblyOperatorAction = assemblySync || (app === "assembly" && req.method === "GET" && url.pathname === "/api/ritm/status");
+      const stageImage = read && /^\/api\/staff-media\/(?:images|media)\/[a-f0-9]{64}\/[a-f0-9]{64}$/.test(url.pathname);
+      if (/^\/(?:_office\/|rehearsal-browser\.js$|ritm-r2-backup\.js$)/.test(url.pathname) ||
+          (app === "main" && internalMain.test(url.pathname)) ||
+          (app === "assembly" && internalAssembly.test(url.pathname) && !assemblyOperatorAction) ||
+          (app === "printing" && url.pathname.startsWith("/api/") && !printApis.has(url.pathname) && !stageImage)) {
+        return error(res, 404, "Этот адрес служебный.");
+      }
+      const headers = new Headers();
+      for (const name of requestHeaders) if (typeof req.headers[name] === "string") headers.set(name, req.headers[name]);
+      const cookies = requestCookies(app, req.headers.cookie);
+      if (cookies) headers.set("cookie",cookies);
+      if (assemblyOperatorAction) {
+        const access = await dispatch(app,new Request(new URL("/api/access",origin),{headers}),req.socket.remoteAddress);
+        if (!access.ok || !["collector","manager","owner"].includes((await access.json()).role)) return error(res,401,"Войдите в РИТМ Сборку.");
+      }
+      const max = assemblySync ? 128 : /\/api\/(?:auth|access|printing-access)(?:\/|$)/.test(url.pathname) ? 8192 : 16 * 1024 * 1024;
+      const body = read ? undefined : await readBody(req,max);
+      if (assemblySync) {
+        let options;
+        try { options = JSON.parse(body); } catch { return error(res,400,"Параметры обновления некорректны."); }
+        if (!options || Object.keys(options).join(",") !== "force" || typeof options.force !== "boolean") return error(res,400,"Параметры обновления некорректны.");
+      }
+      const upstream = await dispatch(app, new Request(url, {method:req.method,headers,body,redirect:"manual"}), req.socket.remoteAddress);
+      const output = {"cache-control":"no-store", "referrer-policy":"same-origin", "x-content-type-options":"nosniff",
+        "content-security-policy":policy, "x-frame-options":"DENY"};
+      for (const name of responseHeaders) if (upstream.headers.has(name)) output[name] = upstream.headers.get(name);
+      const location = upstream.headers.get("location");
+      if (location) {
+        const to = new URL(location,url);
+        if (to.origin !== origin || to.username || to.password) { await upstream.body?.cancel(); return error(res, 502, "Переход ведёт за пределы стенда."); }
+        output.location = to.pathname + to.search + to.hash;
+      }
+      const set = responseCookies(app, upstream.headers);
+      if (set.length) output["set-cookie"] = set;
+      if (req.method === "HEAD" || !upstream.body) {res.writeHead(upstream.status,output); res.end(); return;}
+      if (!url.pathname.startsWith("/api/") && output["content-type"]?.startsWith("text/html")) {
+        let html = (await upstream.text()).replace(/<body(?:\s[^>]*)?>/i, tag => tag + badge);
+        if (app === "main") {
+          html = html.replace(/<script\b[^>]*\bsrc=["']https:\/\/telegram\.org\/js\/telegram-web-app\.js["'][^>]*>\s*<\/script>/gi,"")
+            .replace("</head>",'<style>.ritm-auth-footnote:has(a[href^="/signin-with-chatgpt"]){display:none}</style></head>');
+        }
+        res.writeHead(upstream.status,output); res.end(html); return;
+      }
+      res.writeHead(upstream.status, output);
+      await pipeline(Readable.fromWeb(upstream.body),res);
+    } catch (cause) {
+      if (cause instanceof RangeError && cause.message === "body") {req.resume(); return error(res, 413, "Файл превышает допустимый размер.");}
+      error(res, 503, "Приложение временно недоступно на проверочном сервере.");
+    }
+  };
+}

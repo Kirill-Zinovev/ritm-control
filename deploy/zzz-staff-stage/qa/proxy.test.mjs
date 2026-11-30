@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { createServer, request } from "node:http";
+import { once } from "node:events";
+import { test } from "node:test";
+import { staffHandler } from "../gateway/proxy.mjs";
+
+async function openGateway(t,app,port,dispatch) {
+  const host = "zzz:" + port;
+  const server = createServer(staffHandler({app,origin:"https://" + host,dispatch}));
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  return function call(url, method="GET", headers={}, data) {
+    return new Promise((resolve,reject) => {
+      const req=request({hostname:"127.0.0.1",port:server.address().port,path:url,method,
+        headers:{host,...headers}}, res => {
+        let body=""; res.setEncoding("utf8"); res.on("data",part => body+=part);
+        res.on("end",() => resolve({status:res.statusCode,headers:res.headers,body}));
+      });
+      req.on("error",reject); req.end(data);
+    });
+  };
+}
+
+test("the rehearsal uses separate browser sessions and forwards only local application calls", async t => {
+  const seen = [];
+  const call = await openGateway(t,"printing",8673,async (app,req,ip) => {
+    seen.push({app, headers:req.headers, ip});
+    if (new URL(req.url).pathname === "/") return new Response("<html><body>РИТМ</body></html>", {headers:{"content-type":"text/html"}});
+    return Response.json({configured:true}, {headers:{"set-cookie":"__Host-ritm-print-d1=test-fixture; Path=/; HttpOnly; Secure; SameSite=Strict"}});
+  });
+  const access=await call("/api/printing-access");
+  assert.equal(access.status,200);
+  assert.match(access.headers["set-cookie"][0],/^__Host-zzz-stage-printing-ritm-print-d1=test-fixture;/);
+  const result=await call("/api/printing-workspace","GET",{cookie:"__Host-ritm-print-d1=other; __Host-zzz-stage-printing-ritm-print-d1=stage"});
+  assert.equal(result.status,200);
+  assert.equal(seen.at(-1).headers.get("cookie"),"__Host-ritm-print-d1=stage");
+  assert.equal(seen.at(-1).ip,"127.0.0.1");
+  const count=seen.length;
+  assert.equal((await call("/api/printing-import","POST",{origin:"https://zzz:8673"})).status,404);
+  assert.equal((await call("/api/printing-write","POST",{origin:"https://zzz:8573"})).status,403);
+  assert.equal((await call("/","GET",{host:"zzz:8573"})).status,421);
+  assert.equal(seen.length,count);
+  assert.match((await call("/")).body,/копия данных/);
+});
+
+test("assembly can check its feed from a signed-in workplace", async t => {
+  let fetched = 0;
+  const call = await openGateway(t,"assembly",8672,async (_app,req) => {
+    if (new URL(req.url).pathname === "/api/access") {
+      return Response.json({role:req.headers.get("cookie") === "__Host-av2-workplace=fixture" ? "collector" : null});
+    }
+    fetched++;
+    return Response.json({configured:true});
+  });
+  const headers = {origin:"https://zzz:8672",cookie:"__Host-zzz-stage-assembly-av2-workplace=fixture","content-type":"application/json"};
+  assert.equal((await call("/api/ritm/status")).status,401);
+  assert.equal((await call("/api/ritm/status","GET",headers)).status,200);
+  assert.equal((await call("/api/ritm/sync","POST",headers,'{"force":false}')).status,200);
+  assert.equal((await call("/api/ritm/sync","POST",headers,'{"other":true}')).status,400);
+  assert.equal((await call("/api/ritm/deliver","POST",headers,'{}')).status,404);
+  assert.equal(fetched,2);
+});

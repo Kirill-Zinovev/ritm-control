@@ -1,0 +1,122 @@
+import { strict as assert } from "node:assert";
+import { readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:https";
+import { hostname, networkInterfaces } from "node:os";
+import path from "node:path";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { startStaffRuntime } from "../runtime/staff-runtime.mjs";
+import { staffHandler } from "./proxy.mjs";
+
+const stageIp = "192.168.0.35";
+const ports = { main: 8671, assembly: 8672, printing: 8673 };
+const names = { main: "Главный РИТМ", assembly: "РИТМ Сборка", printing: "РИТМ Печать" };
+const receiptFolder = String.raw`\\Zzz\проекты\RITM\check-local-20261130\staff`;
+
+async function json(file) {
+  return JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
+}
+
+async function stopServer(server) {
+  if (!server.listening) return;
+  const drained = new Promise(resolve => server.close(resolve));
+  const timeout = setTimeout(() => server.closeAllConnections(), 15_000);
+  try { await drained; } finally { clearTimeout(timeout); }
+}
+
+async function recordStartup(stageRoot,runtime) {
+  const sync = await runtime.sync();
+  const printing = sync.printing.status === "fulfilled" ? sync.printing.value : {};
+  const printVerified = result => result?.status === "fulfilled" && result.value.deferred === false;
+  const started = {
+    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(),
+    checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
+      cutterConfigured:runtime.cutterConfigured,assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
+      assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true, boxFeed:printVerified(printing.box),
+      rollFeed:printVerified(printing.roll)},
+  };
+  const data = JSON.stringify(started,null,2);
+  const file = "last-start-ZZZ.json";
+  const save = async dir => {
+    const temp = path.join(dir,".staff-status-" + randomUUID() + ".tmp");
+    await writeFile(temp,data,{flag:"wx"});
+    await rename(temp,path.join(dir,file));
+  };
+  await save(stageRoot);
+  try { await save(receiptFolder); }
+  catch { console.log("Отчёт запуска сохранён в закрытой папке стенда. Общая папка для отчёта недоступна."); }
+  if (!started.checks.assemblyFeed || !started.checks.assemblyWorkDelivery || !started.checks.boxFeed || !started.checks.rollFeed) {
+    console.log("Один из обменов ещё не подтверждён. Подробности есть в отчёте запуска.");
+  }
+}
+
+async function serve([stageRoot, kit, packageRoot]) {
+  assert.equal(hostname().split(".")[0].toUpperCase(), "ZZZ", "Этот запуск предназначен для ZZZ.");
+  const profile = process.env.LOCALAPPDATA;
+  assert.ok(profile && path.isAbsolute(profile), "Нужен профиль Windows, под которым работает офисный РИТМ.");
+  const root = path.join(profile,"RITM-ZZZ");
+  const expected = path.join(root,"staff-stage-20261130","current");
+  assert.equal(path.relative(expected,await realpath(stageRoot)), "", "Выберите подготовленную копию стенда.");
+  assert.equal(path.relative("D:\\RITM\\pilot-20261124\\kit", await realpath(kit)), "", "Не найден установленный комплект на ZZZ.");
+  assert.equal(path.relative(await realpath(packageRoot), await realpath(fileURLToPath(new URL("../",import.meta.url)))), "");
+  assert.ok(Object.values(networkInterfaces()).flat().some(n => n.address === stageIp), "Офисный адрес ZZZ недоступен.");
+  const office = path.join(root,"office-20261124");
+  const [officeConfig, service, cutter, pfx, passphrase] = await Promise.all([
+    json(path.join(office,"native-access","access.json")), json(path.join(stageRoot,"service.json")),
+    json(path.join(office,"printing-v30","cutter.json")).catch(err => {if (err.code !== "ENOENT") throw err; return null;}),
+    readFile(path.join(office,"tls","server.pfx")), readFile(path.join(office,"tls","server-key.txt"),"utf8"),
+  ]);
+  const servers = [];
+  let runtime, ready = false, resolveStop;
+  const stopped = new Promise(resolve => {resolveStop = resolve;});
+  process.once("SIGINT",resolveStop);
+  process.once("SIGTERM",resolveStop);
+  try {
+    for (const [app, port] of Object.entries(ports)) {
+      const handler = staffHandler({app,origin:`https://zzz:${port}`,dispatch:(...args) => runtime.dispatch(...args)});
+      const listener = createServer({pfx,passphrase:passphrase.trim(),minVersion:"TLSv1.2",headersTimeout:20_000,requestTimeout:90_000}, (req,res) => {
+        if (ready) return handler(req,res);
+        res.writeHead(503,{"content-type":"application/json; charset=utf-8","retry-after":"5","cache-control":"no-store"});
+        res.end(JSON.stringify({ok:false,message:"Запускаем проверочную копию РИТМа."}));
+      });
+      servers.push(listener);
+      const bound = once(listener,"listening");
+      listener.listen({host:stageIp,port,exclusive:true});
+      await bound;
+      listener.on("error",resolveStop);
+    }
+    runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig,
+      cutterEmployee:cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey:process.env.RITM_OWNER_PIN_KEY});
+    const routes = {main:"/api/runtime", printing:"/api/printing-access", assembly:"/api/access"};
+    for (const [app,route] of Object.entries(routes)) {
+      const response = await runtime.dispatch(app,new Request(`https://zzz:${ports[app]}${route}`));
+      assert.ok(response.ok && response.headers.get("content-type")?.includes("application/json"), "Не удалось открыть штатный вход: " + names[app]);
+      const state = await response.json();
+      if (app === "main") assert.ok(state.mode === "cloud" && state.authorized === false, "Проверьте штатный вход главного РИТМа.");
+    }
+    ready = true;
+    await recordStartup(stageRoot,runtime);
+    console.log("Проверочный стенд запущен. Все операции сохраняются в отдельных копиях.");
+    for (const [app,port] of Object.entries(ports)) console.log(`${names[app]}  https://zzz:${port}/`);
+    if (!runtime.ownerPinConfigured) console.log("Вход владельца главного РИТМа требует исходного ключа проверки PIN. Менеджеры входят со своими данными из среза.");
+    if (!runtime.cutterConfigured) console.log("Для входа резчика требуется сохранённое назначение сотрудника на ZZZ.");
+    console.log("Для остановки проверочного стенда нажмите Ctrl+C.");
+    const cause = await stopped;
+    if (cause instanceof Error) throw cause;
+  } finally {
+    ready = false;
+    process.off("SIGINT",resolveStop);
+    process.off("SIGTERM",resolveStop);
+    await Promise.all(servers.map(stopServer));
+    await runtime?.close();
+  }
+}
+
+serve(process.argv.slice(2)).catch(error => {
+  const messages = { EADDRINUSE:"Один из портов стенда 8671–8673 уже занят.", ENOENT:"Не найден компонент стенда, файл штатного доступа или сертификат. Проверьте подготовку под рабочим профилем ZZZ.",
+    EACCES:"Профиль Windows не имеет доступа к файлам стенда или адресу сервера." };
+  // Native access files include PINs. Parse errors must never echo their input.
+  console.error(messages[error.code] || (error instanceof SyntaxError ? "Повреждён один из файлов настроек." : error.message));
+  process.exitCode = 1;
+});

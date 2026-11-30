@@ -1,0 +1,274 @@
+import { createHash, createHmac, randomUUID, scryptSync } from "node:crypto";
+import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { isIP } from "node:net";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { staffMedia } from "./staff-media.mjs";
+import { pathToFileURL } from "node:url";
+
+// The pinned clients sign requests to these canonical origins. They are virtual
+// addresses here: each permitted call goes straight to another local worker.
+const mainOrigin = "https://ritm-erp.zinovevkirill234.chatgpt.site";
+const assemblyOrigin = "https://assembly-v2.zinovevkirill234.chatgpt.site";
+const printingOrigin = "https://ritm-print-d1.zinovevkirill234.chatgpt.site";
+const assemblyFeed = "/api/assembly-v2/feed";
+const hexKey = /^[a-f0-9]{64}$/;
+const sha = value => createHash("sha256").update(value).digest("hex");
+const hmac = (key, value) => createHmac("sha256", key).update(value).digest("hex");
+const supplyId = /^RITM-SUPPLY-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const catalogReads = new Set(["/api/catalog", "/api/catalog/entry", "/api/catalog/photo", "/api/catalog/media", "/api/labels/file", "/api/labels/image"]);
+const mainToAssembly = new Set([
+  "POST /api/ritm/production-catalog", "POST /api/ritm/production-extensions",
+  "POST /api/ritm/arkady-catalog", "POST /api/ritm/arkady/catalog/wb-intake",
+  "GET /api/ritm/work-report", "POST /api/ritm/dispatch-report", "GET /api/ritm/warehouse",
+  "POST /api/ritm/warehouse/dispatch",
+]);
+const browserHeaders = new Set(["accept", "accept-language", "content-type", "cookie", "if-none-match",
+  "if-modified-since", "range", "origin", "referer", "sec-fetch-site"]);
+const signedAssemblyPaths = new Set(["/api/ritm/deliver", ...Array.from(mainToAssembly, route => route.split(" ")[1])]);
+
+function required(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function checkOffice(access, cutterEmployee) {
+  required(access?.version === 1 && hexKey.test(access.collectorToken || "") &&
+    hexKey.test(access.sessionSecret || "") && access.collectorToken !== access.sessionSecret,
+  "Для Сборки требуется существующий файл штатного доступа.");
+  const departments = cutterEmployee ? ["box", "roll", "cutter"] : ["box", "roll"];
+  if (cutterEmployee !== undefined && cutterEmployee !== null) {
+    required(typeof cutterEmployee === "string" && cutterEmployee.trim().length > 0 && cutterEmployee.length <= 100,
+      "Не удалось определить действующего резчика.");
+  }
+  const result = {};
+  for (const department of departments) {
+    const record = access.printing?.[department];
+    required(/^[a-f0-9]{32}$/.test(record?.salt || "") && /^\d{4}$/.test(record?.pin || ""),
+      "Для участка не настроен штатный PIN.");
+    result[department] = { salt: record.salt, hash: scryptSync(record.pin, record.salt, 32).toString("hex") };
+  }
+  if (cutterEmployee) result.cutter.employee = cutterEmployee;
+  return result;
+}
+
+async function seededDatabase(folder, stageRoot) {
+  const root = await realpath(folder);
+  required(path.relative(stageRoot, root) === path.relative(stageRoot, folder) &&
+    !path.relative(stageRoot, root).startsWith(".."), "Папка рабочей копии перенаправлена.");
+  const files = (await readdir(root, { recursive: true, withFileTypes: true }))
+    .filter(entry => entry.isFile() && /^[a-f0-9]{64}\.sqlite$/.test(entry.name));
+  required(files.length === 1, "Не найдена однозначная восстановленная база.");
+  const file = path.join(files[0].parentPath, files[0].name);
+  required(path.relative(stageRoot, await realpath(file)) === path.relative(stageRoot, file) &&
+    (await lstat(file)).size > 0, "Проверьте рабочую копию базы.");
+  return file;
+}
+
+function existingOwnerIds(filename) {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    const table = db.prepare("SELECT name FROM sqlite_schema WHERE name='ritm_owner_pin_credentials'").get();
+    if (!table) return [];
+    return db.prepare("SELECT DISTINCT owner_id FROM ritm_owner_pin_credentials").all()
+      .map(row => row.owner_id).filter(id => typeof id === "string" && id.length <= 200 && !id.includes(","));
+  } finally { db.close(); }
+}
+
+function signed(key, method, route, body) {
+  const at = String(Date.now());
+  const nonce = randomUUID();
+  const fields = [1, method, route, at, nonce];
+  if (body !== undefined) fields.push(sha(body));
+  return { "x-assembly-v2-at": at, "x-assembly-v2-nonce": nonce,
+    "x-assembly-v2-signature": hmac(key, JSON.stringify(fields)) };
+}
+
+// The restored roster predates this local source. The native importer retires
+// omitted IDs; protect that roster while allowing updates to new local tasks.
+export function stageFeed(feed, active, activatedAt) {
+  required(Array.isArray(feed?.supplies) && feed.supplies.length <= 1000 &&
+    Array.isArray(feed.activeShipmentIds) && feed.activeShipmentIds.length <= 1000 &&
+    Array.isArray(feed.issues), "Главный РИТМ не подтвердил состав поставок.");
+  const all = new Set(feed.activeShipmentIds);
+  required(feed.supplies.every(s => typeof s?.shipmentId === "string" && all.has(s.shipmentId)) &&
+    new Set(feed.supplies.map(s => s.shipmentId)).size === feed.supplies.length,
+  "Главный РИТМ передал неоднозначный состав.");
+  const supplies = feed.supplies.filter(s => supplyId.test(s.shipmentId) && Date.parse(s.createdAt) >= activatedAt);
+  const added = new Set(supplies.map(s => s.shipmentId));
+  const activeShipmentIds = [...new Set([...active, ...added])].sort();
+  required(activeShipmentIds.length <= 1000, "Превышен лимит активных поставок Сборки.");
+  return { ...feed, activeShipmentIds, supplies, issues: feed.issues.filter(issue => added.has(issue.shipmentId)) };
+}
+
+export async function startStaffRuntime({ stageRoot, kit, programRoot, officeConfig, cutterEmployee,
+  keys, activatedAt, ownerPinKey, intervalMs = 30_000 }) {
+  required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
+    Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
+    Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
+  "Проверьте каталог и дату активации стенда.");
+  required(["assembly","printing","kpi"].every(k => hexKey.test(keys?.[k] || "")) &&
+    new Set([keys.assembly, keys.printing, keys.kpi]).size === 3,
+  "Не найдены отдельные служебные ключи стенда.");
+  stageRoot = await realpath(stageRoot);
+  const stageAccess = checkOffice(officeConfig, cutterEmployee);
+  const { Miniflare, Response: LocalResponse } = createRequire(path.join(kit, "package.json"))("miniflare");
+  const { d1Options, compatibilityDate } = await import(pathToFileURL(path.join(kit, "local-schema.mjs")));
+  const { localPrintingStateService } = await import(pathToFileURL(path.join(programRoot, "local-printing-state-service.mjs")));
+  const { createPrintingSync } = await import(pathToFileURL(path.join(programRoot, "office", "office-printing-sync.mjs")));
+  const settings = Object.fromEntries(["ritm", "printing", "assembly"].map(name => [name, d1Options(name, stageRoot)]));
+  const filenames = {};
+  for (const [name, config] of Object.entries(settings)) filenames[name] = await seededDatabase(config.d1Persist, stageRoot);
+  const r2Folder = path.join(stageRoot, "r2-bulk", "storage");
+  required(path.relative(r2Folder, await realpath(r2Folder)) === "" &&
+    (await readdir(r2Folder)).length > 0, "Медиаархив ещё не восстановлен.");
+  const owners = existingOwnerIds(filenames.ritm);
+  const ownerPinConfigured = typeof ownerPinKey === "string" && ownerPinKey.length >= 32 && owners.length > 0;
+
+  const apps = new Map();
+  const denied = { main: 0, printing: 0, assembly: 0 };
+  let printingDb, assemblyDb, media, timer, running, closing, closed = false;
+  function start(app, folder, module, dbSettings, config) {
+    const worker = new Miniflare({
+      host: "127.0.0.1", port: 0, modules: true, compatibilityDate, compatibilityFlags: ["nodejs_compat"],
+      assets: { binding: "ASSETS", directory: path.join(folder,"client"),
+        routerConfig: { has_user_worker: true, invoke_user_worker_ahead_of_assets: true } },
+      ...module, ...dbSettings, ...config, outboundService: req => outbound(app, req),
+    });
+    apps.set(app, worker);
+    return worker;
+  }
+
+  async function fetchWorker(app, req, headers = req.headers) {
+    const worker = apps.get(app);
+    if (!worker) return new LocalResponse(null, { status: 503 });
+    const body = ["GET", "HEAD"].includes(req.method) ? undefined : await req.arrayBuffer();
+    return worker.dispatchFetch(req.url, { method: req.method, headers, body, redirect: "manual" });
+  }
+
+  function asLocal(response) {
+    return new LocalResponse(response.body, { status: response.status, headers: response.headers });
+  }
+
+  async function outbound(from, req) {
+    const url = new URL(req.url);
+    const route = req.method + " " + url.pathname;
+    if (from === "main" && url.origin === assemblyOrigin && mainToAssembly.has(route))
+      return asLocal(await fetchWorker("assembly", req));
+    if (from === "main" && url.origin === printingOrigin && route === "GET /api/reporting/printing-work")
+      return asLocal(await fetchWorker("printing", req));
+    if (from === "printing" && url.origin === assemblyOrigin &&
+      ((req.method === "GET" && catalogReads.has(url.pathname)) || route === "POST /api/access/collector"))
+      return asLocal(await fetchWorker("assembly", req));
+    if (from === "assembly" && url.origin === mainOrigin && route === "POST /api/assembly-v2/events")
+      return asLocal(await fetchWorker("main", req));
+    if (from === "assembly" && url.href === mainOrigin + assemblyFeed && req.method === "GET") {
+      // The office form of the signed feed supplies creation timestamps.
+      const upstream = await fetchWorker("main", req, signed(keys.printing, "GET", assemblyFeed));
+      if (!upstream.ok) return asLocal(upstream);
+      const { results } = await assemblyDb.prepare("SELECT DISTINCT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id IS NOT NULL AND source_active=1").all();
+      const payload = JSON.stringify(stageFeed(await upstream.json(), results.map(r => r.id), activatedAt));
+      const etag = '"' + sha(payload) + '"';
+      if (etag === req.headers.get("if-none-match")) return new LocalResponse(null, { status: 304, headers: { etag } });
+      return new LocalResponse(payload, { headers: { "content-type": "application/json", etag } });
+    }
+    denied[from]++;
+    return new LocalResponse(null, { status: 502 });
+  }
+
+  async function assemblyService(route, body) {
+    const headers = { "content-type": "application/json", ...signed(keys.assembly, "POST", route, body) };
+    const res = await fetchWorker("assembly", new Request(assemblyOrigin + route, { method: "POST", headers, body }));
+    if (!res.ok) { await res.body?.cancel(); throw new Error(route + ": HTTP " + res.status); }
+    return res.json();
+  }
+  const syncPrinting = createPrintingSync({ dbFile: filenames.printing, secret: keys.printing, activatedAt,
+    fetcher: (url, init) => {
+      const req = new Request(url, init);
+      return req.url.startsWith(mainOrigin + "/api/printing-workspace-feed?") && req.method === "GET"
+        ? fetchWorker("main", req) : Promise.reject(new Error("Неизвестный адрес ленты Печати."));
+    } });
+  function sync() {
+    if (closed) return Promise.reject(new Error("Стенд остановлен."));
+    if (!running) running = Promise.allSettled([
+      assemblyService("/api/ritm/sync", '{"force":false}'),
+      syncPrinting(),
+      assemblyService("/api/ritm/deliver", "{}"),
+    ]).then(([assembly, printing, delivery]) => ({ assembly, printing, delivery })).finally(() => { running = undefined; });
+    return running;
+  }
+
+  async function close() {
+    if (closing) return closing;
+    closed = true;
+    clearInterval(timer);
+    closing = (async () => {
+      if (running) await running;
+      await Promise.allSettled([...apps.values()].map(worker => worker.dispose()));
+      apps.clear();
+      media?.close();
+    })();
+    return closing;
+  }
+
+  try {
+    const catalogFolder = path.join(programRoot, "assembly126");
+    const printFolder = path.join(programRoot, "printing");
+    const mainFolder = path.join(programRoot, "main");
+    const entry = folder => ({ modulesRoot: path.join(folder, "server"), scriptPath: path.join(folder, "server", "index.mjs") });
+    start("printing", printFolder, entry(printFolder), settings.printing, { bindings: {
+      PRINTING_PINS: JSON.stringify({ version: 1, pins: { box: stageAccess.box, roll: stageAccess.roll } }),
+      ...(stageAccess.cutter && { PRINTING_CUTTER_PIN: JSON.stringify(stageAccess.cutter) }),
+      PRINTING_CATALOG_READ_TOKEN: officeConfig.collectorToken, PRINTING_KPI_READ_KEY: keys.kpi,
+    } });
+    start("assembly", catalogFolder, entry(catalogFolder), settings.assembly, {
+      r2Buckets: { BUCKET: "assembly-recovered-local" }, r2Persist: r2Folder,
+      bindings: {
+        AV2_SESSION_SECRET: hmac(keys.assembly, "staff-stage-sessions:v1"),
+        AV2_COLLECTOR_ACCESS_HASH: sha(officeConfig.collectorToken), AV2_COLLECTOR_ACCESS_TOKEN: officeConfig.collectorToken,
+        RITM_ASSEMBLY_V2_FEED_URL: mainOrigin + assemblyFeed, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
+      },
+    });
+    const readPrinting = localPrintingStateService(async () => printingDb);
+    const mainScript = path.join(mainFolder, "server", "index.js");
+    const mainEntry = { modulesRoot: mainFolder, modules: [{ type: "ESModule",
+      path: path.join(mainFolder, "server", "index.mjs"), contents: await readFile(mainScript, "utf8") }] };
+    start("main", mainFolder, mainEntry, settings.ritm, { bindings: {
+      RITM_LOCAL_D1_PRODUCTION: "true",
+      ...(ownerPinConfigured && { RITM_OWNER_USER_IDS: owners.join(","), RITM_OWNER_PIN_KEY: ownerPinKey }),
+      RITM_ASSEMBLY_V2_TARGET_URL: assemblyOrigin, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
+      RITM_ZZZ_SUPPLY_SECRET: keys.printing, RITM_PRINTING_D1_WORK_KEY: keys.kpi,
+    }, serviceBindings: { RITM_LOCAL_PRINTING_STATE: async request =>
+      printingDb ? asLocal(await readPrinting(request)) : new LocalResponse(null, { status: 503 }) } });
+    await Promise.all([...apps.values()].map(worker => worker.ready));
+    [printingDb, assemblyDb] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
+    media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
+      getBucket:() => apps.get("assembly").getR2Bucket("BUCKET")});
+    void sync();
+    timer = setInterval(() => void sync(), intervalMs);
+    timer.unref();
+    async function dispatch(app, req, remoteAddress) {
+      if (closed || !apps.has(app)) return new Response(null, { status: 503 });
+      const url = new URL(req.url);
+      if ((app === "main" && (/^\/api\/assembly-v2\//.test(url.pathname) ||
+        /^\/api\/printing-workspace-(feed|write)$/.test(url.pathname))) ||
+        (app === "assembly" && signedAssemblyPaths.has(url.pathname)) ||
+        (app === "printing" && url.pathname.startsWith("/api/reporting/"))) return new Response(null, { status: 404 });
+      const safe = new Headers();
+      for (const [key, value] of req.headers) if (browserHeaders.has(key)) safe.set(key, value);
+      if (typeof remoteAddress === "string" && isIP(remoteAddress)) safe.set("cf-connecting-ip", remoteAddress);
+      if (req.method === "GET" || req.method === "HEAD") {
+        const browser = new Request(req.url,{method:req.method,headers:safe});
+        const localImage = await media.image(app,browser);
+        if (localImage) return localImage;
+        return media.decorate(app,browser,await fetchWorker(app,req,safe));
+      }
+      return fetchWorker(app, req, safe);
+    }
+    return { dispatch, sync, close, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter),
+      blockedRequests: () => ({ ...denied }) };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
