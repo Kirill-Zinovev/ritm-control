@@ -3,12 +3,22 @@ import { execFileSync } from 'node:child_process';
 import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const paths = ['gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-runtime.mjs', 'runtime/staff-media.mjs', 'runtime/owner-recovery.mjs'];
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const [option, distPath, ...extra] = process.argv.slice(2);
-if ((option !== undefined && (option !== '--main' || !distPath)) || extra.length) throw Error('Usage: build-manifest.mjs [--main <dist directory>]');
+const { values } = parseArgs({ options: { main: { type: 'string' }, 'cutter-employee': { type: 'string' } } });
+const distPath = values.main;
+const manifestPath = path.join(root, 'staff-release.json');
+const current = await readFile(manifestPath, 'utf8').then(JSON.parse).catch(error => {
+  if (error.code !== 'ENOENT') throw error;
+});
+const cutterEmployee = values['cutter-employee']?.trim() ?? current?.cutterEmployee;
+if (cutterEmployee !== undefined && (typeof cutterEmployee !== 'string' || !cutterEmployee.trim() ||
+    cutterEmployee.length > 100 || /[\x00-\x1f\x7f]/.test(cutterEmployee))) {
+  throw Error('Укажите имя сотрудника для журнала резчика.');
+}
 
 async function packMain(dist) {
   const names = ['server/index.js'];
@@ -49,8 +59,8 @@ const files = await Promise.all(paths.map(async relative => ({ path: relative,
 const temp = path.join(root, '.staff-release-' + randomUUID() + '.tmp');
 try {
   const main = distPath && await packMain(path.resolve(distPath));
-  const payload = JSON.stringify({ format: 1, files, main }, null, 2) + '\n';
+  const payload = JSON.stringify({ format: 1, files, main, cutterEmployee }, null, 2) + '\n';
   await writeFile(temp, payload, { flag: 'wx' });
-  await rename(temp, path.join(root, 'staff-release.json'));
+  await rename(temp, manifestPath);
   console.log(createHash('sha256').update(payload).digest('hex'));
 } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }

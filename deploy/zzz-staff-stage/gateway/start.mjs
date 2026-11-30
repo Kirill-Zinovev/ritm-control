@@ -61,16 +61,17 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   assert.equal(path.relative(expected,await realpath(stageRoot)), "", "Выберите подготовленную копию стенда.");
   assert.equal(path.relative("D:\\RITM\\pilot-20261124\\kit", await realpath(kit)), "", "Не найден установленный комплект на ZZZ.");
   assert.equal(path.relative(await realpath(packageRoot), await realpath(fileURLToPath(new URL("../",import.meta.url)))), "");
+  const release = await json(path.join(packageRoot,"staff-release.json"));
   if (mainVersion !== "baseline") {
     assert.match(mainVersion, /^[a-f0-9]{64}$/);
-    const release = await json(path.join(packageRoot,"staff-release.json"));
     assert.equal(mainVersion, release.main?.sha256, "Не совпала версия главного РИТМа.");
   }
   assert.ok(Object.values(networkInterfaces()).flat().some(n => n.address === stageIp), "Офисный адрес ZZZ недоступен.");
   const office = path.join(root,"office-20261124");
   const [officeConfig, service, cutter, pfx, passphrase] = await Promise.all([
     json(path.join(office,"native-access","access.json")), json(path.join(stageRoot,"service.json")),
-    json(path.join(office,"printing-v30","cutter.json")).catch(err => {if (err.code !== "ENOENT") throw err; return null;}),
+    release.cutterEmployee === undefined && json(path.join(office,"printing-v30","cutter.json"))
+      .catch(err => {if (err.code !== "ENOENT") throw err; return null;}),
     readFile(path.join(office,"tls","server.pfx")), readFile(path.join(office,"tls","server-key.txt"),"utf8"),
   ]);
   const servers = [];
@@ -96,7 +97,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     delete process.env.RITM_OWNER_PIN_KEY;
     runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig,
       mainProgramRoot:mainVersion === "baseline" ? undefined : path.join(packageRoot,"main"),
-      cutterEmployee:cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
+      cutterEmployee:release.cutterEmployee ?? cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
     const routes = {main:"/api/runtime", printing:"/api/printing-access", assembly:"/api/access"};
     for (const [app,route] of Object.entries(routes)) {
       const response = await runtime.dispatch(app,new Request(`https://zzz:${ports[app]}${route}`));
