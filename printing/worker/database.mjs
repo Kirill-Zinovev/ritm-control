@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { matchesArticle, normalize } from '../src/printing-workflow.mjs';
 import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs';
-import { boxTotals, correctionPlan, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
+import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
 
-const selectSupply='SELECT id,name,department,status,market FROM printing_supplies WHERE id=?';
+const selectSupply='SELECT id,name,department,status,market,kind,stock_destination FROM printing_supplies WHERE id=?';
 const selectEmployees='SELECT id,name FROM printing_employees ORDER BY sort_order';
-const selectPositions='SELECT row_id,payload,revision FROM printing_positions WHERE supply_id=?';
+const selectPositions='SELECT row_id,payload,revision,stock_archived FROM printing_positions WHERE supply_id=?';
 const idsSql='SELECT value FROM json_each(?)';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const one = value => value.results[0];
@@ -20,12 +20,14 @@ export async function searchPrintingPositions(db, department, excludedId, input)
   if (!query) return response({hits:[],total:0});
   const {results} = await db.prepare(`
     SELECT p.supply_id AS supplyId,s.name AS supplyName,s.market,p.row_id AS rowId,
+      s.kind,s.stock_destination,p.stock_archived,
       json_extract(p.payload,'$.article') AS article,json_extract(p.payload,'$.name') AS name,
       json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable
     FROM printing_supplies s JOIN printing_positions p ON p.supply_id=s.id
     WHERE s.department=? AND s.id<>coalesce(?,'')
-    ORDER BY s.sort_order,p.sort_order`).bind(department,excludedId).all();
+      AND s.kind=coalesce((SELECT kind FROM printing_supplies WHERE id=? AND department=s.department),'supply')
+    ORDER BY s.sort_order,p.sort_order`).bind(department,excludedId,excludedId).all();
   const exact = [], similar = [];
   for (const row of results) {
     if (normalize(row.article) === query) exact.push(row);
@@ -45,8 +47,9 @@ export async function searchPrintingPositions(db, department, excludedId, input)
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,extension,...position} = hit;
-      return {...position,extension:extension || extensions.get(hit) || ''};
+      const {market,catalogStore,extension,kind,stock_destination,stock_archived,...position} = hit;
+      return {...position,...groupScope({kind,stock_destination}),...(stock_archived ? {stockArchived:true} : {}),
+        extension:extension || extensions.get(hit) || ''};
     }),
     total:exact.length+similar.length,
   });
@@ -64,7 +67,7 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   }
   if (!id) {
     const [supplies, facts, meta, version] = await db.batch([
-      db.prepare('SELECT id,name,department,status FROM printing_supplies WHERE department=? ORDER BY sort_order').bind(department),
+      db.prepare('SELECT id,name,department,status,kind,stock_destination FROM printing_supplies WHERE department=? ORDER BY sort_order').bind(department),
       db.prepare(`SELECT p.supply_id,p.plan,p.printed,p.cut,p.cut_available AS cutAvailable
         FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id WHERE s.department=?`).bind(department),
       db.prepare('SELECT captured_at,ready FROM printing_import WHERE singleton=1'),
@@ -87,12 +90,15 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   const [selection, positions, employees] = await db.batch(statements);
   const group=one(selection);
   if (group?.department!==department) return response({message:'Поставка отсутствует на этом участке.'},404);
-  const rows=positions.results.map(value=>({...JSON.parse(value.payload),workRevision:value.revision}));
+  const rows=positions.results.map(value=>({...JSON.parse(value.payload),workRevision:value.revision,
+    ...(value.stock_archived ? {stockArchived:true} : {})}));
   const complete=summarize(group,rows.map(row=>progressFacts(row,department))).status!=='open';
+  const activeRows=rows.filter(row=>!row.stockArchived);
   return response({
-    id,rows:await decorateRows(db,group,rows),employees:employees?.results??[],
-    delivery:{market:group.market},detailsAvailable:true,cloud:true,partial:preview,correctionReady:!preview && knownSupply(group),
-    writeReady:!preview && !complete && rows.some(row=>department==='roll' ? Array.isArray(row.rolls) : !!row.fingerprint),
+    id,...groupScope(group),rows:await decorateRows(db,group,rows),employees:employees?.results??[],
+    delivery:{market:group.market},detailsAvailable:true,cloud:true,partial:preview,
+    correctionReady:!preview && knownSupply(group) && activeRows.length>0,
+    writeReady:!preview && !complete && activeRows.some(row=>department==='roll' ? Array.isArray(row.rolls) : !!row.fingerprint),
   });
 }
 
@@ -109,7 +115,9 @@ async function currentState(db, request, receiptIds) {
   const [groups, rows, receipts, employees]=await db.batch(queries);
   return {
     group:one(groups),
-    positions:new Map(rows.results.map(row=>[row.row_id,{row:JSON.parse(row.payload),revision:row.revision}])),
+    positions:new Map(rows.results.map(row=>[row.row_id,{
+      row:JSON.parse(row.payload),revision:row.revision,archived:!!row.stock_archived,
+    }])),
     receipts:new Map(receipts.results.map(receipt=>[receipt.id,receipt])),
     people:new Map((employees?.results??[]).map(employee=>[employee.id,employee.name])),
   };
@@ -134,7 +142,7 @@ async function commit(db, group, plans) {
           WHERE NOT EXISTS (
             SELECT 1 FROM printing_positions p
             WHERE p.supply_id=? AND p.row_id=json_extract(c.value,'$.id')
-              AND p.revision=json_extract(c.value,'$.revision')
+              AND p.revision=json_extract(c.value,'$.revision') AND p.stock_archived=0
           )
         )
       ON CONFLICT(id) DO NOTHING`).bind(plan.id,group.id,plan.signature,at,
@@ -159,8 +167,9 @@ function priorResult(prior, signature) {
   return JSON.parse(prior.outcome);
 }
 
-function validGroup(group,request) {
-  return group?.department===request.department && group.status==='open';
+function workGroup(group,request) {
+  return group?.department===request.department &&
+    (group.status==='open' || group.kind==='stock' && group.status==='completed');
 }
 
 async function writeBox(db, request) {
@@ -170,7 +179,7 @@ async function writeBox(db, request) {
   }
   for (let attempt=0; attempt<3; attempt++) {
     const {group,positions,receipts,people}=await currentState(db,request,ids);
-    if (!validGroup(group,request)) return reject('Проверьте участок и открытую поставку.');
+    if (!workGroup(group,request)) return reject('Проверьте участок и открытую поставку.');
     const plans=[];
     const results=request.items.map(item=>{
       const position=positions.get(item.rowId);
@@ -183,6 +192,7 @@ async function writeBox(db, request) {
           return {...result,repeated:true,totals:position ? boxTotals(position.row) : result.totals,
             workRevision:position?.revision ?? result.workRevision};
         }
+        if (group.status!=='open' || position?.archived) throw workError('Задание запасов уже в архиве.');
         if (attempt===2) throw workError('Остаток изменился. Обновите поставку.');
         const plan=recordBox(position,item,people.get(item.employeeId));
         plans.push({...plan,payload,signature,id});
@@ -208,7 +218,7 @@ async function writeRoll(db, request) {
   try {
     for (let attempt=0; attempt<3; attempt++) {
       const {group,positions,receipts}=await currentState(db,request,[requestId]);
-      if (!validGroup(group,request)) return reject('Проверьте участок и открытую поставку.');
+      if (!workGroup(group,request)) return reject('Проверьте участок и открытую поставку.');
       const payload=[group.id,command,operation,items], signature=digest(payload);
       const prior=receipts.get(requestId);
       if (prior) {
@@ -217,6 +227,9 @@ async function writeRoll(db, request) {
           const {row,revision}=positions.get(id);
           return workPatch(row,revision);
         }));
+      }
+      if (group.status!=='open' || items.some(item=>positions.get(item.rowId)?.archived)) {
+        return reject('Задание запасов уже в архиве.');
       }
       if (attempt===2) break;
       const plan=rollPlan(group,request,positions);
@@ -249,6 +262,7 @@ async function writeCorrection(db, request) {
         priorResult(prior,signature);
         return confirmed(position.row,position.revision);
       }
+      if (position.archived) return reject('Задание запасов уже в архиве.');
       const plan=correctionPlan(position,request);
       const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}]);
       if (applied.size) return confirmed(plan.changes[0].row,position.revision+1);

@@ -1,5 +1,8 @@
 :root { --printing-header-height: 64px; }
 
+.segments.job-source-tabs { display: flex; width: 100%; margin-bottom: 12px; }
+.segments.job-source-tabs button { flex: 1; padding-inline: 5px; }
+
 .printing-header.header {
   --printing-motif: #2589635e;
   min-height: var(--printing-header-height);

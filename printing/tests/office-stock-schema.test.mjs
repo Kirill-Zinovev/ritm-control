@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { ensureOfficeStockSchema } from '../scripts/office-stock-schema.mjs';
+
+test('the existing office version is backed up and migrated once with committed WAL data', async t=>{
+  const root = mkdtempSync(path.join(tmpdir(),'ritm-stock-schema-'));
+  t.after(()=>{
+    for (const name of readdirSync(root)) unlinkSync(path.join(root,name));
+    rmdirSync(root);
+  });
+  const journal = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json',import.meta.url),'utf8'));
+  const migrations = journal.entries.map(({tag})=>({
+    tag,statements:readFileSync(new URL('../drizzle/'+tag+'.sql',import.meta.url),'utf8')
+      .split('--> statement-breakpoint').map(sql=>sql.trim()).filter(Boolean),
+  }));
+  const dbFile = path.join(root,'printing.sqlite');
+  const db = new DatabaseSync(dbFile);
+  try {
+    db.exec('PRAGMA journal_mode=WAL');
+    for (const migration of migrations.slice(0,-1)) {
+      for (const sql of migration.statements) db.exec(sql);
+    }
+    db.prepare(`INSERT INTO printing_supplies (id,name,department,status,sort_order,market)
+      VALUES ('existing','Существующая поставка','box','open',0,'OZON')`).run();
+    const migration = await ensureOfficeStockSchema(dbFile,migrations);
+    assert.ok(migration.migrated);
+    const fallback = new DatabaseSync(migration.backupPath,{readOnly:true});
+    try {
+      assert.equal(fallback.prepare('SELECT name FROM printing_supplies').get().name,'Существующая поставка');
+      assert.equal(fallback.prepare('PRAGMA table_info(printing_supplies)').all().some(column=>column.name==='kind'),false);
+    } finally {
+      fallback.close();
+    }
+    assert.equal(db.prepare('SELECT kind FROM printing_supplies').get().kind,'supply');
+    assert.deepEqual(await ensureOfficeStockSchema(dbFile,migrations),{migrated:false,backupPath:null});
+  } finally {
+    db.close();
+  }
+});

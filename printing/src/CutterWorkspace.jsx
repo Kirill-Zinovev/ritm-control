@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { showAmount } from './BatchWork.jsx';
-import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
+import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { MAX_ROLLS, matchesRoll, rollTitle } from './printing-workflow.mjs';
 import './cutter.css';
 
@@ -44,13 +44,14 @@ async function cutterRequest(signal, payload) {
   return result;
 }
 
-function ShipmentList({supplies, selected, onSelect}) {
+function ShipmentList({supplies, selected, onSelect, stock, onChangeSource, blocked}) {
   const remaining = supplies.reduce((sum,supply) => sum+supply.remaining,0);
   return <aside className="cutter-shipments" aria-labelledby="cutter-shipments-title">
-    <h2 id="cutter-shipments-title">Поставки</h2>
+    <JobSourceTabs stock={stock} onChange={onChangeSource} disabled={blocked}/>
+    <h2 id="cutter-shipments-title">{stock ? 'Списки запасов' : 'Поставки'}</h2>
     <p className="quiet">Рулонов к порезке</p>
-    <nav aria-label="Фильтр по поставкам">
-      {[{id:'',name:'Все поставки',remaining},...supplies].map(supply => <button key={supply.id}
+    <nav aria-label={stock ? 'Фильтр по спискам запасов' : 'Фильтр по поставкам'}>
+      {[{id:'',name:stock ? 'Все запасы' : 'Все поставки',remaining},...supplies].map(supply => <button key={supply.id}
         type="button" className="outline cutter-shipment" aria-pressed={selected === supply.id}
         onClick={() => onSelect(supply.id)}>
         <span>{supply.name}</span><strong>{showAmount(supply.remaining)}</strong>
@@ -98,7 +99,7 @@ function RollRows({roll, stage, selected, blocked, onToggle, onWork}) {
   </>;
 }
 
-function RollTable({rolls, stage, selected, blocked, onToggle, onToggleAll, onWork}) {
+function RollTable({rolls, stage, selected, blocked, onToggle, onToggleAll, onWork, stock}) {
   const isComplete = !stage.action;
   const selectAll = useRef(null);
   const selectedCount = rolls.reduce((total,roll) => total+Number(selected.has(roll.id)),0);
@@ -112,7 +113,7 @@ function RollTable({rolls, stage, selected, blocked, onToggle, onToggleAll, onWo
       <thead><tr>
         {!isComplete && <th scope="col" className="cutter-check-cell"><input type="checkbox" ref={selectAll}
           aria-label="Выбрать все показанные рулоны" checked={allSelected} onChange={() => onToggleAll(rolls,!allSelected)} disabled={blocked}/></th>}
-        <th scope="col">Рулон</th><th scope="col">Поставка</th>
+        <th scope="col">Рулон</th><th scope="col">{stock ? 'Список запасов' : 'Поставка'}</th>
         <th scope="col" className="cutter-number">{isComplete ? 'Порезано, шт.' : 'К порезке, шт.'}</th>
         {isComplete ? <th scope="col" className="cutter-time">Завершён</th> : <th scope="col"><span className="sr-only">Действие</span></th>}
       </tr></thead>
@@ -157,6 +158,7 @@ function removeRecorded(data, written, action) {
 
 export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,accessError,themeControl}) {
   const [data,setData] = useState(null);
+  const [stock,setStock] = useState(false);
   const [supplyId,setSupplyId] = useState('');
   const [stageId,setStageId] = useState('ready');
   const [query,setQuery] = useState('');
@@ -216,14 +218,31 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,accessErro
   },[refresh]);
 
   const stage = stages[stageId];
+  const supplies = useMemo(() => data?.supplies.filter(item => (item.kind === 'stock') === stock) ?? [],[data,stock]);
+  const sourceRolls = useMemo(() => {
+    const stockIds = new Set(data?.supplies.filter(item => item.kind === 'stock').map(item => item.id));
+    return Object.fromEntries(stageEntries.map(([key]) => [key,
+      data?.[key]?.filter(roll => (roll.kind === 'stock' || stockIds.has(roll.supplyId)) === stock) ?? [],
+    ]));
+  },[data,stock]);
   const scopedRolls = useMemo(() => Object.fromEntries(stageEntries.map(([key]) => [key,
-    data?.[key]?.filter(roll => !supplyId || roll.supplyId === supplyId) ?? [],
-  ])),[data,supplyId]);
+    supplyId ? sourceRolls[key].filter(roll => roll.supplyId === supplyId) : sourceRolls[key],
+  ])),[sourceRolls,supplyId]);
   const stageRolls = scopedRolls[stageId];
   const rolls = useMemo(() => query.trim() ? stageRolls.filter(roll => matchesRoll(roll,query)) : stageRolls,[stageRolls,query]);
   const chosenRolls = useMemo(() => stage.action
-    ? data?.[stageId]?.filter(roll => selected.get(roll.id) === roll.revision) ?? [] : [],[stage,stageId,data,selected]);
+    ? sourceRolls[stageId].filter(roll => selected.get(roll.id) === roll.revision) : [],[stage,stageId,sourceRolls,selected]);
   const blocked = saving || loggingOut || !!pending;
+
+  function chooseJobSource(nextStock) {
+    if (blocked || nextStock === stock) return;
+    setStock(nextStock);
+    setSupplyId('');
+    setStageId('ready');
+    setQuery('');
+    setSelected(new Map());
+    setNotice(null);
+  }
 
   function toggleRoll(roll) {
     setSelected(previous => {
@@ -310,7 +329,8 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,accessErro
       <button className="link" type="button" disabled={saving || loggingOut} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
     </PrintingHeader>
     <main className="cutter-workspace">
-      <ShipmentList supplies={data?.supplies ?? []} selected={supplyId} onSelect={setSupplyId}/>
+      <ShipmentList supplies={supplies} selected={supplyId} onSelect={setSupplyId}
+        stock={stock} onChangeSource={chooseJobSource} blocked={blocked}/>
       <section className="cutter-queue" aria-labelledby="cutter-queue-title">
         <div className="cutter-queue-content" data-show-selection={chosenRolls.length > 0}>
           <div className="cutter-queue-list">
@@ -333,7 +353,7 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,accessErro
               {!saving && <button className="outline" type="button" disabled={loggingOut} onClick={() => save(pending)}>Проверить запись</button>}
             </div>}
             <SearchField className="cutter-search" label="Название рулона" value={query} onChange={event => setQuery(event.target.value)}/>
-            {rolls.length ? <RollTable key={stageId} rolls={rolls} stage={stage} selected={selected}
+            {rolls.length ? <RollTable key={stageId+':'+stock} rolls={rolls} stage={stage} selected={selected} stock={stock}
               blocked={blocked} onToggle={toggleRoll} onToggleAll={toggleVisible} onWork={work}/>
               : (!loadError || data) && <p className="cutter-empty quiet" role="status">{loading && !data ? 'Загружаем рулоны…'
                 : query.trim() ? 'Рулоны по этому названию не найдены.' : stage.empty}</p>}

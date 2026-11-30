@@ -108,7 +108,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const pendingKey = previousPendingKey+':'+department;
   const [metadata, setMetadata] = useState(null);
   const [serverJournal,setServerJournal] = useState({work:[],error:''});
-  const [chosenSupply, setChosenSupply] = useState('');
+  const [stock, setStock] = useState(false);
+  const [chosenSupplies, setChosenSupplies] = useState({});
   const [shipmentsOpen, setShipmentsOpen] = useState(true);
   const [queueOpen, setQueueOpen] = useState(true);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -172,8 +173,6 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       setMetadata(current => current?.summaryLoaded && current.at === value.at
         ? {...value,supplies:current.supplies,summaryLoaded:true}
         : value);
-      const supplies = value.supplies || [];
-      setChosenSupply(current => current || supplies.find(item => item.status === 'open')?.id || supplies[0]?.id || '');
     }).catch(failure => {
       if (controller.signal.aborted) return;
       if (failure.status === 401) onSessionExpired();
@@ -223,11 +222,15 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     return () => window.removeEventListener('storage',sync);
   }, [pendingKey]);
 
-  const supplies = metadata?.supplies || empty;
-  const supplyIds = useMemo(() => new Set(supplies.map(item => item.id)),[supplies]);
+  const allSupplies = metadata?.supplies || empty;
+  const supplies = useMemo(() => allSupplies.filter(item => (item.kind === 'stock') === stock),[allSupplies,stock]);
+  const supplyIds = useMemo(() => new Set(allSupplies.map(item => item.id)),[allSupplies]);
   const pendingWork = currentPending || (supplyIds.has(previousPending?.supplyId) ? previousPending : null);
-  const supply = supplies.find(item => item.id === chosenSupply) || supplies.find(item => item.status === 'open') || supplies[0];
+  const supply = supplies.find(item => item.id === chosenSupplies[stock]) || supplies.find(item => item.status === 'open') || supplies[0];
   const id = supply?.id;
+  useEffect(() => {
+    if (id) setChosenSupplies(current => current[stock] === id ? current : {...current,[stock]:id});
+  }, [id,stock]);
   const needsPreview = !!metadata?.supportsSupplyPreview && !!id && metadata.preview?.id !== id;
   const searchKey = keyword && id ? JSON.stringify([id,keyword,reload,summaryReload]) : '';
 
@@ -236,7 +239,9 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     const controller = new AbortController();
     const timer = setTimeout(() => {
       api(department,id,controller.signal,{search:keyword}).then(result => {
-        if (!controller.signal.aborted) setSearchResults({key:searchKey,...result});
+        if (controller.signal.aborted) return;
+        const hits = result.hits.filter(hit => supplies.some(item => item.id === hit.supplyId));
+        setSearchResults({key:searchKey,...result,hits,total:hits.length === result.hits.length ? result.total : hits.length});
       }).catch(failure => {
         if (controller.signal.aborted) return;
         if (failure.status === 401) onSessionExpired();
@@ -244,7 +249,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       });
     },220);
     return () => { clearTimeout(timer);controller.abort(); };
-  }, [department,id,keyword,onSessionExpired,page,queueOpen,searchKey]);
+  }, [department,id,keyword,onSessionExpired,page,queueOpen,searchKey,supplies]);
 
   useEffect(() => {
     if (!needsPreview) return;
@@ -325,6 +330,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     .sort((a,b) => a.localeCompare(b,'ru')),[isRoll,rows]);
 
   const boxChoices = useMemo(() => showTake || showBoxWork ? new Map(matchingRows.map(row => {
+    if (row.stockArchived) return [row.id,{error:'Задание в архиве.'}];
     const records = rowRecords(draftWork,id,row.id);
     return [row.id,showTake ? {error:boxTakeBlockReason(row,records,working)} :
       boxWorkEntry(row,records,boxOperation,working)];
@@ -333,7 +339,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     ? new Map(rows.map(row => [row.id,rollWorkChoice(row,rollQuery,working,{includeCut:false})])) : null,
     [editable,isRoll,rows,rollQuery,working]);
   const rollStages = useMemo(() => isRoll
-    ? new Map(matchingRows.map(row => [row.id,rollQueueStage(row,rowRecords(draftWork,id,row.id))])) : null,
+    ? new Map(matchingRows.map(row => [row.id,row.stockArchived ? 'completed' : rollQueueStage(row,rowRecords(draftWork,id,row.id))])) : null,
     [isRoll,matchingRows,draftWork,id]);
   const queueRows = useMemo(() => rollStages && rollStage !== 'all'
     ? matchingRows.filter(row => rollStages.get(row.id) === rollStage) : matchingRows,
@@ -405,13 +411,26 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     shipmentButton.current?.focus({preventScroll:true});
   }
 
+  function chooseJobSource(nextStock) {
+    if (blocked || nextStock === stock) return;
+    resetScope(false);
+    setEmployee('');
+    setStock(nextStock);
+    setQueueOpen(true);
+    queuePane.current?.scrollTo(0,0);
+  }
+
+  function rememberSupply(supplyId) {
+    setChosenSupplies(previous => ({...previous,[stock]:supplyId}));
+  }
+
   function chooseSupply(item, keepQuery = false) {
     if (busy) return;
     if (item.id !== id) {
       resetScope(keepQuery);
       queuePane.current?.scrollTo(0,0);
     }
-    setChosenSupply(item.id);
+    rememberSupply(item.id);
     setQueueOpen(true);
   }
 
@@ -534,7 +553,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
         throw new Error(reply.message || 'Журнал отклонил запись.');
       }
       workGeneration.current++;
-      if (isRoll && request.supplyId === id) setChosenSupply(id);
+      if (isRoll && request.supplyId === id) rememberSupply(id);
       setLoaded(current => {
         if (current?.id !== request.supplyId) return current;
         const patches = new Map((reply.patches || []).map(patch => [patch.id,patch]));
@@ -558,7 +577,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   }
 
   async function saveCorrection(item) {
-    if (blocked || !canCorrect || !id) throw new Error('Обновите поставку перед исправлением.');
+    if (blocked || !canCorrect || !id || activeRow?.stockArchived) throw new Error('Откройте актуальный артикул перед исправлением.');
     if (boxCorrections) setBoxMode('correct');
     const reply = await sendWork({supplyId:id,command:'correct',requestId:crypto.randomUUID(),items:[item]});
     return reply.message;
@@ -620,7 +639,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     const used = new Set();
     const batches = requests.map(({rowId,draft}) => {
       const source = indexed.get(rowId);
-      if (!source || used.has(rowId)) throw new Error('Обновите список выбранных артикулов.');
+      if (!source || source.stockArchived || used.has(rowId)) throw new Error('Обновите список выбранных артикулов.');
       used.add(rowId);
       const row = mergeRolls(source,previous,id);
       const valid = rollDraft(row,draft,shared);
@@ -673,7 +692,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
 
   async function saveWork(entry) {
     const source = sourceRows?.find(row => row.id === entry.rowId);
-    if (!source || !editable || entry.supplyId !== id) throw new Error('Откройте артикул заново.');
+    if (!source || source.stockArchived || !editable || entry.supplyId !== id) throw new Error('Откройте артикул заново.');
     if (isRoll && entry.operation !== 'print') throw new Error('Порезку рулонов записывает резчик.');
     const previous = working ? empty : readLocal(workKey);
     const records = rowRecords(previous,id,entry.rowId);
@@ -724,7 +743,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
           <button className="outline supply-current" type="button" ref={shipmentButton} aria-expanded={shipmentsOpen}
               disabled={!metadata || busy} aria-controls="shipment-picker"
               onClick={() => setShipmentsOpen(open => !open)}>
-            <span className="quiet">Поставка</span>
+            <span className="quiet">{stock ? 'Список запасов' : 'Поставка'}</span>
             <strong>{supply?.name || '—'}</strong>
             <span className="supply-chevron" aria-hidden="true"/>
           </button>
@@ -738,15 +757,16 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
             }}>{detailArticle?.article || 'Рабочая панель'}</button>}
         </div>
         <div className="printing-workspace" data-shipments-open={shipmentsOpen} data-queue-open={queueOpen} data-detail-open={detailVisible}>
-          <aside className="shipment-sidebar" id="shipment-picker" aria-label="Поставки" hidden={!shipmentsOpen}
+          <aside className="shipment-sidebar" id="shipment-picker" aria-label={stock ? 'Запасы' : 'Поставки'} hidden={!shipmentsOpen}
             onKeyDown={event => { if (event.key === 'Escape') closeShipments(); }}>
-            {metadata && <ShipmentPicker key={department} supplies={pickerSupplies} current={supply}
-              loading={summaryLoading} stale={metadata.stale || !!error} busy={busy} onPick={chooseSupply} isRoll={isRoll}/>}
+            {metadata && <ShipmentPicker key={department+':'+stock} supplies={pickerSupplies} current={supply}
+              loading={summaryLoading} stale={metadata.stale || !!error} busy={busy} onPick={chooseSupply}
+              isRoll={isRoll} stock={stock} onChangeSource={chooseJobSource} sourceDisabled={blocked}/>}
           </aside>
           <section className="queue-pane" id="article-queue" aria-labelledby="queue-title" ref={queuePane} hidden={!queueOpen}>
               <div className="queue-toolbar">
                 <div className="queue-heading">
-                  <h1 id="queue-title">Задания на печать</h1>
+                  <h1 id="queue-title">{stock ? supply?.name || 'Запасы' : 'Задания на печать'}</h1>
                   <button className="link refresh" type="button" disabled={busy}
                     onClick={() => { clearSelection();setReload(value => value+1); }}>Обновить</button>
                 </div>
@@ -801,16 +821,17 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
               </div>
                 {error && <p className="notice error" role="alert">{error}</p>}
                 {!metadata && !error && <p className="notice" role="status">Загружаем поставки РИТМ…</p>}
-                {metadata && !supply && <p className="notice">В этом разделе нет поставок.</p>}
+                {metadata && !supply && <p className="notice">{stock ? 'Заданий по запасам пока нет.' : 'В этом разделе нет поставок.'}</p>}
                 {id && (!loadedDetails || loadedDetails.partial) && !detailError && <p className="notice" role="status">
-                  {details ? (isRoll ? 'Подгружаем рулоны и журнал…' : 'Подгружаем рабочий журнал…') : 'Загружаем артикулы поставки…'}</p>}
+                  {details ? (isRoll ? 'Подгружаем рулоны и журнал…' : 'Подгружаем рабочий журнал…') :
+                    stock ? 'Загружаем артикулы запасов…' : 'Загружаем артикулы поставки…'}</p>}
                 {detailError && <p className="notice error" role="alert">{detailError}</p>}
                 {searchKey && <OtherShipmentMatches result={searchResults?.key === searchKey ? searchResults : null}
-                  busy={busy} onOpen={openSearchMatch} isRoll={isRoll}/>}
+                  busy={busy} onOpen={openSearchMatch} isRoll={isRoll} stock={stock}/>}
                 {details && <>
                   {!details.partial && !details.detailsAvailable && <p className="notice">Дополнительные поля из таблицы пока недоступны.</p>}
                   {details.writeMessage && <p className="notice error" role="alert">{details.writeMessage}</p>}
-                  {keyword && <h2 className="search-section-title">В текущей поставке</h2>}
+                  {keyword && <h2 className="search-section-title">{stock ? 'В текущем списке запасов' : 'В текущей поставке'}</h2>}
                   <div className="queue-tools">
                     {selectable && <SelectionBar eligible={eligible.size} count={selected.length} disabled={busy}
                       onSelectAll={() => { setChecked(new Set(eligible));setBatchView(true);setDetailOpen(true);setFeedback(null); }} onClear={clearSelection}>
@@ -826,7 +847,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   <JobQueue rows={visible} showChecks={selectable} selectionDisabled={busy} chosen={checked} eligible={eligible} emptyMessage={emptyQueue}
                     activeId={detailVisible ? detailArticle?.id : undefined} onOpen={openArticle} onChoose={toggleCheck} recordsForRow={recordsForRow}
                     rollQuery={rollQuery} rollStages={rollStages} rollChoices={rollChoices} boxChoices={boxChoices}
-                    showTake={showTake} isBox={!isRoll} showRemaining={!!keyword}/>
+                    showTake={showTake} isBox={!isRoll} showRemaining={stock || !!keyword}/>
                 </>}
           </section>
           <section className={'detail-pane'+(boxBatch || rollBatch ? ' box-batch-open' : activeRow && !allocationOpen ? ' article-open' : '')}
@@ -860,8 +881,9 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                 <ArticleSummary row={activeRow} records={recordsForRow(activeRow.id)} isRoll={isRoll}/>
                 <div className="article-scroller" key={JSON.stringify([id,activeRow.id,normalize(rollQuery),!isRoll && activeBoxMode,queueOperation])}>
                   <InlineWork row={activeRow} supply={supply} isRoll={isRoll} records={recordsForRow(activeRow.id)} onSave={saveWork} onCreate={handleCreate}
-                    rollQuery={rollQuery} working={working} employees={employees} blocked={blocked} readOnly={!editable || boxCorrections}
-                    onCorrect={canCorrect ? saveCorrection : undefined} correctionsOnly={boxCorrections}
+                    rollQuery={rollQuery} working={working} employees={employees} blocked={blocked}
+                    readOnly={!editable || boxCorrections || activeRow.stockArchived}
+                    onCorrect={canCorrect && !activeRow.stockArchived ? saveCorrection : undefined} correctionsOnly={boxCorrections}
                     defaultOperation={queueOperation || undefined}/>
                 </div>
               </> : articleId && !feedback && <p className="notice" role="status">

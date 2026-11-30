@@ -16,3 +16,10 @@ export function SearchField({label, className = '', placeholder = label, ...inpu
     <input {...inputProps} className="printing-search-input" type="search" placeholder={placeholder}/>
   </label>;
 }
+
+export function JobSourceTabs({stock, onChange, disabled}) {
+  return <div className="segments job-source-tabs" role="group" aria-label="Вид заданий">
+    <button type="button" aria-pressed={!stock} onClick={() => onChange(false)} disabled={disabled}>Поставки</button>
+    <button type="button" aria-pressed={stock} onClick={() => onChange(true)} disabled={disabled}>Запасы</button>
+  </div>;
+}

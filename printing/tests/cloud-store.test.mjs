@@ -662,9 +662,9 @@ test('cutter loads legacy history and records a selection across supplies with s
   const h=host(t);
   await transferPrinting(snapshot(),h.admin);
   const other='fixture-workspace-roll-002:3';
-  const insertSupply=h.sql.prepare('INSERT INTO printing_supplies VALUES (?,?,?,?,?,?)');
+  const insertSupply=h.sql.prepare('INSERT INTO printing_supplies(id,name,department,status,sort_order,market) VALUES (?,?,?,?,?,?)');
   insertSupply.run(other,'WB Рулоны','roll','open',2,'WB');
-  const add=h.sql.prepare('INSERT INTO printing_positions VALUES (?,?,?,?,?,?,?,?,?)');
+  const add=h.sql.prepare('INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available,revision) VALUES (?,?,?,?,?,?,?,?,?)');
   const amend=h.sql.prepare('UPDATE printing_positions SET payload=?,plan=?,printed=?,cut=?,cut_available=? WHERE supply_id=? AND row_id=?');
   const current=(id,rolls)=>({id,article:'SKU-'+id,name:'Позиция '+id,plan:rolls.length,printed:rolls.length,cut:0,rolls});
   const roll=(id,name)=>({id,name,number:1,quantity:1,printed:1,cut:0});
@@ -760,13 +760,13 @@ test('cutter shows catalog names for ready and completed rolls in the matching m
   const wb='fixture-workspace-roll-002:3';
   const unscoped='fixture-workspace-roll-003:4';
   h.sql.prepare('UPDATE printing_supplies SET name=? WHERE id=?').run('OZON Рулоны 1 магазин',rollSupply);
-  const supply=h.sql.prepare('INSERT INTO printing_supplies VALUES (?,?,?,?,?,?)');
+  const supply=h.sql.prepare('INSERT INTO printing_supplies(id,name,department,status,sort_order,market) VALUES (?,?,?,?,?,?)');
   supply.run(wb,'WB Рулоны 2 магазин','roll','open',2,'WB');
   supply.run(unscoped,'OZON Рулоны без магазина','roll','open',3,'OZON');
   h.sql.prepare(`INSERT INTO printing_catalog_cards(id,market,sku,sku_key,store,name,extension,photo,photo_id,import_id)
     VALUES ('wb-a','WB','SKU-A','SKU-A','2','Карточка WB','','','','catalog-v1')`).run();
   h.sql.prepare('DELETE FROM printing_positions WHERE supply_id=?').run(rollSupply);
-  const position=h.sql.prepare('INSERT INTO printing_positions VALUES (?,?,?,?,?,?,?,?,?)');
+  const position=h.sql.prepare('INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available,revision) VALUES (?,?,?,?,?,?,?,?,?)');
   function add(supplyId,id,article,name,rollName,cut,catalogStore) {
     const row={id,article,name,catalogStore,plan:1,printed:1,cut,
       rolls:[{id:'roll-'+id,name:rollName,number:1,quantity:1,printed:1,cut}]};
@@ -788,6 +788,81 @@ test('cutter shows catalog names for ready and completed rolls in the matching m
     ['д5','Название без магазина'],
   ]);
   assert.deepEqual(feed.value.completed.map(({name,items})=>[name,items[0].name]),[['д2','Чужая карточка']]);
+});
+
+test('stock search is scoped, archived rows are immutable, and cutter keeps the active roll composition', async t=>{
+  const h=host(t), data=snapshot();
+  await transferPrinting(data,h.admin);
+  const stockBox='fixture-stock-box-warehouse:1';
+  const urgentBox='fixture-stock-box-urgent:2';
+  const stockRoll='fixture-stock-roll-warehouse:3';
+  const supply=h.sql.prepare(`INSERT INTO printing_supplies
+    (id,name,department,status,sort_order,market,kind,stock_destination)
+    VALUES (?,?,?,'open',2,'OZON','stock',?)`);
+  const position=h.sql.prepare(`INSERT INTO printing_positions
+    (supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available,stock_archived)
+    VALUES (?,?,0,?,?,?,?,?,?)`);
+  supply.run(stockBox,'Запасы склад','box','warehouse');
+  supply.run(urgentBox,'Срочные 2 этаж','box','urgent');
+  supply.run(stockRoll,'Запасы склад','roll','warehouse');
+  const boxRow=JSON.parse(data.parts.positions[0][0][3]);
+  const archived={...boxRow,printed:2,cut:2};
+  position.run(stockBox,archived.id,JSON.stringify({...archived,cut:0}),2,2,0,2,0);
+  position.run(urgentBox,boxRow.id,JSON.stringify(boxRow),2,0,0,0,0);
+  for (const [id,article,quantity,cut] of [
+    ['current-a','SKU-A',2,0],['current-b','SKU-B',3,0],['archived','SKU-C',1,1],['old-uncut','SKU-D',1,0],
+  ]) {
+    const row={id,article,plan:quantity,printed:quantity,cut,areaPerPiece:0.03,
+      rolls:[{id:'roll-'+id,name:'д6',number:1,quantity,printed:quantity,cut}]};
+    position.run(stockRoll,id,JSON.stringify(row),quantity,quantity,cut,quantity-cut,
+      Number(id==='archived' || id==='old-uncut'));
+  }
+
+  const boxLogin=await h.login('box');
+  const work={department:'box',supplyId:stockBox,command:'work',
+    items:[{rowId:archived.id,requestId:randomUUID(),action:'cut',unit:'sheets',employeeId:'e1',fingerprint:hash,quantity:1}]};
+  const saved=await h.call(write,work,use(boxLogin.cookie));
+  assert.equal(saved.value.results[0].ok,true);
+  h.sql.prepare("UPDATE printing_supplies SET status='completed' WHERE id=?").run(stockBox);
+  h.sql.prepare('UPDATE printing_positions SET stock_archived=1,revision=revision+1 WHERE supply_id=?').run(stockBox);
+  const replay=await h.call(write,work,use(boxLogin.cookie));
+  assert.equal(replay.value.results[0].repeated,true);
+  const rejected=await h.call(write,{...work,items:[{...work.items[0],requestId:randomUUID()}]},use(boxLogin.cookie));
+  assert.equal(rejected.value.results[0].notSaved,true);
+  const search=id=>h.call(list+'box&supply='+encodeURIComponent(id)+'&search=SKU-A',null,use(boxLogin.cookie));
+  assert.equal((await search(boxSupply)).value.total,0);
+  const stocks=(await search(urgentBox)).value;
+  assert.equal(stocks.total,1);
+  assert.equal(stocks.hits[0].supplyId,stockBox);
+  assert.equal(stocks.hits[0].kind,'stock');
+  assert.equal(stocks.hits[0].stockDestination,'warehouse');
+  const detail=await h.call(list+'box&supply='+encodeURIComponent(stockBox),null,use(boxLogin.cookie));
+  assert.equal(detail.value.rows[0].stockArchived,true);
+  assert.equal(detail.value.writeReady,false);
+  assert.equal(detail.value.correctionReady,false);
+  const correction=await h.call(write,{department:'box',supplyId:stockBox,command:'correct',
+    requestId:randomUUID(),items:[{rowId:archived.id,revision:0,printed:1,cut:1}]},use(boxLogin.cookie));
+  assert.equal(correction.status,409);
+
+  const rollLogin=await h.login('roll');
+  const rollSummary=async()=> (await h.call(list+'roll',null,use(rollLogin.cookie))).value.supplies.find(s=>s.id===stockRoll);
+  assert.equal((await rollSummary()).status,'open','full print still leaves cutting for a stock group');
+  const cutterLogin=await h.login('cutter');
+  const read=async()=> (await h.call(cutter,null,use(cutterLogin.cookie))).value;
+  const initial=await read();
+  const ready=initial.ready.find(roll=>roll.kind==='stock');
+  const historical=initial.completed.find(roll=>roll.kind==='stock');
+  assert.deepEqual(ready.items.map(item=>[item.article,item.remaining]),[['SKU-A',2],['SKU-B',3]]);
+  assert.deepEqual(historical.items.map(item=>item.article),['SKU-C']);
+  assert.notEqual(ready.id,historical.id);
+  assert.equal(ready.remaining,5);
+  assert.equal(initial.supplies.find(group=>group.id===stockRoll).stockDestination,'warehouse');
+  const take=await h.call(cutterWork,{action:'take',requestId:randomUUID(),rolls:rollSelection([ready])},use(cutterLogin.cookie));
+  assert.equal(take.status,200);
+  const cut=await h.call(cutterWork,{action:'cut',requestId:randomUUID(),
+    rolls:rollSelection((await read()).inProgress)},use(cutterLogin.cookie));
+  assert.equal(cut.value.quantity,5);
+  assert.equal((await rollSummary()).status,'open','unconfirmed archived cutting is not treated as completed work');
 });
 
 test('missing cutter PIN leaves existing sign-ins available and cutter access fails closed', async t=>{

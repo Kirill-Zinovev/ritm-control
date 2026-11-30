@@ -3,7 +3,7 @@ import { MAX_ROLLS, normalize } from '../src/printing-workflow.mjs';
 import { validSupplyId } from '../src/workspace-write.mjs';
 import { decorateRows } from './catalog.mjs';
 import { json, readJson, sameOriginJson } from './http.mjs';
-import { finishRollCut, progressFacts } from './workflow.mjs';
+import { finishRollCut, groupScope, progressFacts } from './workflow.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const hex = /^[a-f0-9]{64}$/;
@@ -25,17 +25,20 @@ async function loadSupplies(db, ids) {
   const positionFilter=ids ? '' : "AND json_array_length(p.payload,'$.rolls')>0";
   const supplyFilter=ids ? 'AND s.id IN (SELECT value FROM json_each(?))' : '';
   const selection=db.prepare(`
-    SELECT s.id,s.name,s.status,s.market,p.row_id AS rowId,p.revision,${projection}
+    SELECT s.id,s.name,s.status,s.market,s.kind,s.stock_destination,p.row_id AS rowId,p.revision,p.stock_archived,${projection}
     FROM printing_supplies s LEFT JOIN printing_positions p ON p.supply_id=s.id ${positionFilter}
     WHERE s.department='roll' ${supplyFilter}
     ORDER BY s.sort_order,p.sort_order`);
   const {results}=await (ids ? selection.bind(JSON.stringify(ids)) : selection).all();
   const supplies=new Map();
   for (const value of results) {
-    if (!supplies.has(value.id)) supplies.set(value.id,{id:value.id,name:value.name,status:value.status,market:value.market,rows:[],revision:0});
+    if (!supplies.has(value.id)) supplies.set(value.id,{
+      id:value.id,name:value.name,status:value.status,market:value.market,kind:value.kind,
+      stock_destination:value.stock_destination,rows:[],revision:0,
+    });
     const supply=supplies.get(value.id);
     if (value.rowId!=null) {
-      supply.rows.push({row:JSON.parse(value.payload),revision:value.revision});
+      supply.rows.push({row:JSON.parse(value.payload),revision:value.revision,archived:!!value.stock_archived});
       supply.revision+=value.revision;
     }
   }
@@ -45,12 +48,14 @@ async function loadSupplies(db, ids) {
 function supplyRolls(supply) {
   const rolls=new Map();
   for (const position of supply.rows) {
-    const {row}=position;
+    const {row,archived}=position;
     for (const roll of row.rolls??[]) {
       const name=normalize(roll.name);
       if (!name || !roll.id) continue;
+      if (archived && (!count(roll.cut) || roll.cut<roll.quantity)) continue;
       const number=Math.max(1,Number(roll.number)||1);
-      const key=JSON.stringify([name,number]);
+      // A reused name in an open stock order must remain separate from its historical roll.
+      const key=JSON.stringify(archived ? [name,number,'archived'] : [name,number]);
       if (!rolls.has(key)) rolls.set(key,{name:String(roll.name).trim(),number,positions:[]});
       const group=rolls.get(key);
       // The same imported legacy entry can be mapped into more than one order row.
@@ -61,7 +66,8 @@ function supplyRolls(supply) {
   return [...rolls].flatMap(([key,group])=>{
     if (group.positions.some(({roll})=>!count(roll.quantity) || roll.quantity===0)) return [];
     const completed=group.positions.every(({roll})=>count(roll.cut) && roll.cut>=roll.quantity);
-    const ready=supply.status==='open' && group.positions.every(({roll})=>
+    const ready=supply.status==='open' && group.positions.every(({position,roll})=>
+      !position.archived &&
       count(roll.printed) && roll.printed>=roll.quantity && count(roll.cut) &&
       (!roll.legacyOnly || roll.cut>=roll.quantity));
     if (!completed && !ready) return [];
@@ -83,7 +89,7 @@ function supplyRolls(supply) {
     const stage=completed ? 'completed' : inProgress ? 'inProgress' : 'ready';
     const summary={
       id:supply.id+'/'+digest(key),revision:inProgress ? digest([revision,start.id??start.at]) : revision,
-      name:group.name,number:group.number,supplyId:supply.id,supplyName:supply.name,
+      name:group.name,number:group.number,supplyId:supply.id,supplyName:supply.name,...groupScope(supply),
       quantity,cut,remaining:quantity-cut,items,startedAt:inProgress ? start.at : null,completedAt:null,
     };
     return [{summary,stage,revision,positions:group.positions}];
@@ -136,7 +142,7 @@ async function cutterFeed(db) {
       byStage[roll.stage].push(roll);
       if (roll.stage!=='completed') remaining++;
     }
-    if (supply.status==='open' || rolls.length) supplies.push({id:supply.id,name:supply.name,remaining});
+    if (supply.status==='open' || rolls.length) supplies.push({id:supply.id,name:supply.name,remaining,...groupScope(supply)});
   }
   const {ready,inProgress,completed}=byStage;
   const [times]=await Promise.all([historicCutTimes(db,completed),decorateRollItems(db,data,[...ready,...inProgress,...completed])]);
@@ -204,8 +210,13 @@ async function commitCutterWork(db, requestId, signature, at, result, plans) {
           HAVING count(*)=json_extract(e.value,'$.positions') AND sum(p.revision)=json_extract(e.value,'$.revision')
         )
       )
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(?) c JOIN printing_positions p
+            ON p.supply_id=json_extract(c.value,'$.supplyId') AND p.row_id=json_extract(c.value,'$.id')
+          WHERE p.stock_archived<>0
+        )
       ON CONFLICT(id) DO NOTHING`).bind(requestId,receipts[0].supplyId,signature,at,JSON.stringify(result),
-      receipts[0].facts,token,JSON.stringify(expected)),
+      receipts[0].facts,token,JSON.stringify(expected),JSON.stringify(changes)),
     db.prepare(`
       INSERT INTO printing_receipts(id,supply_id,fingerprint,recorded_at,payload,outcome,facts,commit_token)
       SELECT json_extract(r.value,'$.id'),json_extract(r.value,'$.supplyId'),?,?,'[]','{}',

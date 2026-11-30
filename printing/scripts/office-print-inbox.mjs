@@ -1,0 +1,160 @@
+import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+const supplyIdPattern = /^[\w-]{20,100}:\d{1,16}$/;
+const departments = new Set(['box', 'roll']);
+const layouts = new Set(['available', 'missing', 'unknown']);
+const area = value => Number.isFinite(value) && value > 0 ? value : null;
+const progress = value => Number.isFinite(value) && value >= 0 ? value : null;
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
+const boundedText = (value, length) => typeof value === 'string' ? value.trim().slice(0, length) : '';
+const secureUrl = value => typeof value === 'string' && /^https:\/\/[^\s]+$/i.test(value) ? value : '';
+
+export function printDatabase(dbFile, readOnly) {
+  if (!statSync(dbFile).isFile()) throw new Error('Файл действующей базы Печати не найден.');
+  const db = new DatabaseSync(dbFile, { readOnly, timeout: 5000 });
+  try {
+    if (db.prepare('SELECT ready FROM printing_import WHERE singleton = 1').get()?.ready !== 1) {
+      throw new Error('Начальный импорт базы Печати не подтверждён.');
+    }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function isOpenSupply(supply, department) {
+  return supply?.department === department && supply.status === 'open' &&
+    typeof supply.id === 'string' && supplyIdPattern.test(supply.id) &&
+    boundedText(supply.name, 300).length > 0 && positiveInteger(supply.count);
+}
+
+export function missingPrintingSupplies({ dbFile, supplies, department }) {
+  if (!departments.has(department) || !Array.isArray(supplies)) {
+    throw new Error('Получен неверный список поставок Печати.');
+  }
+  const db = printDatabase(dbFile, true);
+  try {
+    const find = db.prepare('SELECT department FROM printing_supplies WHERE id = ?');
+    const seen = new Set();
+    return supplies.filter(supply => {
+      if (!isOpenSupply(supply, department)) return false;
+      if (seen.has(supply.id)) throw new Error(`Дублируется идентификатор поставки Печати ${supply.id}.`);
+      seen.add(supply.id);
+      const existing = find.get(supply.id);
+      if (existing && existing.department !== department) {
+        throw new Error(`Участок поставки ${supply.id} расходится с локальной базой Печати.`);
+      }
+      return !existing;
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function localRolls(source) {
+  if (!Array.isArray(source)) return null;
+  const identifiers = new Set();
+  return source.map(roll => {
+    const id = boundedText(roll?.id, 240);
+    const name = boundedText(roll?.name, 100);
+    const printed = progress(roll?.printed);
+    const cut = progress(roll?.cut);
+    if (!id || !name || identifiers.has(id) || !positiveInteger(roll.quantity) || printed == null || cut == null) {
+      throw new Error('Источник вернул некорректные данные о рулонах.');
+    }
+    identifiers.add(id);
+    return { id, name, number: positiveInteger(roll.number) ? roll.number : 1, quantity: roll.quantity,
+      printed, cut, printEmployee: boundedText(roll.printEmployee, 100), legacyOnly: roll.legacyOnly === true };
+  });
+}
+
+export function normalizedRow(source, supply, department) {
+  if (typeof source?.id !== 'string' || !source.id.trim() || source.id.length > 240 ||
+      !boundedText(source.article, 160) || !positiveInteger(source.plan)) {
+    throw new Error(`Поставка ${supply.id} содержит строку без подтверждённого артикула, ID или количества.`);
+  }
+  const machine = boundedText(source.machine, 100);
+  const sheetsInProduct = positiveInteger(source.sheetsInProduct) ? source.sheetsInProduct : null;
+  const multiplicity = positiveInteger(source.multiplicity) ? source.multiplicity : null;
+  const row = {
+    id: source.id,
+    rawUid: boundedText(source.rawUid, 240),
+    catalogStore: /^[12]$/.test(source.catalogStore ?? source.store) ? String(source.catalogStore ?? source.store) : '',
+    article: boundedText(source.article, 160),
+    name: boundedText(source.name, 500),
+    photo: secureUrl(source.photo),
+    machine,
+    material: boundedText(source.material, 160),
+    extension: boundedText(source.extension, 100),
+    size: boundedText(source.size, 160),
+    layout: layouts.has(source.layout) ? source.layout : 'unknown',
+    layoutUrl: secureUrl(source.layoutUrl),
+    plan: source.plan,
+    printed: progress(source.printed),
+    cut: progress(source.cut),
+    sheetsInProduct,
+    multiplicity,
+    url: secureUrl(source.url),
+    areaPerPiece: area(source.areaPerPiece) ?? (area(source.plannedArea) ? source.plannedArea / source.plan : null),
+  };
+  if (department === 'roll') {
+    return { ...row, rolls: localRolls(source.rolls),
+      cutEmployeeCode: typeof source.cutEmployeeCode === 'string' ? boundedText(source.cutEmployeeCode, 100) : null };
+  }
+  const fingerprint = typeof source.fingerprint === 'string' && /^[a-f0-9]{64}$/i.test(source.fingerprint)
+    ? source.fingerprint
+    : createHash('sha256').update(JSON.stringify([supply.id, row.id, row.article, row.plan, machine, sheetsInProduct, multiplicity])).digest('hex');
+  return { ...row, taken: progress(source.taken), fingerprint };
+}
+
+export function availableToCut(row, department) {
+  const counted = row.printed != null && row.cut != null;
+  if (department === 'box') return counted ? Math.max(0, row.printed - row.cut) : null;
+  if (!row.rolls) return null;
+  const available = row.rolls.reduce((sum, roll) => roll.legacyOnly
+    ? sum : sum + Math.max(0, Math.min(roll.quantity, roll.printed) - roll.cut), 0);
+  return available > 1e-8 || counted && row.printed <= row.cut ? available : null;
+}
+
+export function insertPrintingSupply({ dbFile, supply, rows, department }) {
+  if (!departments.has(department) || !isOpenSupply(supply, department) ||
+      !Array.isArray(rows) || rows.length !== supply.count) {
+    throw new Error('Состав активной поставки Печати подтверждён не полностью.');
+  }
+  const db = printDatabase(dbFile, false);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = db.prepare('SELECT department FROM printing_supplies WHERE id = ?').get(supply.id);
+      if (existing) {
+        if (existing.department !== department) throw new Error(`Участок поставки ${supply.id} расходится с локальной базой Печати.`);
+        db.exec('COMMIT');
+        return { inserted: false, positions: 0, withoutArea: [] };
+      }
+
+      const positions = rows.map(row => normalizedRow(row, supply, department));
+      if (new Set(positions.map(row => row.id)).size !== positions.length) {
+        throw new Error(`Получены повторяющиеся ID строк поставки Печати ${supply.id}.`);
+      }
+      const name = boundedText(supply.name, 300);
+      const market = boundedText(supply.market, 20).toUpperCase() || /^(ozon|wb)(?=$|\s)/i.exec(name)?.[1]?.toUpperCase() || '';
+      db.prepare(`INSERT INTO printing_supplies(id, name, department, status, sort_order, market)
+        VALUES (?, ?, ?, 'open', (SELECT COALESCE(MIN(sort_order), 0) - 1 FROM printing_supplies WHERE department = ?), ?)`)
+        .run(supply.id, name, department, department, market);
+      const insert = db.prepare(`INSERT INTO printing_positions(supply_id, row_id, sort_order, payload, plan, printed, cut, cut_available)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      positions.forEach((row, sortOrder) => insert.run(supply.id, row.id, sortOrder, JSON.stringify(row),
+        row.plan, row.printed, row.cut, availableToCut(row, department)));
+      db.exec('COMMIT');
+      return { inserted: true, positions: positions.length, withoutArea: positions.filter(row => row.areaPerPiece == null).map(row => row.article) };
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
+}

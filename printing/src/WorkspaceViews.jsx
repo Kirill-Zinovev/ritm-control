@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { PrintExtension, ProductPhoto, showAmount } from './BatchWork.jsx';
 import { Meter } from './InlineWork.jsx';
-import { SearchField } from './PrintingChrome.jsx';
+import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
 import { localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет', missing:'Нет макета', unknown:'Не проверено'};
@@ -103,7 +103,7 @@ export function RollJobFilters({groups, options, filters, onToggle, onReset, dis
   </div>;
 }
 
-export function ShipmentPicker({supplies, current, loading, stale, busy, onPick, isRoll}) {
+export function ShipmentPicker({supplies, current, loading, stale, busy, onPick, isRoll, stock, onChangeSource, sourceDisabled}) {
   const currentTab = current?.status === 'completed' ? 'completed' : 'open';
   const [status, setStatus] = useState(currentTab);
   const [query, setQuery] = useState('');
@@ -143,10 +143,11 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
 
   return <section aria-labelledby="shipment-title">
     <div className="shipment-toolbar">
-      <h2 id="shipment-title">Поставки</h2>
-      <SearchField label="Найти поставку" className="shipment-search" value={query}
+      <JobSourceTabs stock={stock} onChange={onChangeSource} disabled={sourceDisabled}/>
+      <h2 id="shipment-title">{stock ? 'Списки запасов' : 'Поставки'}</h2>
+      <SearchField label={stock ? 'Найти список запасов' : 'Найти поставку'} className="shipment-search" value={query}
         onChange={event => setQuery(event.target.value)}/>
-      <div className="segments shipment-tabs" aria-label="Статус поставки">
+      <div className="segments shipment-tabs" aria-label={stock ? 'Статус запасов' : 'Статус поставки'}>
         <button type="button" aria-pressed={status === 'open'} onClick={() => setStatus('open')}>Открытые <strong>{open.length}</strong></button>
         <button type="button" aria-pressed={status === 'completed'} onClick={() => setStatus('completed')}>Завершённые <strong>{completed.length}</strong></button>
       </div>
@@ -156,11 +157,13 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
     </div>
     {(visible.length > 0 || unconfirmed.length > 0) ? <>
       <ul className="shipment-list">{visible.map(item)}</ul>
-      {unconfirmed.length > 0 && <section aria-label="Поставки без подтверждённого статуса">
+      {unconfirmed.length > 0 && <section aria-label={stock ? 'Запасы без подтверждённого статуса' : 'Поставки без подтверждённого статуса'}>
         <h2 className="shipment-unknown">Статус не подтверждён</h2>
         <ul className="shipment-list">{unconfirmed.map(item)}</ul>
       </section>}
-    </> : <p className="notice" role="status">{words.length ? 'Поставки не найдены.' : 'В этом списке пока нет поставок.'}</p>}
+    </> : <p className="notice" role="status">{stock
+      ? (words.length ? 'Списки запасов не найдены.' : 'В этом списке пока нет запасов.')
+      : (words.length ? 'Поставки не найдены.' : 'В этом списке пока нет поставок.')}</p>}
   </section>;
 }
 
@@ -185,9 +188,9 @@ function RemainingQuantity({label, amount}) {
   </small>;
 }
 
-export function OtherShipmentMatches({result, busy, onOpen, isRoll}) {
+export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock}) {
   return <section className="article-search-results" aria-labelledby="other-supplies-title">
-    <h2 className="search-section-title" id="other-supplies-title">В других поставках</h2>
+    <h2 className="search-section-title" id="other-supplies-title">{stock ? 'В других списках запасов' : 'В других поставках'}</h2>
     {!result ? <p className="quiet" role="status">Ищем артикулы…</p> : result.error ?
       <p className="error" role="alert">{result.error}</p> : !result.total ?
       <p className="quiet" role="status">Совпадений нет.</p> : <>

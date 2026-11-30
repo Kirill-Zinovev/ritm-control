@@ -22,13 +22,18 @@ export function progressFacts(row, department) {
   return {plan,printed,cut,cutAvailable};
 }
 
+export function groupScope(group) {
+  return group.kind==='stock' ? {kind:'stock',stockDestination:group.stock_destination} : {};
+}
+
 export function summarize(group, positions) {
   const progress=summarizeShipment(positions);
+  const cutComplete=progress.cut===progress.total;
   const completed=progress.total>0 && progress.printed===progress.total &&
-    (group.department==='roll' || (group.status==='open' && progress.cut===progress.total));
+    (group.kind==='stock' ? cutComplete : group.department==='roll' || (group.status==='open' && cutComplete));
   return {
     id:group.id, name:group.name, department:group.department, sourceUrl:'',
-    status:completed?'completed':group.status, count:progress.total, progress,
+    ...groupScope(group), status:completed?'completed':group.status, count:progress.total, progress,
   };
 }
 
