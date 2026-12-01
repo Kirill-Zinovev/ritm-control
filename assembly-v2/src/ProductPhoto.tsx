@@ -7,6 +7,7 @@ export function ProductPhoto({
   sku,
   sourceUrl,
   thumbnailUrl,
+  exactSource,
   className = "",
 }: {
   importId: string;
@@ -14,11 +15,12 @@ export function ProductPhoto({
   sku: string;
   sourceUrl?: string | null;
   thumbnailUrl?: string;
+  exactSource?: boolean;
   className?: string;
 }) {
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => setAttempt(0), [id, importId, sourceUrl, thumbnailUrl]);
-  const candidates = productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl });
+  useEffect(() => setAttempt(0), [id, importId, sourceUrl, thumbnailUrl, exactSource]);
+  const candidates = productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl, exactSource });
   return candidates[attempt] ? (
     <img
       className={`catalog-photo ${className}`}

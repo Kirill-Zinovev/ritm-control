@@ -1,13 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Plus, Save, ImagePlus } from 'lucide-react';
-import { catalogKey, spreadsheetError } from '../shared/catalog';
-import { catalogArticleForMarket, catalogFamilyKey, catalogMachineSection, emptyCatalogProduct, productFields, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
+import { catalogKey, photoAllowed, spreadsheetError } from '../shared/catalog';
+import { catalogArticleForMarket, catalogFamilyKey, catalogMachineSection, emptyCatalogProduct, isCatalogMedia, productFields, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
 import type { PrintableLabel } from '../shared/labels';
 import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
 import { dateTime, operationLabels, type Operation } from '../shared/model';
 import { Button, Dialog, Field, NativeSelect } from './ui';
 import { ProductPhoto } from './ProductPhoto';
-import { catalogRequest, type WithCatalogThumbnail } from './catalog-client';
+import { catalogRequest, fetchOfficeCatalogPhoto, type WithCatalogThumbnail } from './catalog-client';
 import { useDirty, useDraftNavigation } from './DraftGuard';
 import type { Workspace } from './useWorkspace';
 import { LabelDialog } from './LabelDialog';
@@ -88,6 +88,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const identityChanged = !!item && (normalizedSku !== item.sku || product.market !== item.market || product.store.trim() !== item.store);
   const thumbnailUrl = item && !identityChanged && product.photoId === item.photoId && product.photoUrl === item.photoUrl
     ? item.thumbnailUrl : undefined;
+  const photoSource = product.photoUrl?.trim() ?? '';
+  const newPhotoSource = photoSource !== item?.photoUrl?.trim() && photoAllowed(photoSource) ? photoSource : null;
+  const photoPreview = <ProductPhoto importId={importId} id={product.photoId} sourceUrl={newPhotoSource ?? product.photoUrl}
+    thumbnailUrl={thumbnailUrl} exactSource={newPhotoSource !== null} sku={product.sku}/>;
   const pairedMarket = product.market === 'OZON' ? 'WB' : 'OZON';
   const pairedName = pairedMarket === 'OZON' ? 'Ozon' : 'WB';
   const draftOutdated = !!labelDraft && (labelDraft.identity !== identityKey ||
@@ -249,6 +253,15 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       const draft:ManagedProduct={...product,sku:normalizedSku,aliases:[normalizedSku,...aliases.split(/[,;\n]/).map(catalogKey).filter(Boolean)],unitsPerBox:capacity ? Number(capacity) : null,
         workNorms:Object.fromEntries(Object.entries(norms).map(([k,v])=>[k,v ? Number(v.replace(',','.')) : null]))};
       if (identityChanged) draft.labelSha = null;
+      if (newPhotoSource) {
+        setUploading('photo');
+        const file = await fetchOfficeCatalogPhoto(newPhotoSource);
+        if (file) {
+          const { url } = await uploadMedia(file);
+          if (!isCatalogMedia(url)) throw new Error('Не удалось сохранить файл фотографии. Повторите попытку.');
+          draft.photoUrl = url;
+        }
+      }
       if (labelDraft) {
         setUploading('label');
         draft.labelSha = (await uploadMedia(labelDraft.file)).sha256;
@@ -366,7 +379,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           {!item && identity}
           {item && <>
             <div className="catalog-edit-intro">
-              <ProductPhoto importId={importId} id={product.photoId} sourceUrl={product.photoUrl} thumbnailUrl={thumbnailUrl} sku={product.sku}/>
+              {photoPreview}
               <strong>{product.name || 'Название требует проверки'}</strong>
             </div>
             {storeMissing && storeField}
@@ -414,7 +427,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           <p className="muted help">Вместимость пересчитывается в коробах, ещё не выбранных на отгрузку. Количество товара не меняется.</p>
         </>}
         {tab==='Фото и этикетка' && <div className="catalog-media-grid">
-          <section className="catalog-media-card"><h3><ImagePlus size={18}/>Фото товара</h3><div className="catalog-media-preview"><ProductPhoto importId={importId} id={product.photoId} sourceUrl={product.photoUrl} thumbnailUrl={thumbnailUrl} sku={product.sku}/></div>
+          <section className="catalog-media-card"><h3><ImagePlus size={18}/>Фото товара</h3><div className="catalog-media-preview">{photoPreview}</div>
             <Field label="Загрузить фото" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={e=>void uploadPhoto(e.target.files?.[0])}/>
             <Field label="Ссылка на фото WB" value={product.photoUrl?.startsWith('https:')?product.photoUrl:''} disabled={busy} onChange={e=>set('photoUrl',e.target.value)}/>
           </section>

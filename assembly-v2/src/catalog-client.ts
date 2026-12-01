@@ -1,5 +1,6 @@
 import { photoAllowed, type CatalogBundle } from "../shared/catalog";
 import { isCatalogMedia } from "../shared/catalog-editor";
+import { labelMime } from "../shared/labels";
 
 export type WithCatalogThumbnail<T> = T & { thumbnailUrl?: string };
 
@@ -81,16 +82,44 @@ export const catalogPhotoUrl = (
 export const sourcePhotoUrl = (source: string): string =>
   `/api/catalog/photo?source=${encodeURIComponent(source)}`;
 
-export function productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl }: {
+export async function fetchOfficeCatalogPhoto(source: string, fetcher: typeof fetch = fetch): Promise<Blob | null> {
+  if (!photoAllowed(source)) return null;
+
+  const checkError = "Не удалось проверить сохранение фото. Повторите попытку.";
+  const access = await fetcher("/api/access", { cache: "no-store", signal: AbortSignal.timeout(7000) })
+    .catch(() => { throw new Error(checkError); });
+  if (!access.ok) throw new Error(checkError);
+  const capabilities: { officePhotoLinks?: boolean } = await access.json().catch(() => { throw new Error(checkError); });
+  if (capabilities?.officePhotoLinks !== true) return null;
+
+  const unavailable = "Не удалось загрузить фото по ссылке WB. Проверьте ссылку или загрузите фото файлом.";
+  const photo = await fetcher(sourcePhotoUrl(source), {
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout(7000),
+  }).catch(() => { throw new Error(unavailable); });
+  const maximumBytes = 8 * 1024 * 1024;
+  if (!photo.ok || Number(photo.headers.get("content-length")) > maximumBytes) throw new Error(unavailable);
+  const file = await photo.blob().catch(() => { throw new Error(unavailable); });
+  if (file.size <= 12 || file.size > maximumBytes) throw new Error(unavailable);
+  const mime = labelMime(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
+  if (!mime || mime !== file.type) throw new Error("Загрузите фото в формате PNG, JPG или WebP.");
+  return file;
+}
+
+export function productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl, exactSource }: {
   importId: string;
   id: string | null;
   sourceUrl?: string | null;
   thumbnailUrl?: string;
+  exactSource?: boolean;
 }): string[] {
+  const verified = sourceUrl && (photoAllowed(sourceUrl) || isCatalogMedia(sourceUrl)) ? sourceUrl : null;
+  if (exactSource) {
+    if (!verified) return [];
+    return isCatalogMedia(verified) ? [verified] : [sourcePhotoUrl(verified), verified];
+  }
   if (thumbnailUrl !== undefined) {
     return typeof thumbnailUrl === "string" && isCatalogMedia(thumbnailUrl) ? [thumbnailUrl] : [];
   }
-  const verified = sourceUrl && (photoAllowed(sourceUrl) || isCatalogMedia(sourceUrl)) ? sourceUrl : null;
   return [
     verified,
     id && importId ? catalogPhotoUrl(importId, id) : null,

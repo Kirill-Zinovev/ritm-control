@@ -6,7 +6,7 @@ import {syncSourcePhotos} from "../server/source-photos";
 import {catalogApi} from "../server/catalog-api";
 import {api} from "../server/api";
 import {catalogList} from "../server/catalog-store";
-import {catalogPhotoUrl, productPhotoCandidates, sourcePhotoUrl} from "../src/catalog-client";
+import {catalogPhotoUrl, fetchOfficeCatalogPhoto, productPhotoCandidates, sourcePhotoUrl} from "../src/catalog-client";
 import type {Snapshot} from "../shared/model";
 import type {RitmSupply} from "../shared/ritm";
 const image="https://mow-basket-cdn-18.geobasket.ru/vol15564/part1556466/1556466976/images/c516x688/1.webp?1794577342615";
@@ -25,6 +25,34 @@ test("catalog thumbnail previews use the confirmed local image and preserve lega
     catalogPhotoUrl(photo.importId, photo.id, 1),
   ]);
   assert.deepEqual(productPhotoCandidates({ importId: "import-1", id: null, sourceUrl: local }), [local]);
+  assert.deepEqual(productPhotoCandidates({ ...photo, exactSource: true, thumbnailUrl: local }), [sourcePhotoUrl(image), image]);
+});
+
+test("office image intake reads only the confirmed source and checks the content before upload", async () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf7sAAAAASUVORK5CYII=", "base64");
+  const calls: string[] = [];
+  const successful: typeof fetch = async (input, options) => {
+    calls.push(String(input));
+    if (input === "/api/access") return Response.json({ officePhotoLinks: true });
+    assert.equal(options?.redirect, "error");
+    return new Response(new Uint8Array(png), { headers: { "content-type": "image/png" } });
+  };
+  const file = await fetchOfficeCatalogPhoto(image, successful);
+  assert.ok(file);
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), png);
+  assert.deepEqual(calls, ["/api/access", sourcePhotoUrl(image)]);
+  const cloud: typeof fetch = async input => {
+    assert.equal(input, "/api/access");
+    return Response.json({ role: "manager" });
+  };
+  assert.equal(await fetchOfficeCatalogPhoto(image, cloud), null);
+  assert.equal(await fetchOfficeCatalogPhoto("https://example.com/image.png", successful), null);
+  const unavailable: typeof fetch = async input => input === "/api/access"
+    ? Response.json({ officePhotoLinks: true }) : new Response(null, { status: 404 });
+  await assert.rejects(() => fetchOfficeCatalogPhoto(image, unavailable), /Проверьте ссылку или загрузите фото файлом/);
+  const mislabeled: typeof fetch = async input => input === "/api/access"
+    ? Response.json({ officePhotoLinks: true }) : new Response("Unavailable image", { headers: { "content-type": "image/png" } });
+  await assert.rejects(() => fetchOfficeCatalogPhoto(image, mislabeled), /PNG, JPG или WebP/);
 });
 
 test("owner-confirmed article image survives source sync, covers catalog aliases and future supplies without changing work",async t=>{
