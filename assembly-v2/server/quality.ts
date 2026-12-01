@@ -15,6 +15,7 @@ import {
 import { enqueueCancellation, enqueueNormRepair } from "./ritm-outbox";
 import { ritmShipmentId, unconfirmedStoreArticle, type RitmIssue, type RitmSupply } from "../shared/ritm";
 import { positionIsStoreDuplicateSql } from "./position-search";
+import { catalogRouteUnavailable } from "./catalog-route-hold-sql";
 
 const q = (sql: string, ...args: (string | number | null)[]): Statement => ({ sql, args });
 const string = (value: unknown, max = 500): string => {
@@ -188,6 +189,8 @@ export async function qualityPlan(
     const after = {supplyId: target.id, store: entry.store, catalogImportId: importId,
       catalogEntryId: entry.id, barcode: entry.barcode, unitsPerBox: entry.unitsPerBox, ready: 1, sourceActive: 1};
     const duplicate = duplicates[0];
+    check(!(await store.all(`select id from av2_positions p where p.id in (?,?) and ${catalogRouteUnavailable("p.id")}`,
+      [before.id, duplicate?.id ?? before.id])).length, "Позиция временно закрыта для переноса между участками.");
     if (duplicate) {
       check(duplicates.length === 1 && duplicate.supplyId === target.id &&
         catalogKey(duplicate.sku) === sku && duplicate.plan === before.plan &&

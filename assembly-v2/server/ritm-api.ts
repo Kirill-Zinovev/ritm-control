@@ -3,6 +3,7 @@ import type { SqlStore, Statement } from "./database";
 import { catalogKey, digest, photoAllowed, type CatalogEntry } from "../shared/catalog";
 import { readRitmWorkReport } from "./work-history";
 import { readRitmDispatchReport } from "./ritm-dispatch-report";
+import { catalogRouteChanges, catalogRouteHold, catalogRouteProbe } from "./catalog-route-changes";
 import {
   ritmShipmentId,
   signRitmFeed,
@@ -478,6 +479,21 @@ export async function ritmApi(
   const url = new URL(request.url);
   if (url.pathname === "/api/ritm/arkady-catalog") {
     return arkadyCatalogApi(request, store, db, actor);
+  }
+  if (url.pathname === "/api/ritm/catalog-route-changes") {
+    if (actor !== "ritm-service" || request.method !== "POST")
+      return json({ error: "Требуется служебный запрос РИТМ." }, 403);
+    return catalogRouteChanges(request, store);
+  }
+  if (url.pathname === "/api/ritm/catalog-route-probe") {
+    if (actor !== "ritm-service" || request.method !== "POST")
+      return json({ error: "Требуется служебный запрос РИТМ." }, 403);
+    return catalogRouteProbe(request, store);
+  }
+  if (url.pathname === "/api/ritm/catalog-route-hold") {
+    if (actor !== "ritm-service" || request.method !== "POST")
+      return json({ error: "Требуется служебный запрос РИТМ." }, 403);
+    return catalogRouteHold(request, store);
   }
   if (url.pathname === "/api/ritm/production-extensions") {
     if (actor !== "ritm-service" || request.method !== "POST")

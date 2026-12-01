@@ -2,6 +2,7 @@ import type { SqlStore, Statement } from "./database";
 import { requireCatalog as check } from "./catalog-store";
 import { digest } from "../shared/catalog";
 import { workTypeKey } from "../shared/work-norm";
+import { catalogRouteUnavailable } from "./catalog-route-hold-sql";
 const q = (sql: string, ...args: (string | number | null)[]): Statement => ({
   sql,
   args,
@@ -175,7 +176,8 @@ export async function legacyRestorePlan(
       // then restores the exact readiness/active flags before any reader can see it.
       sql.push(
         q(
-          "update av2_positions set ready=1,source_active=1 where id=?",
+          `update av2_positions set ready=1,source_active=1
+            where id=? and not ${catalogRouteUnavailable("av2_positions.id")}`,
           String(raw.positionId),
         ),
         q(

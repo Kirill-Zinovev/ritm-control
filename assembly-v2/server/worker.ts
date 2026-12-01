@@ -167,6 +167,9 @@ export default {
         return json({ ok: true, sha256: hash, bytes: data.byteLength });
       }
       if (url.pathname.startsWith("/api/ritm/")) {
+        if (["/api/ritm/catalog-route-changes", "/api/ritm/catalog-route-probe", "/api/ritm/catalog-route-hold"].includes(url.pathname) &&
+            principal.role !== "service")
+          return json({ error: "Требуется служебный запрос РИТМ." }, 403);
         if (["collector","manager"].includes(principal.role) && !["/api/ritm/status","/api/ritm/sync"].includes(url.pathname)) return json({error:"Операция доступна руководителю."},403);
         if (url.pathname === arkadyWbIntakePath)
           return arkadyWbIntakeApi(request, store, db, actor, catalogFiles(env.BUCKET));

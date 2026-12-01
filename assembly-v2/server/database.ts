@@ -39,6 +39,7 @@ import { legacyRestorePlan } from "./legacy-restore";
 import { legacyAdoptCartonPlan } from "./legacy-adopt";
 import { enqueueWork, enqueueCancellation } from "./ritm-outbox";
 import { ritmCartonDispatchPlan } from "./ritm-warehouse";
+import { activeCatalogRouteHold, catalogRouteUnavailable, retiredCatalogRoute } from "./catalog-route-hold-sql";
 import { qualityPlan } from "./quality";
 import { cancelPacking } from "./cancel-packing";
 import { isCartonOverCapacity, placementAmounts, type CartonFitConfirmation } from "../shared/assembly";
@@ -611,7 +612,11 @@ export function createDatabase(store: SqlStore, onCatalogCommit?: () => void): D
       add(
         `insert into av2_positions(id,supply_id,external_id,sku,name,barcode,department,plan,units_per_box,ready,cut_operation,catalog_import_id,catalog_entry_id,source_active)
         select json_extract(value,'$.id'),json_extract(value,'$.supplyId'),json_extract(value,'$.externalId'),json_extract(value,'$.sku'),json_extract(value,'$.name'),json_extract(value,'$.barcode'),json_extract(value,'$.department'),json_extract(value,'$.plan'),json_extract(value,'$.unitsPerBox'),json_extract(value,'$.ready'),json_extract(value,'$.cutOperation'),json_extract(value,'$.catalogImportId'),json_extract(value,'$.catalogEntryId'),json_extract(value,'$.sourceActive') from json_each(?) where 1
-        on conflict(id) do update set name=excluded.name,plan=excluded.plan,units_per_box=excluded.units_per_box,ready=excluded.ready,source_active=excluded.source_active`,
+        on conflict(id) do update set name=excluded.name,plan=excluded.plan,units_per_box=excluded.units_per_box,
+          ready=case when ${catalogRouteUnavailable("av2_positions.id")} then 0 else excluded.ready end,
+          source_active=case when ${retiredCatalogRoute("av2_positions.id")} or
+            (av2_positions.source_active=0 and exists(${activeCatalogRouteHold("av2_positions.id")}))
+            then 0 else excluded.source_active end`,
         JSON.stringify(imported),
       );
       if (data.positions.some(p => p.externalId.includes("|manual:"))) {
