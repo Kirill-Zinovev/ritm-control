@@ -24,6 +24,32 @@ function Invoke-Node([string[]]$NodeArguments) {
     & $nodeExe @NodeArguments
     if ($LASTEXITCODE -ne 0) { throw 'Подготовка или запуск остановлены. Причина указана строкой выше.' }
 }
+function Suspend-ConsoleQuickEdit {
+    if ([Console]::IsInputRedirected) { return }
+    if (-not ('RitmStageConsole' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class RitmStageConsole {
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetStdHandle(int standardHandle);
+
+    [DllImport("kernel32.dll")]
+    public static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+
+    [DllImport("kernel32.dll")]
+    public static extern bool SetConsoleMode(IntPtr handle, uint mode);
+}
+'@
+    }
+    $handle = [RitmStageConsole]::GetStdHandle(-10)
+    [uint32]$mode = 0
+    if (![RitmStageConsole]::GetConsoleMode($handle, [ref]$mode) -or ($mode -band 0x40) -eq 0) { return }
+    # Keep Ctrl+C and the other input flags while disabling mouse selection.
+    $runtimeMode = ($mode -bor 0x80) -bxor 0x40
+    if ([RitmStageConsole]::SetConsoleMode($handle, $runtimeMode)) { return @{Handle=$handle; Mode=$mode} }
+}
 function Assert-PrivateAcl([string]$Path) {
     $acl = Get-Acl -LiteralPath $Path
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin @($sid.Value, 'S-1-5-32-544')) { throw 'Incorrect owner of private stage.' }
@@ -560,11 +586,14 @@ try {
     Install-PhotoCache $packageRoot $current
     if ($Action -eq 'Prepare') { Write-Host 'Проверочная копия готова. Для запуска стенда на ZZZ откройте Start-RITM-Stage.cmd.' }
     else {
+        $consoleInput = $null
         Push-Location -LiteralPath $privateRelease
         $mainVersion = 'baseline'
         $releaseManifest = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $privateRelease 'staff-release.json') | ConvertFrom-Json
         if (!$BaselineMain -and $releaseManifest.PSObject.Properties['main']) { $mainVersion = $releaseManifest.main.sha256 }
         try {
+            try { $consoleInput = Suspend-ConsoleQuickEdit }
+            catch { Write-Warning 'Не удалось отключить выделение мышью в окне РИТМа. Если в заголовке появится «Выбрать», нажмите Esc.' }
             $argsForGateway = @((Join-Path $privateRelease 'gateway\start.mjs'),$current,$kit,$privateRelease,$mainVersion)
             $file = Join-Path $current 'owner-pin-local.dpapi'
             Assert-LocalTree $file
@@ -585,6 +614,9 @@ try {
                 } finally { $localOwnerKey = $null }
             } else { Invoke-Node $argsForGateway }
         }
-        finally { Pop-Location }
+        finally {
+            if ($consoleInput) { [void][RitmStageConsole]::SetConsoleMode($consoleInput.Handle, $consoleInput.Mode -bor 0x80) }
+            Pop-Location
+        }
     }
 } finally { $lock.Dispose() }
