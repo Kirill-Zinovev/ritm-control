@@ -134,7 +134,7 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
             {!isRoll && progress?.canCut > 0 && <strong>Можно порезать {showAmount(progress.canCut)} поз.</strong>}
             {progress?.toPrint > 0 && <span>К печати {showAmount(progress.toPrint)} поз.</span>}
             {(!progress || incompleteData) && <small>Данные неполные</small>}
-            {progress && !progress.total && <small>Нет позиций</small>}
+            {progress && !progress.total && <small>{stock ? 'Ожидает заданий' : 'Нет позиций'}</small>}
           </>}
         </span>
       </button>

@@ -69,7 +69,7 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
       const other = db.prepare(`SELECT id FROM printing_supplies
         WHERE department = ? AND name = ? AND id <> ?`).get(department, supply.name, supply.id);
       if (other) throw new Error('Для списка запасов найден второй источник. Нужна сверка.');
-      const status = rows.length ? 'open' : 'completed';
+      const status = active.size || !archived.size ? 'open' : 'completed';
       if (group) {
         db.prepare(`UPDATE printing_supplies SET kind='stock', stock_destination=?, stock_source_revision=?, status=?
           WHERE id=?`).run(supply.destination, sourceRevision, status, supply.id);

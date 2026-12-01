@@ -28,12 +28,13 @@ export function groupScope(group) {
 
 export function summarize(group, positions) {
   const progress=summarizeShipment(positions);
+  const emptyStock=group.kind==='stock' && progress.total===0;
   const cutComplete=progress.cut===progress.total;
   const completed=progress.total>0 && progress.printed===progress.total &&
     (group.kind==='stock' ? cutComplete : group.department==='roll' || (group.status==='open' && cutComplete));
   return {
     id:group.id, name:group.name, department:group.department, sourceUrl:'',
-    ...groupScope(group), status:completed?'completed':group.status, count:progress.total, progress,
+    ...groupScope(group), status:emptyStock?'open':completed?'completed':group.status, count:progress.total, progress,
   };
 }
 
