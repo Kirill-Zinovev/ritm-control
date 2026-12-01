@@ -21,7 +21,7 @@ test('the existing office version is backed up and migrated once with committed 
   const db = new DatabaseSync(dbFile);
   try {
     db.exec('PRAGMA journal_mode=WAL');
-    for (const migration of migrations.slice(0,-1)) {
+    for (const migration of migrations.slice(0,3)) {
       for (const sql of migration.statements) db.exec(sql);
     }
     db.prepare(`INSERT INTO printing_supplies (id,name,department,status,sort_order,market)
@@ -35,7 +35,9 @@ test('the existing office version is backed up and migrated once with committed 
     } finally {
       fallback.close();
     }
-    assert.equal(db.prepare('SELECT kind FROM printing_supplies').get().kind,'supply');
+    const existing = db.prepare('SELECT kind,retired FROM printing_supplies').get();
+    assert.equal(existing.kind,'supply');
+    assert.equal(existing.retired,0);
     assert.deepEqual(await ensureOfficeStockSchema(dbFile,migrations),{migrated:false,backupPath:null});
   } finally {
     db.close();

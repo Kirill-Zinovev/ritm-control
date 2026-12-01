@@ -4,6 +4,7 @@ import path from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 
 const migrationTag = '0003_printing_stocks';
+const retirementTag = '0004_printing_retirements';
 
 function columns(db, table) {
   return new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name));
@@ -35,12 +36,20 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       statements.some(sql => typeof sql!=='string' || !sql.trim())) {
     throw new Error('В комплекте отсутствует миграция запасов Печати.');
   }
+  const retirementMigrations = migrations.filter(step => step.tag === retirementTag);
+  const retirement = retirementMigrations[0]?.statements;
+  if (retirementMigrations.length && (retirementMigrations.length !== 1 || !Array.isArray(retirement) ||
+      retirement.length !== 1 || typeof retirement[0] !== 'string' || !retirement[0].trim())) {
+    throw new Error('Миграция архива поставок Печати не подтверждена.');
+  }
 
   const db = new DatabaseSync(dbFile, { timeout:5000, allowExtension:false });
   try {
     db.exec('BEGIN IMMEDIATE');
     try {
-      if (stockSchema(db)) {
+      const needsStocks = !stockSchema(db);
+      const needsRetirement = !!retirement && !columns(db, 'printing_supplies').has('retired');
+      if (!needsStocks && !needsRetirement) {
         db.exec('COMMIT');
         return { migrated:false, backupPath:null };
       }
@@ -61,8 +70,12 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       } finally {
         copy.close();
       }
-      for (const sql of statements) db.exec(sql);
+      if (needsStocks) for (const sql of statements) db.exec(sql);
+      if (needsRetirement) db.exec(retirement[0]);
       if (!stockSchema(db)) throw new Error('База не подтвердила схему запасов Печати.');
+      if (retirement && !columns(db, 'printing_supplies').has('retired')) {
+        throw new Error('База не подтвердила архив поставок Печати.');
+      }
       db.exec('COMMIT');
       return { migrated:true, backupPath };
     } catch (error) {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID, scryptSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import worker from '../worker/index.mjs';
@@ -8,6 +10,7 @@ import { fingerprint } from '../worker/import-data.mjs';
 import { refreshCatalog } from '../worker/catalog.mjs';
 import { correctionPlan, progressFacts } from '../worker/workflow.mjs';
 import { transferPrinting } from '../scripts/import-snapshot.mjs';
+import { createPrintingSync } from '../scripts/office-printing-sync.mjs';
 import { boxSelectionText, boxTakeBlockReason, boxWorkEntry, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows } from '../src/job-filters.mjs';
 import { rollBatchEntries, rollChoiceMatches, rollWorkChoice } from '../src/roll-batch-work.mjs';
@@ -72,8 +75,8 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t, {cutterConfigured=true}={}) {
-  const sql=new DatabaseSync(':memory:');
+function host(t, {cutterConfigured=true, dbFile=':memory:'}={}) {
+  const sql=new DatabaseSync(dbFile);
   t.after(()=>sql.close());
   const migrations = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json',import.meta.url),'utf8'));
   for (const {tag} of migrations.entries) {
@@ -177,6 +180,78 @@ test('imports position state and existing receipts, preserves shop scope, and bl
   const replay=await h.call(write,{department:'box',supplyId:boxSupply,command:'work',items:[data.old[1]]},use(login.cookie));
   assert.equal(replay.value.results[0].repeated,true);
   assert.equal((await h.call(list+'box&journal=1',null,use(login.cookie))).value.work.length,1);
+});
+
+test('confirmed local retirement hides Box and Roll tasks and blocks stale work without changing KPIs or journals', async t=>{
+  const folder=mkdtempSync(path.join(tmpdir(),'ritm-print-retirement-'));
+  const dbFile=path.join(folder,'printing.sqlite');
+  const h=host(t,{dbFile});
+  t.after(()=>{
+    for (const name of readdirSync(folder)) unlinkSync(path.join(folder,name));
+    rmdirSync(folder);
+  });
+  await transferPrinting(snapshot(),h.admin);
+  const boxId='RITM_LOCAL_D1_BOX_PRINTING:101';
+  const rollId='RITM_LOCAL_D1_ROLL_PRINTING:102';
+  const addSupply=h.sql.prepare(`INSERT INTO printing_supplies(id,name,department,status,sort_order,market)
+    SELECT ?,?,department,status,sort_order,market FROM printing_supplies WHERE id=?`);
+  const addRow=h.sql.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
+    SELECT ?,row_id,sort_order,payload,plan,printed,cut,cut_available FROM printing_positions WHERE supply_id=?`);
+  addSupply.run(boxId,'OZON Локальная поставка',boxSupply);
+  addSupply.run(rollId,'OZON Локальная поставка',rollSupply);
+  addRow.run(boxId,boxSupply);
+  addRow.run(rollId,rollSupply);
+  const roll={id:'roll-open',name:'д2',number:1,quantity:1,printed:1,cut:0};
+  const completed={...roll,id:'roll-done',name:'д1',cut:1,cutAt:at};
+  h.sql.prepare(`UPDATE printing_positions SET payload=json_set(payload,'$.rolls',json(?),'$.printed',2,'$.cut',1),
+    printed=2,cut=1,cut_available=1 WHERE supply_id=?`).run(JSON.stringify([roll,completed]),rollId);
+  h.sql.prepare('INSERT INTO printing_receipts VALUES (?,?,?,?,?,?,?,?)').run(randomUUID(),boxId,hash,at,
+    JSON.stringify([boxId,{rowId:'a'}]),'{}',
+    JSON.stringify([{operation:'print',employee:'Печатник',article:'SKU-A',pieces:2,unit:'pieces',quantity:2,area:0.06}]),'recorded');
+  const [box,rollLogin,cutterLogin]=await Promise.all([h.login('box'),h.login('roll'),h.login('cutter')]);
+  const readDept=(dept,login)=>h.call(list+dept,null,use(login.cookie));
+  const readCutter=async()=>(await h.call(cutter,null,use(cutterLogin.cookie))).value;
+  const initialCutter=await readCutter();
+  assert.equal(initialCutter.ready[0].supplyId,rollId);
+  const kpi=await h.call(reports,null,reportAccess);
+  assert.ok(kpi.value.work.some(row=>row.supplyId===boxId));
+  const journal=async()=>(await h.call(list+'box&journal=1',null,use(box.cookie))).value.work;
+  const journalBefore=await journal();
+  let includeRetirements=false;
+  let wrongDepartment=false;
+  const sync=createPrintingSync({dbFile,secret:hash,activatedAt:1,fetcher:async url=>{
+    const query=new URL(url).searchParams;
+    if (query.has('stock')) return new Response(null,{status:409});
+    const department=query.get('department');
+    const id=department==='box'?boxId:rollId;
+    return Response.json({stale:false,sourceRevision:10,supplies:[],
+      ...(includeRetirements && {retiredSupplyIds:[wrongDepartment && department==='box'?rollId:id]})});
+  }});
+  await sync();
+  assert.ok((await readDept('box',box)).value.supplies.some(group=>group.id===boxId));
+  includeRetirements=true;
+  wrongDepartment=true;
+  assert.equal((await sync()).box.status,'rejected');
+  assert.ok((await readDept('box',box)).value.supplies.some(group=>group.id===boxId));
+  wrongDepartment=false;
+  for (let attempt=0;attempt<2;attempt++) {
+    const result=await sync();
+    assert.equal(result.box.status,'fulfilled');
+    assert.equal(result.roll.status,'fulfilled');
+  }
+  assert.deepEqual((await readDept('box',box)).value.supplies.map(group=>group.id),[boxSupply]);
+  assert.deepEqual((await readDept('roll',rollLogin)).value.supplies.map(group=>group.id),[rollSupply]);
+  assert.equal((await h.call(list+'box&supply='+encodeURIComponent(boxId),null,use(box.cookie))).status,404);
+  assert.equal((await h.call(list+'roll&search=SKU-B',null,use(rollLogin.cookie))).value.hits.some(row=>row.supplyId===rollId),false);
+  assert.deepEqual((await readCutter()).ready,[]);
+  assert.deepEqual((await readCutter()).completed,initialCutter.completed);
+  assert.equal((await h.call(cutterWork,{action:'take',requestId:randomUUID(),
+    rolls:rollSelection(initialCutter.ready)},use(cutterLogin.cookie))).status,409);
+  const stale={...snapshot().old[1],requestId:randomUUID()};
+  assert.equal((await h.call(write,{department:'box',supplyId:boxId,command:'work',items:[stale]},use(box.cookie))).status,409);
+  assert.deepEqual(await journal(),journalBefore);
+  assert.deepEqual(await h.call(reports,null,reportAccess),kpi);
+  assert.deepEqual({...h.sql.prepare('SELECT printed,cut FROM printing_positions WHERE supply_id=?').get(rollId)},{printed:2,cut:1});
 });
 
 test('fully printed imported roll supplies appear as completed even with an unconfirmed source status', async t=>{

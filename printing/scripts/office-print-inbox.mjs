@@ -54,6 +54,28 @@ export function missingPrintingSupplies({ dbFile, supplies, department }) {
   }
 }
 
+export function retirePrintingSupplies({ dbFile, supplies, retiredSupplyIds, department }) {
+  if (!departments.has(department) || !Array.isArray(supplies) || !Array.isArray(retiredSupplyIds)) {
+    throw new Error('Получены неверные идентификаторы удалённых поставок Печати.');
+  }
+  if (!retiredSupplyIds.length) return 0;
+  const localDocument = `RITM_LOCAL_D1_${department.toUpperCase()}_PRINTING`;
+  const active = new Set(supplies.map(supply => supply?.id));
+  if (retiredSupplyIds.some(id => typeof id !== 'string' || !supplyIdPattern.test(id) ||
+      id.split(':')[0] !== localDocument || active.has(id))) {
+    throw new Error('Получены неверные идентификаторы удалённых поставок Печати.');
+  }
+  const db = printDatabase(dbFile, false);
+  try {
+    return db.prepare(`UPDATE printing_supplies SET retired=1
+      WHERE department=? AND kind='supply' AND retired=0
+      AND id IN (SELECT value FROM json_each(?))`)
+      .run(department, JSON.stringify(retiredSupplyIds)).changes;
+  } finally {
+    db.close();
+  }
+}
+
 function localRolls(source) {
   if (!Array.isArray(source)) return null;
   const identifiers = new Set();

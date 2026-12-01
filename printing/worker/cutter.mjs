@@ -25,7 +25,7 @@ async function loadSupplies(db, ids) {
   const positionFilter=ids ? '' : "AND json_array_length(p.payload,'$.rolls')>0";
   const supplyFilter=ids ? 'AND s.id IN (SELECT value FROM json_each(?))' : '';
   const selection=db.prepare(`
-    SELECT s.id,s.name,s.status,s.market,s.kind,s.stock_destination,p.row_id AS rowId,p.revision,p.stock_archived,${projection}
+    SELECT s.id,s.name,s.status,s.market,s.kind,s.stock_destination,s.retired,p.row_id AS rowId,p.revision,p.stock_archived,${projection}
     FROM printing_supplies s LEFT JOIN printing_positions p ON p.supply_id=s.id ${positionFilter}
     WHERE s.department='roll' ${supplyFilter}
     ORDER BY s.sort_order,p.sort_order`);
@@ -33,7 +33,7 @@ async function loadSupplies(db, ids) {
   const supplies=new Map();
   for (const value of results) {
     if (!supplies.has(value.id)) supplies.set(value.id,{
-      id:value.id,name:value.name,status:value.status,market:value.market,kind:value.kind,
+      id:value.id,name:value.name,status:value.status,market:value.market,kind:value.kind,retired:!!value.retired,
       stock_destination:value.stock_destination,rows:[],revision:0,
     });
     const supply=supplies.get(value.id);
@@ -66,7 +66,7 @@ function supplyRolls(supply) {
   return [...rolls].flatMap(([key,group])=>{
     if (group.positions.some(({roll})=>!count(roll.quantity) || roll.quantity===0)) return [];
     const completed=group.positions.every(({roll})=>count(roll.cut) && roll.cut>=roll.quantity);
-    const ready=supply.status==='open' && group.positions.every(({position,roll})=>
+    const ready=!supply.retired && supply.status==='open' && group.positions.every(({position,roll})=>
       !position.archived &&
       count(roll.printed) && roll.printed>=roll.quantity && count(roll.cut) &&
       (!roll.legacyOnly || roll.cut>=roll.quantity));
@@ -142,7 +142,7 @@ async function cutterFeed(db) {
       byStage[roll.stage].push(roll);
       if (roll.stage!=='completed') remaining++;
     }
-    if (supply.status==='open' || rolls.length) supplies.push({id:supply.id,name:supply.name,remaining,...groupScope(supply)});
+    if (!supply.retired && (supply.status==='open' || rolls.length)) supplies.push({id:supply.id,name:supply.name,remaining,...groupScope(supply)});
   }
   const {ready,inProgress,completed}=byStage;
   const [times]=await Promise.all([historicCutTimes(db,completed),decorateRollItems(db,data,[...ready,...inProgress,...completed])]);
@@ -205,7 +205,7 @@ async function commitCutterWork(db, requestId, signature, at, result, plans) {
       WHERE NOT EXISTS (
         SELECT 1 FROM json_each(?) e WHERE NOT EXISTS (
           SELECT 1 FROM printing_supplies s JOIN printing_positions p ON p.supply_id=s.id
-          WHERE s.id=json_extract(e.value,'$.id') AND s.department='roll' AND s.status='open'
+          WHERE s.id=json_extract(e.value,'$.id') AND s.department='roll' AND s.status='open' AND s.retired=0
           GROUP BY s.id
           HAVING count(*)=json_extract(e.value,'$.positions') AND sum(p.revision)=json_extract(e.value,'$.revision')
         )

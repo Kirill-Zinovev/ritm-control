@@ -4,7 +4,7 @@ import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs
 import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
 
-const selectSupply='SELECT id,name,department,status,market,kind,stock_destination FROM printing_supplies WHERE id=?';
+const selectSupply='SELECT id,name,department,status,market,kind,stock_destination FROM printing_supplies WHERE id=? AND retired=0';
 const selectEmployees='SELECT id,name FROM printing_employees ORDER BY sort_order';
 const selectPositions='SELECT row_id,payload,revision,stock_archived FROM printing_positions WHERE supply_id=?';
 const idsSql='SELECT value FROM json_each(?)';
@@ -25,8 +25,8 @@ export async function searchPrintingPositions(db, department, excludedId, input)
       json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable
     FROM printing_supplies s JOIN printing_positions p ON p.supply_id=s.id
-    WHERE s.department=? AND s.id<>coalesce(?,'')
-      AND s.kind=coalesce((SELECT kind FROM printing_supplies WHERE id=? AND department=s.department),'supply')
+    WHERE s.department=? AND s.retired=0 AND s.id<>coalesce(?,'')
+      AND s.kind=coalesce((SELECT kind FROM printing_supplies WHERE id=? AND department=s.department AND retired=0),'supply')
     ORDER BY s.sort_order,p.sort_order`).bind(department,excludedId,excludedId).all();
   const exact = [], similar = [];
   for (const row of results) {
@@ -67,9 +67,9 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   }
   if (!id) {
     const [supplies, facts, meta, version] = await db.batch([
-      db.prepare('SELECT id,name,department,status,kind,stock_destination FROM printing_supplies WHERE department=? ORDER BY sort_order').bind(department),
+      db.prepare('SELECT id,name,department,status,kind,stock_destination FROM printing_supplies WHERE department=? AND retired=0 ORDER BY sort_order').bind(department),
       db.prepare(`SELECT p.supply_id,p.plan,p.printed,p.cut,p.cut_available AS cutAvailable
-        FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id WHERE s.department=?`).bind(department),
+        FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id WHERE s.department=? AND s.retired=0`).bind(department),
       db.prepare('SELECT captured_at,ready FROM printing_import WHERE singleton=1'),
       db.prepare('SELECT count(*) AS revision FROM printing_receipts'),
     ]);
@@ -136,7 +136,7 @@ async function commit(db, group, plans) {
     sql.push(db.prepare(`
       INSERT INTO printing_receipts(id,supply_id,fingerprint,recorded_at,payload,outcome,facts,commit_token)
       SELECT ?,?,?,?,?,?,?,?
-      WHERE EXISTS (SELECT 1 FROM printing_supplies WHERE id=? AND status=?)
+      WHERE EXISTS (SELECT 1 FROM printing_supplies WHERE id=? AND status=? AND retired=0)
         AND NOT EXISTS (
           SELECT 1 FROM json_each(?) c
           WHERE NOT EXISTS (
