@@ -4,6 +4,9 @@ import { localProductionEnabled } from "./localProduction.js";
 
 const pageSize = 50;
 const maxBytes = 4_000_000;
+const changesPath = "/api/ritm/catalog-route-changes";
+const probePath = "/api/ritm/catalog-route-probe";
+const holdPath = "/api/ritm/catalog-route-hold";
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const instant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const bounded = (value, limit, required = true) => typeof value === "string" &&
@@ -61,7 +64,11 @@ async function localRoutingRequest(bindings, path, input, fetcher) {
   }
   if (response.status === 409) {
     await response.body?.cancel();
-    throw new CloudError("zzz_catalog_routing_cursor_changed", "Позиция чтения справочника требует сверки.", 409);
+    if (path === changesPath)
+      throw new CloudError("zzz_catalog_routing_cursor_changed", "Позиция чтения справочника требует сверки.", 409);
+    if (path === holdPath)
+      throw new CloudError("zzz_catalog_route_hold_conflict", "Состояние блокировки позиции Сборки требует сверки.", 409);
+    throw unavailable();
   }
   if (!response.ok) {
     await response.body?.cancel();
@@ -77,15 +84,17 @@ async function localRoutingRequest(bindings, path, input, fetcher) {
 
 export async function readAssemblyCatalogRoutePage(bindings, cursor, fetcher) {
   if (!cursorValid(cursor)) throw invalidQuery();
-  const rawPage = await localRoutingRequest(bindings, "/api/ritm/catalog-route-changes", { cursor, limit: pageSize }, fetcher);
+  const rawPage = await localRoutingRequest(bindings, changesPath, { cursor, limit: pageSize }, fetcher);
   const page = routingPage(rawPage, cursor);
   if (!page) throw unavailable();
   return page;
 }
 
-export async function readAssemblyCatalogRouteProof(bindings, { shipmentId, externalId }, fetcher) {
+function requirePositionScope({ shipmentId, externalId }) {
   if (!bounded(shipmentId, 120) || !bounded(externalId, 500) || !externalId.startsWith(shipmentId + "|")) throw invalidQuery();
-  const proof = await localRoutingRequest(bindings, "/api/ritm/catalog-route-probe", { shipmentId, externalId }, fetcher);
+}
+
+function confirmedProof(proof, { shipmentId, externalId }, allowReady) {
   if (proof?.ok !== true || typeof proof.safe !== "boolean" || typeof proof.matched !== "boolean" ||
       !Number.isSafeInteger(proof.revision) || proof.revision < 0) throw unavailable();
   if (!proof.safe) return null;
@@ -96,9 +105,36 @@ export async function readAssemblyCatalogRouteProof(bindings, { shipmentId, exte
       !["OZON", "WB"].includes(position.market) || !bounded(position.store, 100) ||
       !Number.isSafeInteger(position.plan) || position.plan < 1 ||
       position.packed !== 0 || position.sent !== 0 || !Array.isArray(position.cartons) || position.cartons.length !== 0) throw unavailable();
-  if (position.ready) return null;
+  if (position.ready && !allowReady) return null;
   const { supplyId, positionId, sku, market, store, plan, ready } = position;
   return { supplyId, positionId, sku, market, store, plan, ready, active: true, hasWork: false, packed: 0, sent: 0, cartons: [], revision: proof.revision };
+}
+
+export async function readAssemblyCatalogRouteProof(bindings, input, fetcher, { allowReady = false } = {}) {
+  const { shipmentId, externalId } = input;
+  requirePositionScope(input);
+  const response = await localRoutingRequest(bindings, probePath, { shipmentId, externalId }, fetcher);
+  return confirmedProof(response, input, allowReady === true);
+}
+
+export async function setAssemblyCatalogRouteHold(bindings, input, fetcher) {
+  const { action, shipmentId, externalId, moveId, requireInactive } = input;
+  requirePositionScope(input);
+  if (!["hold", "release"].includes(action) || typeof moveId !== "string" || !uuid.test(moveId) ||
+      (requireInactive !== undefined && (action !== "release" || requireInactive !== true))) throw invalidQuery();
+  const raw = await localRoutingRequest(bindings, holdPath, {
+    action, shipmentId, externalId, moveId, ...(requireInactive && { requireInactive }),
+  }, fetcher);
+  const state = action === "hold" ? "held" : requireInactive ? "retired" : "released";
+  if (raw?.ok !== true || raw.hold?.moveId !== moveId || raw.hold.state !== state) throw unavailable();
+  if (state === "released" && raw.matched === false && raw.reason === "missing" && raw.position === null)
+    return { moveId, state, proof: null };
+  if (raw.matched !== true ||
+      raw.position?.supplyId !== shipmentId || raw.position.positionId !== externalId ||
+      (requireInactive && (raw.position.active !== false || raw.position.ready !== false))) throw unavailable();
+  const proof = action === "hold" ? confirmedProof(raw, input, false) : null;
+  if (action === "hold" && !proof) throw unavailable();
+  return { moveId, state, proof };
 }
 
 export async function localCatalogRoutingFeed(values, bindings, fetcher) {

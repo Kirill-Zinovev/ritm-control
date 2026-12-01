@@ -73,7 +73,7 @@ async function packPrinting(dist) {
     { version: 30, feature: 'stock-queues', commit: '7b9b1f6720017315ff07c405a26e9ef6ef4b04bf' },
     { version: 31, feature: 'local-supply-retirements', commit: 'e781b6228a1e1d99ad744c238177b6bad99ddb57' },
     { version: 32, feature: 'empty-stock-queues', commit: 'a676d44782de4308a99933a287dc7d143e1eaaa8' },
-    { version: 33, feature: 'catalog-route-moves', commit: '4ed230031fde8ad56eedde971a81bd9b1ff35e89' },
+    { version: 33, feature: 'catalog-route-moves', commit: 'd81ea25e1a7de4c69bcf8413e81c81290202236b' },
   ];
   if (metadata.workerCommit !== metadata.clientCommit || !knownReleases.some(release =>
     metadata.version === release.version && metadata.feature === release.feature && metadata.clientCommit === release.commit

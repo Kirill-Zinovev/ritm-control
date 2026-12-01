@@ -46,10 +46,11 @@ function moveId(changeId, source) {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-function confirmedAssembly(fact, source, shipment, market, store) {
+function confirmedAssembly(fact, source, shipment, market, store, allowReady) {
   return fact?.supplyId === shipment.id && fact.positionId === source.assemblyPositionId &&
     articleKey(fact.sku, market) === articleKey(source.article, market) && fact.market === market && fact.store === store &&
-    fact.plan === source.plan && fact.active === true && fact.hasWork === false && fact.ready === false &&
+    fact.plan === source.plan && fact.active === true && fact.hasWork === false &&
+    (fact.ready === false || (allowReady === true && fact.ready === true)) &&
     fact.packed === 0 && fact.sent === 0 && Array.isArray(fact.cartons) && fact.cartons.length === 0;
 }
 
@@ -106,7 +107,7 @@ function targetProjection(order, shipment, part, target, row) {
 
 // Every input is resolved by the caller from the current local source and its probes.
 // Reusing the operation requires retaining the prepared target allocation with the intent.
-export function planLocalCatalogRoute({ change, order, shipment, orders, catalogEntries, printingFact, assemblyFact }) {
+export function planLocalCatalogRoute({ change, order, shipment, orders, catalogEntries, printingFact, assemblyFact, allowReady = false }) {
   const source = catalogRouteSource(order, shipment);
   const { before, after } = change ?? {};
   if (!source || !before || !after || !uuid.test(text(change.id)) || !Array.isArray(orders) || !Array.isArray(catalogEntries))
@@ -125,7 +126,7 @@ export function planLocalCatalogRoute({ change, order, shipment, orders, catalog
       machineKey(order.machine) !== machineKey(before.machine) || normalized(order.extension) !== normalized(before.printExtension))
     return blocked("source_route_changed");
   if (!confirmedPrinting(printingFact, source, before)) return blocked("printing_unconfirmed_or_started");
-  if (!confirmedAssembly(assemblyFact, source, shipment, market, store)) return blocked("assembly_unconfirmed_or_started");
+  if (!confirmedAssembly(assemblyFact, source, shipment, market, store, allowReady)) return blocked("assembly_unconfirmed_or_started");
 
   const target = targetFields({ order, source, after, shipment, catalogEntries });
   if (!target || target.department === source.department) return blocked("target_route_unconfirmed");

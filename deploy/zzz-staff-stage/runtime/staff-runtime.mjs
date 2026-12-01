@@ -29,7 +29,7 @@ const legacySupplyId = /^RITM-(?:ROLL|BOX)-\d{1,15}$/;
 const catalogReads = new Set(["/api/catalog", "/api/catalog/entry", "/api/catalog/photo", "/api/catalog/media", "/api/labels/file", "/api/labels/image"]);
 const mainToAssembly = new Set([
   "POST /api/ritm/production-catalog", "POST /api/ritm/production-extensions",
-  "POST /api/ritm/catalog-route-changes", "POST /api/ritm/catalog-route-probe",
+  "POST /api/ritm/catalog-route-changes", "POST /api/ritm/catalog-route-probe", "POST /api/ritm/catalog-route-hold",
   "POST /api/ritm/arkady-catalog", "POST /api/ritm/arkady/catalog/wb-intake",
   "GET /api/ritm/work-report", "POST /api/ritm/dispatch-report", "GET /api/ritm/warehouse",
   "POST /api/ritm/warehouse/dispatch", "POST /api/ritm/retire-shipments",
@@ -208,6 +208,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
   let printingDb, assemblyDb, media, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
+  let catalogRouteFailure;
   function start(app, folder, module, dbSettings, config) {
     const worker = new Miniflare({
       host: "127.0.0.1", port: 0, modules: true, compatibilityDate, compatibilityFlags: ["nodejs_compat"],
@@ -292,7 +293,18 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       method: "POST",
       headers: { authorization: "Bearer " + catalogRouteKey, "content-type": "application/json" },
       body: "{}",
-    })).then(response => response.body?.cancel()).catch(() => undefined)
+    })).then(async response => {
+      await response.body?.cancel();
+      if (response.status === 409) return;
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      catalogRouteFailure = undefined;
+    }).catch(error => {
+      const failure = /^HTTP \d{3}$/.test(error?.message) ? error.message : "нет ответа";
+      if (failure !== catalogRouteFailure) {
+        catalogRouteFailure = failure;
+        console.warn("Автоперенос заданий Печати: " + failure + ". Проверка повторится автоматически.");
+      }
+    })
       .finally(() => { catalogRouteRunning = undefined; });
   }
 
@@ -346,7 +358,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       if (!printingDb) return new Response(null, { status: 503 });
       const url = new URL(request.url);
       if (url.origin !== "https://printing.internal" ||
-          !["/route-probe", "/route-apply", "/route-receipt"].includes(url.pathname)) return readPrinting(request);
+          !["/route-probe", "/route-apply", "/route-receipt", "/route-cancel"].includes(url.pathname)) return readPrinting(request);
       if (!printingRoute || request.method !== "POST" || url.search) return new Response(null, { status: 404 });
       try {
         const content = await request.text();
@@ -358,6 +370,9 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         }
         if (url.pathname === "/route-receipt") {
           return Response.json({ ok: true, result: printingRoute.readPrintingRouteReceipt({ dbFile, intent: value.intent }) });
+        }
+        if (url.pathname === "/route-cancel") {
+          return Response.json({ ok: true, result: printingRoute.cancelPrintingRoute({ dbFile, intent: value.intent }) });
         }
         return Response.json({ ok: true, result: printingRoute.applyPrintingRoute({ dbFile, intent: value.intent }) });
       } catch {

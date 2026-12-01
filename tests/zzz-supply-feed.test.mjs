@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { indexOrders } from "../worker/printing.js";
 import { eventSignature } from "../worker/cloud/assemblyV2Events.js";
-import { readAssemblyCatalogRouteProof } from "../worker/cloud/assembly-v2-catalog-routing.mjs";
+import { readAssemblyCatalogRouteProof, setAssemblyCatalogRouteHold } from "../worker/cloud/assembly-v2-catalog-routing.mjs";
 import { assemblyV2Origin } from "../worker/cloud/assemblyV2Transport.js";
 import { feedSignature } from "../worker/cloud/ritmSupplyReadAuth.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
@@ -294,17 +294,50 @@ test("the signed Assembly preflight supplies proof only for the exact untouched 
   const position = { supplyId: shipmentId, positionId: externalId, sku: "PT0001.A8480", market: "OZON", store: "1",
     plan: 320, active: true, supplyActive: true, ready: false, packed: 0, sent: 0, cartons: [] };
   const proof = { ok: true, matched: true, safe: true, hasWork: false, revision: 15, position };
-  const call = (response) => readAssemblyCatalogRouteProof(routingEnv, data, async (target, options) => {
+  const call = (response, proofOptions) => readAssemblyCatalogRouteProof(routingEnv, data, async (target, options) => {
     assert.equal(target, assemblyV2Origin + "/api/ritm/catalog-route-probe");
     assert.equal(options.method, "POST");
     assert.deepEqual(JSON.parse(options.body), data);
     return Response.json(response);
-  });
+  }, proofOptions);
   assert.equal((await call(proof)).hasWork, false);
   assert.equal(await call({ ...proof, safe: false, hasWork: true }), null);
   assert.equal(await call({ ...proof, position: { ...position, ready: true } }), null);
+  assert.equal((await call({ ...proof, position: { ...position, ready: true } }, { allowReady: true })).ready, true);
   await assert.rejects(call({ ...proof, position: { ...position, positionId: externalId + "x" } }), { code: "zzz_catalog_routing_unavailable" });
   await assert.rejects(call({ ...proof, position: { ...position, sent: null } }), { code: "zzz_catalog_routing_unavailable" });
+});
+
+test("the signed Assembly hold acknowledges exact movement ownership and confirms retirement on final release", async () => {
+  const externalId = `${shipmentId}|uid:ritm-pos|PT0001.A8480`;
+  const moveId = randomUUID();
+  const scope = { shipmentId, externalId, moveId };
+  const holdPath = "/api/ritm/catalog-route-hold";
+  const position = { supplyId: shipmentId, positionId: externalId, sku: "PT0001.A8480", market: "OZON", store: "1",
+    plan: 320, active: true, supplyActive: true, ready: false, packed: 0, sent: 0, cartons: [] };
+  const proof = { ok: true, matched: true, safe: true, hasWork: false, revision: 15, position };
+  const hold = { ...proof, hold: { moveId, state: "held" } };
+  const retire = { ...proof, safe: false, position: { ...position, active: false }, hold: { moveId, state: "retired" } };
+  const send = (input, response, status = 200) => setAssemblyCatalogRouteHold(routingEnv, input, async (target, options) => {
+    assert.equal(target, assemblyV2Origin + holdPath);
+    assert.equal(options.method, "POST");
+    assert.deepEqual(JSON.parse(options.body), input);
+    const at = options.headers["x-assembly-v2-at"], nonce = options.headers["x-assembly-v2-nonce"];
+    assert.equal(options.headers["x-assembly-v2-signature"], eventSignature(legacyAssemblySecret, { path: holdPath, at, nonce, body: options.body }));
+    return Response.json(response, { status });
+  });
+  const held = await send({ ...scope, action: "hold" }, hold);
+  assert.equal(held.moveId, moveId);
+  assert.equal(held.state, "held");
+  assert.equal(held.proof.ready, false);
+  const release = { ...scope, action: "release", requireInactive: true };
+  assert.deepEqual(await send(release, retire), { moveId, state: "retired", proof: null });
+  assert.deepEqual(await send({ ...scope, action: "release" }, { ...proof, matched: false,
+    reason: "missing", position: null, hold: { moveId, state: "released" } }), { moveId, state: "released", proof: null });
+  await assert.rejects(send(release, {}, 409), { code: "zzz_catalog_route_hold_conflict" });
+  await assert.rejects(send(release, { ...retire, position }), { code: "zzz_catalog_routing_unavailable" });
+  await assert.rejects(send({ ...scope, action: "hold" }, { ...hold, hold: { ...hold.hold, moveId: randomUUID() } }),
+    { code: "zzz_catalog_routing_unavailable" });
 });
 
 test("only the ZZZ assembly feed requests a background source refresh for a stale snapshot", async t => {

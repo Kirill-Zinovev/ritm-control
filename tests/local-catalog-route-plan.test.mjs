@@ -23,9 +23,9 @@ const after = { ...before, machine: "XEROX", printExtension: "X" };
 const change = { id: "3bdf0928-906d-4c36-b669-7dc60f376972", before, after };
 const printingFact = { article, plan: 320, machine: "2-GO", extension: "CBI", expectedRevision: 7, hasWork: false };
 const assemblyFact = { supplyId: shipmentId, positionId: `${shipmentId}|uid:original-key|${article}`,
-  sku: article, market: "OZON", store: "1", plan: 320, active: true, ready: false, hasWork: false, packed: 0, sent: 0, cartons: [] };
+  sku: article, market: "OZON", store: "1", plan: 320, active: true, ready: true, hasWork: false, packed: 0, sent: 0, cartons: [] };
 const catalogEntry = { ...after, name: "Календарь", sheetsPerUnit: "2", xeroxMultiplicity: "4", size: "21×30" };
-const fixture = { change, order: source, shipment, orders: [source, existingBox], catalogEntries: [catalogEntry], printingFact, assemblyFact };
+const fixture = { change, order: source, shipment, orders: [source, existingBox], catalogEntries: [catalogEntry], printingFact, assemblyFact, allowReady: true };
 
 test("a verified catalog change prepares a deterministic local move with exact identities and unchanged plan", () => {
   const plan = planLocalCatalogRoute(fixture);
@@ -60,7 +60,7 @@ test("precise local movement holds a changed, started or unconfirmed source", ()
   assert.equal(plan({ printingFact: null }).reason, "printing_unconfirmed_or_started");
   assert.equal(plan({ printingFact: { ...printingFact, hasWork: true } }).reason, "printing_unconfirmed_or_started");
   assert.equal(plan({ assemblyFact: { ...assemblyFact, hasWork: true } }).reason, "assembly_unconfirmed_or_started");
-  assert.equal(plan({ assemblyFact: { ...assemblyFact, ready: true } }).reason, "assembly_unconfirmed_or_started");
+  assert.equal(plan({ allowReady: false }).reason, "assembly_unconfirmed_or_started");
   assert.equal(plan({ assemblyFact: { ...assemblyFact, sent: null } }).reason, "assembly_unconfirmed_or_started");
   assert.equal(plan({ assemblyFact: { ...assemblyFact, cartons: [{ label: "a" }] } }).reason, "assembly_unconfirmed_or_started");
   assert.equal(plan({ change: { ...change, after: { ...after, store: "2" } } }).reason, "catalog_identity_changed");
@@ -71,7 +71,7 @@ test("precise local movement holds a changed, started or unconfirmed source", ()
   assert.equal(plan({ orders: [source, { ...existingBox, article }] }).reason, "target_position_conflict");
 });
 
-test("the scheduled catalog move checkpoints before the native write and recovers a lost acknowledgement", async () => {
+function tickFixture() {
   const now = Date.parse("2026-12-01T14:00:00Z");
   const values = new Map(), operations = new Map();
   const catalogEdit = { ...change, createdAt: new Date(now + 1000).toISOString() };
@@ -90,28 +90,79 @@ test("the scheduled catalog move checkpoints before the native write and recover
     try { return await callback(scope); }
     finally { await scope.checkpoint(); }
   }};
-  let writes = 0;
+  const state = {
+    writes: 0, holds: 0, held: false, ready: true, inactive: false, retired: false, printed: false, cancelled: false,
+  };
   const options = {
     readPage: async (_bindings, cursor) => cursor
       ? {changes:[],nextCursor:cursor,hasMore:false}
-      : {changes: writes ? [] : [catalogEdit],nextCursor:"cursor-1",hasMore:false},
+      : {changes: state.hideEvent ? [] : [catalogEdit],nextCursor:"cursor-1",hasMore:false},
     readCatalog: async () => [catalogEntry],
-    readProof: async () => assemblyFact,
+    readProof: async (_bindings, _source, _fetcher, settings) => {
+      assert.equal(settings.allowReady, true);
+      return { ...assemblyFact, ready: state.ready };
+    },
+    setHold: async (_bindings, request) => {
+      const { action, shipmentId: id, externalId, moveId, requireInactive } = request;
+      assert.equal(id, shipmentId);
+      assert.equal(externalId, assemblyFact.positionId);
+      const operation = durable.get(moveId)?.value;
+      assert.ok(operation);
+      if (action === "hold") {
+        assert.equal(operation.status, "pending");
+        state.holds++;
+        if (state.rejectHold) throw Object.assign(new Error("position changed"), { code: "zzz_catalog_route_hold_conflict" });
+        state.held = true;
+        state.ready = false;
+        return { moveId, state: "held", proof: { ...assemblyFact, ready: false } };
+      }
+      if (requireInactive) {
+        assert.equal(operation.status, "applied");
+        if (!state.inactive) throw Object.assign(new Error("position still active"), { code: "zzz_catalog_route_hold_conflict" });
+        state.held = false;
+        state.retired = true;
+        return { moveId, state: "retired", proof: null };
+      }
+      assert.equal(operation.status, "pending");
+      assert.equal(state.cancelled, true);
+      state.held = false;
+      state.ready = true;
+      return { moveId, state: "released", proof: null };
+    },
     readSupplies: async () => ({snapshot:{value:{supplies:projectLocalCatalogRoutes([source,neighbour],operations)}},
       scope:{meta:()=>[shipment]}}),
     sendPrinting: async (_bindings, method, input) => {
-      if (method === "route-probe") return {source: writes ? null : printingFact};
+      if (method === "route-probe") return {source: state.printed ? null : printingFact};
       const {intent} = input;
       assert.equal(durable.get(intent.operationId)?.value.status,"pending");
       if (method === "route-receipt") {
-        return {result:writes ? {operationId:intent.operationId,status:"already-applied",targetRowId:intent.target.row.id} : null};
+        if (state.printed) return { result: { operationId: intent.operationId, status: "already-applied", targetRowId: intent.target.row.id } };
+        if (state.cancelled) return { result: { operationId: intent.operationId, status: "cancelled" } };
+        return { result: null };
       }
-      writes++;
+      if (method === "route-cancel") {
+        assert.equal(state.printed, false);
+        state.cancelled = true;
+        return { result: { operationId: intent.operationId, status: "cancelled" } };
+      }
+      assert.equal(method, "route-apply");
+      assert.equal(state.held, true);
+      assert.equal(state.ready, false);
+      state.writes++;
+      if (state.refuseNative) return { result: { operationId: intent.operationId, status: "source-changed" } };
+      if (!state.failBeforeNative) state.printed = true;
+      state.hideEvent = true;
       throw new Error("reply lost");
     },
   };
+  return { store, options, state, values, operations, neighbour };
+}
+
+test("the scheduled move holds the unlocked Assembly position and recovers a lost acknowledgement", async () => {
+  const { store, options, state, values, operations, neighbour } = tickFixture();
   assert.equal((await runLocalCatalogRouteTick({},store,options)).initialized,true);
   await assert.rejects(runLocalCatalogRouteTick({},store,options),/reply lost/);
+  assert.equal(state.held, true);
   assert.equal(projectLocalCatalogRoutes([source,neighbour],operations)[0],source);
   assert.equal(values.get("localCatalogRouteCursor"),undefined);
   assert.equal((await runLocalCatalogRouteTick({},store,options)).applied,1);
@@ -123,5 +174,40 @@ test("the scheduled catalog move checkpoints before the native write and recover
   assert.equal(result[1].assemblyShipmentId,shipmentId);
   assert.equal([...operations.values()][0].kind,localCatalogRouteKind);
   assert.equal((await runLocalCatalogRouteTick({},store,options)).applied,0);
-  assert.equal(writes,1);
+  assert.equal(state.held, true);
+  state.inactive = true;
+  await runLocalCatalogRouteTick({},store,options);
+  assert.equal(state.retired, true);
+  assert.equal(state.ready, false);
+  assert.equal(state.writes,1);
+  assert.equal(state.holds,1);
+});
+
+test("a native refusal cancels the intent before restoring Assembly readiness", async () => {
+  const { store, options, state, operations } = tickFixture();
+  state.refuseNative = true;
+  await runLocalCatalogRouteTick({}, store, options);
+  assert.equal((await runLocalCatalogRouteTick({}, store, options)).blocked, 1);
+  assert.equal(state.ready, true);
+  assert.equal(state.writes, 1);
+  assert.equal([...operations.values()][0].value.reason, "source-changed");
+});
+
+test("a failed hold leaves Printing untouched, and a superseded pending move is cancelled before release", async () => {
+  const first = tickFixture();
+  first.state.rejectHold = true;
+  await runLocalCatalogRouteTick({}, first.store, first.options);
+  assert.equal((await runLocalCatalogRouteTick({}, first.store, first.options)).blocked, 1);
+  assert.equal(first.state.writes, 0);
+  assert.equal(first.state.ready, true);
+
+  const second = tickFixture();
+  second.state.failBeforeNative = true;
+  await runLocalCatalogRouteTick({}, second.store, second.options);
+  await assert.rejects(runLocalCatalogRouteTick({}, second.store, second.options), /reply lost/);
+  assert.equal(second.state.held, true);
+  assert.equal((await runLocalCatalogRouteTick({}, second.store, second.options)).blocked, 1);
+  assert.equal(second.state.cancelled, true);
+  assert.equal(second.state.ready, true);
+  assert.equal(second.state.writes, 1);
 });

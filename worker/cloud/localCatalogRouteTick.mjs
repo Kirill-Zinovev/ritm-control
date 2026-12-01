@@ -1,5 +1,5 @@
 import { CloudError } from "./access.js";
-import { readAssemblyCatalogRoutePage, readAssemblyCatalogRouteProof } from "./assembly-v2-catalog-routing.mjs";
+import { readAssemblyCatalogRoutePage, readAssemblyCatalogRouteProof, setAssemblyCatalogRouteHold } from "./assembly-v2-catalog-routing.mjs";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { machineDepartment } from "../../agent/productionSupplies.js";
 import { catalogRouteSource, planLocalCatalogRoute } from "./localCatalogRoutePlan.mjs";
@@ -39,16 +39,45 @@ async function confirm(scope, store, operation, result) {
       !["applied", "already-applied"].includes(result.status)) {
     throw new CloudError("local_route_receipt_invalid", "Печать вернула другой идентификатор переноса.", 503);
   }
-  const confirmed = { ...operation, status: "applied", updatedAt: new Date(store.now()).toISOString() };
+  const confirmed = { ...operation, status: "applied", retireHold: true, updatedAt: new Date(store.now()).toISOString() };
   scope.putOperation(localCatalogRouteKind, confirmed);
   scope.meta("localProductionRevision", Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1));
   await scope.checkpoint();
   return confirmed;
 }
 
+function holdInput(operation, action, fields = {}) {
+  const { shipmentId, externalId } = operation.assembly;
+  return { shipmentId, externalId, moveId: operation.id, action, ...fields };
+}
+
+function isHoldConflict(error) {
+  return error?.code === "zzz_catalog_route_hold_conflict";
+}
+
+function printedMove(result) {
+  return ["applied", "already-applied"].includes(result.status);
+}
+
+function checkResult(operation, result) {
+  if (result?.operationId !== operation.id || typeof result.status !== "string") {
+    throw new CloudError("local_route_receipt_invalid", "Печать не подтвердила состояние переноса.", 503);
+  }
+}
+
+function heldForMove(hold, operation) {
+  const { intent, assembly } = operation;
+  const proof = hold?.proof;
+  return hold?.moveId === operation.id && hold.state === "held" && proof?.ready === false &&
+    proof.supplyId === assembly.shipmentId && proof.positionId === assembly.externalId &&
+    proof.market === intent.market && proof.store === assembly.store && proof.plan === intent.source.plan &&
+    articleKey(proof.sku) === articleKey(intent.source.article);
+}
+
 export async function runLocalCatalogRouteTick(bindings, store, {
   fetcher = fetch, readPage = readAssemblyCatalogRoutePage, readProof = readAssemblyCatalogRouteProof,
   readCatalog = readAssemblyProductionCatalog, readSupplies = localProductionSource, sendPrinting = printingRequest,
+  setHold = setAssemblyCatalogRouteHold,
 } = {}) {
   return store.withScope(async scope => {
     const started = scope.meta(startKey);
@@ -59,21 +88,55 @@ export async function runLocalCatalogRouteTick(bindings, store, {
     }
 
     let applied = 0, blocked = 0;
-    for (const {kind,value} of scope.operations.values()) {
-      if (kind !== localCatalogRouteKind || value.status !== "pending") continue;
-      const { result } = await sendPrinting(bindings,"route-receipt",{intent:value.intent});
-      if (result) {
-        await confirm(scope,store,value,result);
+    async function settle(operation, result, reason) {
+      checkResult(operation, result);
+      if (printedMove(result)) {
+        const confirmed = await confirm(scope, store, operation, result);
         applied++;
+        return confirmed;
       }
+      if (result.status !== "cancelled") {
+        throw new CloudError("local_route_cancel_unconfirmed", "Печать не подтвердила отмену переноса.", 503);
+      }
+      if (operation.assembly) {
+        await setHold(bindings, holdInput(operation, "release"), fetcher);
+      }
+      scope.putOperation(localCatalogRouteKind, { ...operation, status: "blocked", reason });
+      await scope.checkpoint();
+      blocked++;
+      return null;
+    }
+
+    async function cancel(operation, reason) {
+      const { result } = await sendPrinting(bindings, "route-cancel", { intent: operation.intent });
+      return settle(operation, result, reason);
+    }
+
+    const unresolved = new Map();
+    for (const { kind, value } of scope.operations.values()) {
+      if (kind !== localCatalogRouteKind) continue;
+      if (value.status === "applied" && value.retireHold && value.assembly) {
+        try {
+          await setHold(bindings, holdInput(value, "release", { requireInactive: true }), fetcher);
+          scope.putOperation(localCatalogRouteKind, { ...value, retireHold: false });
+          await scope.checkpoint();
+        } catch (error) {
+          if (!isHoldConflict(error)) throw error;
+        }
+      }
+      if (value.status !== "pending") continue;
+      const { result } = await sendPrinting(bindings, "route-receipt", { intent: value.intent });
+      if (result) await settle(value, result, "cancelled");
+      else unresolved.set(value.id, value);
     }
 
     const cursor = scope.meta(cursorKey) ?? null;
     const page = await readPage(bindings, cursor, fetcher);
     const changes = page.changes.filter(change => Date.parse(change.createdAt) >= started && routeChanged(change));
     if (!changes.length) {
+      for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
       if (page.nextCursor && page.nextCursor !== cursor) scope.meta(cursorKey, page.nextCursor);
-      return { ok: true, applied, pending: page.hasMore };
+      return { ok: true, applied, blocked, pending: page.hasMore };
     }
     const production = await readSupplies(store);
     const registry = new Map((production.scope.meta("productionSupplies") || []).map(supply => [supply.id,supply]));
@@ -93,31 +156,39 @@ export async function runLocalCatalogRouteTick(bindings, store, {
         if (previous?.status === "applied" || previous?.status === "blocked") continue;
         const [printing, assemblyFact] = await Promise.all([
           sendPrinting(bindings, "route-probe", { source: { supplyId: from.supplyId, rowId: from.rowId } }),
-          readProof(bindings, { shipmentId: shipment.id, externalId: from.assemblyPositionId }, fetcher),
+          readProof(bindings, { shipmentId: shipment.id, externalId: from.assemblyPositionId }, fetcher, { allowReady: true }),
         ]);
         if (!assemblyFact) { blocked++; continue; }
-        const plan = previous || planLocalCatalogRoute({change,order,shipment,orders,catalogEntries,
-          printingFact:printing.source,assemblyFact});
-        if (!previous && plan.status !== "ready") { blocked++; continue; }
+        const plan = planLocalCatalogRoute({change,order,shipment,orders,catalogEntries,
+          printingFact:printing.source,assemblyFact,allowReady:true});
+        if (plan.status !== "ready") { blocked++; continue; }
         const { intent, projection } = plan;
-        const operation = { id: intent.operationId, changeId: change.id, intent, projection,
-          status: "pending", createdAt: previous?.createdAt || new Date(store.now()).toISOString() };
+        const assembly = { shipmentId: shipment.id, externalId: from.assemblyPositionId, store: assemblyFact.store };
+        if (previous && JSON.stringify(previous.intent) !== JSON.stringify(intent)) continue;
+        const operation = previous ?? { id: intent.operationId, changeId: change.id, intent, projection, assembly,
+          status: "pending", createdAt: new Date(store.now()).toISOString() };
+        unresolved.delete(operation.id);
         scope.putOperation(localCatalogRouteKind, operation);
         await scope.checkpoint();
-        const { result } = await sendPrinting(bindings, "route-apply", {intent});
-        if (result?.operationId !== intent.operationId || typeof result.status !== "string") {
-          throw new CloudError("local_route_receipt_invalid", "Печать не подтвердила перенос артикула.", 503);
+        let hold;
+        try {
+          hold = await setHold(bindings, holdInput(operation, "hold"), fetcher);
+        } catch (error) {
+          if (!isHoldConflict(error)) throw error;
         }
-        if (!["applied", "already-applied"].includes(result.status)) {
-          scope.putOperation(localCatalogRouteKind, { ...operation, status: "blocked", reason: result.status });
-          blocked++;
-          continue;
+        let confirmed;
+        if (heldForMove(hold, operation)) {
+          await scope.checkpoint();
+          const { result } = await sendPrinting(bindings, "route-apply", { intent });
+          checkResult(operation, result);
+          confirmed = printedMove(result) ? await settle(operation, result) : await cancel(operation, result.status);
+        } else {
+          confirmed = await cancel(operation, "assembly_hold_unconfirmed");
         }
-        const confirmed = await confirm(scope,store,operation,result);
-        orders = projectLocalCatalogRoutes(orders, new Map([[confirmed.id,{kind:localCatalogRouteKind,value:confirmed}]]));
-        applied++;
+        if (confirmed) orders = projectLocalCatalogRoutes(orders, new Map([[confirmed.id,{kind:localCatalogRouteKind,value:confirmed}]]));
       }
     }
+    for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
     if (page.nextCursor && page.nextCursor !== cursor) scope.meta(cursorKey, page.nextCursor);
     return { ok: true, applied, blocked, pending: page.hasMore };
   }, { waitMs: 1000 });
