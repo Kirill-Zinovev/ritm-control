@@ -14,6 +14,12 @@ const mainOrigin = "https://ritm-erp.zinovevkirill234.chatgpt.site";
 const assemblyOrigin = "https://assembly-v2.zinovevkirill234.chatgpt.site";
 const printingOrigin = "https://ritm-print-d1.zinovevkirill234.chatgpt.site";
 const assemblyFeed = "/api/assembly-v2/feed";
+const arkadyTickPath = "/api/arkady/local-tick";
+const bitrixOrigin = "https://kaleidoskop.bitrix24.ru";
+const bitrixMethods = new Set([
+  "imbot.chat.user.list", "imbot.message.add", "imbot.v2.File.upload",
+  "imbot.v2.Chat.Message.update", "user.get",
+]);
 const hexKey = /^[a-f0-9]{64}$/;
 const sha = value => createHash("sha256").update(value).digest("hex");
 const hmac = (key, value) => createHmac("sha256", key).update(value).digest("hex");
@@ -29,6 +35,36 @@ const mainToAssembly = new Set([
 const browserHeaders = new Set(["accept", "accept-language", "content-type", "cookie", "if-none-match",
   "if-modified-since", "range", "origin", "referer", "sec-fetch-site"]);
 const signedAssemblyPaths = new Set(["/api/ritm/deliver", ...Array.from(mainToAssembly, route => route.split(" ")[1])]);
+
+export async function forwardStaffBitrixRequest(app, req, fetcher = fetch) {
+  const url = new URL(req.url);
+  if (app !== "main" || req.method !== "POST" || url.origin !== bitrixOrigin ||
+      url.username || url.password || url.search || url.hash ||
+      !/^application\/json(?:\s*;|$)/i.test(req.headers.get("content-type") || "")) return null;
+  const endpoint = /^\/rest\/\d+\/[A-Za-z0-9]+\/([^/]+)$/.exec(url.pathname);
+  if (!endpoint || !bitrixMethods.has(endpoint[1])) return null;
+
+  try {
+    const response = await fetcher(url.href, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: await req.arrayBuffer(),
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
+      return new Response(null, { status: 502 });
+    }
+    return new Response(response.body, {
+      status: response.status,
+      headers: { "content-type": response.headers.get("content-type") || "application/json" },
+    });
+  } catch {
+    // Transport errors can include the webhook URL. Keep it inside the gateway.
+    return new Response(null, { status: 502 });
+  }
+}
 
 function required(condition, message) {
   if (!condition) throw new Error(message);
@@ -148,10 +184,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     (await readdir(r2Folder)).length > 0, "Медиаархив ещё не восстановлен.");
   const owners = existingOwnerIds(filenames.ritm);
   const ownerPinConfigured = typeof ownerPinKey === "string" && ownerPinKey.length >= 32 && owners.length > 0;
+  const arkadyKey = hmac(keys.kpi, "staff-arkady:v1");
 
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
-  let printingDb, assemblyDb, media, timer, running, closing, closed = false;
+  let printingDb, assemblyDb, media, timer, running, arkadyRunning, closing, closed = false;
   function start(app, folder, module, dbSettings, config) {
     const worker = new Miniflare({
       host: "127.0.0.1", port: 0, modules: true, compatibilityDate, compatibilityFlags: ["nodejs_compat"],
@@ -201,6 +238,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       if (etag === req.headers.get("if-none-match")) return new LocalResponse(null, { status: 304, headers: { etag } });
       return new LocalResponse(payload, { headers: { "content-type": "application/json", etag } });
     }
+    const bitrix = await forwardStaffBitrixRequest(from, req);
+    if (bitrix) return asLocal(bitrix);
     denied[from]++;
     return new LocalResponse(null, { status: 502 });
   }
@@ -217,13 +256,26 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       return req.url.startsWith(mainOrigin + "/api/printing-workspace-feed?") && req.method === "GET"
         ? fetchWorker("main", req) : Promise.reject(new Error("Неизвестный адрес ленты Печати."));
     } });
+  function scheduleArkady() {
+    if (closed || arkadyRunning) return;
+    arkadyRunning = fetchWorker("main", new Request(mainOrigin + arkadyTickPath, {
+      method: "POST",
+      headers: { authorization: "Bearer " + arkadyKey, "content-type": "application/json" },
+      body: "{}",
+    })).then(response => response.body?.cancel()).catch(() => undefined)
+      .finally(() => { arkadyRunning = undefined; });
+  }
+
   function sync(forceAssembly = false) {
     if (closed) return Promise.reject(new Error("Стенд остановлен."));
     if (!running) running = Promise.allSettled([
       assemblyService("/api/ritm/sync", JSON.stringify({force:forceAssembly})),
       syncPrinting(),
       assemblyService("/api/ritm/deliver", "{}"),
-    ]).then(([assembly, printing, delivery]) => ({ assembly, printing, delivery })).finally(() => { running = undefined; });
+    ]).then(([assembly, printing, delivery]) => {
+      scheduleArkady();
+      return { assembly, printing, delivery };
+    }).finally(() => { running = undefined; });
     return running;
   }
 
@@ -232,7 +284,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     closed = true;
     clearInterval(timer);
     closing = (async () => {
-      if (running) await running;
+      await Promise.allSettled([running, arkadyRunning]);
       await Promise.allSettled([...apps.values()].map(worker => worker.dispose()));
       apps.clear();
       media?.close();
@@ -264,6 +316,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       path: path.join(mainFolder, "server", "index.mjs"), contents: await readFile(mainScript, "utf8") }] };
     start("main", mainFolder, mainEntry, settings.ritm, { bindings: {
       RITM_LOCAL_D1_PRODUCTION: "true",
+      RITM_LOCAL_ARKADY_KEY: arkadyKey,
       ...(stockSeed && { RITM_LOCAL_STOCK_SEED: stockSeed }),
       ...(ownerPinConfigured && { RITM_OWNER_USER_IDS: owners.join(","), RITM_OWNER_PIN_KEY: ownerPinKey }),
       RITM_ASSEMBLY_V2_TARGET_URL: assemblyOrigin, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
@@ -281,7 +334,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     async function dispatch(app, req, remoteAddress) {
       if (closed || !apps.has(app)) return new Response(null, { status: 503 });
       const url = new URL(req.url);
-      if ((app === "main" && (/^\/api\/assembly-v2\//.test(url.pathname) ||
+      if ((app === "main" && (url.pathname === arkadyTickPath || /^\/api\/assembly-v2\//.test(url.pathname) ||
         /^\/api\/printing-workspace-(feed|write)$/.test(url.pathname))) ||
         (app === "assembly" && signedAssemblyPaths.has(url.pathname)) ||
         (app === "printing" && url.pathname.startsWith("/api/reporting/"))) return new Response(null, { status: 404 });

@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { localBitrixBindings, localBitrixStore } from "../worker/cloud/arkadyLocalBitrix.js";
+import { runLocalArkady } from "../worker/cloud/arkadyLocalWatch.js";
+import { encryptBitrixConfig } from "../worker/cloud/bitrixNotifications.js";
+import { cutReminderRecipientsKey } from "../worker/cloud/bitrixSettings.js";
+import { localPrintingDocuments } from "../worker/cloud/localProduction.js";
+import { closeLocalStocks, readLocalStockHistory } from "../worker/cloud/localStocks.js";
+import { CloudStore } from "../worker/cloud/store.js";
+import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
+import { LocalD1 } from "./helpers/d1-sqlite.mjs";
+
+const now = Date.parse("2026-12-01T10:00:00Z");
+const at = value => new Date(value).toISOString();
+const since = now - 60_000;
+const stockReceiptId = randomUUID();
+const currentId = randomUUID();
+const earlierId = randomUUID();
+const rows = [
+  { uid: "stock-roll", article: "ROLL.A0001", quantity: 10, department: "roll", destination: "warehouse" },
+  { uid: "stock-box", article: "BOX.A0001", quantity: 20, department: "box", destination: "warehouse" },
+];
+
+function supply(id, sheetId, createdAt) {
+  const documentId = localPrintingDocuments["box-printing"];
+  const shipmentId = "RITM-SUPPLY-" + id;
+  const parts = [{ department: "box", sheetId, documentId }];
+  const name = "OZON Учебная поставка " + id;
+  return {
+    id, action: "create", status: "verified", createdAt, manager: "Учебный менеджер",
+    supply: { id: shipmentId, name, createdAt, parts },
+    result: { id, action: "create", name, status: "verified", createdAt, steps: [{ department: "box", status: "verified" }] },
+    lines: [{ department: "box", article: "PRODUCT.A0001", quantity: 20 }],
+  };
+}
+
+async function fixture(t) {
+  const db = new LocalD1();
+  t.after(() => db.close());
+  db.db.exec(cloudSchemaStatements().join(";\n"));
+  const store = new CloudStore(db, { now: () => now });
+  const local = localBitrixStore(store);
+  const delivered = [];
+  const lists = rows.map(row => ({
+    id: "stock-list:" + row.department, sheetId: 1, baselineConfirmed: false,
+    department: row.department, destination: row.destination,
+    orders: [{ ...row, rawUid: row.uid, row: 5 }],
+  }));
+  const positions = rows.map(row => ({
+    rawUid: row.uid, article: row.article, department: row.department,
+    supplyId: "stock-list:" + row.department, plan: row.quantity,
+    printed: row.quantity, cut: row.department === "roll" ? row.quantity : 0,
+  }));
+  positions.push({
+    rawUid: `ritm-${currentId}-1`, article: "PRODUCT.A0001", department: "box",
+    supplyId: localPrintingDocuments["box-printing"] + ":2", plan: 20,
+    printed: 20, cut: 0,
+  });
+  const service = { fetch: async url => {
+    assert.equal(url, "https://ritm-print-state.internal/positions");
+    return Response.json({ positions });
+  } };
+  const env = { RITM_LOCAL_ARKADY_KEY: "a".repeat(64), RITM_LOCAL_PRINTING_STATE: service };
+  const config = await encryptBitrixConfig(localBitrixBindings(env), {
+    RITM_BITRIX_WEBHOOK_URL: "https://kaleidoskop.bitrix24.ru/rest/42/example/",
+    RITM_BITRIX_BOT_ID: "44", RITM_BITRIX_BOT_TOKEN: "fixture-token",
+    RITM_BITRIX_ROLL_CHAT: "chat44", RITM_BITRIX_BOX_CHAT: "chat45",
+  });
+  const hosted = { id: "production:archived:shared", department: "roll", status: "pending", message: "do not send" };
+  await store.withScope(scope => {
+    scope.meta("bitrixNotificationConfig", config);
+    scope.putOperation("bitrix-notification", hosted);
+    scope.putOperation("local-production-supply", supply(earlierId, 1, at(since - 100)));
+    scope.putOperation("local-production-supply", supply(currentId, 2, at(since + 100)));
+    scope.meta("localProductionRevision", now - 100);
+    scope.meta("localStockState", { revision: now - 100, lists });
+    scope.putOperation("local-stock", {
+      id: stockReceiptId, operation: { id: stockReceiptId, status: "verified" },
+      date: at(since + 200), added: rows, manager: "Менеджер запасов",
+    });
+  });
+  async function activate() {
+    await local.withScope(scope => {
+      scope.meta("bitrixNotificationConfig", config);
+      scope.meta("bitrixNotificationsEnabled", true);
+      scope.meta("bitrixNotificationsEnabledAt", since);
+    });
+  }
+  async function fetcher(url, options) {
+    const body = JSON.parse(options.body);
+    if (url === "https://kaleidoskop.bitrix24.ru/rest/42/example/user.get")
+      return Response.json({ result: [{ ID: String(body.filter.ID), ACTIVE: true, USER_TYPE: "employee", NAME: "Резчик" }] });
+    assert.equal(url, "https://kaleidoskop.bitrix24.ru/rest/42/example/imbot.message.add");
+    assert.doesNotMatch(JSON.stringify(body), /docs\.google\.com/);
+    delivered.push(body.DIALOG_ID);
+    if (body.DIALOG_ID === "1698" && JSON.stringify(body.ATTACH).includes("Учебная поставка"))
+      throw new Error("Ambiguous delivery");
+    return Response.json({ result: 123 });
+  }
+  return { store, local, env, service, activate, positions, delivered, hosted,
+    run: options => runLocalArkady(env, store, { fetcher, ...options }) };
+}
+
+test("local assignments and whole-plan completion use current facts and never replay imported or uncertain events", async t => {
+  const { store, local, service, activate, positions, delivered, hosted, run } = await fixture(t);
+  assert.equal((await run()).queued, 0);
+  assert.deepEqual(delivered, []);
+  await activate();
+  assert.equal((await run()).queued, 2);
+  assert.deepEqual(delivered, ["chat44", "chat44"]);
+
+  const stockRoll = (await readLocalStockHistory(store, service)).ready[0];
+  assert.equal(stockRoll.department, "roll");
+  assert.equal((await closeLocalStocks({ entryId: stockRoll.id, operationId: randomUUID() }, store, service,
+    "Руководитель", false)).operation.status, "verified");
+  assert.equal((await run()).queued, 0);
+
+  positions.forEach(row => { row.cut = row.plan; });
+  assert.equal((await run()).queued, 2);
+  assert.deepEqual(delivered.slice(2).sort(), ["1698", "1698", "2374", "2374"]);
+  const events = (await local.scope()).operations;
+  assert.equal(events.size, 4);
+  assert.equal(events.get(`bitrix-notification:watch:RITM-SUPPLY-${currentId}:box:complete`).value.status, "uncertain");
+  assert.equal(events.get(`bitrix-notification:stock-batch:${stockReceiptId}:complete`).value.status, "sent");
+  assert.equal((await run()).queued, 0);
+  assert.equal(delivered.length, 6);
+  assert.deepEqual((await store.readOperationsByKind("bitrix-notification"))[0], hosted);
+});
+
+test("turning local notifications off while reading facts prevents queuing and sending", async t => {
+  const { local, activate, delivered, run } = await fixture(t);
+  await activate();
+  assert.equal((await run({ readPrinting: async snapshot => {
+    await local.withScope(scope => scope.meta("bitrixNotificationsEnabled", false));
+    return snapshot;
+  } })).queued, 0);
+  assert.deepEqual(delivered, []);
+  assert.equal((await local.scope()).operations.size, 0);
+});
+
+test("local cut reminders join packing to the active supply and skip cartons from before activation", async t => {
+  const { store, local, activate, positions, delivered, run } = await fixture(t);
+  await activate();
+  await local.withScope(scope => scope.meta(cutReminderRecipientsKey, { roll: null, box: "43" }));
+  positions.push({
+    rawUid: `ritm-${earlierId}-1`, article: "PRODUCT.A0001", department: "box",
+    supplyId: localPrintingDocuments["box-printing"] + ":1", plan: 20, printed: 20, cut: 0,
+  });
+  async function pack(id, sheetId) {
+    const shipmentId = "RITM-SUPPLY-" + id;
+    const eventId = randomUUID();
+    const event = {
+      kind: "work", eventId, shipmentId,
+      positionId: `${shipmentId}|box:${sheetId}|uid:ritm-${id}-1|PRODUCT.A0001`,
+      operation: "packing", sku: "PRODUCT.A0001", qty: 5, employeeId: "employee-1", employee: "Сборщик",
+      createdAt: at(now),
+    };
+    await store.db.prepare("INSERT INTO assembly_v2_work_events(id,kind,event_id,payload,hash,received_at) VALUES(?,?,?,?,?,?)")
+      .bind(eventId, event.kind, eventId, JSON.stringify(event), eventId, now).run();
+  }
+  await pack(earlierId, 1);
+  assert.equal((await run()).cutReminders.sent, 0);
+  await pack(currentId, 2);
+  assert.equal((await run()).cutReminders.sent, 1);
+  assert.equal((await run()).cutReminders.sent, 0);
+  assert.deepEqual(delivered, ["chat44", "chat44", "43"]);
+});

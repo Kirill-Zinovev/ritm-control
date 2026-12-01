@@ -38,7 +38,11 @@ export type RoutingPreview = {
 };
 
 type ReviewLine = RoutingLine & { plannedQuantity: number };
-type Filter = "all" | Department | "skipped";
+export type SupplyReviewFilter = "all" | Department | "skipped" | "rounding";
+
+export function needsSupplyRounding(line: RoutingLine) {
+  return Boolean(line.rounding && !line.roundingDirection);
+}
 
 const DEPARTMENTS = [
   { id: "roll", label: "Рулонная печать", icon: Scroll },
@@ -198,24 +202,25 @@ function RoundingOptions({
 export function SupplyRoutingReview({
   name,
   lines,
+  filter,
   checking,
   disabled,
+  onFilterChange,
   onChoose,
   onRecheck,
 }: {
   name: string;
   lines: ReviewLine[];
+  filter: SupplyReviewFilter;
   checking: boolean;
   disabled: boolean;
+  onFilterChange: (filter: SupplyReviewFilter) => void;
   onChoose: (article: string, direction: RoundingDirection) => void;
   onRecheck: () => void;
 }) {
-  const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState(false);
   const skipped = lines.filter(isSkipped);
-  const pending = lines.some(
-    (line) => line.rounding && !line.roundingDirection,
-  );
+  const pendingLines = lines.filter(needsSupplyRounding);
   const totals = DEPARTMENTS.map((department) => {
     const planned = lines.filter(
       (line) => line.department === department.id && !isSkipped(line),
@@ -235,6 +240,9 @@ export function SupplyRoutingReview({
   );
   const filters = [
     { id: "all", label: "Все", count: lines.length },
+    ...(pendingLines.length
+      ? [{ id: "rounding", label: "Нужно округлить", count: pendingLines.length } as const]
+      : []),
     ...totals.map((department) => ({
       id: department.id,
       label: department.label,
@@ -242,12 +250,9 @@ export function SupplyRoutingReview({
     })),
     { id: "skipped", label: "Пропуск", count: skipped.length },
   ] as const;
-  const visibleLines = lines.filter(
-    (line) =>
-      filter === "all" ||
-      (filter === "skipped"
-        ? isSkipped(line)
-        : line.department === filter && !isSkipped(line)),
+  const visibleLines = filter === "rounding" ? pendingLines : lines.filter(
+    (line) => filter === "all" ||
+      (filter === "skipped" ? isSkipped(line) : line.department === filter && !isSkipped(line)),
   );
   const canExpand = filter === "all" && visibleLines.length > 5;
   const displayedLines =
@@ -275,7 +280,7 @@ export function SupplyRoutingReview({
         <div
           className="supply-review-filters"
           role="group"
-          aria-label="Фильтр по участкам"
+          aria-label="Фильтр позиций"
         >
           {filters.map(({ id, label, count }) => (
             <Button
@@ -283,15 +288,15 @@ export function SupplyRoutingReview({
               type="button"
               kind={id === filter ? "primary" : "secondary"}
               aria-pressed={id === filter}
-              onClick={() => setFilter(id)}
+              onClick={() => onFilterChange(id)}
             >
               {label} <span>{num(count)}</span>
             </Button>
           ))}
         </div>
-        {pending && (
+        {filter === "rounding" && (
           <p className="supply-review-guide">
-            Выберите округление для отмеченных позиций.
+            Выберите количество к запуску для каждой позиции.
           </p>
         )}
         {visibleLines.length > 0 ? (
@@ -446,7 +451,7 @@ export function SupplyRoutingReview({
         <strong className="supply-launch-total">
           {num(totalQuantity)} <small>шт.</small>
         </strong>
-        {pending && (
+        {pendingLines.length > 0 && (
           <small className="supply-launch-estimate">
             Итог уточнится после округления
           </small>

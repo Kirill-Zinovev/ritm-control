@@ -84,6 +84,28 @@ async function body(response, status = 200) {
   return data;
 }
 
+test("local Arkady reports delivery availability without using the imported Bitrix queue", async t => {
+  const { db, api, ownerRequest, open, outbound } = setup(t);
+  const store = new CloudStore(db);
+  const queued = { id: "hosted-event", status: "pending", department: "roll", message: "Historical notification" };
+  await store.withScope(scope => {
+    scope.meta("bitrixNotificationsEnabled", true);
+    scope.putOperation("bitrix-notification", queued);
+  });
+  const settings = await body(await open("/api/bitrix-settings"));
+  assert.equal(settings.mode, "local");
+  assert.equal(settings.configured, false);
+  assert.equal(settings.enabled, false);
+  assert.equal(settings.pending, 0);
+  await body(await api(ownerRequest("/api/bitrix-settings", undefined, false)), 401);
+  await body(await open("/api/bitrix-settings", { enabled: true }), 409);
+  await body(await open("/api/bitrix-setup/test", {}), 409);
+  await body(await open("/api/arkady/local-tick", {}), 403);
+  assert.equal(await store.readMeta("bitrixNotificationsEnabled"), true);
+  assert.deepEqual((await store.scope()).operations.get("bitrix-notification:hosted-event").value, queued);
+  assert.deepEqual(outbound, []);
+});
+
 test("local stocks keep both lists per department and sync plans, existing work and completion by stable UID", async t => {
   const { db, api, ownerRequest, open, signed } = setup(t);
   let positions = [];

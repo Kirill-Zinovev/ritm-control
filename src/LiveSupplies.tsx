@@ -19,7 +19,7 @@ import { buildProductionGroups, productionStoreName } from "./productionData";
 import { useCloudAuth } from "./CloudAuth";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileSpreadsheet } from "lucide-react";
-import { SupplyRoutingReview, type RoutingPreview, type RoundingDirection } from "./SupplyRoutingReview";
+import { SupplyRoutingReview, needsSupplyRounding, type RoutingPreview, type RoundingDirection, type SupplyReviewFilter } from "./SupplyRoutingReview";
 import "./supplyCreation.css";
 import {
   ArrowLeft,
@@ -731,6 +731,7 @@ export function LiveSuppliesWorkspace({
   const [routingPreview, setRoutingPreview] = useState<RoutingPreview | null>(
     null,
   );
+  const [reviewSelection, setReviewSelection] = useState<{ previewId: string; filter: SupplyReviewFilter }>();
   const supplyDialogBody = useRef<HTMLDivElement>(null);
   const [recoveryError, setRecoveryError] = useState("");
   const operationId = useRef("");
@@ -1414,7 +1415,11 @@ export function LiveSuppliesWorkspace({
     const choice = line.rounding?.choices.find(option => option.direction === line.roundingDirection);
     return { ...line, plannedQuantity: choice?.quantity ?? line.quantity };
   });
-  const pendingRounding = previewLines.some(line => line.rounding && !line.roundingDirection);
+  const pendingRoundingCount = previewLines.filter(needsSupplyRounding).length;
+  const pendingRounding = pendingRoundingCount > 0;
+  const selectedFilter = reviewSelection?.previewId === routingPreview?.id ? reviewSelection?.filter : undefined;
+  const reviewFilter = selectedFilter && (selectedFilter !== "rounding" || pendingRounding)
+    ? selectedFilter : pendingRounding ? "rounding" : "all";
   const plannedRows = roundedLines.filter(line => line.department && line.plannedQuantity > 0);
   const createReview = dialog === "create" && !needsPreview;
   const dialogReadOnly = busy || (!!operation && operation.status !== "failed");
@@ -1431,6 +1436,9 @@ export function LiveSuppliesWorkspace({
     setFormError("");
     setNotice("");
     setRoutingPreview(null);
+  };
+  const chooseReviewFilter = (filter: SupplyReviewFilter) => {
+    if (routingPreview) setReviewSelection({ previewId: routingPreview.id, filter });
   };
   const chooseSupplyRounding = (article: string, roundingDirection: RoundingDirection) => {
     setRoutingPreview(current => current?.input === routingInputKey ? {
@@ -3146,8 +3154,10 @@ export function LiveSuppliesWorkspace({
               <SupplyRoutingReview
                 name={dialog === "append" ? appendTarget?.name || "" : name}
                 lines={roundedLines}
+                filter={reviewFilter}
                 checking={checkingRouting}
                 disabled={formDisabled || !formAvailable}
+                onFilterChange={chooseReviewFilter}
                 onChoose={chooseSupplyRounding}
                 onRecheck={() => void submit(true)}
               />
@@ -3258,6 +3268,14 @@ export function LiveSuppliesWorkspace({
             ) : (
               <Button type="button" onClick={() => setDialog(null)} disabled={busy}>
                 {createReview ? "Закрыть" : "Отмена"}
+              </Button>
+            )}
+            {!needsPreview && pendingRounding && (
+              <Button type="button" disabled={formDisabled || !formAvailable} onClick={() => {
+                chooseReviewFilter("rounding");
+                supplyDialogBody.current?.scrollTo({ top: 0 });
+              }}>
+                Округлить ещё {num(pendingRoundingCount)} поз.
               </Button>
             )}
             <Button

@@ -268,19 +268,20 @@ export async function sendBitrixCutReminder(bindings, recipientId, issue, fetche
 }
 
 async function deliverBitrixNotification(bindings, event, fetcher, dialogId, requireReceipt = false) {
+  const notice = bindings.RITM_BITRIX_LOCAL_MODE === true ? { ...event, local: true } : event;
   let card=null;
-  if(bindings.ASSETS&&event.presentation){
+  if(bindings.ASSETS&&notice.presentation){
     // A preparation failure is safe to fall back from: no Bitrix request exists
     // yet. After any delivery attempt, never send a second/native replacement.
-    try {card=await renderArkadyCard(event,bindings.ASSETS);} catch { /* readable native fallback */ }
+    try {card=await renderArkadyCard(notice,bindings.ASSETS);} catch { /* readable native fallback */ }
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const payload=card?{
       botId:Number(bindings.RITM_BITRIX_BOT_ID),botToken:bindings.RITM_BITRIX_BOT_TOKEN,dialogId,
-      fields:{name:`arkady-${event.presentation.type}.png`,content:pngBase64(card.png),message:card.caption},
-    }:{BOT_ID:Number(bindings.RITM_BITRIX_BOT_ID),CLIENT_ID:bindings.RITM_BITRIX_BOT_TOKEN,DIALOG_ID:dialogId,...arkadyMessageFields(event),URL_PREVIEW:'N'};
+      fields:{name:`arkady-${notice.presentation.type}.png`,content:pngBase64(card.png),message:card.caption},
+    }:{BOT_ID:Number(bindings.RITM_BITRIX_BOT_ID),CLIENT_ID:bindings.RITM_BITRIX_BOT_TOKEN,DIALOG_ID:dialogId,...arkadyMessageFields(notice),URL_PREVIEW:'N'};
     const response = await fetcher(`${bindings.RITM_BITRIX_WEBHOOK_URL}${card?'imbot.v2.File.upload':'imbot.message.add'}`, {
       method: 'POST', redirect: 'manual', signal: controller.signal,
       headers: { 'content-type': 'application/json' },
@@ -294,7 +295,7 @@ async function deliverBitrixNotification(bindings, event, fetcher, dialogId, req
         // File.upload has no urlPreview option. Update only the acknowledged
         // message to remove the large Sheets unfurl, preserving image + caption.
         // A cosmetic update failure must never turn an accepted send into a retry.
-        if(['task-reminder','cut-mark-reminder'].includes(card.model.type)||card.model.sections.some(section=>section.url))try {
+        if(card.model.local||['task-reminder','cut-mark-reminder'].includes(card.model.type)||card.model.sections.some(section=>section.url))try {
           const update=await fetcher(`${bindings.RITM_BITRIX_WEBHOOK_URL}imbot.v2.Chat.Message.update`,{
             method:'POST',redirect:'manual',signal:AbortSignal.timeout(3000),
             headers:{'content-type':'application/json'},

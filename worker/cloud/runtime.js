@@ -64,6 +64,8 @@ import { arkadyWbIntake, arkadyWbIntakeMaxBytes } from "./arkadyWbIntake.js";
 import { ARKADY_COMPLETION_RECIPIENTS, bitrixConfigured, decryptBitrixConfig, drainBitrixNotifications, encryptBitrixConfig, sendBitrixNotification, sendBitrixTaskReminder, sendBitrixCutReminder, completionPraise, retireObsoleteBitrixNotifications } from './bitrixNotifications.js';
 import { cutReminderRecipients, cutReminderRecipientsKey, saveBitrixPreference, saveBitrixConfiguration, validateCutReminderRecipients } from './bitrixSettings.js';
 import { runArkadyCutReminders } from './arkadyCutReminders.js';
+import { localBitrixConfig, localBitrixSettings, localBitrixSetup } from './arkadyLocalBitrix.js';
+import { runLocalArkady } from './arkadyLocalWatch.js';
 import { listBitrixRecipients, readBitrixRecipient } from './bitrixRecipients.js';
 import { drainProductionTaskReminders, normalizeProductionTaskReminder, TASK_REMINDER_KIND } from './productionTaskReminders.js';
 import { productionTaskReminderVerifier } from './productionTaskReminderChecks.js';
@@ -524,6 +526,11 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
   const localProduction = localProductionEnabled(bindings);
   const localRouteUnavailable = () => new CloudError("local_production_route_unavailable", "Этот раздел пока не подключён к локальным данным.", 503);
   try {
+    if (path === "/api/arkady/local-tick" && localProduction) {
+      methods(request, ["POST"]);
+      requireMaintenance(request, bindings, "RITM_LOCAL_ARKADY_KEY");
+      return json(await runLocalArkady(bindings, new CloudStore(bindings.DB), { fetcher }));
+    }
     if (path === '/api/printing-workspace-feed') {
       methods(request,['GET']);
       if (!request.headers.has("authorization") && !request.headers.has("x-ritm-bridge-id") && hasSupplyReadSignature(request)) {
@@ -712,6 +719,27 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     }
     if (localProduction) {
       const store = new CloudStore(bindings.DB);
+      if (path === "/api/production-controls" && url.searchParams.get("view") === "bitrix-recipients") {
+        methods(request, ["GET"]);
+        if (principal?.role !== "owner")
+          throw new CloudError("owner_required", "Настройки бота доступны владельцу РИТМа.", 403);
+        const config = await localBitrixConfig(bindings, store);
+        return json({ ok: true, recipients: await listBitrixRecipients(config, fetcher) });
+      }
+      if (["/api/bitrix-settings", "/api/bitrix-setup", "/api/bitrix-setup/test"].includes(path)) {
+        if (principal?.role !== "owner")
+          throw new CloudError("owner_required", "Настройки бота доступны владельцу RITM.", 403);
+        if (path === "/api/bitrix-settings")
+          return json(await localBitrixSettings(request, bindings, store, { fetcher }));
+        methods(request, ["POST"]);
+        if (path === "/api/bitrix-setup")
+          return json(await localBitrixSetup(request, bindings, store, { fetcher }));
+        const config = await localBitrixConfig(bindings, store);
+        const result = await sendBitrixNotification({ ...config, RITM_BITRIX_LOCAL_MODE: true }, {
+          department: "roll", message: "🦎 Аркадий на связи. Проверка уведомлений с сервера ZZZ.",
+        }, fetcher, ARKADY_COMPLETION_RECIPIENTS[0]);
+        return json({ ok: true, results: { private: result.status } });
+      }
       if (["/api/stocks", "/api/stocks/preview", "/api/stocks/history", "/api/stocks/close", "/api/stocks/close/batch"].includes(path)) {
         if (!principal || !["owner", "manager"].includes(principal.role))
           throw new CloudError("stock_manager_scope_required", "Раздел доступен только из РИТМ.", 403);

@@ -6,7 +6,7 @@ import './arkadySettings.css';
 type HumorLevel = 'off' | 'sometimes' | 'always';
 type CutReminderRecipients = { roll: string | null; box: string | null };
 type BitrixRecipient = { id: string; name: string };
-type Settings = { configured: boolean; enabled: boolean; humorLevel: HumorLevel; chatId: string; pending: number; uncertain: number; lastSentAt: string | null; cutReminderRecipients?: CutReminderRecipients };
+type Settings = { mode?: 'local'; configured: boolean; enabled: boolean; humorLevel: HumorLevel; chatId: string; pending: number; uncertain: number; lastSentAt: string | null; cutReminderRecipients?: CutReminderRecipients };
 
 const noCutReminderRecipients: CutReminderRecipients = { roll: null, box: null };
 const cutReminderDepartments = [
@@ -20,6 +20,7 @@ export default function ArkadySettings() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [editingConnection, setEditingConnection] = useState(false);
   const [editingChat, setEditingChat] = useState(false);
   const [chatId, setChatId] = useState('');
   const [cutReminderDraft, setCutReminderDraft] = useState<CutReminderRecipients | null>(null);
@@ -28,6 +29,7 @@ export default function ArkadySettings() {
   const cutDirectoryRequest = useRef<AbortController | null>(null);
   const refreshSequence = useRef(0);
   const canManage = auth.role === 'owner';
+  const localMode = settings?.mode === 'local';
   async function request(path: string, body?: object, signal?: AbortSignal) {
     const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal, ...(body ? { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(body) } : {}) });
     const result = await response.json().catch(() => null);
@@ -36,11 +38,38 @@ export default function ArkadySettings() {
   }
   async function refresh() {
     const sequence = ++refreshSequence.current;
-    try { const current = await request('/api/bitrix-settings'); if (sequence === refreshSequence.current) { setSettings(current); setError(''); } }
+    setError('');
+    try {
+      const current = await request('/api/bitrix-settings', undefined, AbortSignal.timeout(15000));
+      if (sequence === refreshSequence.current) setSettings(current);
+    }
     catch (cause) { if (sequence === refreshSequence.current) setError(cause instanceof Error ? cause.message : 'Не удалось получить настройки.'); }
   }
   useEffect(() => { if (canManage) void refresh(); }, [canManage]);
   useEffect(() => () => cutDirectoryRequest.current?.abort(), [canManage]);
+
+  async function saveLocalConnection(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    setBusy(true);
+    setMessage('');
+    setError('');
+    try {
+      await request('/api/bitrix-setup', {
+        webhook: String(fields.get('webhook') ?? '').trim(),
+        clientId: String(fields.get('clientId') ?? '').trim(),
+      }, AbortSignal.timeout(20000));
+      form.reset();
+      setEditingConnection(false);
+      setMessage('Подключение Битрикс24 для ZZZ сохранено.');
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Не удалось сохранить подключение.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function loadCutRecipientDirectory() {
     cutDirectoryRequest.current?.abort();
@@ -126,8 +155,24 @@ export default function ArkadySettings() {
   return <section className="panel arkady-panel">
     <div className="arkady-heading"><img src="/ritm-chameleon.png" alt="Аркадий" /><div><h2>Аркадий на связи</h2><p>Уведомления о поставках и запасах для печатных участков.</p></div></div>
     {error && <Notice tone="warning">{error}</Notice>}{message && <Notice>{message}</Notice>}
-    {!settings ? <p>Загружаем настройки…</p> : <>
+    {!settings ? (
+      error ? <Button onClick={() => void refresh()}>Повторить</Button> : <p role="status">Загружаем настройки…</p>
+    ) : <>
       <div className="arkady-row"><div><h3>Подключение к Битрикс24</h3><p>{settings.configured ? 'Настройки подключения сохранены.' : 'Подключение не настроено или недоступно.'}</p><small>Последняя подтверждённая отправка: {settings.lastSentAt ? new Date(settings.lastSentAt).toLocaleString('ru-RU', {timeZone:'Europe/Moscow'}) : 'пока нет данных'}.</small></div><span className={`arkady-badge ${settings.configured ? 'ok' : ''}`}>{settings.configured ? 'Настроено' : 'Не настроено'}</span></div>
+      {localMode && (!settings.configured || editingConnection) && <div className="arkady-row">
+        <div>
+          <h3>Подключение на ZZZ</h3>
+          <p>Укажите адрес подключения и код бота. Аркадий проверит доступ к чатам и сохранит данные в зашифрованном виде.</p>
+          <form className="arkady-chat-form" onSubmit={saveLocalConnection} autoComplete="off">
+            <label htmlFor="arkady-local-webhook">Адрес подключения Битрикс24</label>
+            <input id="arkady-local-webhook" name="webhook" type="password" autoComplete="off" disabled={busy} required />
+            <label htmlFor="arkady-local-token">Код бота CLIENT_ID</label>
+            <input id="arkady-local-token" name="clientId" type="password" autoComplete="off" disabled={busy} required />
+            <Button kind="primary" disabled={busy}>Подключить</Button>
+            {settings.configured && <Button type="button" onClick={() => setEditingConnection(false)} disabled={busy}>Отмена</Button>}
+          </form>
+        </div>
+      </div>}
       <div className="arkady-row"><div><h3>Общий чат</h3><p>{settings.chatId === 'chat37628' ? 'RITM · Рулонная печать' : 'Чат Битрикс24'} · {settings.chatId || 'не выбран'}</p><small>Сюда приходят задания для рулонной печати и бокса. Добавьте Аркадия в новый чат до изменения ID.</small>{editingChat && <form className="arkady-chat-form" onSubmit={saveChat}><label htmlFor="arkady-chat-id">ID чата</label><input id="arkady-chat-id" value={chatId} onChange={event=>setChatId(event.target.value)} placeholder="Например, chat12345" required pattern="chat[0-9]+" /><Button kind="primary" disabled={busy}>Сохранить чат</Button><Button type="button" onClick={()=>setEditingChat(false)} disabled={busy}>Отмена</Button></form>}</div><div className="arkady-chat-actions"><Button onClick={()=>{setChatId(settings.chatId);setEditingChat(true);}} disabled={busy || !settings.configured}>Изменить чат</Button><a href="https://kaleidoskop.bitrix24.ru/online/" target="_blank" rel="noreferrer">Открыть Битрикс24 ↗</a></div></div>
       <div className="arkady-row"><div><h3>Автоматические уведомления</h3><p>{settings.enabled ? 'Включены' : 'Отключены'}</p><small>{settings.enabled ? 'Аркадий сообщает о новых заданиях и подтверждённой готовности печати и порезки.' : 'Новые сообщения не создаются. Ранее ожидавшие отправки остаются в очереди.'}</small></div><Button onClick={toggle} disabled={busy || !settings.configured}>{settings.enabled ? 'Отключить' : 'Включить'}</Button></div>
       <div className="arkady-row"><div><h3>Степень юмора</h3><p>Как часто Аркадий добавляет шутки к заданиям.</p><small>Важные данные всегда остаются в сообщении. Уже использованные шутки не повторяются.</small></div><label className="arkady-humor"><span>Частота шуток</span><select value={settings.humorLevel || 'always'} onChange={event => void changeHumor(event.target.value as HumorLevel)} disabled={busy}><option value="off">Без шуток</option><option value="sometimes">Иногда — каждое третье сообщение</option><option value="always">Максимум — в каждом сообщении</option></select></label></div>
@@ -135,7 +180,7 @@ export default function ArkadySettings() {
       <div className="arkady-row arkady-cut-reminders">
         <div className="arkady-cut-reminders-info">
           <h3>Контроль отметок порезки</h3>
-          <p>Когда печать готова и в РИТМ Сборке начали упаковку, Аркадий проверит отметки порезки в таблицах печати.</p>
+          <p>{localMode ? 'Когда печать готова и в РИТМ Сборке начали упаковку, Аркадий проверит отметки в локальной Печати.' : 'Когда печать готова и в РИТМ Сборке начали упаковку, Аркадий проверит отметки порезки в таблицах печати.'}</p>
           <small>Если отметок нет, выбранный резчик получит личное сообщение в Битрикс24. По тому же расхождению Аркадий напишет один раз.</small>
           {!cutRemindersAvailable && <small>Подключите Битрикс24 и включите автоматические уведомления, чтобы выбрать резчиков.</small>}
         </div>
@@ -170,7 +215,11 @@ export default function ArkadySettings() {
         </form>}
       </div>
       <div className="arkady-row"><div><h3>Состояние отправки</h3><p>Ожидают: {settings.pending} · Не подтверждены: {settings.uncertain}</p><small>Неподтверждённые сообщения автоматически не повторяются, чтобы избежать дублей.</small></div><Button onClick={() => void refresh()} disabled={busy}>Обновить</Button></div>
-      <div className="arkady-actions"><Button kind="primary" onClick={sendTest} disabled={busy || !settings.configured}>Отправить тест в личку Кириллу</Button><a href="/bitrix-setup" target="_blank" rel="noreferrer">Подключение и аватар ↗</a></div>
+      <div className="arkady-actions">
+        <Button kind="primary" onClick={sendTest} disabled={busy || !settings.configured}>Отправить тест в личку Кириллу</Button>
+        {localMode ? (settings.configured && !editingConnection && <Button onClick={() => setEditingConnection(true)} disabled={busy}>Изменить подключение</Button>) :
+          <a href="/bitrix-setup" target="_blank" rel="noreferrer">Подключение и аватар ↗</a>}
+      </div>
     </>}
   </section>;
 }

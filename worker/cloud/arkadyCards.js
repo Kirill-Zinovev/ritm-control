@@ -9,6 +9,8 @@ const validQuantity = value => Number.isSafeInteger(value) && value > 0;
 const labels = {roll: 'Рулонная печать', box: 'Бокс'};
 const banner = 'https://ritm-erp.zinovevkirill234.chatgpt.site/images/arkady-notification-v2.png';
 const suppliesUrl = 'https://ritm-erp.zinovevkirill234.chatgpt.site/?page=supplies';
+const localSuppliesUrl = 'https://zzz:8671/?page=supplies';
+const suppliesLinkTitle = 'Открыть поставки в RITM';
 const taskCheckLabels = {
   production: 'Печать и порезка ещё не завершены.',
   packing: 'Упаковка ещё не завершена.',
@@ -16,6 +18,9 @@ const taskCheckLabels = {
 };
 const delimiter = () => ({DELIMITER: {COLOR: '#e3eaf2', SIZE: 1}});
 const grid = (name, value, display = 'ROW', extra = {}) => ({NAME: name, VALUE: value, DISPLAY: display, ...extra});
+const suppliesLink = url => ({GRID: [grid('', suppliesLinkTitle, 'BLOCK', {LINK: url, COLOR: '#2563eb'})]});
+const suppliesCaption = url => '[URL=' + url + ']' + suppliesLinkTitle + ' ↗[/URL]';
+const bannerBlocks = local => local ? [] : [{IMAGE: [{NAME: 'Аркадий · RITM', LINK: banner, PREVIEW: banner, WIDTH: 642, HEIGHT: 214}]}];
 
 export function assignmentPresentation({kind, action, title, urgent, sections, manager, joke = ''}) {
   return {
@@ -84,6 +89,8 @@ export function cutMarkReminderPresentation({name, department, articleCount, art
 // production data or consumes another joke/praise sequence.
 export function arkadyCardContent(event) {
   const card=event.presentation;
+  const local = event.local === true;
+  const delivery = local ? { local } : {};
   if (card?.version === 1 && card.type === 'cut-mark-reminder' && labels[card.department] &&
       validQuantity(card.articleCount) && Array.isArray(card.articles)) {
     const remaining = card.articleCount - card.articles.length;
@@ -91,13 +98,13 @@ export function arkadyCardContent(event) {
       type: card.type, heading: cutMarkTask, subtitle: cutMarkReason, subject: card.title,
       department: labels[card.department], status: `Не хватает отметок · ${articles(card.articleCount)}`,
       selection: [...card.articles, ...(remaining > 0 ? [`ещё ${number(remaining)}`] : [])].join(' · '),
-      url: sheetUrl(card.url),
+      url: local ? '' : sheetUrl(card.url), ...delivery,
     };
   }
   if (card?.version === 1 && card.type === 'task-reminder') return {
     type: card.type, urgent: card.urgent, heading: 'Напоминание о задаче',
     subject: card.title, task: card.task, note: card.note, selection: card.selection,
-    subtitle: card.result, sections: [],
+    subtitle: card.result, sections: [], ...delivery,
   };
   if(card?.version!==1||!['assignment','completion','reminder'].includes(card.type))return null;
   const stock=card.kind==='stock',done=card.type==='completion',reminder=card.type==='reminder';
@@ -106,7 +113,7 @@ export function arkadyCardContent(event) {
     department:row.department,label:labels[row.department],quantity:row.quantity,
     articles:validQuantity(row.articles)?row.articles:stock?(row.entries||[]).length:null,
     entries:stock?(row.entries||[]).filter(row=>validQuantity(row.quantity)).map(row=>({article:text(row.article,120),quantity:row.quantity})):[],
-    url:sheetUrl(row.url),
+    url:local?'':sheetUrl(row.url),
   }));
   if(!sections.length)return null;
   const heading=done?'Печать и порезка готовы':reminder?'Задание ждёт старта':card.action==='append'?'Товары добавлены в поставку':card.urgent?'Срочное задание':stock?'Задание на запасы':'Новая поставка';
@@ -117,14 +124,15 @@ export function arkadyCardContent(event) {
     // A prominent subject panel replaces the former tiny destination pill.
     subject:`${stock?'Запасы · ':''}${text(card.title,180)}`,
     sections,count,quantity:sections.reduce((sum,row)=>sum+row.quantity,0),manager:text(card.manager,180),joke:text(card.joke,500),
-    totalLabel:card.type==='assignment'&&card.action==='append'?'Добавлено':'Всего',
+    totalLabel:card.type==='assignment'&&card.action==='append'?'Добавлено':'Всего', ...delivery,
   };
 }
 
 export function arkadyCardCaption(model) {
+  if (model.local === true) return suppliesCaption(localSuppliesUrl);
   if (model.type === 'cut-mark-reminder' && model.url) return '[URL=' + model.url + ']Открыть лист печати ↗[/URL]';
   if (['task-reminder', 'cut-mark-reminder'].includes(model.type))
-    return '[URL=' + suppliesUrl + ']Открыть поставки в RITM ↗[/URL]';
+    return suppliesCaption(suppliesUrl);
   // Every raster scenario has the same boundary: content in the card, only
   // verified source links below it. Large lists never become a text appendix.
   return model.sections
@@ -137,39 +145,50 @@ export function arkadyCardCaption(model) {
 // remain clickable on desktop and mobile. No HTML or embedded script is sent.
 export function arkadyMessageFields(event) {
   const card = event.presentation;
+  const local = event.local === true;
   if (card?.type === 'cut-mark-reminder') {
     const model = arkadyCardContent(event);
-    if (!model) return {MESSAGE: event.message};
+    if (!model) return fallbackFields(event);
     const blocks = [
       {GRID: [grid(model.heading, model.subject, 'BLOCK', {WIDTH: 560}), grid('Участок', model.department)]},
       {MESSAGE: model.subtitle},
       {GRID: [grid(model.status, model.selection)]},
-      {GRID: [grid('', model.url ? 'Открыть лист печати' : 'Открыть поставки в RITM', 'BLOCK', {LINK: model.url || suppliesUrl, COLOR: '#2563eb'})]},
+      model.url ? {GRID: [grid('', 'Открыть лист печати', 'BLOCK', {LINK: model.url, COLOR: '#2563eb'})]}
+        : suppliesLink(local ? localSuppliesUrl : suppliesUrl),
     ];
     return {MESSAGE: 'Аркадий · RITM', ATTACH: {ID: 1, COLOR: '#c66b10', BLOCKS: blocks}};
   }
   if (card?.version === 1 && card.type === 'task-reminder') {
-    const blocks = [{IMAGE: [{NAME: 'Аркадий · RITM', LINK: banner, PREVIEW: banner, WIDTH: 642, HEIGHT: 214}]}];
+    const blocks = bannerBlocks(local);
     blocks.push({GRID: [grid('Напоминание о задаче', card.title, 'BLOCK', {WIDTH: 560}), grid('Задача', card.task)]});
     if (card.note) blocks.push({MESSAGE: card.note});
     if (card.selection) blocks.push({GRID: [grid('Артикулы', card.selection)]});
     if (card.result) blocks.push({MESSAGE: card.result});
-    blocks.push({GRID: [grid('', 'Открыть поставки в RITM', 'BLOCK', {LINK: suppliesUrl, COLOR: '#2563eb'})]});
+    blocks.push(suppliesLink(local ? localSuppliesUrl : suppliesUrl));
     return {MESSAGE: '🦎 Аркадий', ATTACH: {ID: 1, COLOR: card.urgent ? '#c66b10' : '#2563eb', BLOCKS: blocks}};
   }
-  if (card?.version !== 1 || !['assignment', 'completion', 'reminder'].includes(card.type)) return {MESSAGE: event.message};
+  if (card?.version !== 1 || !['assignment', 'completion', 'reminder'].includes(card.type)) return fallbackFields(event);
   // Keep the fallback as one bounded card too, even for long article names.
   // The complete membership remains in the presentation and linked source.
   for (const articleLimit of [40, 20, 10, 0]) {
-    const fields = nativeCardFields(card, articleLimit);
+    const fields = nativeCardFields(card, articleLimit, local);
     if (new TextEncoder().encode(JSON.stringify(fields.ATTACH)).length <= 28000) return fields;
   }
-  return {MESSAGE: event.message};
+  return fallbackFields(event);
 }
 
-function nativeCardFields(card, articleLimit) {
+function fallbackFields(event) {
+  if (event.local !== true) return {MESSAGE: event.message};
+  const message = String(event.message || '')
+    .replace(/\[\/?URL(?:=[^\]\r\n]*)?\]/giu, '')
+    .replace(/https?:\/\/(?:docs\.google\.com|(?:[a-z0-9-]+\.)+chatgpt\.site)(?=[:/#?\s\]]|$)[^\s\[\]]*/giu, '')
+    .trim();
+  return {MESSAGE: [message, suppliesCaption(localSuppliesUrl)].filter(Boolean).join('\n\n')};
+}
+
+function nativeCardFields(card, articleLimit, local) {
   const color = card.type === 'completion' ? '#16a34a' : card.urgent || card.type === 'reminder' ? '#c66b10' : '#2563eb';
-  const blocks = [{IMAGE: [{NAME: 'Аркадий · RITM', LINK: banner, PREVIEW: banner, WIDTH: 642, HEIGHT: 214}]}];
+  const blocks = bannerBlocks(local);
   let heading;
   if (card.type === 'assignment') {
     heading = card.urgent ? 'СРОЧНОЕ ЗАДАНИЕ' : card.kind === 'stock' ? 'НОВОЕ ЗАДАНИЕ · ЗАПАСЫ' : card.action === 'append' ? 'ТОВАРЫ ДОБАВЛЕНЫ В ПОСТАВКУ' : 'НОВАЯ ПОСТАВКА';
@@ -178,7 +197,7 @@ function nativeCardFields(card, articleLimit) {
     for (const section of card.sections) {
       blocks.push(delimiter());
       blocks.push({GRID: [grid(labels[section.department], `${articles(section.articles)} · ${number(section.quantity)} шт.`, 'BLOCK', {WIDTH: 560})]});
-      if (card.kind === 'stock') appendArticles(blocks, section.entries, articleLimit);
+      if (card.kind === 'stock') appendArticles(blocks, section.entries, articleLimit, local);
     }
     blocks.push(delimiter());
     const count = card.sections.reduce((sum, row) => sum + row.articles, 0), quantity = card.sections.reduce((sum, row) => sum + row.quantity, 0);
@@ -191,26 +210,32 @@ function nativeCardFields(card, articleLimit) {
       for (const section of card.sections) {
         blocks.push(delimiter());
         blocks.push({GRID:[grid(labels[section.department],`${number(section.quantity)} шт.`)]});
-        appendArticles(blocks, section.entries, articleLimit);
+        appendArticles(blocks, section.entries, articleLimit, local);
       }
       if (card.manager) blocks.push({GRID:[grid('Добавил(а)',card.manager)]});
     } else {
       const quantity = validQuantity(card.articles) ? `${articles(card.articles)} · ${number(card.quantity)} шт.` : `${number(card.quantity)} шт.`;
       blocks.push({GRID: [grid('Участок', labels[card.department] || ''), grid('Количество', quantity)]});
-      if (card.kind === 'stock') {blocks.push(delimiter()); appendArticles(blocks, card.entries, articleLimit);}
+      if (card.kind === 'stock') {blocks.push(delimiter()); appendArticles(blocks, card.entries, articleLimit, local);}
     }
   }
   if (card.joke) {blocks.push(delimiter()); blocks.push({MESSAGE: card.joke});}
-  const sections = Array.isArray(card.sections) ? card.sections : [{department: card.department, url: card.url}];
-  for (const section of sections) appendLink(blocks, section.department, section.url);
+  if (local) blocks.push(suppliesLink(localSuppliesUrl));
+  else {
+    const sections = Array.isArray(card.sections) ? card.sections : [{department: card.department, url: card.url}];
+    for (const section of sections) appendLink(blocks, section.department, section.url);
+  }
   const attach = {ID: 1, COLOR: color, BLOCKS: blocks};
   return {MESSAGE: '🦎 Аркадий', ATTACH: attach};
 }
 
-function appendArticles(blocks, entries, limit) {
+function appendArticles(blocks, entries, limit, local) {
   const shown = entries.slice(0, limit);
   if (shown.length) blocks.push({GRID: shown.map(row => grid(row.article, `${number(row.quantity)} шт.`))});
-  if (entries.length > shown.length) blocks.push({MESSAGE: `Ещё ${number(entries.length - shown.length)} артикулов — полный список в таблице участка.`});
+  if (entries.length > shown.length) {
+    const source = local ? 'в РИТМ' : 'в таблице участка';
+    blocks.push({MESSAGE: `Ещё ${number(entries.length - shown.length)} артикулов — полный список ${source}.`});
+  }
 }
 
 function appendLink(blocks, department, url) {

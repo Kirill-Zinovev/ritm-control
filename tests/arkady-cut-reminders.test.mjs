@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runArkadyCutReminders } from '../worker/cloud/arkadyCutReminders.js';
+import { localBitrixStore } from '../worker/cloud/arkadyLocalBitrix.js';
 import { sendBitrixCutReminder } from '../worker/cloud/bitrixNotifications.js';
 import { cutReminderRecipientsKey, validateCutReminderRecipients } from '../worker/cloud/bitrixSettings.js';
 import { CloudStore } from '../worker/cloud/store.js';
@@ -117,6 +118,47 @@ test('revision mismatch and unavailable directory defer the check; an ambiguous 
   assert.equal((await run(makeSnapshot({ revision: 1 }))).uncertain, 1);
   assert.equal((await run(makeSnapshot({ revision: 1 }))).sent, 0);
   assert.equal(sends, 1);
+});
+
+test('native cut reminders reserve only a current local snapshot and use its confirmed packing', async t => {
+  const { store, makeSnapshot } = fixture(t);
+  const local = localBitrixStore(store);
+  await local.withScope(scope => {
+    scope.meta(cutReminderRecipientsKey, { roll: '42', box: null });
+    scope.meta('bitrixNotificationsEnabled', true);
+  });
+  const printing = makeSnapshot({ revision: 1 });
+  const [packed] = printing._assemblyStages.packing.events;
+  printing._assemblyStages.packing.events = [];
+  let current = false, checks = 0;
+  const localSource = {
+    supplies: [{ id: shipmentId, name: 'Локальная поставка' }],
+    workEvents: [{
+      kind: 'work', operation: 'packing', eventId: packed.eventId, shipmentId,
+      positionId: packed.positionId, sku: packed.article, qty: packed.quantity, createdAt: packed.createdAt,
+    }],
+    async isCurrent() {
+      assert.equal(await store.leaseIsActive('local-arkady'), true);
+      assert.equal(await store.leaseIsActive('production'), false);
+      checks++;
+      return current;
+    },
+  };
+  const messages = [];
+  const run = () => runArkadyCutReminders(local, printing, {
+    localSource, readRecipient: async id => ({ id }),
+    send: async (id, event) => { messages.push({ id, event }); return { status: 'sent' }; },
+  });
+  assert.equal((await run()).sent, 0);
+  assert.equal(checks, 1);
+  current = true;
+  assert.equal((await run()).sent, 1);
+  assert.equal((await run()).sent, 0);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].id, '42');
+  assert.equal(messages[0].event.name, 'Локальная поставка');
+  assert.deepEqual(messages[0].event.articles, [packed.article]);
+  assert.equal(await store.readMeta('arkadyCutReminderStateV1'), null);
 });
 
 test('confirmed packing from the new assembly journal counts, canceled work does not', async t => {

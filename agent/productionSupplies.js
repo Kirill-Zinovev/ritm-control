@@ -101,8 +101,8 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false} 
     const matches = selectSupplyCatalogEntries(candidates, selectedShop);
     const skip = issue => ({ ...line, machine: "", department: null, issue });
     if (!matches.length) return skip(selectedShop
-      ? "Артикул не найден в справочнике Assembly для указанного магазина"
-      : "Артикул не найден в справочнике Assembly");
+      ? "Артикул не найден в справочнике РИТМ Сборки для указанного магазина"
+      : "Артикул не найден в справочнике РИТМ Сборки");
     const machines = unique(matches, "machine");
     const extensions = unique(matches, "printExtension");
     if (machines.size !== 1 || extensions.size !== 1)

@@ -6,7 +6,7 @@ const stateKey = 'arkadyCutReminderStateV1';
 const scanLimit = 4;
 const maxSnapshotAge = 15 * 60 * 1000;
 
-export async function runArkadyCutReminders(store, printing, { readRecipient, send }) {
+export async function runArkadyCutReminders(store, printing, { readRecipient, send, localSource }) {
   const [saved, enabled] = await Promise.all([
     store.readMeta(cutReminderRecipientsKey),
     store.readMeta('bitrixNotificationsEnabled'),
@@ -20,10 +20,9 @@ export async function runArkadyCutReminders(store, printing, { readRecipient, se
       !printing.ok || printing.stale || printing.refreshFailed || printing.refreshInProgress || !printing._assemblyStages)
     return { checked: 0, sent: 0 };
 
-  const [registry, workEvents] = await Promise.all([
-    store.readMeta('productionSupplies'),
-    readAssemblyV2Events(store),
-  ]);
+  const [registry, workEvents] = localSource
+    ? [localSource.supplies, localSource.workEvents]
+    : await Promise.all([store.readMeta('productionSupplies'), readAssemblyV2Events(store)]);
   const assembly = overlayPrintingV2(printing, workEvents);
   const { events, resolvedKeys } = evaluateArkadyCutWatch({ printing: assembly, supplies: registry || [], now });
   const targets = events.filter(event => recipients[event.department]);
@@ -41,10 +40,13 @@ export async function runArkadyCutReminders(store, printing, { readRecipient, se
     } catch { /* Leave issues eligible for the next scan when the directory recovers. */ }
   }
 
-  const claimed = await store.withScope(scope => {
-    if (scope.meta('bitrixNotificationsEnabled') === false ||
-        (scope.meta('productionSupplyRevision') || null) !== (printing.productionSupplyRevision || null) ||
-        (scope.meta('printingMoveRevision') || null) !== (printing.productionMoveRevision || null)) return [];
+  const claimed = await store.withScope(async scope => {
+    if (scope.meta('bitrixNotificationsEnabled') === false) return [];
+    const currentSource = localSource
+      ? await localSource.isCurrent(scope)
+      : (scope.meta('productionSupplyRevision') || null) === (printing.productionSupplyRevision || null) &&
+        (scope.meta('printingMoveRevision') || null) === (printing.productionMoveRevision || null);
+    if (!currentSource) return [];
     const current = cutReminderRecipients(scope.meta(cutReminderRecipientsKey));
     const previous = scope.meta(stateKey);
     if (snapshotAt < (previous?.snapshotAt || 0)) return [];

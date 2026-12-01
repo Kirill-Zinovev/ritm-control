@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assignmentPresentation, stockCompletionPresentation, supplyWatchPresentation, arkadyMessageFields} from '../worker/cloud/arkadyCards.js';
+import {
+  arkadyCardCaption, arkadyCardContent, arkadyMessageFields, assignmentPresentation, cutMarkReminderPresentation,
+  stockCompletionPresentation, supplyWatchPresentation, taskReminderPresentation,
+} from '../worker/cloud/arkadyCards.js';
 import {queueBitrixNotifications, sendBitrixNotification, drainBitrixNotifications, encryptBitrixConfig} from '../worker/cloud/bitrixNotifications.js';
 
 const scope = () => ({operations:new Map(),values:new Map(),meta(key,value){if(arguments.length===1)return structuredClone(this.values.get(key));this.values.set(key,structuredClone(value));},putOperation(kind,value){this.operations.set(`${kind}:${value.id}`,{kind,value});},checkpoint:async()=>{}});
@@ -8,6 +11,39 @@ const config={RITM_BITRIX_WEBHOOK_URL:'https://kaleidoskop.bitrix24.ru/rest/1/te
 const link=id=>`https://docs.google.com/spreadsheets/d/test-${id}/edit#gid=7`;
 const assignment=overrides=>assignmentPresentation({kind:'production',title:'OZON МОСКВА · Магазин 1',urgent:false,manager:'Кирилл',joke:'План разложен, станки предупреждены.',sections:[{department:'roll',articles:147,quantity:5020,url:link('roll')},{department:'box',articles:127,quantity:5325,url:link('box')}],...overrides});
 const contents=fields=>JSON.stringify(fields.ATTACH);
+
+test('local card and image links open ZZZ for each notification kind', () => {
+  const entries = Array.from({length: 41}, (_, index) => ({article: 'STOCK' + index, quantity: 1}));
+  const presentations = [
+    assignment(),
+    supplyWatchPresentation({kind: 'completion', department: 'roll', name: 'OZON', quantity: 20, url: link('roll')}),
+    stockCompletionPresentation({destination: 'warehouse', quantity: 41, sections: [{department: 'box', sheetId: 7, entries}]},
+      {documentId: 'stock-box'}),
+    cutMarkReminderPresentation({name: 'OZON', department: 'box', articles: ['STOCK0'], url: link('box')}),
+    taskReminderPresentation({check: 'production'}, [{title: 'Проверить поставку', shipmentName: 'OZON', article: 'STOCK0'}]),
+  ];
+  const localUrl = 'https://zzz:8671/?page=supplies';
+  for (const presentation of presentations) {
+    const event = {local: true, presentation};
+    const fields = arkadyMessageFields(event);
+    const links = fields.ATTACH.BLOCKS.flatMap(block => block.GRID || []).filter(row => row.LINK);
+    assert.deepEqual(links.map(row => row.LINK), [localUrl]);
+    assert.doesNotMatch(contents(fields), /docs\.google\.com|chatgpt\.site|IMAGE|таблице/);
+    const model = arkadyCardContent(event);
+    assert.equal(model.local, true);
+    assert.equal(arkadyCardCaption(model), '[URL=' + localUrl + ']Открыть поставки в RITM ↗[/URL]');
+  }
+});
+
+test('plain local fallback retains readable content and drops imported hosted links', () => {
+  const message = 'Поставка готова. [URL=' + link('box') + ']Проверить состав[/URL] ' +
+    'https://ritm-erp.zinovevkirill234.chatgpt.site/?page=supplies';
+  const fields = arkadyMessageFields({local: true, message});
+  assert.match(fields.MESSAGE, /Поставка готова\. Проверить состав/);
+  assert.match(fields.MESSAGE, /https:\/\/zzz:8671\/\?page=supplies/);
+  assert.doesNotMatch(fields.MESSAGE, /docs\.google\.com|chatgpt\.site/);
+  assert.equal(arkadyMessageFields({message}).MESSAGE, message);
+});
 
 test('new supply card keeps each verified department, exact counts, manager, humor and clickable sheet links',()=>{
   const event={message:'legacy',presentation:assignment()},before=structuredClone(event),fields=arkadyMessageFields(event),body=contents(fields);
