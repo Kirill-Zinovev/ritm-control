@@ -12,7 +12,7 @@ import type { Carton, Snapshot } from "../shared/model";
 
 test("warehouse manager filters and complete Excel include open/closed reserve cartons and more than 30 items without changing stock",async t=>{
  const db=await openDatabase();t.after(()=>db.sqlite.close());const f=await bootstrap(db),at=new Date().toISOString();
- for(const [id,label,market,shop,state] of [['a','1скл1','OZON','1','open'],['b','2скл1','OZON','2','closed'],['c','1скл2','WB','1','open']]){
+ for(const [id,label,market,shop,state] of [['a','1скл1','OZON','1','open'],['b','2 Скл1','OZON','2','closed'],['c','1скл2','WB','1','open']]){
   db.sqlite.prepare('insert into av2_warehouse_cartons(id,label,market,store,state,created_at) values(?,?,?,?,?,?)').run(id,label,market,shop,state,at);
  }
  for(let i=0;i<32;i++)db.sqlite.prepare('insert into av2_warehouse_receipts(id,carton_id,sku,name,search,qty,employee_id,employee,supply,comment,actor,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?)').run('r'+i,'a','SKU'+i,'Товар '+i,'SKU'+i,2,f.employee.id,f.employee.name,'На склад','','test',at);
@@ -22,15 +22,21 @@ test("warehouse manager filters and complete Excel include open/closed reserve c
  assert.equal((await read()).total,3);
  assert.deepEqual((await read('?summary=1')).summary,{qty:64,openCount:2});
  assert.deepEqual((await read('?summary=1&market=OZON&store=1&q=1СКЛ1')).summary,{qty:64,openCount:1});
+ const spacedSearch = encodeURIComponent('1\u00a0СКЛ 1');
+ assert.deepEqual(await read(`?summary=1&market=OZON&store=1&q=${spacedSearch}`),
+   await read('?summary=1&market=OZON&store=1&q=1скл1'));
+ assert.equal((await read(`?page=1&market=OZON&store=1&q=${spacedSearch}`)).total,1);
+ assert.equal((await read('?q=2скл1')).cartons[0].id,'b');
+ assert.equal((await read('?q=sku11')).cartons[0].id,'a');
  assert.deepEqual((await read('?summary=1&state=closed')).summary,{qty:0,openCount:0});
  assert.deepEqual((await read('?summary=1&page=1')).summary,{qty:64,openCount:2});
  const summaryUrl='https://local/api/warehouse?summary=1';
  assert.deepEqual((await (await api(new Request(summaryUrl),db,'manager','manager')).json()).summary,{qty:64,openCount:2});
  assert.equal((await (await api(new Request(summaryUrl),db,'collector','collector')).json()).summary,undefined);
  assert.equal((await read('?market=OZON&store=1&state=open')).cartons[0].label,'1скл1');
- assert.equal((await read('?state=closed')).cartons[0].label,'2скл1');
+ assert.equal((await read('?state=closed')).cartons[0].id,'b');
  assert.equal((await read('?export=all')).cartons.length,3);
- const filteredExport=await read('?export=all&market=OZON&store=1&state=open');
+ const filteredExport=await read(`?export=all&market=OZON&store=1&state=open&q=${spacedSearch}`);
  assert.equal(filteredExport.cartons.length,1);
  assert.equal(filteredExport.cartons[0].items.length,32);
  assert.equal((await read('?q=1СКЛ1')).cartons[0].items.length,30);

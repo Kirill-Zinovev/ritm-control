@@ -73,6 +73,7 @@ export async function readWarehouse(
       Math.min(10000, Number(url.searchParams.get("itemPage")) || 0),
     ) | 0;
   const search = catalogKey(url.searchParams.get("q") || "").slice(0, 150);
+  const cartonSearch = cartonNumberKey(search).replace(/\s+/gu, "");
   const carton = url.searchParams.get("carton") || "";
   const exporting=url.searchParams.has("export");
   const includeSummary = !exporting && url.searchParams.get("summary") === "1";
@@ -81,9 +82,11 @@ export async function readWarehouse(
   check(Array.isArray(ids)&&ids.length<=warehouseExportSelectionLimit&&ids.every(id=>typeof id==='string'&&id.length<=300),`Выберите не больше ${warehouseExportSelectionLimit} складских коробов.`);
   if(exporting&&!exportAll)check(ids.length>0,"Выберите складские короба.");
   const market=url.searchParams.get("market")||"", shop=url.searchParams.get("store")||"", status=url.searchParams.get("state")||"";
-  const filter = `(?='' or c.id=?) and (?='' or instr(lower(c.label),?)>0 or exists(select 1 from av2_warehouse_receipts r where r.carton_id=c.id and r.voided_at is null and instr(r.search,?)>0))
+  // SQLite lower() is ASCII-only, so fold the warehouse number prefix explicitly.
+  const labelKey = "replace(replace(replace(replace(lower(c.label),' ',''),'С','с'),'К','к'),'Л','л')";
+  const filter = `(?='' or c.id=?) and (?='' or instr(${labelKey},?)>0 or exists(select 1 from av2_warehouse_receipts r where r.carton_id=c.id and r.voided_at is null and instr(r.search,?)>0))
     and (?='' or c.market=?) and (?='' or c.store=?) and (?='' or c.state=?) ${exporting&&!exportAll?'and c.id in(select value from json_each(?))':''}`;
-  const args = [carton, carton, search, search.toLocaleLowerCase("ru"), search,market,market,shop,shop,status,status,...(exporting&&!exportAll?[JSON.stringify(ids)]:[])];
+  const args = [carton, carton, search, cartonSearch, search,market,market,shop,shop,status,status,...(exporting&&!exportAll?[JSON.stringify(ids)]:[])];
   const offset=exporting?0:page*5;
   const selection = `select c.id from av2_warehouse_cartons c where ${filter} order by c.created_at desc,c.id desc limit ${exportAll?500:exporting?warehouseExportSelectionLimit:5} offset ?`;
   const batch = await store.readBatch([
