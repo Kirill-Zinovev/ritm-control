@@ -8,7 +8,7 @@ import { completionPraise, decryptBitrixConfig, drainBitrixNotifications, queueB
 import { readBitrixRecipient } from "./bitrixRecipients.js";
 import { cutReminderRecipients, cutReminderRecipientsKey } from "./bitrixSettings.js";
 import { readLocalPrintingState } from "./local-printing-state.mjs";
-import { localProductionSource } from "./localProduction.js";
+import { localProductionSource, readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockHistory } from "./localStocks.js";
 
 const departments = ["roll", "box"];
@@ -35,6 +35,12 @@ function supplyAssignment(receipt) {
       ...step, lines: receipt.lines.filter(line => line.department === step.department),
     })),
   };
+}
+
+function noticeShipmentId(id) {
+  const assignment = /^production:([a-f0-9-]{36}):(?:shared|roll|box)$/i.exec(id);
+  if (assignment) return "RITM-SUPPLY-" + assignment[1];
+  return /^watch:(RITM-SUPPLY-[a-f0-9-]{36}):(?:roll|box):complete$/i.exec(id)?.[1];
 }
 
 function stockAssignment(receipt) {
@@ -134,12 +140,12 @@ export async function runLocalArkady(bindings, store, {
   catch { return { ok: true, queued: 0 }; }
 
   const now = store.now();
-  const [production, stocks] = await Promise.all([
-    store.readOperationsByKind("local-production-supply").then(rows => rows.filter(row =>
-      row.action === "create" && verifiedAfter(row.status, row.createdAt, since, now))),
+  const [productionReceipts, stocks] = await Promise.all([
+    readLocalSupplyReceipts(store),
     store.readOperationsByKind("local-stock").then(rows => rows.filter(row =>
       row.added?.length && verifiedAfter(row.operation?.status, row.date, since, now))),
   ]);
+  const production = productionReceipts.active.filter(row => row.action === "create" && verifiedAfter(row.status, row.createdAt, since, now));
   const recipients = cutReminderRecipients(previous.meta(cutReminderRecipientsKey));
   const checkCut = production.length > 0 && Boolean(recipients.roll || recipients.box);
   const pendingSupplyReports = production.filter(receipt => receipt.supply.parts.some(part =>
@@ -152,8 +158,13 @@ export async function runLocalArkady(bindings, store, {
   const printing = printingSource.value;
   const productionDone = printing ? supplyCompletions(printing, pendingSupplyReports, now) : [];
 
-  const queued = await outbox.withScope(scope => {
+  const queued = await outbox.withScope(async scope => {
     if (activationTime(scope) !== since) return null;
+    if (await store.readMeta("localProductionRevision") !== productionReceipts.revision) return null;
+    for (const { value } of scope.operations.values()) {
+      if (value.status === "pending" && productionReceipts.retiredIds.has(noticeShipmentId(value.id)))
+        scope.putOperation("bitrix-notification", { ...value, status: "superseded" });
+    }
     let count = 0;
     for (const receipt of production)
       count += queueBitrixNotifications(scope, supplyAssignment(receipt),

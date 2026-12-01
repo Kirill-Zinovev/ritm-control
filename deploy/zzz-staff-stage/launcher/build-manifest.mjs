@@ -69,9 +69,13 @@ async function packProgram(dist, client, entries) {
 
 async function packPrinting(dist) {
   const metadata = JSON.parse(await readFile(path.join(dist, 'printing-app/release.json'), 'utf8'));
-  if (metadata.version !== 30 || metadata.feature !== 'stock-queues' ||
-      metadata.clientCommit !== '7b9b1f6720017315ff07c405a26e9ef6ef4b04bf' ||
-      metadata.workerCommit !== metadata.clientCommit) throw Error('Expected the verified printing stock release.');
+  const knownReleases = [
+    { version: 30, feature: 'stock-queues', commit: '7b9b1f6720017315ff07c405a26e9ef6ef4b04bf' },
+    { version: 31, feature: 'local-supply-retirements', commit: 'e781b6228a1e1d99ad744c238177b6bad99ddb57' },
+  ];
+  if (metadata.workerCommit !== metadata.clientCommit || !knownReleases.some(release =>
+    metadata.version === release.version && metadata.feature === release.feature && metadata.clientCommit === release.commit
+  )) throw Error('Expected a verified printing release.');
   return packProgram(dist, 'printing-app/client', printingFiles);
 }
 const files = await Promise.all(paths.map(async relative => ({ path: relative,

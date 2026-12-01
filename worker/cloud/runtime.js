@@ -26,7 +26,7 @@ import { isPrintingWorkMonth, readD1PrintingWork } from "./printingD1Work.js";
 import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingArea.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
-import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply } from "./localProduction.js";
+import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
 import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
 import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory } from "./localStocks.js";
 import { localPrintingRevision } from "./local-printing-state.mjs";
@@ -821,7 +821,11 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         }
         const input = await readJson(request);
         if (path.endsWith("/preview")) return json({ ok: true, preview: await previewLocalSupply(input, bindings, store, fetcher) });
-        return json({ ok: true, operation: await createLocalSupply(input, bindings, store, fetcher, principal.displayName || "РИТМ") });
+        const manager = principal.displayName || principal.username || "РИТМ";
+        const operation = input?.action === "deleteSupply"
+          ? await retireLocalSupply(input, store, manager)
+          : await createLocalSupply(input, bindings, store, fetcher, manager);
+        return json({ ok: true, operation });
       }
       if (path === "/api/printing/revision") {
         methods(request, ["GET"]);
@@ -839,7 +843,9 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           if (!isPrintingWorkMonth(month)) throw new CloudError("printing_work_month_invalid", "Укажите месяц журнала.", 400);
           const work = await readD1PrintingWork(bindings, store, month, fetcher, { local: true });
           if (!workNeedsLocalArea(work)) return json(work);
-          const [{ snapshot }, previous] = await Promise.all([localProductionSource(store), store.snapshot("printing")]);
+          const [{ snapshot }, previous] = await Promise.all([
+            localProductionSource(store, { includeRetired: true }), store.snapshot("printing"),
+          ]);
           const source = {...previous?.value, supplies: [...(previous?.value?.supplies || []), ...snapshot.value.supplies]};
           return json(await recoverLocalPrintingArea(source, work, bindings, fetcher));
         }

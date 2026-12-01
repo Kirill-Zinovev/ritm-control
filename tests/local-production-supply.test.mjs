@@ -5,6 +5,7 @@ import { cloudApi } from "../worker/cloud/runtime.js";
 import { eventSignature } from "../worker/cloud/assemblyV2Events.js";
 import { assemblyV2Feed } from "../worker/cloud/assemblyV2Feed.js";
 import { feedSignature } from "../worker/cloud/ritmSupplyReadAuth.js";
+import { localProductionSource } from "../worker/cloud/localProduction.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { validateApi } from "../agent/adapters.js";
 import { localPrintingStateService } from "../scripts/local-printing-state-service.mjs";
@@ -325,6 +326,68 @@ test("catalog changes after preview and unsupported local actions never write a 
   assert.equal(error.error, "production_routing_changed");
   await body(await open("/api/roll-supplies", { action: "append" }), 409);
   assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-production-supply'").get().count, 0);
+});
+
+test("retiring a local supply removes its whole roster, retains position history and is safe to retry", async t => {
+  const { db, open, api, ownerRequest, signed, outbound } = setup(t);
+  const store = new CloudStore(db);
+  const path = "/api/roll-supplies";
+  async function create() {
+    const input = { ...base, operationId: randomUUID() };
+    const { preview } = await body(await open(path + "/preview", input));
+    const { operation } = await body(await open(path, {
+      ...input, previewId: preview.id, rollRounding: [{ article: "TEST01.A0001", direction: "up" }],
+    }));
+    return operation;
+  }
+  const { shipmentId, name } = await create();
+  const { snapshot: before } = await localProductionSource(store);
+  const input = { action: "deleteSupply", explicitWriteApproval: true, operationId: randomUUID(), shipmentId, name };
+  const observed = "/api/assembly-v2/feed";
+  const { sourceRevision } = await body(await signed(observed));
+  await body(await api(ownerRequest(path, input, false)), 401);
+  await body(await open(path, { ...input, explicitWriteApproval: false }), 400);
+  await body(await open(path, { ...input, name: "Другая поставка" }), 404);
+  assert.equal((await body(await signed(observed))).supplies[0].shipmentId, shipmentId);
+
+  const requested = outbound.length;
+  const result = await body(await open(path, input));
+  assert.equal(result.operation.mode, "local");
+  assert.equal(result.operation.status, "verified");
+  assert.deepEqual(result.operation.steps.map(row => row.department), ["roll", "box"]);
+  assert.deepEqual(await body(await open(path, input)), result);
+  assert.deepEqual(await body(await open(path, {
+    action: "resume", explicitWriteApproval: true, operationId: input.operationId,
+  })), result);
+  await body(await open(path, { ...input, operationId: randomUUID() }), 409);
+
+  const writer = await body(await open(path + "/status"));
+  assert.equal(writer.production.canDeleteSupply, true);
+  assert.deepEqual(writer.production.supplies, []);
+  assert.equal(writer.production.operations[0].action, "deleteSupply");
+  assert.deepEqual((await body(await open("/api/printing"))).supplies, []);
+  const after = await body(await signed(observed));
+  assert.ok(after.sourceRevision > sourceRevision);
+  assert.deepEqual(after.activeShipmentIds, []);
+  assert.deepEqual(after.supplies, []);
+  assert.deepEqual(after.retiredShipmentIds, [shipmentId]);
+  for (const order of before.value.supplies) {
+    const queuePath = "/api/printing-workspace-feed?department=" + order.sourceId.split("-")[0];
+    const list = await body(await signed(queuePath));
+    assert.deepEqual(list.supplies, []);
+    assert.deepEqual(list.retiredSupplyIds, [order.printingSupplyId]);
+    await body(await signed(queuePath + "&supply=" + order.printingSupplyId), 404);
+  }
+  const { snapshot: history } = await localProductionSource(store, { includeRetired: true });
+  assert.deepEqual(history.value.supplies, before.value.supplies);
+  assert.deepEqual(history.value.sheets, before.value.sheets);
+  assert.equal(outbound.length, requested);
+
+  const next = await create();
+  assert.notEqual(next.shipmentId, shipmentId);
+  const resumed = await body(await signed(observed));
+  assert.deepEqual(resumed.activeShipmentIds, [next.shipmentId]);
+  assert.deepEqual(resumed.retiredShipmentIds, [shipmentId]);
 });
 
 test("native Printing totals update the Main report after local create and correction", async t => {

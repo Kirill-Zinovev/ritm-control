@@ -158,6 +158,7 @@ type WriterState = {
   production?: {
     available: boolean;
     busy: boolean;
+    canDeleteSupply?: boolean;
     operations: Operation[];
     supplies?: {
       id: string;
@@ -168,6 +169,7 @@ type WriterState = {
 };
 type Operation = {
   updatedAt?: string;
+  mode?: "local";
   id: string;
   action:
     | "create"
@@ -442,6 +444,10 @@ function supplyOperationStatus(operation: Operation) {
       return removing ? "Артикул не удалён" : "Количество не изменено";
   }
   if (["delete", "deletePart", "deleteSupply"].includes(operation.action)) {
+    if (operation.mode === "local") {
+      if (operation.status === "writing") return "Переношу поставку в архив";
+      if (operation.status === "verified") return "Поставка перенесена в архив";
+    }
     if (operation.status === "writing")
       return operation.action === "deletePart"
         ? "Удаляю участок из поставки"
@@ -650,6 +656,8 @@ export function LiveSuppliesWorkspace({
   } | null>(null);
   const [arkadyPosition, setArkadyPosition] = useState<LiveOrder | null>(null);
   const [writer, setWriter] = useState<WriterState | null>(null);
+  const isLocal = writer?.mode === "local";
+  const assemblyControlsAvailable = !!writer && !isLocal;
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(location.search).get("supplySheet"));
   const [search, setSearch] = useState("");
   const [onlyMissingArea, setOnlyMissingArea] = useState(false);
@@ -687,6 +695,7 @@ export function LiveSuppliesWorkspace({
   const [packingAt,setPackingAt] = useState("");
   const [shippingAt,setShippingAt] = useState("");
   const [lockAfterCreate, setLockAfterCreate] = useState(false);
+  const lockNewSupply = assemblyControlsAvailable && lockAfterCreate;
   const [supplyPriority, setSupplyPriority] = useState<"normal" | "urgent">("normal");
   const [itemsText, setItemsText] = useState("");
   const [fileName, setFileName] = useState("");
@@ -722,12 +731,13 @@ export function LiveSuppliesWorkspace({
     setListLocks(merged);
   }, []);
   useEffect(() => {
+    if (isLocal) return;
     void refreshListLocks();
     const onFocus = () => { if (document.visibilityState === "visible") void refreshListLocks(); };
     const timer = window.setInterval(onFocus, 60000);
     window.addEventListener("focus", onFocus);
     return () => { ++lockReadSequence.current; window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
-  }, [refreshListLocks]);
+  }, [isLocal, refreshListLocks]);
   const [routingPreview, setRoutingPreview] = useState<RoutingPreview | null>(
     null,
   );
@@ -737,7 +747,7 @@ export function LiveSuppliesWorkspace({
   const operationId = useRef("");
   const autoRecovery = useRef(new Map<string, number>());
   const autoRecovering = useRef(false);
-  const routingInputKey = JSON.stringify([dialog, name, itemsText, appendTarget, dialog === "create" && productionReadyAt, dialog === "create" && packingAt, dialog === "create" && shippingAt, dialog === "create" && lockAfterCreate, dialog === "create" && supplyPriority]);
+  const routingInputKey = JSON.stringify([dialog, name, itemsText, appendTarget, dialog === "create" && productionReadyAt, dialog === "create" && packingAt, dialog === "create" && shippingAt, dialog === "create" && lockNewSupply, dialog === "create" && supplyPriority]);
   const summaries = useMemo(() => buildSummaries(live && verifiedSourceChanges.size ? {
     ...live, supplies: live.supplies.filter(order => !verifiedSourceChanges.has(supplyPositionKey(order))),
   } : live), [live, verifiedSourceChanges]);
@@ -1133,6 +1143,10 @@ export function LiveSuppliesWorkspace({
     (selectedProductionPart ||
       (selectedDepartment === "roll" &&
         selected.sheet.sourceId === "roll-printing"));
+  const canDeleteWholeSupply = isLocal
+    ? !!writer?.production?.canDeleteSupply && !!selectedManagedSupply && !writer.busy && !busy
+    : canDeleteSelected;
+  const canSubmitDelete = deleteTarget?.wholeShipmentId ? canDeleteWholeSupply : canDeleteSelected;
   const removalSource = boxRemoval.pending && writer?.production?.supplies?.filter(s =>
     s.parts.some(p => p.department === 'box' && p.sheetId === boxRemoval.pending?.sheetId));
   const removalTarget = selected && writer?.production?.supplies?.filter(s =>
@@ -1494,7 +1508,7 @@ export function LiveSuppliesWorkspace({
             operationId: operationId.current,
             name: dialog === "append" ? appendTarget!.name : name.trim(),
             lines,
-            ...(dialog === "create" ? { lockAfterCreate, planning:{readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)}, priority: supplyPriority } : {}),
+            ...(dialog === "create" ? { lockAfterCreate: lockNewSupply, planning:{readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)}, priority: supplyPriority } : {}),
             ...(dialog === "append"
               ? {
                   sheetId: appendTarget!.sheetId,
@@ -1566,7 +1580,7 @@ export function LiveSuppliesWorkspace({
         previewId: routingPreview.id,
         ...(xeroxRounding.length ? { xeroxRounding } : {}),
         ...(rollRounding.length ? { rollRounding } : {}),
-        ...(dialog === "create" ? { lockAfterCreate, planning:{readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)}, priority: supplyPriority } : {}),
+        ...(dialog === "create" ? { lockAfterCreate: lockNewSupply, planning:{readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)}, priority: supplyPriority } : {}),
         ...(dialog === "append"
           ? {
               sheetId: appendTarget!.sheetId,
@@ -1631,14 +1645,14 @@ export function LiveSuppliesWorkspace({
   const submitDelete = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!deleteTarget) return;
-    if (!canDeleteSelected) {
+    if (!canSubmitDelete) {
       setFormError(
-        writer?.reason || "Удаление временно недоступно до проверки таблицы.",
+        isLocal ? "Дождитесь обновления статуса поставки и повторите." : writer?.reason || "Удаление временно недоступно до проверки таблицы.",
       );
       return;
     }
     if (deleteConfirmation !== deleteTarget.name) {
-      setFormError("Введите точное название листа для подтверждения удаления.");
+      setFormError(isLocal ? "Введите точное название поставки." : "Введите точное название листа для подтверждения удаления.");
       return;
     }
     setBusy(true);
@@ -1649,6 +1663,7 @@ export function LiveSuppliesWorkspace({
     const pendingOperation: Operation = {
       id,
       action,
+      ...(isLocal ? { mode: "local" } : {}),
       status: "writing",
       name: deleteTarget.name,
       sheetId: deleteTarget.sheetId,
@@ -1696,14 +1711,14 @@ export function LiveSuppliesWorkspace({
         setDeleteConfirmation("");
         setNotice(
           result.message ||
-            `Поставка «${result.name}» удалена из таблицы и списка.`,
+            (isLocal ? `Поставка «${result.name}» перенесена в архив.` : `Поставка «${result.name}» удалена из таблицы и списка.`),
         );
       }
     } catch (cause) {
       setFormError(
         cause instanceof Error
           ? cause.message
-          : "Не удалось подтвердить результат удаления. Проверьте состояние листа.",
+          : isLocal ? "Результат удаления пока неизвестен. Обновите список поставок." : "Не удалось подтвердить результат удаления. Проверьте состояние листа.",
       );
       await checkOperation(id);
     } finally {
@@ -1854,7 +1869,7 @@ export function LiveSuppliesWorkspace({
           </Button>
         </div>
       </div>
-      {!canWrite && writeBlockedReason && <p className="supply-write-wait" role="status">{writeBlockedReason}</p>}
+      {!isLocal && !canWrite && writeBlockedReason && <p className="supply-write-wait" role="status">{writeBlockedReason}</p>}
       {writer?.assemblyV2Sync ? <p className="supply-write-wait" role="status">RITM Сборка · {writer.assemblyV2Sync.pending ? `ожидают подтверждения ${num(writer.assemblyV2Sync.pending)} передач` : 'доставка поставок подтверждена'}{writer.assemblyV2Sync.failed ? ' · связь повторяется автоматически' : ''}.</p> : null}
       <PendingMoveRecovery onDone={confirmMoves}/>
       {boxRemovalNotice && <div className="supply-operation-result success" role="status">{boxRemovalNotice}</div>}
@@ -2044,7 +2059,7 @@ export function LiveSuppliesWorkspace({
         </section>
       )}
 
-      {writer && !writer.available && (
+      {writer && !isLocal && !writer.available && writer.reason && (
         <div className="live-supplies-guard" role="status">
           <Warning size={18} />
           <span>{writer.reason}</span>
@@ -2153,7 +2168,7 @@ export function LiveSuppliesWorkspace({
                 onChange={(event) => setSearch(event.target.value)}
               />
             </div>
-            {listLocks === null && <small className="supply-lock-load-note">Статусы сборки проверяются или недоступны</small>}
+            {!isLocal && listLocks === null && <small className="supply-lock-load-note">Статусы сборки проверяются или недоступны</small>}
             <div className="live-supply-list-items">
               {visible.map((summary) => {
                 const box = linkedAssemblyBoxSummary(
@@ -2269,7 +2284,7 @@ export function LiveSuppliesWorkspace({
                       {visibility.hidden ? <Eye size={16}/> : <EyeOff size={16}/>}
                       {visibility.hidden ? "Вернуть вкладку" : "Скрыть вкладку"}
                     </Button>}
-                    {selected.sheet.sheetId === writer?.template?.sheetId ? (
+                    {!isLocal && (selected.sheet.sheetId === writer?.template?.sheetId ? (
                       <span className="live-supply-template-note">
                         Шаблон · удаление запрещено
                       </span>
@@ -2303,8 +2318,8 @@ export function LiveSuppliesWorkspace({
                           ? "Удалить участок"
                           : "Удалить поставку"}
                       </Button>
-                    )}
-                    {selectedManagedSupply && <Button kind="danger" disabled={!canDeleteSelected}
+                    ))}
+                    {selectedManagedSupply && <Button kind="danger" disabled={!canDeleteWholeSupply}
                       onClick={() => {
                         setDeleteTarget({
                           name: selectedManagedSupply.name,
@@ -2465,16 +2480,18 @@ export function LiveSuppliesWorkspace({
                 <SupplyOverviewStage label="Сборка · упаковка" value={packingTotal} plan={selectedAssemblyPlan} partial={packingPartial} tone="violet" />
               </section>
 
-              <AssemblyOnlyItems shipmentId={selectedControlShipmentIds[0] || ""} />
+              {assemblyControlsAvailable && <>
+                <AssemblyOnlyItems shipmentId={selectedControlShipmentIds[0] || ""} />
 
-              <ProductionControls
-                shipmentIds={selectedControlShipmentIds}
-                shipmentName={selected.sheet.name}
-                articles={Array.from(new Set(selectedAssemblyOrders.map((order) => order.article).filter(Boolean)))}
-                onLocksChanged={updateListLocks}
-                taskDraft={arkadyTaskDraft?.sheetKey === `${selected.sheet.sourceId}:${selected.sheet.sheetId}` ? arkadyTaskDraft : null}
-                onTaskDraftOpened={() => setArkadyTaskDraft(null)}
-              />
+                <ProductionControls
+                  shipmentIds={selectedControlShipmentIds}
+                  shipmentName={selected.sheet.name}
+                  articles={Array.from(new Set(selectedAssemblyOrders.map((order) => order.article).filter(Boolean)))}
+                  onLocksChanged={updateListLocks}
+                  taskDraft={arkadyTaskDraft?.sheetKey === `${selected.sheet.sourceId}:${selected.sheet.sheetId}` ? arkadyTaskDraft : null}
+                  onTaskDraftOpened={() => setArkadyTaskDraft(null)}
+                />
+              </>}
 
               <section className="panel">
                 <div className="panel-heading">
@@ -2939,7 +2956,7 @@ export function LiveSuppliesWorkspace({
           };
           const article = item.article;
           const canInspectCatalog = article && auth.mode === "cloud" && supplyMarketplace(summary.sheet.name);
-          const canDraftTask = canReviewAttention
+          const canDraftTask = canReviewAttention && assemblyControlsAvailable
             && controlIdsForSummary(summary, summaries, effectiveBoxLinks, live?.sheets || []).length > 0;
           return {
             shipment: () => navigate(null),
@@ -2991,7 +3008,7 @@ export function LiveSuppliesWorkspace({
             packingAvailable: live?.packing?.status !== "unavailable",
           }}
           onRevealOrder={revealArkadyOrder}
-          reminderTask={canReviewAttention && auth.mode === "cloud" ? {
+          reminderTask={canReviewAttention && auth.mode === "cloud" && assemblyControlsAvailable ? {
             currentId: selected ? `${selected.sheet.sourceId}:${selected.sheet.sheetId}` : undefined,
             supplies: reminderSupplies,
             prepare: id => {
@@ -3005,7 +3022,7 @@ export function LiveSuppliesWorkspace({
           } : undefined}
           createCatalogDraft={canReviewAttention && auth.mode === "cloud"}
           onCatalogIntakeSaved={() => { void onRefresh().catch(() => {}); }}
-          onPrepareCatalogTask={canReviewAttention && selected && selectedControlShipmentIds.length ? article => {
+          onPrepareCatalogTask={canReviewAttention && assemblyControlsAvailable && selected && selectedControlShipmentIds.length ? article => {
             setSupplyView("jobs");
             setArkadyStart(null);
             setArkadyTaskDraft({
@@ -3124,7 +3141,7 @@ export function LiveSuppliesWorkspace({
             readOnly={dialogReadOnly}
             split={dialog === "create"}
           />}
-          {dialog === "create" && !createReview && (
+          {dialog === "create" && !createReview && assemblyControlsAvailable && (
             <label className="supply-lock-option">
               <input
                 type="checkbox"
@@ -3433,7 +3450,9 @@ export function LiveSuppliesWorkspace({
         }
         description={
           deleteTarget
-            ? deleteTarget.wholeShipmentId
+            ? isLocal
+              ? `Поставка «${deleteTarget.name}» уйдёт из рабочих списков главного РИТМа, Рулонной печати, Бокса и Сборки. Записанная выработка и история сохранятся.`
+              : deleteTarget.wholeShipmentId
               ? `В рабочих таблицах будут удалены листы «${deleteTarget.name}» (${deleteTarget.departments?.map(department => department === "box" ? "Бокс" : "Рулонная печать").join(", ")}), включая скрытые. Поставка уйдёт из активной сборки. Удаление листов нельзя отменить.`
               : deleteTarget.linked
               ? `Будет удалён только лист участка «${deleteTarget.department === "box" ? "Бокс" : "Рулонная печать"}» для поставки «${deleteTarget.name}». Второй участок и его товары останутся в общей поставке сборщиков. Это действие нельзя отменить.`
@@ -3443,14 +3462,14 @@ export function LiveSuppliesWorkspace({
       >
         <form noValidate onSubmit={submitDelete}>
           <div className="supply-delete-warning" role="alert">
-            {deleteTarget?.wholeShipmentId
+            {isLocal ? "Списки участков обновятся при синхронизации." : deleteTarget?.wholeShipmentId
               ? "RITM проверит название, ID и связь каждого листа перед удалением."
               : deleteTarget?.linked
               ? `Будет удалён только участок ${deleteTarget.department === "box" ? "Бокс" : "Рулонная печать"} (лист ID ${deleteTarget.sheetId}); оставшийся участок продолжит отображаться у сборщиков.`
               : `Удаление затронет только этот лист с ID ${deleteTarget?.sheetId}. Другие поставки и шаблон не изменятся.`}
           </div>
           <Field
-            label="Введите название листа точно, чтобы подтвердить удаление"
+            label={isLocal ? "Введите точное название поставки" : "Введите название листа точно, чтобы подтвердить удаление"}
             error={formError || undefined}
           >
             <input
@@ -3458,7 +3477,7 @@ export function LiveSuppliesWorkspace({
               value={deleteConfirmation}
               readOnly={busy}
               onChange={(event) => setDeleteConfirmation(event.target.value)}
-              aria-label="Точное название удаляемого листа"
+              aria-label={isLocal ? "Точное название поставки" : "Точное название удаляемого листа"}
             />
           </Field>
           {notice &&
@@ -3492,13 +3511,15 @@ export function LiveSuppliesWorkspace({
               type="submit"
               disabled={
                 busy ||
-                !canDeleteSelected ||
+                !canSubmitDelete ||
                 deleteConfirmation !== deleteTarget?.name
               }
             >
               {busy
                 ? "Удаляю и проверяю…"
-                : deleteTarget?.linked
+                : deleteTarget?.wholeShipmentId
+                  ? "Удалить поставку целиком"
+                  : deleteTarget?.linked
                   ? "Удалить этот участок"
                   : "Удалить лист и поставку"}
             </Button>

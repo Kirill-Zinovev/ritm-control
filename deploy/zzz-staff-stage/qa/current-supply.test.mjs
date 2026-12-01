@@ -73,6 +73,36 @@ test("a confirmed archive suppresses exactly its shipment IDs and never re-adds 
   assert.deepEqual(stageFeed(feed,older,capturedAt).activeShipmentIds,[...older,fresh].sort());
 });
 
+test("the local Assembly feed retires only explicitly removed shipments and keeps the seed from restoring them", () => {
+  const retiredLegacy = "RITM-ROLL-1794";
+  const unlistedLegacy = "RITM-BOX-2357";
+  const unlistedLocal = "RITM-SUPPLY-21a73ab1-f639-41ff-a59d-4c655b1e3055";
+  const fresh = "RITM-SUPPLY-64158ddd-f9f1-49da-bd96-3391720a024a";
+  const supply = { shipmentId: fresh, createdAt: new Date(capturedAt).toISOString() };
+  const feed = { activeShipmentIds: [fresh], supplies: [supply], issues: [], retiredShipmentIds: [shipmentId] };
+  const active = [shipmentId, retiredLegacy, unlistedLegacy, unlistedLocal];
+  const retired = new Set([retiredLegacy]);
+  const options = { currentSupply: parse(payload()) };
+  const next = stageFeed(feed, active, capturedAt, retired, options);
+  assert.deepEqual(next.activeShipmentIds, [unlistedLegacy, unlistedLocal, fresh].sort());
+  assert.deepEqual(next.supplies, [supply]);
+  assert.deepEqual(stageFeed(feed, next.activeShipmentIds, capturedAt, retired, options), next);
+
+  const absentWithoutConfirmation = stageFeed({ ...feed, retiredShipmentIds: undefined }, active,
+    capturedAt, retired, { ...options, knownShipmentIds: [shipmentId] });
+  assert.deepEqual(absentWithoutConfirmation.activeShipmentIds,
+    [shipmentId, unlistedLegacy, unlistedLocal, fresh].sort());
+});
+
+test("malformed or contradictory retirement data cannot deactivate Assembly shipments", () => {
+  const feed = { activeShipmentIds: [shipmentId], supplies: [], issues: [] };
+  const other = "RITM-SUPPLY-64158ddd-f9f1-49da-bd96-3391720a024a";
+  for (const retiredShipmentIds of [null, shipmentId, [42], ["RITM-BOX-123"], [shipmentId],
+    [other, other]]) {
+    assert.throws(() => stageFeed({ ...feed, retiredShipmentIds }, [shipmentId], capturedAt), /архива Сборки/);
+  }
+});
+
 test("Printing import retries retain live progress and fail closed on an identity conflict", async t => {
   const dir = await mkdtemp(path.join(tmpdir(), "ritm-current-supply-"));
   const dbFile = path.join(dir, "printing.sqlite");

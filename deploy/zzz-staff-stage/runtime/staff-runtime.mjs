@@ -122,9 +122,9 @@ function signed(key, method, route, body) {
     "x-assembly-v2-signature": hmac(key, JSON.stringify(fields)) };
 }
 
-// The restored roster predates this local source. The native importer retires
-// omitted IDs; protect that roster while allowing updates to new local tasks.
-export function stageFeed(feed, active, activatedAt, retired = new Set()) {
+// The imported roster predates the local source. Retire only explicit IDs.
+export function stageFeed(feed, active, activatedAt, retired = new Set(),
+  { currentSupply, knownShipmentIds = [] } = {}) {
   required(Array.isArray(feed?.supplies) && feed.supplies.length <= 1000 &&
     Array.isArray(feed.activeShipmentIds) && feed.activeShipmentIds.length <= 1000 &&
     Array.isArray(feed.issues), "Главный РИТМ не подтвердил состав поставок.");
@@ -132,11 +132,19 @@ export function stageFeed(feed, active, activatedAt, retired = new Set()) {
   required(feed.supplies.every(s => typeof s?.shipmentId === "string" && all.has(s.shipmentId)) &&
     new Set(feed.supplies.map(s => s.shipmentId)).size === feed.supplies.length,
   "Главный РИТМ передал неоднозначный состав.");
-  const supplies = feed.supplies.filter(s => supplyId.test(s.shipmentId) && !retired.has(s.shipmentId) && Date.parse(s.createdAt) >= activatedAt);
+  const tombstones = feed.retiredShipmentIds === undefined ? [] : feed.retiredShipmentIds;
+  required(Array.isArray(tombstones) &&
+    tombstones.every(id => typeof id === "string" && supplyId.test(id) && !all.has(id)) &&
+    new Set(tombstones).size === tombstones.length,
+  "Главный РИТМ не подтвердил список поставок для архива Сборки.");
+  const excluded = new Set([...retired, ...tombstones]);
+  const supplies = feed.supplies.filter(s => supplyId.test(s.shipmentId) && !excluded.has(s.shipmentId) && Date.parse(s.createdAt) >= activatedAt);
   const added = new Set(supplies.map(s => s.shipmentId));
-  const activeShipmentIds = [...new Set([...active.filter(id => !retired.has(id)), ...added])].sort();
+  const activeShipmentIds = [...new Set([...active.filter(id => !excluded.has(id)), ...added])].sort();
   required(activeShipmentIds.length <= 1000, "Превышен лимит активных поставок Сборки.");
-  return { ...feed, activeShipmentIds, supplies, issues: feed.issues.filter(issue => added.has(issue.shipmentId)) };
+  const updated = { ...feed, activeShipmentIds, supplies, issues: feed.issues.filter(issue => added.has(issue.shipmentId)) };
+  const supplemental = excluded.has(currentSupply?.assembly.shipmentId) ? undefined : currentSupply;
+  return appendCurrentAssemblySupply(updated, supplemental, knownShipmentIds);
 }
 
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
@@ -228,12 +236,13 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const upstream = await fetchWorker("main", req, signed(keys.printing, "GET", assemblyFeed));
       if (!upstream.ok) return asLocal(upstream);
       const { results } = await assemblyDb.prepare("SELECT DISTINCT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id IS NOT NULL AND source_active=1").all();
-      const live = stageFeed(await upstream.json(), results.map(r => r.id), activatedAt, retired);
       const known = currentSupply ? await assemblyDb.prepare(
         "SELECT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id=? UNION SELECT shipment_id AS id FROM av2_ritm_links WHERE shipment_id=? LIMIT 1")
         .bind(currentSupply.assembly.shipmentId, currentSupply.assembly.shipmentId).all() : { results: [] };
-      const supplemental = retired.has(currentSupply?.assembly.shipmentId) ? undefined : currentSupply;
-      const payload = JSON.stringify(appendCurrentAssemblySupply(live, supplemental, known.results.map(r => r.id)));
+      const live = stageFeed(await upstream.json(), results.map(r => r.id), activatedAt, retired, {
+        currentSupply, knownShipmentIds: known.results.map(r => r.id),
+      });
+      const payload = JSON.stringify(live);
       const etag = '"' + sha(payload) + '"';
       if (etag === req.headers.get("if-none-match")) return new LocalResponse(null, { status: 304, headers: { etag } });
       return new LocalResponse(payload, { headers: { "content-type": "application/json", etag } });

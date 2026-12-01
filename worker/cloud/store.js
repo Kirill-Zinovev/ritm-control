@@ -214,7 +214,7 @@ export class CloudStore {
     const [state, operations] = await this.db.batch([
       this.db.prepare("SELECT key,value FROM cloud_state WHERE key IN ('localProductionRevision','productionPlanning')"),
       this.db.prepare(`SELECT kind,id,payload,ordinal,created_at FROM cloud_operations
-        WHERE kind='local-production-supply' OR (kind='production-shipment-lock' AND
+        WHERE kind IN ('local-production-supply','local-production-retirement') OR (kind='production-shipment-lock' AND
           id IN (SELECT 'RITM-SUPPLY-' || id FROM cloud_operations WHERE kind='local-production-supply'))
         ORDER BY ordinal,created_at,id`),
     ]);

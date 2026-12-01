@@ -210,7 +210,7 @@ export async function zzzPrintingSupplyFeed(request, bindings, store) {
       throw new CloudError("zzz_stock_revision_changed", "РИТМ обновил запасы. Повторите чтение списка.", 409);
     return json(projectStockFeed(lists, sourceRevision, id));
   }
-  const result = await readConfirmedSupplySource(bindings, store, (feed, snapshot) => {
+  const result = await readConfirmedSupplySource(bindings, store, (feed, snapshot, retirements) => {
     if (revision !== null && Number(revision) !== feed.sourceRevision) {
       throw new CloudError("zzz_supply_revision_changed", "РИТМ обновил состав. Запросите список поставок повторно.", 409);
     }
@@ -235,7 +235,10 @@ export async function zzzPrintingSupplyFeed(request, bindings, store) {
         } : facts;
       })),
     }));
-    return { ...metadata, supplies };
+    const retiredSupplyIds = retirements.flatMap(receipt => receipt.parts
+      .filter(part => part.department === department)
+      .map(part => `${part.documentId}:${part.sheetId}`)).sort();
+    return { ...metadata, supplies, ...(retiredSupplyIds.length && { retiredSupplyIds }) };
   }, true);
   return json(result);
 }

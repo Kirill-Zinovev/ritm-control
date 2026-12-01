@@ -4,6 +4,7 @@ import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 
 const kind = "local-production-supply";
+const retirementKind = "local-production-retirement";
 const previewTtl = 600_000;
 const departments = ["roll", "box"];
 const idPattern = /^[a-f0-9-]{36}$/i;
@@ -48,7 +49,7 @@ export function withImportedProduction(saved, seed) {
 
 function assertCreate(input) {
   if (input?.action !== "create") {
-    throw new CloudError("local_production_action_unavailable", "В локальной версии доступно создание поставок.", 409);
+    throw new CloudError("local_production_action_unavailable", "Это действие недоступно для локальных поставок.", 409);
   }
 }
 
@@ -77,18 +78,32 @@ class LocalSupplyPlan extends ProductionSupplyService {
 }
 
 const localOperations = scope => [...scope.operations.values()].filter(row => row.kind === kind).map(row => row.value);
+const localRetirements = scope => [...scope.operations.values()].filter(row => row.kind === retirementKind).map(row => row.value);
 const publicOperation = operation => operation.result;
+
+function supplyState(scope) {
+  const operations = localOperations(scope);
+  const retirements = localRetirements(scope);
+  const retiredIds = new Set(retirements.map(receipt => receipt.shipmentId));
+  return { operations, retirements, retiredIds, active: operations.filter(operation => !retiredIds.has(operation.supply.id)) };
+}
+
+export async function readLocalSupplyReceipts(store) {
+  const scope = await store.localProductionScope();
+  const { active, retiredIds } = supplyState(scope);
+  return { active, retiredIds, revision: scope.meta("localProductionRevision") };
+}
 
 export async function localProductionStatus(store) {
   const scope = await store.localProductionScope();
-  const operations = localOperations(scope).reverse();
+  const { active } = supplyState(scope);
+  const operations = [...scope.operations.values()].filter(row => row.kind === kind || row.kind === retirementKind)
+    .slice(-100).reverse().map(({ value }) => publicOperation(value));
   const busy = await store.leaseIsActive("production");
   return {
-    ok: true, available: false, busy, mode: "local", reason: "Локальные поставки можно создать в этой вкладке.",
-    operations: operations.slice(0, 100).map(publicOperation),
+    ok: true, available: false, busy, mode: "local", reason: null, operations,
     production: {
-      available: true, busy,
-      operations: operations.slice(0, 100).map(publicOperation), supplies: operations.map(operation => operation.supply),
+      available: true, canDeleteSupply: true, busy, operations, supplies: active.reverse().map(operation => operation.supply),
     },
   };
 }
@@ -110,7 +125,8 @@ function productionParts(groups, scope) {
 export async function createLocalSupply(input, bindings, store, fetcher, manager) {
   return store.withScope(async scope => {
     if (input?.action === "resume") {
-      const prior = scope.operations.get(kind + ":" + input.operationId)?.value;
+      const prior = (scope.operations.get(kind + ":" + input.operationId) ||
+        scope.operations.get(retirementKind + ":" + input.operationId))?.value;
       if (!prior || input.explicitWriteApproval !== true || !idPattern.test(input.operationId || "")) {
         throw new CloudError("production_operation_missing", "Поставка не найдена.", 404);
       }
@@ -120,6 +136,8 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
     const plan = new LocalSupplyPlan(scope, bindings, fetcher);
     const { payload, previewId, decisions } = plan.normalize(input);
     const requestHash = digest([payload, [...decisions.roll].sort(), [...decisions.xerox].sort()]);
+    if (scope.operations.has(retirementKind + ":" + payload.operationId))
+      throw new CloudError("production_operation_conflict", "Этот ID уже использован для другой операции.", 409);
     const prior = scope.operations.get(kind + ":" + payload.operationId)?.value;
     if (prior) {
       if (prior.requestHash !== requestHash) throw new CloudError("production_operation_conflict", "Этот ID уже использован для другого состава.", 409);
@@ -129,7 +147,7 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
     if (!preview || store.now() - preview.at > previewTtl || preview.hash !== digest(payload)) {
       throw new CloudError("production_preview_required", "Проверьте распределение текущего состава перед записью.", 409);
     }
-    if (localOperations(scope).some(operation => operation.supply.name.toLocaleLowerCase("ru") === payload.name.toLocaleLowerCase("ru"))) {
+    if (supplyState(scope).active.some(operation => operation.supply.name.toLocaleLowerCase("ru") === payload.name.toLocaleLowerCase("ru"))) {
       throw new CloudError("local_production_name_conflict", "Поставка с таким названием уже есть.", 409);
     }
     const lines = await plan.confirmRouting(payload, preview, decisions);
@@ -170,6 +188,44 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
   }, { waitMs: 5000, reportAdmission: true });
 }
 
+export async function retireLocalSupply(input, store, manager) {
+  if (input?.action !== "deleteSupply" || Object.keys(input).sort().join(",") !== "action,explicitWriteApproval,name,operationId,shipmentId" ||
+      input.explicitWriteApproval !== true || typeof input.operationId !== "string" || !idPattern.test(input.operationId) ||
+      typeof input.shipmentId !== "string" || !/^RITM-SUPPLY-[a-f0-9-]{36}$/i.test(input.shipmentId) || typeof input.name !== "string" ||
+      !input.name.trim() || input.name.length > 100)
+    throw new CloudError("local_production_delete_invalid", "Подтвердите точное название локальной поставки.", 400);
+
+  return store.withScope(scope => {
+    const { operationId, shipmentId, name } = input;
+    const prior = scope.operations.get(retirementKind + ":" + operationId)?.value;
+    if (prior?.shipmentId === shipmentId && prior.result.name === name) return publicOperation(prior);
+    if (prior || scope.operations.has(kind + ":" + operationId))
+      throw new CloudError("production_operation_conflict", "Этот ID уже использован для другой операции.", 409);
+
+    const { active, retiredIds } = supplyState(scope);
+    if (retiredIds.has(shipmentId))
+      throw new CloudError("local_production_already_retired", "Поставка уже снята с работы. Обновите список.", 409);
+    const source = active.find(operation => operation.supply.id === shipmentId);
+    if (!source || source.supply.name !== name)
+      throw new CloudError("local_production_supply_missing", "Локальная поставка с таким названием не найдена. Обновите список.", 404);
+
+    const revision = Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1);
+    const at = new Date(revision).toISOString();
+    const result = {
+      id: operationId, action: input.action, status: "verified", shipmentId, name, mode: "local",
+      sheetId: source.result.sheetId, rows: source.result.rows,
+      steps: source.result.steps, spreadsheetUrl: "", updatedAt: at, retryTarget: null,
+      message: "Поставка снята с работы в РИТМе. Печать и Сборка обновят списки при синхронизации. Выработка сохранена.",
+    };
+    // Keep the original creation and journal identifiers for work records and reports.
+    scope.putOperation(retirementKind, {
+      id: operationId, shipmentId, parts: source.supply.parts, manager, createdAt: at, updatedAt: at, result,
+    });
+    scope.meta("localProductionRevision", revision);
+    return result;
+  }, { waitMs: 5000, reportAdmission: true });
+}
+
 function localOrder(operation, part, line, index) {
   const dimensions = line.size
     ? line.size.split(/[xх×]/iu).map(value => Number(value.trim().replace(",", ".")) / 100)
@@ -196,15 +252,16 @@ function localOrder(operation, part, line, index) {
   };
 }
 
-export async function localProductionSource(store) {
+export async function localProductionSource(store, { includeRetired = false } = {}) {
   const source = await store.localProductionScope();
-  const operations = localOperations(source);
-  const registry = operations.map(operation => operation.supply);
+  const { active, operations, retirements } = supplyState(source);
+  const selected = includeRetired ? operations : active;
+  const registry = active.map(operation => operation.supply);
   const revision = source.meta("localProductionRevision") || store.now();
   const at = new Date(revision).toISOString();
   const localIds = new Set(registry.map(supply => supply.id));
   const localLocks = [...source.operations].filter(([, row]) => row.kind === "production-shipment-lock" && localIds.has(row.value.shipmentId));
-  const verifiedOperations = operations.map(({ id, action, status, createdAt, updatedAt, supply }) => [
+  const verifiedOperations = active.map(({ id, action, status, createdAt, updatedAt, supply }) => [
     "production:" + id,
     { kind: "production", value: { id, action, status, createdAt, updatedAt, shipmentId: supply.id } },
   ]);
@@ -223,13 +280,13 @@ export async function localProductionSource(store) {
     ok: true, schemaVersion: 2, updatedAt: at, snapshotAt: new Date(store.now()).toISOString(), stale: false,
     quality: { status: "valid", invalidRecords: 0 }, issues: [], events: [], cutEvents: [],
     productionSupplyRevision: revision,
-    sheets: registry.flatMap(supply => supply.parts.map(part => ({
+    sheets: selected.flatMap(({ supply }) => supply.parts.map(part => ({
       sheetId: part.sheetId, name: supply.name, assemblyShipmentId: supply.id, localD1: true,
       sourceId: part.department + "-printing", sourceName: DEPARTMENTS[part.department].name,
       spreadsheetId: part.documentId,
     }))),
-    supplies: operations.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
+    supplies: selected.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
       .filter(line => line.department === part.department).map((line, index) => localOrder(operation, part, line, index)))),
   };
-  return { snapshot: { at: revision, value: snapshot }, scope: scopes };
+  return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements };
 }
