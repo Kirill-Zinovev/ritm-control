@@ -1,5 +1,10 @@
 ﻿[CmdletBinding()]
-param([ValidateSet('Prepare','Start','RecoverOwner')][string]$Action = 'Prepare', [switch]$BaselineMain)
+param(
+    [ValidateSet('Prepare','Start','RecoverOwner','VerifyStartup')][string]$Action = 'Prepare',
+    [switch]$BaselineMain,
+    [string]$PackageRootOverride,
+    [switch]$RequireExisting
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -506,12 +511,40 @@ $nodeExe = Join-Path $kit 'runtime\node.exe'
 $ready = (Get-Content -LiteralPath (Join-Path $kit 'pilot-kit.ready') -Raw).Trim()
 if ($ready -ine '5F5C6EC3E25C71B7169F5120AAB97E927A82C8572D8A71CF10AFD6C11CA758C4' -or -not [IO.File]::Exists($nodeExe)) { throw 'The verified RITM runtime is required at D:\RITM\pilot-20261124\kit.' }
 $packageRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetDirectoryName($PSScriptRoot))).ProviderPath
+if ($PackageRootOverride) {
+    if (!$RequireExisting -or $Action -notin @('Start','VerifyStartup') -or $BaselineMain) {
+        throw 'Явный путь пакета доступен только для запуска подготовленного рабочего профиля.'
+    }
+    Assert-LocalTree $PackageRootOverride
+    $packageRoot = (Resolve-Path -LiteralPath $PackageRootOverride).ProviderPath
+}
 $local = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
 $profileRoot = Join-Path $local 'RITM-ZZZ'
 $stageHome = Join-Path $profileRoot 'staff-stage-20261130'
 $current = Join-Path $stageHome 'current'
 Assert-LocalTree $stageHome
 if (-not [IO.Directory]::Exists($profileRoot)) { throw 'Не найден профиль офисного РИТМа. Войдите в Windows под учётной записью, которую использовали на ZZZ.' }
+if (($RequireExisting -or $Action -eq 'VerifyStartup') -and ![IO.Directory]::Exists($current)) {
+    throw 'Рабочие данные РИТМа не найдены в этом профиле Windows.'
+}
+if ($Action -eq 'VerifyStartup') {
+    Assert-PrivateAcl $stageHome
+    Assert-LocalTree $current
+    Assert-PrivateAcl $current
+    Assert-LocalTree $nodeExe
+    Assert-Hash $nodeExe 'D702DAA815EABBFF763C7D3808E235CF031CF2CA70211B56847BC72F51E240E5'
+    foreach ($path in @('native-access\access.json','tls\server.pfx','tls\server-key.txt')) {
+        $file = Join-Path (Join-Path $profileRoot 'office-20261124') $path
+        Assert-LocalTree $file
+        $reader = [IO.File]::OpenRead($file)
+        $reader.Dispose()
+    }
+    if ([IO.File]::Exists((Join-Path $current 'owner-pin-local.dpapi'))) {
+        $null = Get-LocalOwnerKey $current
+    }
+    Invoke-Node @((Join-Path $PSScriptRoot 'seed-stage.mjs'),'verify',$current,$kit)
+    return
+}
 if ($Action -eq 'RecoverOwner') {
     Assert-RecoveryContext $packageRoot $stageHome
     Assert-LocalTree $current
@@ -533,6 +566,7 @@ try {
     }
     $privateRelease = Install-PrivateRelease $packageRoot $stageHome
     if (-not [IO.Directory]::Exists($current)) {
+        if ($RequireExisting) { throw 'Рабочие данные РИТМа не найдены в этом профиле Windows.' }
         $parentPackage = [IO.Path]::GetDirectoryName($packageRoot)
         if ([IO.Path]::GetFileName($parentPackage) -ceq 'check-local-20261130') { $snapshots = $parentPackage }
         else { $snapshots = Join-Path $parentPackage 'check-local-20261130' }
