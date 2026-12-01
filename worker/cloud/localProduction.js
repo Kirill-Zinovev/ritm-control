@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { DEPARTMENTS, ProductionSupplyService, routeAssemblyCatalogLines, shipmentMarketplace } from "../../agent/productionSupplies.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
+import { projectLocalCatalogRoutes } from "./localCatalogRouteProjection.mjs";
 
 const kind = "local-production-supply";
 const retirementKind = "local-production-retirement";
@@ -285,8 +286,8 @@ export async function localProductionSource(store, { includeRetired = false } = 
       sourceId: part.department + "-printing", sourceName: DEPARTMENTS[part.department].name,
       spreadsheetId: part.documentId,
     }))),
-    supplies: selected.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
-      .filter(line => line.department === part.department).map((line, index) => localOrder(operation, part, line, index)))),
+    supplies: projectLocalCatalogRoutes(selected.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
+      .filter(line => line.department === part.department).map((line, index) => localOrder(operation, part, line, index)))), source.operations),
   };
   return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements };
 }

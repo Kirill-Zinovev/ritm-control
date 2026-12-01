@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { CloudError, json } from "../access.js";
 import { readConfirmedSupplySource } from "../assemblyV2Feed.js";
+import { localCatalogRoutingFeed } from "../assembly-v2-catalog-routing.mjs";
 import { cloudConfig, sourceId } from "../config.js";
 import { localProductionEnabled } from "../localProduction.js";
 import { readLocalStockLists } from "../localStocks.js";
@@ -186,11 +187,12 @@ function projectStockFeed(groups, sourceRevision, id) {
   return { ...metadata, supplies };
 }
 
-export async function zzzPrintingSupplyFeed(request, bindings, store) {
+export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
   if (!matchesSupplyReadSignature(request, bindings.RITM_ZZZ_SUPPLY_SECRET, store.now())) {
     throw new CloudError("zzz_supply_forbidden", "Служебный доступ ZZZ не подтверждён.", 403);
   }
   const values = new URL(request.url).searchParams;
+  if (values.has("catalogRouting")) return localCatalogRoutingFeed(values, bindings, fetcher);
   const department = values.get("department");
   const id = values.get("supply");
   const revision = values.get("revision");

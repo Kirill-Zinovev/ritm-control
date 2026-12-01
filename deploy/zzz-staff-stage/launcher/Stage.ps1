@@ -297,17 +297,19 @@ function Get-ProgramFileMap($Release, [ValidateSet('main','printing','assembly')
     if ($Release.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $Release.files.Count -gt 2000) { throw 'Invalid program release manifest.' }
     $client = 'client/'
     $required = @('server/index.js')
+    $optional = @()
     if ($Kind -eq 'printing') {
         $client = 'printing-app/client/'
         $required = @('printing-app/server/index.mjs','printing-app/migrations.json','printing-app/release.json',
             'office-printing-sync.mjs','office-print-inbox.mjs','office-stock-inbox.mjs','office-stock-schema.mjs')
+        $optional = @('office-print-route.mjs')
     }
     if ($Kind -eq 'assembly') { $required = @('server/index.mjs') }
     $clientPattern = '^' + [regex]::Escape($client) + '(?:[a-z0-9_-][a-z0-9_.-]*/)*[a-z0-9_-][a-z0-9_.-]*\.(?:html|js|css|bin|json|mp4|png|svg|txt|vtt|webp|ico)$'
     $map = @{}
     foreach ($item in $Release.files) {
         $name = [string]$item.path
-        if (($name -cnotin $required -and $name -notmatch $clientPattern) -or
+        if (($name -cnotin $required -and $name -cnotin $optional -and $name -notmatch $clientPattern) -or
             $name -match '(?:^|/)(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:[./]|$)|\./' -or
             $map.ContainsKey($name) -or $item.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Unexpected file in program release manifest.' }
         $map[$name] = [string]$item.sha256

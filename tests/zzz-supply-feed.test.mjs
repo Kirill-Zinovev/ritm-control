@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { indexOrders } from "../worker/printing.js";
 import { eventSignature } from "../worker/cloud/assemblyV2Events.js";
+import { readAssemblyCatalogRouteProof } from "../worker/cloud/assembly-v2-catalog-routing.mjs";
+import { assemblyV2Origin } from "../worker/cloud/assemblyV2Transport.js";
 import { feedSignature } from "../worker/cloud/ritmSupplyReadAuth.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
 import { CloudStore } from "../worker/cloud/store.js";
@@ -230,6 +232,79 @@ test("the independent credential grants neither legacy write/refresh/events nor 
   for (const path of ["/api/printing-workspace-write", "/api/assembly-v2/refresh", "/api/assembly-v2/events", "/api/assembly-v2/stock-catalog-sync"]) {
     assert.equal((await api(signed(path, zzzSecret, "POST"))).status, 403);
   }
+});
+
+const routingEndpoint = printing + "?catalogRouting=1";
+const assemblyRoutingPath = "/api/ritm/catalog-route-changes";
+const routingEnv = {
+  DB: { prepare: () => assert.fail("Routing read must not query or change Main D1"), batch: () => assert.fail("No D1 mutation") },
+  RITM_LOCAL_D1_PRODUCTION: "true",
+  RITM_ZZZ_SUPPLY_SECRET: zzzSecret,
+  RITM_ASSEMBLY_V2_TARGET_URL: assemblyV2Origin,
+  RITM_ASSEMBLY_V2_FEED_SECRET: legacyAssemblySecret,
+};
+
+test("the signed local Printing feed relays only routing audit metadata to the Assembly API", async () => {
+  const before = { id: '["OZON","1","PT0001.A8480"]', market: "OZON", store: "1", article: "PT0001.A8480", machine: "2-GO", printExtension: "CBI" };
+  const after = { ...before, machine: "XEROX", printExtension: "X" };
+  const change = { id: randomUUID(), createdAt, revision: 4, currentRevision: 5, before, after };
+  const nextCursor = "v1.next_opaque-token";
+  const expected = { ok: true, changes: [change], nextCursor, hasMore: true };
+  const fetcher = async (target, options) => {
+    assert.equal(target, assemblyV2Origin + assemblyRoutingPath);
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "manual");
+    assert.deepEqual(JSON.parse(options.body), { cursor: "v1.last_opaque-token", limit: 50 });
+    const at = options.headers["x-assembly-v2-at"], nonce = options.headers["x-assembly-v2-nonce"];
+    assert.equal(options.headers["x-assembly-v2-signature"], eventSignature(legacyAssemblySecret, { path: assemblyRoutingPath, at, nonce, body: options.body }));
+    return Response.json({ ...expected, internal: "discard", changes: [{ ...change, audit: "discard", after: { ...after, audit: "discard" } }] });
+  };
+  const result = await cloudApi(signed(routingEndpoint + "&after=v1.last_opaque-token"), routingEnv, null, { fetcher });
+  assert.deepEqual(await body(result), expected);
+});
+
+test("routing reads require office authentication and a local-only cursor query", async () => {
+  const api = (request, env = routingEnv) => cloudApi(request, env, null, { fetcher: neverFetch });
+  assert.equal((await api(new Request(origin + routingEndpoint))).status, 403);
+  assert.equal((await api(signed(routingEndpoint, legacyAssemblySecret))).status, 403);
+  assert.equal((await api(signed(routingEndpoint, zzzSecret, "POST"))).status, 405);
+  assert.equal((await api(signed(routingEndpoint), { ...routingEnv, RITM_LOCAL_D1_PRODUCTION: "false" })).status, 404);
+  for (const suffix of ["&department=box", "&after=", "&after=a&after=b", "&after=a%20b", "&catalogRouting=1"]) {
+    assert.equal((await api(signed(routingEndpoint + suffix))).status, 400);
+  }
+});
+
+test("routing cursor advances through an empty page and is preserved on source conflicts", async () => {
+  const fetchPage = (page, status = 200) => async (target, options) => {
+    const expectedCursor = status === 409 ? "v1.old" : null;
+    assert.equal(JSON.parse(options.body).cursor, expectedCursor);
+    return Response.json(page, { status });
+  };
+  const api = (path, fetcher) => cloudApi(signed(path), routingEnv, null, { fetcher });
+  const valid = { ok: true, changes: [], nextCursor: "v1.next", hasMore: true };
+  assert.deepEqual(await body(await api(routingEndpoint, fetchPage(valid))), valid);
+  assert.equal((await body(await api(routingEndpoint + "&after=v1.old", fetchPage({}, 409)), 409)).error, "zzz_catalog_routing_cursor_changed");
+  const invalid = { ...valid, nextCursor: null };
+  assert.equal((await body(await api(routingEndpoint, fetchPage(invalid)), 503)).error, "zzz_catalog_routing_unavailable");
+});
+
+test("the signed Assembly preflight supplies proof only for the exact untouched position", async () => {
+  const externalId = `${shipmentId}|uid:ritm-pos|PT0001.A8480`;
+  const data = { shipmentId, externalId };
+  const position = { supplyId: shipmentId, positionId: externalId, sku: "PT0001.A8480", market: "OZON", store: "1",
+    plan: 320, active: true, supplyActive: true, ready: false, packed: 0, sent: 0, cartons: [] };
+  const proof = { ok: true, matched: true, safe: true, hasWork: false, revision: 15, position };
+  const call = (response) => readAssemblyCatalogRouteProof(routingEnv, data, async (target, options) => {
+    assert.equal(target, assemblyV2Origin + "/api/ritm/catalog-route-probe");
+    assert.equal(options.method, "POST");
+    assert.deepEqual(JSON.parse(options.body), data);
+    return Response.json(response);
+  });
+  assert.equal((await call(proof)).hasWork, false);
+  assert.equal(await call({ ...proof, safe: false, hasWork: true }), null);
+  assert.equal(await call({ ...proof, position: { ...position, ready: true } }), null);
+  await assert.rejects(call({ ...proof, position: { ...position, positionId: externalId + "x" } }), { code: "zzz_catalog_routing_unavailable" });
+  await assert.rejects(call({ ...proof, position: { ...position, sent: null } }), { code: "zzz_catalog_routing_unavailable" });
 });
 
 test("only the ZZZ assembly feed requests a background source refresh for a stale snapshot", async t => {

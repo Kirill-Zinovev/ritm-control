@@ -27,6 +27,7 @@ import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingAre
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
+import { runLocalCatalogRouteTick } from "./localCatalogRouteTick.mjs";
 import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
 import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory } from "./localStocks.js";
 import { localPrintingRevision } from "./local-printing-state.mjs";
@@ -532,12 +533,19 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       requireMaintenance(request, bindings, "RITM_LOCAL_ARKADY_KEY");
       return json(await runLocalArkady(bindings, new CloudStore(bindings.DB), { fetcher }));
     }
+    if (path === "/api/printing-workspace-route-tick") {
+      if (!localProduction) throw localRouteUnavailable();
+      methods(request, ["POST"]);
+      requireMaintenance(request, bindings, "RITM_LOCAL_PRINTING_ROUTE_KEY");
+      return json(await runLocalCatalogRouteTick(bindings, new CloudStore(bindings.DB), { fetcher }));
+    }
     if (path === '/api/printing-workspace-feed') {
       methods(request,['GET']);
-      if (!request.headers.has("authorization") && !request.headers.has("x-ritm-bridge-id") && hasSupplyReadSignature(request)) {
+      if (url.searchParams.has("catalogRouting") ||
+          (!request.headers.has("authorization") && !request.headers.has("x-ritm-bridge-id") && hasSupplyReadSignature(request))) {
         const store = new CloudStore(bindings.DB);
         try {
-          return await zzzPrintingSupplyFeed(request, bindings, store);
+          return await zzzPrintingSupplyFeed(request, bindings, store, fetcher);
         } catch (error) {
           if (!localProduction && ["zzz_stock_snapshot_stale", "zzz_stock_snapshot_unavailable"].includes(error.code)) {
             scheduleStockSnapshotRefresh(ctx, bindings, store, fetcher);

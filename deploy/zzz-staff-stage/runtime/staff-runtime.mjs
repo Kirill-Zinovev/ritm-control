@@ -15,6 +15,7 @@ const assemblyOrigin = "https://assembly-v2.zinovevkirill234.chatgpt.site";
 const printingOrigin = "https://ritm-print-d1.zinovevkirill234.chatgpt.site";
 const assemblyFeed = "/api/assembly-v2/feed";
 const arkadyTickPath = "/api/arkady/local-tick";
+const catalogRouteTickPath = "/api/printing-workspace-route-tick";
 const bitrixOrigin = "https://kaleidoskop.bitrix24.ru";
 const bitrixMethods = new Set([
   "imbot.chat.user.list", "imbot.message.add", "imbot.v2.File.upload",
@@ -28,6 +29,7 @@ const legacySupplyId = /^RITM-(?:ROLL|BOX)-\d{1,15}$/;
 const catalogReads = new Set(["/api/catalog", "/api/catalog/entry", "/api/catalog/photo", "/api/catalog/media", "/api/labels/file", "/api/labels/image"]);
 const mainToAssembly = new Set([
   "POST /api/ritm/production-catalog", "POST /api/ritm/production-extensions",
+  "POST /api/ritm/catalog-route-changes", "POST /api/ritm/catalog-route-probe",
   "POST /api/ritm/arkady-catalog", "POST /api/ritm/arkady/catalog/wb-intake",
   "GET /api/ritm/work-report", "POST /api/ritm/dispatch-report", "GET /api/ritm/warehouse",
   "POST /api/ritm/warehouse/dispatch", "POST /api/ritm/retire-shipments",
@@ -175,6 +177,14 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const printFolder = printingReleaseRoot ? path.join(printingReleaseRoot, "printing-app") : path.join(programRoot, "printing");
   const printSyncFolder = printingReleaseRoot ?? path.join(programRoot, "office");
   const { createPrintingSync } = await import(pathToFileURL(path.join(printSyncFolder, "office-printing-sync.mjs")));
+  const printingRoutePath = path.join(printSyncFolder, "office-print-route.mjs");
+  const printingRoute = await lstat(printingRoutePath).then(file => {
+    required(file.isFile(), "Обработчик переноса Печати должен быть обычным файлом.");
+    return import(pathToFileURL(printingRoutePath));
+  }, error => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
   const seed = stockSeed ? JSON.parse(stockSeed) : undefined;
   const currentData = seed?.operationalUpdate;
   const currentSupply = parseCurrentSupplySeed(currentData && JSON.stringify(currentData));
@@ -193,10 +203,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const owners = existingOwnerIds(filenames.ritm);
   const ownerPinConfigured = typeof ownerPinKey === "string" && ownerPinKey.length >= 32 && owners.length > 0;
   const arkadyKey = hmac(keys.kpi, "staff-arkady:v1");
+  const catalogRouteKey = hmac(keys.printing, "staff-catalog-route:v1");
 
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
-  let printingDb, assemblyDb, media, timer, running, arkadyRunning, closing, closed = false;
+  let printingDb, assemblyDb, media, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
   function start(app, folder, module, dbSettings, config) {
     const worker = new Miniflare({
       host: "127.0.0.1", port: 0, modules: true, compatibilityDate, compatibilityFlags: ["nodejs_compat"],
@@ -275,6 +286,16 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       .finally(() => { arkadyRunning = undefined; });
   }
 
+  function scheduleCatalogRouting() {
+    if (closed || catalogRouteRunning || !printingRoute) return;
+    catalogRouteRunning = fetchWorker("main", new Request(mainOrigin + catalogRouteTickPath, {
+      method: "POST",
+      headers: { authorization: "Bearer " + catalogRouteKey, "content-type": "application/json" },
+      body: "{}",
+    })).then(response => response.body?.cancel()).catch(() => undefined)
+      .finally(() => { catalogRouteRunning = undefined; });
+  }
+
   function sync(forceAssembly = false) {
     if (closed) return Promise.reject(new Error("Стенд остановлен."));
     if (!running) running = Promise.allSettled([
@@ -283,6 +304,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       assemblyService("/api/ritm/deliver", "{}"),
     ]).then(([assembly, printing, delivery]) => {
       scheduleArkady();
+      scheduleCatalogRouting();
       return { assembly, printing, delivery };
     }).finally(() => { running = undefined; });
     return running;
@@ -293,7 +315,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     closed = true;
     clearInterval(timer);
     closing = (async () => {
-      await Promise.allSettled([running, arkadyRunning]);
+      await Promise.allSettled([running, arkadyRunning, catalogRouteRunning]);
       await Promise.allSettled([...apps.values()].map(worker => worker.dispose()));
       apps.clear();
       media?.close();
@@ -320,18 +342,40 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       },
     });
     const readPrinting = localPrintingStateService(async () => printingDb);
+    const printingState = async request => {
+      if (!printingDb) return new Response(null, { status: 503 });
+      const url = new URL(request.url);
+      if (url.origin !== "https://printing.internal" ||
+          !["/route-probe", "/route-apply", "/route-receipt"].includes(url.pathname)) return readPrinting(request);
+      if (!printingRoute || request.method !== "POST" || url.search) return new Response(null, { status: 404 });
+      try {
+        const content = await request.text();
+        if (Buffer.byteLength(content) > 16000) return new Response(null, { status: 413 });
+        const value = JSON.parse(content);
+        const dbFile = filenames.printing;
+        if (url.pathname === "/route-probe") {
+          return Response.json({ ok: true, source: printingRoute.inspectPrintingRouteSource({ dbFile, source: value.source }) });
+        }
+        if (url.pathname === "/route-receipt") {
+          return Response.json({ ok: true, result: printingRoute.readPrintingRouteReceipt({ dbFile, intent: value.intent }) });
+        }
+        return Response.json({ ok: true, result: printingRoute.applyPrintingRoute({ dbFile, intent: value.intent }) });
+      } catch {
+        return Response.json({ ok: false, code: "printing-route-unavailable" }, { status: 409 });
+      }
+    };
     const mainScript = path.join(mainFolder, "server", "index.js");
     const mainEntry = { modulesRoot: mainFolder, modules: [{ type: "ESModule",
       path: path.join(mainFolder, "server", "index.mjs"), contents: await readFile(mainScript, "utf8") }] };
     start("main", mainFolder, mainEntry, settings.ritm, { bindings: {
       RITM_LOCAL_D1_PRODUCTION: "true",
       RITM_LOCAL_ARKADY_KEY: arkadyKey,
+      ...(printingRoute && { RITM_LOCAL_PRINTING_ROUTE_KEY: catalogRouteKey }),
       ...(stockSeed && { RITM_LOCAL_STOCK_SEED: stockSeed }),
       ...(ownerPinConfigured && { RITM_OWNER_USER_IDS: owners.join(","), RITM_OWNER_PIN_KEY: ownerPinKey }),
       RITM_ASSEMBLY_V2_TARGET_URL: assemblyOrigin, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
       RITM_ZZZ_SUPPLY_SECRET: keys.printing, RITM_PRINTING_D1_WORK_KEY: keys.kpi,
-    }, serviceBindings: { RITM_LOCAL_PRINTING_STATE: async request =>
-      printingDb ? asLocal(await readPrinting(request)) : new LocalResponse(null, { status: 503 }) } });
+    }, serviceBindings: { RITM_LOCAL_PRINTING_STATE: async request => asLocal(await printingState(request)) } });
     await Promise.all([...apps.values()].map(worker => worker.ready));
     [printingDb, assemblyDb] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
@@ -343,7 +387,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     async function dispatch(app, req, remoteAddress) {
       if (closed || !apps.has(app)) return new Response(null, { status: 503 });
       const url = new URL(req.url);
-      if ((app === "main" && (url.pathname === arkadyTickPath || /^\/api\/assembly-v2\//.test(url.pathname) ||
+      if ((app === "main" && (url.pathname === arkadyTickPath || url.pathname === catalogRouteTickPath ||
+        /^\/api\/assembly-v2\//.test(url.pathname) ||
         /^\/api\/printing-workspace-(feed|write)$/.test(url.pathname))) ||
         (app === "assembly" && signedAssemblyPaths.has(url.pathname)) ||
         (app === "printing" && url.pathname.startsWith("/api/reporting/"))) return new Response(null, { status: 404 });
