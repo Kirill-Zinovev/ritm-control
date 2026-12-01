@@ -5,7 +5,7 @@ import { localBitrixBindings, localBitrixStore } from "../worker/cloud/arkadyLoc
 import { runLocalArkady } from "../worker/cloud/arkadyLocalWatch.js";
 import { encryptBitrixConfig } from "../worker/cloud/bitrixNotifications.js";
 import { cutReminderRecipientsKey } from "../worker/cloud/bitrixSettings.js";
-import { localPrintingDocuments } from "../worker/cloud/localProduction.js";
+import { createLocalSupply, localPrintingDocuments, previewLocalSupply } from "../worker/cloud/localProduction.js";
 import { closeLocalStocks, readLocalStockHistory } from "../worker/cloud/localStocks.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
@@ -126,6 +126,61 @@ test("local assignments and whole-plan completion use current facts and never re
   assert.equal((await run()).queued, 0);
   assert.equal(delivered.length, 6);
   assert.deepEqual((await store.readOperationsByKind("bitrix-notification"))[0], hosted);
+});
+
+test("a confirmed local supply delivers its saved priority and actual department links", async t => {
+  for (const [priority, name] of [
+    ["urgent", "OZON Учебная срочная"],
+    ["normal", "OZON Учебная обычная 🔥"],
+  ]) {
+    await t.test(priority, async t => {
+      const { store, local, activate, run } = await fixture(t);
+      const catalogBindings = {
+        RITM_ASSEMBLY_V2_TARGET_URL: "https://assembly-v2.zinovevkirill234.chatgpt.site",
+        RITM_ASSEMBLY_V2_FEED_SECRET: "b".repeat(64),
+      };
+      const input = {
+        action: "create", operationId: randomUUID(), name, priority, explicitWriteApproval: true,
+        lines: [{article: "ROLL.A0001", quantity: 10}, {article: "BOX.A0001", quantity: 20}],
+      };
+      const catalog = async (url, init) => {
+        assert.equal(url, catalogBindings.RITM_ASSEMBLY_V2_TARGET_URL + "/api/ritm/production-catalog");
+        assert.deepEqual(JSON.parse(init.body).articles, input.lines.map(line => line.article));
+        return Response.json({ ok: true, productDetailsVersion: 1, entries: [
+          { article: "ROLL.A0001", store: "1", machine: "2-GO", printExtension: "CBI", rollMultiplicity: "10" },
+          { article: "BOX.A0001", store: "1", machine: "УФ планшет", printExtension: "U3" },
+        ] });
+      };
+      const preview = await previewLocalSupply(input, catalogBindings, store, catalog);
+      const request = { ...input, previewId: preview.id };
+      const operation = await createLocalSupply(request, catalogBindings, store, catalog, "Менеджер");
+      assert.equal(operation.priority, priority);
+      assert.deepEqual(await createLocalSupply(request, catalogBindings, store, catalog, "Менеджер"), operation);
+      await activate();
+
+      const deliveries = [];
+      const fetcher = async (url, init) => {
+        assert.match(url, /imbot\.message\.add$/);
+        deliveries.push(JSON.parse(init.body));
+        return Response.json({ result: 101 });
+      };
+      await run({ fetcher, readPrinting: async () => null });
+      assert.equal((await run({ fetcher, readPrinting: async () => null })).queued, 0);
+
+      const event = (await local.scope()).operations.get(`bitrix-notification:production:${operation.id}:shared`).value;
+      assert.equal(event.status, "sent");
+      assert.equal(event.presentation.urgent, priority === "urgent");
+      assert.deepEqual(event.presentation.sections.map(({ department, articles, quantity }) => [department, articles, quantity]),
+        [["roll", 1, 10], ["box", 1, 20]]);
+      const matching = deliveries.filter(delivery => delivery.ATTACH.BLOCKS.some(block =>
+        block.GRID?.some(row => row.VALUE === operation.name)));
+      assert.equal(matching.length, 1);
+      assert.equal(matching[0].DIALOG_ID, "chat44");
+      const links = matching[0].ATTACH.BLOCKS.flatMap(block => block.GRID || [])
+        .flatMap(row => row.LINK ? [row.LINK] : []);
+      assert.deepEqual(links, ["https://zzz:8673/roll", "https://zzz:8673/box"]);
+    });
+  }
 });
 
 test("turning local notifications off while reading facts prevents queuing and sending", async t => {

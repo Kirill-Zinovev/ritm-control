@@ -5,9 +5,12 @@ import { arkadyCardContent, arkadyCardCaption } from "./arkadyCards.js";
 
 const ASSET_ORIGIN = "https://ritm-erp.zinovevkirill234.chatgpt.site";
 const cache = new WeakMap();
+const supplyArtCache = new WeakMap();
 const WIDTH = 1000,
   MAX_HEIGHT = 2000,
   MAX_ROWS = 16;
+const SUPPLY_ART_HEIGHT = 400;
+const SUPPLY_ART_PATH = "/images/arkady-supply-hero-v1.bin";
 const COLORS = {
   ink: "#14213a",
   muted: "#50627a",
@@ -21,7 +24,11 @@ const COLORS = {
 const fmt = (value) => new Intl.NumberFormat("ru-RU").format(value);
 const plural = (value) =>
   `${fmt(value)} ${value % 100 >= 11 && value % 100 <= 14 ? "артикулов" : value % 10 === 1 ? "артикул" : value % 10 >= 2 && value % 10 <= 4 ? "артикула" : "артикулов"}`;
+const positionForms = { one: "позиция", few: "позиции", many: "позиций", other: "позиций" };
+const positionPlural = new Intl.PluralRules("ru-RU");
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const premiumSupply = (model) =>
+  model.local === true && model.type === "assignment" && model.kind === "production";
 
 async function streamBytes(stream, limit) {
   const reader = stream.getReader(),
@@ -48,20 +55,40 @@ async function streamBytes(stream, limit) {
   return bytes;
 }
 
+async function readAsset(assets, path, limit) {
+  const response = await assets.fetch(
+    new Request(ASSET_ORIGIN + path, { signal: AbortSignal.timeout(5000) }),
+  );
+  if (!response.ok) throw Error("card_asset_missing");
+  return streamBytes(response.body, limit);
+}
+
+async function loadSupplyArt(assets) {
+  if (supplyArtCache.has(assets)) return supplyArtCache.get(assets);
+  const asset = (async () => {
+    const data = await readAsset(assets, SUPPLY_ART_PATH, 1_300_000);
+    const expectedSize = WIDTH * SUPPLY_ART_HEIGHT * 3;
+    const bytes = await streamBytes(
+      new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate")),
+      expectedSize,
+    );
+    if (bytes.length !== expectedSize) throw Error("card_art_incomplete");
+    return bytes;
+  })().catch(() => {
+    supplyArtCache.delete(assets);
+    return null;
+  });
+  supplyArtCache.set(assets, asset);
+  return asset;
+}
+
 export async function loadArkadyRenderAssets(assets) {
   if (!assets?.fetch) throw Error("card_assets_unavailable");
   if (cache.has(assets)) return cache.get(assets);
   const pending = (async () => {
-    const read = async (path, limit) => {
-      const response = await assets.fetch(
-        new Request(ASSET_ORIGIN + path, { signal: AbortSignal.timeout(5000) }),
-      );
-      if (!response.ok) throw Error("card_asset_missing");
-      return streamBytes(response.body, limit);
-    };
     const [json, data] = await Promise.all([
-      read("/images/arkady-render-assets-v1.json", 500000),
-      read("/images/arkady-render-assets-v1.bin", 800000),
+      readAsset(assets, "/images/arkady-render-assets-v1.json", 500000),
+      readAsset(assets, "/images/arkady-render-assets-v1.bin", 800000),
     ]);
     const metadata = JSON.parse(new TextDecoder().decode(json));
     if (
@@ -157,9 +184,9 @@ export function layoutArkadyCard(model, assets) {
   const commands = [],
     lines = [];
   let y = 20;
-  const text = (value, x, top, style = "body", color = COLORS.ink) => {
+  const text = (value, x, top, style = "body", color = COLORS.ink, scale = 1) => {
     value = cleanGlyphText(value, assets);
-    commands.push({ kind: "text", value, x, y: top, style, color });
+    commands.push({ kind: "text", value, x, y: top, style, color, ...(scale !== 1 ? { scale } : {}) });
     lines.push(value);
   };
   const block = (value, x, top, width, style = "body", color = COLORS.ink) => {
@@ -173,6 +200,76 @@ export function layoutArkadyCard(model, assets) {
     commands.push({ kind: "rect", x, y: top, width, height, color, radius });
   const icon = (name, x, top, color) =>
     commands.push({ kind: "icon", name, x, y: top, color });
+  if (premiumSupply(model)) {
+    const inset = 50;
+    const heroTextWidth = 495;
+    const accent = model.urgent ? "#ffc45c" : "#56bdff";
+    const secondary = "#a4d5fb";
+    const header = { kind: "premium-header", supply: true, x: 0, y: 0, height: 0 };
+    const artwork = { kind: "supply-art", x: 0, y: 0 };
+    commands.push(header);
+    if (assets.supplyArt) commands.push(artwork);
+    if (assets.avatar) commands.push({ kind: "bitmap", name: "avatar", x: inset, y: 24 });
+    text("Аркадий · РИТМ", inset + (assets.avatar ? 72 : 0), 26, "strong", "#e8f4ff");
+
+    y = 93;
+    if (model.urgent) {
+      const badge = "СРОЧНАЯ ПОСТАВКА";
+      const badgeWidth = Math.ceil(measure(badge, assets.fonts.small)) + 44;
+      rect(inset, y, badgeWidth, 51, accent, 25);
+      rect(inset + 2, y + 2, badgeWidth - 4, 47, "#382716", 23);
+      text(badge, inset + 22, y + 4, "small", accent);
+      y += 61;
+    }
+    const subject = model.subject || model.heading;
+    const titleWords = subject.split(/\s+/);
+    const subjectStyle = measure(subject, assets.fonts.brand) <= heroTextWidth
+      ? "brand"
+      : ["heading", "total", "strong", "body"].find((style) =>
+        titleWords.every((word) => measure(word, assets.fonts[style]) <= heroTextWidth)) || "body";
+    y += block(subject, inset, y, heroTextWidth, subjectStyle, "#ffffff");
+    const appended = model.totalLabel === "Добавлено";
+    text(appended ? "Дополнена на ZZZ" : "Создана на ZZZ", inset, y - 4, "body", secondary);
+    y += 42;
+
+    const quantity = `${fmt(model.quantity)} шт.`;
+    const quantityScale = Math.min(1.48, heroTextWidth / measure(quantity, assets.fonts.brand));
+    text(quantity, inset, y, "brand", "#ffffff", quantityScale);
+    y += Math.ceil(assets.fonts.brand.size * quantityScale * 1.03);
+    if (model.count !== null) {
+      text(`${fmt(model.count)} ${positionForms[positionPlural.select(model.count)]}`, inset, y, "strong", secondary);
+      y += 49;
+    }
+    header.height = Math.max(SUPPLY_ART_HEIGHT, y + 26);
+    artwork.y = header.height - SUPPLY_ART_HEIGHT;
+    rect(0, header.height - 3, WIDTH, 3, accent);
+
+    const sections = [...model.sections].sort((a, b) => Number(a.department === "box") - Number(b.department === "box"));
+    const columns = sections.length === 2 ? 2 : 1;
+    const columnWidth = (WIDTH - inset * 2) / columns;
+    y = header.height + 30;
+    let rowsHeight = 0;
+    sections.forEach((section, index) => {
+      const x = inset + (index % columns) * columnWidth + (index % columns ? 22 : 0);
+      if (index && index % columns === 0) {
+        y += rowsHeight + 20;
+        rowsHeight = 0;
+      }
+      const isBox = section.department === "box";
+      rect(x, y + 4, 58, 58, isBox ? "#ffeddb" : "#e9edff", 15);
+      icon(section.department, x + (isBox ? 5 : 6), y + (isBox ? 8 : 15), isBox ? "#a45a1a" : "#3d4ccd");
+      const width = columnWidth - 108;
+      const left = x + 76;
+      const labelHeight = block(section.label, left, y, width, "section");
+      const metric = `${section.articles === null ? "" : `${fmt(section.articles)} поз. · `}${fmt(section.quantity)} шт.`;
+      rowsHeight = Math.max(rowsHeight, labelHeight + block(metric, left, y + labelHeight - 4, width, "body", COLORS.muted));
+    });
+    if (columns === 2) rect(WIDTH / 2, header.height + 33, 2, 70, "#d2dcec");
+    y += rowsHeight + 20;
+    if (y > MAX_HEIGHT) throw Error("card_layout_too_tall");
+    commands.unshift({ kind: "rect", x: 0, y: 0, width: WIDTH, height: y, color: "#f6f8fc" });
+    return { width: WIDTH, height: y, commands, lines, hiddenRows: 0, shownRows: [], subjectFontSize: assets.fonts[subjectStyle].size };
+  }
   if (model.type === "cut-mark-reminder") {
     const inset = 48;
     const contentWidth = WIDTH - inset * 2;
@@ -392,6 +489,24 @@ function paint(layout, assets) {
         color,
       );
   };
+  const scaledGlyph = (glyph, left, top, color, scale) => {
+    const { width, height, offset } = glyph;
+    for (let dy = 0; dy < Math.ceil(height * scale); dy++) {
+      const sourceY = Math.max(0, Math.min(height - 1, (dy + 0.5) / scale - 0.5));
+      const firstRow = Math.floor(sourceY), secondRow = Math.min(height - 1, firstRow + 1);
+      const mixY = sourceY - firstRow;
+      const first = offset + firstRow * width;
+      const second = offset + secondRow * width;
+      for (let dx = 0; dx < Math.ceil(width * scale); dx++) {
+        const sourceX = Math.max(0, Math.min(width - 1, (dx + 0.5) / scale - 0.5));
+        const firstColumn = Math.floor(sourceX), secondColumn = Math.min(width - 1, firstColumn + 1);
+        const mixX = sourceX - firstColumn;
+        const a = assets.bytes[first + firstColumn] * (1 - mixX) + assets.bytes[first + secondColumn] * mixX;
+        const b = assets.bytes[second + firstColumn] * (1 - mixX) + assets.bytes[second + secondColumn] * mixX;
+        pixel(left + dx - 3 * scale, top + dy - 3 * scale, color, a * (1 - mixY) + b * mixY);
+      }
+    }
+  };
   for (const command of layout.commands) {
     const { x, y } = command,
       color = rgb(command.color || COLORS.ink);
@@ -411,18 +526,16 @@ function paint(layout, assets) {
         }
     } else if (command.kind === "text") {
       let left = x;
+      const scale = command.scale || 1;
       for (const char of command.value) {
         const glyph = assets.fonts[command.style].glyphs[char];
         if (!glyph) continue;
-        for (let gy = 0; gy < glyph.height; gy++)
-          for (let gx = 0; gx < glyph.width; gx++)
-            pixel(
-              left + gx - 3,
-              y + gy - 3,
-              color,
-              assets.bytes[glyph.offset + gy * glyph.width + gx],
-            );
-        left += glyph.advance;
+        if (scale === 1) {
+          for (let gy = 0; gy < glyph.height; gy++)
+            for (let gx = 0; gx < glyph.width; gx++)
+              pixel(left + gx - 3, y + gy - 3, color, assets.bytes[glyph.offset + gy * glyph.width + gx]);
+        } else scaledGlyph(glyph, left, y, color, scale);
+        left += glyph.advance * scale;
       }
     } else if (command.kind === "bitmap") {
       const raster = assets[command.name], scale = command.scale || 1;
@@ -436,13 +549,26 @@ function paint(layout, assets) {
             assets.bytes[index + 3],
           );
         }
+    } else if (command.kind === "supply-art") {
+      const stride = width * 3;
+      const fadeHeight = y ? 64 : 0;
+      const cutoff = fadeHeight * stride;
+      for (let dy = 0; dy < fadeHeight; dy++) {
+        const mix = dy / fadeHeight;
+        const start = dy * stride;
+        const destination = (y + dy) * stride;
+        for (let dx = 0; dx < stride; dx++)
+          canvas[destination + dx] = Math.round(canvas[destination + dx] * (1 - mix) + assets.supplyArt[start + dx] * mix);
+      }
+      canvas.set(assets.supplyArt.subarray(cutoff), (y + fadeHeight) * stride);
     } else if (command.kind === "premium-header") {
-      const base = rgb("#111f38"), accent = rgb("#2451a1");
+      const base = rgb(command.supply ? "#07183f" : "#111f38");
+      const accent = rgb(command.supply ? "#162f64" : "#2451a1");
       for (let dy = 0; dy < command.height; dy++) {
         for (let dx = 0; dx < width; dx++) {
           const glow = Math.max(0, 1 - Math.hypot((dx - 930) / 720, (dy - command.height) / 270));
           const contour = Math.hypot(dx - 873, dy - 127);
-          const ring = Math.abs(contour - 112) < 0.8 || Math.abs(contour - 150) < 0.8 || Math.abs(contour - 194) < 0.8 ? 11 : 0;
+          const ring = !command.supply && (Math.abs(contour - 112) < 0.8 || Math.abs(contour - 150) < 0.8 || Math.abs(contour - 194) < 0.8) ? 11 : 0;
           const index = (dy * width + dx) * 3;
           for (let channel = 0; channel < 3; channel++)
             canvas[index + channel] = Math.round(base[channel] + (accent[channel] - base[channel]) * glow + ring);
@@ -563,8 +689,12 @@ async function encodePng(pixels, width, height) {
 export async function renderArkadyCard(event, assetsBinding) {
   const model = arkadyCardContent(event);
   if (!model) return null;
-  const assets = await loadArkadyRenderAssets(assetsBinding),
-    layout = layoutArkadyCard(model, assets);
+  const [baseAssets, supplyArt] = await Promise.all([
+    loadArkadyRenderAssets(assetsBinding),
+    premiumSupply(model) && assetsBinding?.fetch ? loadSupplyArt(assetsBinding) : null,
+  ]);
+  const assets = supplyArt ? { ...baseAssets, supplyArt } : baseAssets;
+  const layout = layoutArkadyCard(model, assets);
   const png = await encodePng(
     paint(layout, assets),
     layout.width,

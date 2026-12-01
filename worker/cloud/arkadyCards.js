@@ -10,6 +10,7 @@ const labels = {roll: 'Рулонная печать', box: 'Бокс'};
 const banner = 'https://ritm-erp.zinovevkirill234.chatgpt.site/images/arkady-notification-v2.png';
 const suppliesUrl = 'https://ritm-erp.zinovevkirill234.chatgpt.site/?page=supplies';
 const localSuppliesUrl = 'https://zzz:8671/?page=supplies';
+const localDepartmentUrls = {roll: 'https://zzz:8673/roll', box: 'https://zzz:8673/box'};
 const suppliesLinkTitle = 'Открыть поставки в RITM';
 const taskCheckLabels = {
   production: 'Печать и порезка ещё не завершены.',
@@ -18,9 +19,16 @@ const taskCheckLabels = {
 };
 const delimiter = () => ({DELIMITER: {COLOR: '#e3eaf2', SIZE: 1}});
 const grid = (name, value, display = 'ROW', extra = {}) => ({NAME: name, VALUE: value, DISPLAY: display, ...extra});
-const suppliesLink = url => ({GRID: [grid('', suppliesLinkTitle, 'BLOCK', {LINK: url, COLOR: '#2563eb'})]});
-const suppliesCaption = url => '[URL=' + url + ']' + suppliesLinkTitle + ' ↗[/URL]';
+const suppliesLink = (url, title = suppliesLinkTitle) => ({GRID: [grid('', title, 'BLOCK', {LINK: url, COLOR: '#2563eb'})]});
+const suppliesCaption = (url, title = suppliesLinkTitle) => '[URL=' + url + ']' + title + ' ↗[/URL]';
 const bannerBlocks = local => local ? [] : [{IMAGE: [{NAME: 'Аркадий · RITM', LINK: banner, PREVIEW: banner, WIDTH: 642, HEIGHT: 214}]}];
+
+function localAssignmentLinks(card) {
+  if (card.type !== 'assignment' || card.kind !== 'production') return [];
+  return Object.entries(localDepartmentUrls)
+    .filter(([department]) => card.sections.some(section => section.department === department && validQuantity(section.quantity)))
+    .map(([department, url]) => ({url, label: labels[department]}));
+}
 
 export function assignmentPresentation({kind, action, title, urgent, sections, manager, joke = ''}) {
   return {
@@ -119,7 +127,7 @@ export function arkadyCardContent(event) {
   const heading=done?'Печать и порезка готовы':reminder?'Задание ждёт старта':card.action==='append'?'Товары добавлены в поставку':card.urgent?'Срочное задание':stock?'Задание на запасы':'Новая поставка';
   const count=sections.every(row=>validQuantity(row.articles))?sections.reduce((sum,row)=>sum+row.articles,0):null;
   return {
-    type:card.type,stock,done,urgent:!!card.urgent||reminder,heading,
+    type:card.type,kind:card.kind,stock,done,urgent:!!card.urgent||reminder,heading,
     subtitle:done?(stock?'Весь список выполнен':'Готовность участка подтверждена'):reminder?'Срочная поставка ещё не взята в работу':'Задание распределено по участкам',
     // A prominent subject panel replaces the former tiny destination pill.
     subject:`${stock?'Запасы · ':''}${text(card.title,180)}`,
@@ -129,7 +137,12 @@ export function arkadyCardContent(event) {
 }
 
 export function arkadyCardCaption(model) {
-  if (model.local === true) return suppliesCaption(localSuppliesUrl);
+  if (model.local === true) {
+    const links = localAssignmentLinks(model);
+    return links.length
+      ? links.map(({url, label}) => suppliesCaption(url, label)).join('   ·   ')
+      : suppliesCaption(localSuppliesUrl);
+  }
   if (model.type === 'cut-mark-reminder' && model.url) return '[URL=' + model.url + ']Открыть лист печати ↗[/URL]';
   if (['task-reminder', 'cut-mark-reminder'].includes(model.type))
     return suppliesCaption(suppliesUrl);
@@ -192,6 +205,7 @@ function nativeCardFields(card, articleLimit, local) {
   let heading;
   if (card.type === 'assignment') {
     heading = card.urgent ? 'СРОЧНОЕ ЗАДАНИЕ' : card.kind === 'stock' ? 'НОВОЕ ЗАДАНИЕ · ЗАПАСЫ' : card.action === 'append' ? 'ТОВАРЫ ДОБАВЛЕНЫ В ПОСТАВКУ' : 'НОВАЯ ПОСТАВКА';
+    if (local && card.kind === 'production' && card.urgent) heading = 'СРОЧНАЯ ПОСТАВКА';
     blocks.push({GRID: [grid(heading, card.title, 'BLOCK', {WIDTH: 560})]});
     blocks.push({MESSAGE: 'Задания распределены по участкам'});
     for (const section of card.sections) {
@@ -220,8 +234,12 @@ function nativeCardFields(card, articleLimit, local) {
     }
   }
   if (card.joke) {blocks.push(delimiter()); blocks.push({MESSAGE: card.joke});}
-  if (local) blocks.push(suppliesLink(localSuppliesUrl));
-  else {
+  if (local) {
+    const links = localAssignmentLinks(card);
+    if (links.length) {
+      for (const {url, label} of links) blocks.push(suppliesLink(url, label + ' ↗'));
+    } else blocks.push(suppliesLink(localSuppliesUrl));
+  } else {
     const sections = Array.isArray(card.sections) ? card.sections : [{department: card.department, url: card.url}];
     for (const section of sections) appendLink(blocks, section.department, section.url);
   }

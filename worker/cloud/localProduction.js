@@ -148,6 +148,7 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
     }));
     const result = {
       id: payload.operationId, action: "create", status: "verified", name: payload.name,
+      ...(payload.priority && { priority: payload.priority }),
       shipmentId, sheetId: parts.find(part => part.department === "roll")?.sheetId ?? null,
       rows: lines.filter(line => line.department).length, skippedLines: lines.filter(line => !line.department),
       steps, message: null, spreadsheetUrl: "", updatedAt: at, retryTarget: null,

@@ -80,7 +80,7 @@ const config = {
 };
 const assetResponse = (request) => {
   const pathname = new URL(request.url).pathname;
-  assert.match(pathname, /^\/images\/arkady-render-assets-v1\.(json|bin)$/);
+  assert.match(pathname, /^\/images\/(arkady-render-assets-v1\.(json|bin)|arkady-supply-hero-v1\.bin)$/);
   return new Response(
     fs.readFileSync(new URL("../public" + pathname, import.meta.url)),
   );
@@ -293,6 +293,66 @@ test("ordinary two-department supply uses compact aligned metrics without reduci
   }
   assert.ok(!result.layout.lines.includes('Задание распределено по участкам'));
   assert.equal(result.layout.subjectFontSize,36);
+});
+
+test("local supply uses the premium artwork and an amber badge when urgent", async () => {
+  const binding = assets();
+  const artPath = "/images/arkady-supply-hero-v1.bin";
+  const background = inflateSync(fs.readFileSync(new URL("../public" + artPath, import.meta.url)));
+  assert.equal(background.length, 1000 * 400 * 3);
+  for (const urgent of [false, true]) {
+    const result = await renderArkadyCard({ local: true, presentation: assignment({ urgent, title: "OZON ТЕСТ" }) }, binding);
+    const png = decodePng(result.png);
+    assert.ok(png.height <= 600);
+    const artwork = result.layout.commands.find((row) => row.kind === "supply-art");
+    const hit = (1000 * 200 + 900) * 3;
+    assert.deepEqual(png.pixel(900, artwork.y + 200), Array.from(background.subarray(hit, hit + 3)));
+    const lines = result.layout.lines.map((value) => value.replace(/\s+/g, " "));
+    assert.equal(lines.includes("СРОЧНАЯ ПОСТАВКА"), urgent);
+    assert.deepEqual(lines.slice(urgent ? 2 : 1), [
+      "OZON ТЕСТ", "Создана на ZZZ", "10 345 шт.", "274 позиции",
+      "Рулонная печать", "147 поз. · 5 020 шт.", "Бокс", "127 поз. · 5 325 шт.",
+    ]);
+    const edge = result.layout.commands.find((row) => row.kind === "premium-header").height - 1;
+    assert.deepEqual(png.pixel(10, edge), urgent ? [255, 196, 92] : [86, 189, 255]);
+    assert.match(result.caption, /https:\/\/zzz:8673\/roll/);
+    assert.match(result.caption, /https:\/\/zzz:8673\/box/);
+    assert.doesNotMatch(result.caption, /google\.com|chatgpt\.site/);
+  }
+  assert.equal(binding.calls.filter((path) => path === artPath).length, 1);
+});
+
+test("local supply still renders a long name and a single department when artwork is unavailable", async () => {
+  const binding = {
+    fetch(request) {
+      return new URL(request.url).pathname.includes("supply-hero")
+        ? new Response(null, { status: 404 })
+        : assetResponse(request);
+    },
+  };
+  const title = "OZON Санкт-Петербург Второй магазин Наклейки и магниты на декабрь Согласованный список для печати " +
+    "с пополнением запасов по заявке распределительного центра";
+  const presentation = assignment({
+    title, urgent: true, action: "append",
+    sections: [{ department: "box", articles: 21, quantity: 875, url: book("box") }],
+  });
+  const event = { local: true, presentation };
+  const [result, concurrent] = await Promise.all([
+    renderArkadyCard(event, binding),
+    renderArkadyCard(event, binding),
+  ]);
+  assert.deepEqual(result.png, concurrent.png);
+  const { lines, commands } = result.layout;
+  assert.equal(lines.slice(2, lines.indexOf("Дополнена на ZZZ")).join(" "), title);
+  assert.ok(lines.includes("21 позиция"));
+  assert.ok(lines.includes("Бокс"));
+  assert.ok(!lines.includes("Рулонная печать"));
+  assert.ok(commands.every((row) => row.kind !== "supply-art"));
+  const png = decodePng(result.png);
+  assert.deepEqual(png.pixel(0, 0), [7, 24, 63]);
+  assert.deepEqual(png.pixel(0, png.height - 1), [246, 248, 252]);
+  assert.ok(png.height < 1300);
+  assert.equal(result.caption, "[URL=https://zzz:8673/box]Бокс ↗[/URL]");
 });
 
 test('a ten-article stock assignment fits entirely in the image with only links below',async()=>{
