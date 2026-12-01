@@ -7,6 +7,7 @@ export const ritmChatGPTSignInPath = "/signin-with-chatgpt?return_to=%2F%3Fpage%
 
 type Runtime = {
   mode: "cloud";
+  localProduction?: boolean;
   authenticated: boolean;
   authorized: boolean;
   role: "owner" | "manager" | null;
@@ -16,6 +17,7 @@ type Runtime = {
 };
 type AuthContextValue = {
   mode: "cloud" | "local";
+  localProduction: boolean;
   role: "owner" | "manager" | "local" | null;
   displayName: string | null;
   username: string | null;
@@ -23,7 +25,7 @@ type AuthContextValue = {
   openPinChange: () => void;
 };
 const AuthContext = createContext<AuthContextValue>({
-  mode: "local", role: "local", displayName: null, username: null,
+  mode: "local", localProduction: false, role: "local", displayName: null, username: null,
   signOut: async () => {}, openPinChange: () => {},
 });
 
@@ -79,7 +81,7 @@ export function CloudAuthGate({ children }: { children: ReactNode }) {
   const openPinChange = useCallback(() => setPinChangeOpen(true), []);
 
   if (loading || runtime === null) return <AuthFrame><div className="ritm-auth-card"><span className="ritm-auth-mark">RITM<span>/</span></span><p>{error || "Проверяю доступ…"}</p>{error && <Button kind="primary" onClick={() => void refresh()}>Повторить</Button>}</div></AuthFrame>;
-  if (runtime === "local") return <AuthContext.Provider value={{ mode: "local", role: "local", displayName: null, username: null, signOut: async () => {}, openPinChange: () => {} }}>{children}</AuthContext.Provider>;
+  if (runtime === "local") return <AuthContext.Provider value={{ mode: "local", localProduction: false, role: "local", displayName: null, username: null, signOut: async () => {}, openPinChange: () => {} }}>{children}</AuthContext.Provider>;
   if (!runtime.authorized || !runtime.role) return <AuthFrame>
     <LoginCard onSuccess={async () => {
       const next = await readRuntime();
@@ -95,7 +97,7 @@ export function CloudAuthGate({ children }: { children: ReactNode }) {
 
   const value: AuthContextValue = {
     mode: "cloud", role: runtime.role, displayName: runtime.displayName,
-    username: runtime.username, signOut, openPinChange,
+    localProduction: runtime.localProduction === true, username: runtime.username, signOut, openPinChange,
   };
   return <AuthContext.Provider value={value}>
     {children}

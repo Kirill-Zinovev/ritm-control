@@ -14,6 +14,8 @@ import {
   Sliders,
 } from "./icons";
 import type { LivePrinting } from "./livePrinting";
+import { useCloudAuth } from "./CloudAuth";
+import { localPrintingDepartmentUrls, localPrintingUrl } from "./localRitmLinks";
 import type { ForecastRow } from "./productionForecastModel";
 import { num } from "./model";
 import { productionFact, type Fact } from "./productionData";
@@ -160,6 +162,7 @@ function ArticleTable({
   showSupply: boolean;
   onlyUnconfirmed?: boolean;
 }) {
+  const { localProduction } = useCloudAuth();
   const [page, setPage] = useState(0),
     [size, setSize] = useState(10),
     [missingOnly, setMissingOnly] = useState(false);
@@ -240,7 +243,16 @@ function ArticleTable({
                               className="mw-cell-note"
                               key={order.uid + ":" + order.row}
                             >
-                              {order.sourceUrl ? (
+                              {localProduction ? (
+                                <a
+                                  href={order.sourceId === "box-printing" ? localPrintingDepartmentUrls.box
+                                    : order.sourceId === "roll-printing" ? localPrintingDepartmentUrls.roll : localPrintingUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  RITM Печать
+                                </a>
+                              ) : order.sourceUrl ? (
                                 <a
                                   href={
                                     order.sourceUrl + "&range=E" + order.row

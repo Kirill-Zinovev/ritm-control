@@ -4,12 +4,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
-let server, OverviewDashboard, printingWorkView;
+let server, OverviewDashboard, BoxPrintingStats, printingWorkView;
 before(async () => {
   server = await createServer({ configFile: false, appType: "custom",
     optimizeDeps: { noDiscovery: true, include: [] },
     esbuild: { jsx: "automatic" }, server: { middlewareMode: true, hmr: false, watch: null } });
   ({ OverviewDashboard } = await server.ssrLoadModule("/src/OverviewDashboard.tsx"));
+  ({ BoxPrintingStats } = await server.ssrLoadModule("/src/BoxPrintingStats.tsx"));
   ({ printingWorkView } = await server.ssrLoadModule("/src/livePrinting.ts"));
 });
 after(async () => { await server?.close(); });
@@ -41,4 +42,36 @@ test("overview distinguishes a partial journal from a confirmed zero", () => {
   assert.deepEqual(areaMetric(live, [archived], true), ["2,0 м²", "По доступным записям журнала"]);
   assert.deepEqual(areaMetric(live, [], true), ["—", "По доступным записям журнала"]);
   assert.deepEqual(areaMetric(live, []), ["0,0 м²", "По журналу печати"]);
+});
+
+test("the office Box report keeps journal metrics and local links without sheet-only panels", () => {
+  const spreadsheetId = "fixture_box_spreadsheet";
+  const sheetUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=1`;
+  const event = {
+    id: "box-cut-missing", areaOrigin: "journal", date: day, employee: "Роман",
+    shipment: "OZON Поставка", article: "BX0001.A0001", sheetId: 1, spreadsheetId,
+    quantity: 20, area: null, sheets: null, journalUrl: sheetUrl,
+  };
+  const props = {
+    date: day, period: "day", supplyFilter: "all",
+    value: {
+      boxPrinting: { status: "available", cutEvents: [event], events: [{ ...event, id: "box-print", area: 5 }] },
+      supplies: [{ sourceId: "box-printing", sheetId: 1, article: event.article, spreadsheetId,
+        areaKnown: false, shop: "1", shopCatalogStatus: "matched" }],
+      boxSheetReport: { status: "available", total: 14, entered: 1, rows: [
+        { sheetId: 1, count: 14, name: event.shipment, url: sheetUrl },
+      ] },
+    },
+  };
+  const local = renderToStaticMarkup(createElement(BoxPrintingStats, { ...props, localProduction: true, liveSheetReport: true }));
+  assert.doesNotMatch(local, /Фактически листов|FBS листы|docs\.google\.com|chatgpt\.site/);
+  assert.match(local, /Площадь печати<\/span><strong>5,00 м²/);
+  assert.match(local, /Записи без площади/);
+  assert.match(local, /href="https:\/\/zzz:8673\/box"/);
+  assert.match(local, /href="https:\/\/zzz:8672\/\?view=catalog&amp;catalog_q=BX0001\.A0001/);
+
+  const hosted = renderToStaticMarkup(createElement(BoxPrintingStats, props));
+  assert.match(hosted, /Фактически листов/);
+  assert.match(hosted, /FBS листы/);
+  assert.ok(hosted.includes(sheetUrl));
 });

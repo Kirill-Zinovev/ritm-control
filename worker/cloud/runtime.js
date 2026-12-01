@@ -681,7 +681,9 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       const authorized = principal?.role === "owner" || principal?.role === "manager";
       if (!localProduction && authorized && ctx?.waitUntil && cloudConfig(bindings).configured)
         ctx.waitUntil(drainBitrixNotifications(bindings, new CloudStore(bindings.DB), fetcher).catch(() => {}));
-      return json({ ok: true, mode: "cloud", authenticated: !!principal, authorized, role: authorized ? principal.role : null, displayName: authorized ? principal.displayName : null, username: authorized ? principal.username : null, mustChangePin: authorized && principal.role === "manager" ? principal.mustChangePin : false, signInPath: signIn });
+      return json({ ok: true, mode: "cloud", ...(localProduction && { localProduction: true }),
+        authenticated: !!principal, authorized, role: authorized ? principal.role : null, displayName: authorized ? principal.displayName : null,
+        username: authorized ? principal.username : null, mustChangePin: authorized && principal.role === "manager" ? principal.mustChangePin : false, signInPath: signIn });
     }
     // This reports only the caller's site-specific ID; it does not grant access.
     if (path === "/api/cloud/identity") {

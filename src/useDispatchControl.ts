@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ASSEMBLY_URL } from "./liveAssembly";
+import { useCloudAuth } from "./CloudAuth";
+import { localAssemblyUrl } from "./localRitmLinks";
 import type { LivePrinting } from "./livePrinting";
 import {
   buildDispatchPositions,
@@ -56,6 +58,7 @@ async function fetchDispatchFacts(ids: string[], signal: AbortSignal) {
 }
 
 export function useDispatchControl(live: LivePrinting | null) {
+  const { localProduction } = useCloudAuth();
   const positions = useMemo(() => buildDispatchPositions(live), [live]);
   const ids = JSON.stringify(dispatchSupplyIds(positions));
   const [reloadKey, setReloadKey] = useState(0);
@@ -135,6 +138,6 @@ export function useDispatchControl(live: LivePrinting | null) {
     stale: matches && state.stale,
     error: matches ? state.error : "",
     reload: () => setReloadKey((value) => value + 1),
-    historyUrl: `${ASSEMBLY_URL}/?view=warehouse&warehouse=history`,
+    historyUrl: new URL("/?view=warehouse&warehouse=history", localProduction ? localAssemblyUrl : ASSEMBLY_URL).href,
   };
 }

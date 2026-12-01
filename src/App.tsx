@@ -72,6 +72,7 @@ import { useLiveWarehouse } from "./liveWarehouse";
 import { printingSnapshotTime } from "./printingSnapshotRefresh";
 import { RitmBackdrop } from "./RitmBackdrop";
 import { useCloudAuth } from "./CloudAuth";
+import { localAssemblyUrl, localPrintingDepartmentUrls, localPrintingUrl } from "./localRitmLinks";
 import { ManagerAccessPanel } from "./ManagerAccessPanel";
 import {
   completeTotal,
@@ -165,8 +166,10 @@ function initialPage(): Page {
   const value = new URLSearchParams(location.search).get("page");
   return NAV.some((n) => n.id === value) ? (value as Page) : "overview";
 }
-function pageForRole(page: Page, role: string | null): Page {
-  return role === "manager" && page === "intelligence" ? "overview" : page;
+function accessiblePage(page: Page, role: string | null, localProduction: boolean): Page {
+  if (page !== "intelligence") return page;
+  if (localProduction) return "sources";
+  return role === "manager" ? "overview" : page;
 }
 function download(name: string, text: string, type = "text/csv;charset=utf-8") {
   const url = URL.createObjectURL(new Blob(["\ufeff" + text], { type }));
@@ -213,7 +216,7 @@ function AppShell() {
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, [arkadyNewsKey]);
-  const [page, setPage] = useState<Page>(() => pageForRole(initialPage(), cloudAuth.role));
+  const [page, setPage] = useState<Page>(() => accessiblePage(initialPage(), cloudAuth.role, cloudAuth.localProduction));
   const [date, setDate] = useState(() =>
     new Intl.DateTimeFormat("en-CA", {
       timeZone: "Europe/Moscow",
@@ -306,12 +309,12 @@ function AppShell() {
   }, [page]);
   useEffect(() => {
     const onPop = () => {
-      setPage(pageForRole(initialPage(), cloudAuth.role));
+      setPage(accessiblePage(initialPage(), cloudAuth.role, cloudAuth.localProduction));
       setPrinterProfileId(null);
     };
     addEventListener("popstate", onPop);
     return () => removeEventListener("popstate", onPop);
-  }, []);
+  }, [cloudAuth.role, cloudAuth.localProduction]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 5000);
@@ -334,7 +337,7 @@ function AppShell() {
     return () => removeEventListener("beforeunload", guard);
   }, [dirty]);
   const go = (id: Page, selectedSupply?: string) => {
-    const next = pageForRole(id, cloudAuth.role);
+    const next = accessiblePage(id, cloudAuth.role, cloudAuth.localProduction);
     if (next === "production") setProductionSelection(selectedSupply || "all");
     setPage(next);
     setPrinterProfileId(null);
@@ -703,6 +706,26 @@ function AppShell() {
     }
   };
   const sourceLink = (kind: Kind) => {
+    if (cloudAuth.localProduction) {
+      if (kind === "printing") return (
+        <div className="source-actions">
+          <a className="button secondary" href={localPrintingDepartmentUrls.roll} target="_blank" rel="noreferrer">
+            <ArrowSquareOut size={17} /> Рулонная печать
+          </a>
+          <a className="button secondary" href={localPrintingDepartmentUrls.box} target="_blank" rel="noreferrer">
+            <ArrowSquareOut size={17} /> Бокс
+          </a>
+          <a className="button secondary" href={localPrintingDepartmentUrls.cutter} target="_blank" rel="noreferrer">
+            <ArrowSquareOut size={17} /> Резчик
+          </a>
+        </div>
+      );
+      return (
+        <a className="button secondary" href={localAssemblyUrl} target="_blank" rel="noreferrer">
+          <ArrowSquareOut size={17} /> RITM Сборка
+        </a>
+      );
+    }
     if (kind === "assembly" && assemblyOnly) return (
       <a className="button secondary" href={ASSEMBLY_URL} target="_blank" rel="noreferrer">
         <ArrowSquareOut size={17} />
@@ -761,7 +784,7 @@ function AppShell() {
     <section className="panel">
       <div className="panel-heading">
         <h2>Печать по поставкам</h2>
-        <small>За всё время · план из J и O · факт из записей выпуска</small>
+        <small>{cloudAuth.localProduction ? "За всё время · план и выработка по поставкам" : "За всё время · план из J и O · факт из записей выпуска"}</small>
         {page === "overview" && (
           <Button kind="ghost" onClick={() => go("supplies")}>
             Все поставки <CaretRight size={17} />
@@ -779,7 +802,10 @@ function AppShell() {
             label: "Поставка",
             render: (r) => (
               <a
-                href={r.spreadsheetUrl || `${PRINTING_URL}#gid=${r.sheetId}`}
+                href={cloudAuth.localProduction
+                  ? r.sourceId === "box-printing" ? localPrintingDepartmentUrls.box
+                    : r.sourceId === "roll-printing" ? localPrintingDepartmentUrls.roll : localPrintingUrl
+                  : r.spreadsheetUrl || `${PRINTING_URL}#gid=${r.sheetId}`}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -982,7 +1008,7 @@ function AppShell() {
           для WB / Ozon
         </p>
       <nav id="primary-navigation" aria-label="Основное меню">
-          {NAV.filter((n) => cloudAuth.role !== "manager" || n.id !== "intelligence").map((n) => (
+          {NAV.filter((n) => accessiblePage(n.id, cloudAuth.role, cloudAuth.localProduction) === n.id).map((n) => (
             <a
               key={n.id}
               href={`?page=${n.id}`}
@@ -1319,9 +1345,13 @@ function AppShell() {
               <Notice tone="warning">Журнал «RITM Печать» обновляется. Итоги пока частичные.</Notice>
             )}
             {d1PrintingWork?.checkedAt && !live.value && (
-              <Notice tone="warning">Пока показана выработка из «RITM Печать». Журналы таблиц загружаются.</Notice>
+              <Notice tone="warning">
+                {cloudAuth.localProduction
+                  ? "Показана выработка из РИТМ Печати. Данные поставок пока недоступны."
+                  : "Пока показана выработка из «RITM Печать». Журналы таблиц загружаются."}
+              </Notice>
             )}
-            {d1PrintingWork?.checkedAt && !!live.value && live.value.boxPrinting?.status !== "available" && (
+            {!cloudAuth.localProduction && d1PrintingWork?.checkedAt && !!live.value && live.value.boxPrinting?.status !== "available" && (
               <Notice tone="warning">Журнал Google Sheets по боксу недоступен. Показаны записи бокса из «RITM Печать».</Notice>
             )}
             {!!d1PrintingWork?.corrections && (
@@ -1351,13 +1381,13 @@ function AppShell() {
               <section className="panel">
                 <Empty
                   title={
-                    live.loading
-                      ? "Читаю рабочую таблицу"
-                      : "Нет подключения к таблице"
+                    cloudAuth.localProduction
+                      ? live.loading ? "Загружаю данные РИТМ Печати" : "Нет данных РИТМ Печати"
+                      : live.loading ? "Читаю рабочую таблицу" : "Нет подключения к таблице"
                   }
                 >
                   {live.loading
-                    ? "Загружаю листы заказов и журналы выпуска."
+                    ? cloudAuth.localProduction ? "Загружаю поставки и журналы выпуска." : "Загружаю листы заказов и журналы выпуска."
                     : "Повторите обновление. Показатели появятся после успешного чтения."}
                 </Empty>
               </section>
@@ -1366,9 +1396,17 @@ function AppShell() {
                 {mode === "imported" && (
                   <div className="panel-heading">
                     <h2>Все поставки</h2>
-                    <a className="button secondary" href="https://assembly-v2.zinovevkirill234.chatgpt.site/?view=catalog" target="_blank" rel="noreferrer">
+                    <a className="button secondary" href={cloudAuth.localProduction
+                      ? new URL("?view=catalog", localAssemblyUrl).href
+                      : "https://assembly-v2.zinovevkirill234.chatgpt.site/?view=catalog"} target="_blank" rel="noreferrer">
                       Справочник товаров <ArrowSquareOut size={16} />
                     </a>
+                    {cloudAuth.localProduction && (
+                      <a className="button secondary" href={printingDepartment === "roll" ? localPrintingDepartmentUrls.roll
+                        : printingDepartment === "box" ? localPrintingDepartmentUrls.box : localPrintingUrl} target="_blank" rel="noreferrer">
+                        РИТМ Печать <ArrowSquareOut size={16} />
+                      </a>
+                    )}
                     <select
                       aria-label="Поставка печати"
                       value={supplyFilter}
@@ -1493,7 +1531,8 @@ function AppShell() {
                 </div>
                 </div>
                 {printingDepartment!=='roll'&&<BoxPrintingStats value={printingReport} date={date} period={period}
-                  supplyFilter={supplyFilter} liveSheetReport={mode === "imported" && cloudAuth.mode === "cloud"} />}
+                  supplyFilter={supplyFilter} liveSheetReport={mode === "imported" && cloudAuth.mode === "cloud"}
+                  localProduction={cloudAuth.localProduction} />}
                 <div hidden={printingDepartment === "box"}>
                 {mode === "imported" && live.value && (
                   <section className="panel">
@@ -2136,7 +2175,7 @@ function AppShell() {
         {page === "sources" && (
           <>
             <div className="source-grid">
-              {cloudAuth.role === "owner" && (
+              {cloudAuth.role === "owner" && !cloudAuth.localProduction && (
                 <section className="panel source-card">
                   <h2>Фото макетов</h2>
                   <p>Лист «Все макеты» получает фото из справочника RITM Сборка.</p>
@@ -2202,7 +2241,8 @@ function AppShell() {
                             : "Не подключено"}
                     </Badge>
                   </div>
-                  <h2>{s.id === "assembly" && assemblyOnly ? "Сборщики · RITM Сборка" : s.name}</h2>
+                  <h2>{s.id === "assembly" && assemblyOnly ? "Сборщики · RITM Сборка" :
+                    s.id === "printing" && cloudAuth.localProduction ? "RITM Печать" : s.name}</h2>
                   <p>
                     {s.id === "assembly"
                       ? "Операции, количества и нормы по сотрудникам."
@@ -2262,10 +2302,10 @@ function AppShell() {
                     <div className="source-facts">
                       <b>
                         {live.value
-                          ? `${live.value.sheets.length} листов · ${live.value.supplies.length} заказов · ${live.value.events.length} записей выпуска`
+                          ? `${live.value.sheets.length} ${cloudAuth.localProduction ? "заданий" : "листов"} · ${live.value.supplies.length} заказов · ${live.value.events.length} записей выпуска`
                           : live.loading
-                            ? "Читаю таблицу…"
-                            : "Ожидаю чтения таблицы"}
+                            ? cloudAuth.localProduction ? "Загружаю задания…" : "Читаю таблицу…"
+                            : cloudAuth.localProduction ? "Ожидаю данные Печати" : "Ожидаю чтения таблицы"}
                       </b>
                       {live.value && (
                         <small>
@@ -2283,7 +2323,7 @@ function AppShell() {
                   {s.id === "printing" && live.error && (
                     <Notice tone="warning">{live.error}</Notice>
                   )}{" "}
-                  {s.id !== "printing" && (
+                  {!cloudAuth.localProduction && s.id !== "printing" && (
                     <div className="source-url">
                       {s.url ? (
                         <a href={s.url} target="_blank" rel="noreferrer">
@@ -2313,10 +2353,10 @@ function AppShell() {
                           disabled={live.loading}
                           onClick={() => void live.reload(true)}
                         >
-                          Обновить таблицу
+                          {cloudAuth.localProduction ? "Обновить данные печати" : "Обновить таблицу"}
                         </Button>
                       </>
-                    ) : (
+                    ) : cloudAuth.localProduction ? sourceLink("stock") : (
                       <>
                         <Button
                           onClick={() => {

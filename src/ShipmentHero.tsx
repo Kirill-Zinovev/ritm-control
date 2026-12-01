@@ -7,6 +7,7 @@ type ShipmentHeroProps = {
   title: string;
   department: string;
   sourceHref?: string;
+  sourceLabel?: string;
   actions?: ReactNode;
   children?: ReactNode;
 };
@@ -17,6 +18,7 @@ export function ShipmentHero({
   title,
   department,
   sourceHref,
+  sourceLabel = "Открыть исходный лист",
   actions,
   children,
 }: ShipmentHeroProps) {
@@ -51,7 +53,7 @@ export function ShipmentHero({
                 target="_blank"
                 rel="noreferrer"
               >
-                <ArrowSquareOut size={15} /> Открыть исходный лист
+                <ArrowSquareOut size={15} /> {sourceLabel}
               </a>
             )}
           </div>

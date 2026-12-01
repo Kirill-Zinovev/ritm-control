@@ -1,5 +1,7 @@
 import { ArrowUpRight, CircleAlert } from "lucide-react";
 import { ASSEMBLY_URL, type AssemblyEvent } from "./liveAssembly";
+import { useCloudAuth } from "./CloudAuth";
+import { localAssemblyUrl } from "./localRitmLinks";
 
 export function missingAssemblyCoefficient(event: AssemblyEvent) {
   return event.quantity > 0 && event.coefficient === null;
@@ -18,7 +20,7 @@ export function assemblyNormReason(event: AssemblyEvent) {
   }
 }
 
-function catalogLink(events: AssemblyEvent[]) {
+function catalogLink(events: AssemblyEvent[], localProduction: boolean) {
   const first = events[0];
   const issue = first.normIssue;
   const params = new URLSearchParams({ view: "catalog", catalog_q: first.article });
@@ -29,13 +31,14 @@ function catalogLink(events: AssemblyEvent[]) {
     if (issue.reason === "kind") params.set("catalog_focus", "kind");
     params.set("catalog_norm_work", events.slice(0, 50).map(event => event.eventId).join(","));
   }
-  return `${ASSEMBLY_URL}/?${params}`;
+  return new URL(`/?${params}`, localProduction ? localAssemblyUrl : ASSEMBLY_URL).href;
 }
 
 export function AssemblyNormIssues({ events, onOpenCatalog }: {
   events: AssemblyEvent[];
   onOpenCatalog: () => void;
 }) {
+  const { localProduction } = useCloudAuth();
   const groups = new Map<string, AssemblyEvent[]>();
   const unique = new Map(events.map(event => [event.eventId, event]));
   for (const event of unique.values()) {
@@ -62,7 +65,7 @@ export function AssemblyNormIssues({ events, onOpenCatalog }: {
           <strong>{assemblyNormReason(event)}</strong>
           <small>{event.operation} · {workers.join(", ")}</small>
         </div>
-        <a className="button secondary assembly-norm-issue-link" href={catalogLink(rows)}
+        <a className="button secondary assembly-norm-issue-link" href={catalogLink(rows, localProduction)}
           target="_blank" rel="noopener" onClick={onOpenCatalog}
           aria-label={`${action} · ${event.article} · ${event.operation}`}>
           {action}

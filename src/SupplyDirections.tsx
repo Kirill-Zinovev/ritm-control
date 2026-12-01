@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { Button, Empty } from "./ui";
 import { num } from "./model";
+import { useCloudAuth } from "./CloudAuth";
+import { localAssemblyUrl } from "./localRitmLinks";
 import { formatPrintQuantity } from "./liveSupplyProgress";
 import {
   buildSupplyDirections,
@@ -93,6 +95,7 @@ export function SupplyDirections({
   onAskArkady,
   onShowJobs,
 }: Props) {
+  const { localProduction } = useCloudAuth();
   const groups = useMemo(() => buildSupplyDirections(jobs), [jobs]);
   const [directionId, setDirectionId] = useState("");
   const [citySearch, setCitySearch] = useState("");
@@ -133,7 +136,7 @@ export function SupplyDirections({
           .includes(query.trim().toLocaleLowerCase("ru-RU"))),
   );
   const missing = scoped.some((job) => job.missingPositions > 0);
-  const assemblyUrl = import.meta.env.VITE_ASSEMBLY_WEB_APP_URL || "";
+  const assemblyUrl = localProduction ? localAssemblyUrl : import.meta.env.VITE_ASSEMBLY_WEB_APP_URL || "";
   return (
     <div className="supply-directions-layout">
       <aside className="panel directions-nav" aria-label="Направления сборки">
@@ -378,7 +381,7 @@ export function SupplyDirections({
                   </button>
                   {opened && (
                     <div className="direction-job-actions">
-                      <span className={`direction-job-lock ${job.lock}`}>
+                      {!localProduction && <span className={`direction-job-lock ${job.lock}`}>
                         <LockKeyhole size={14} />
                         {job.lock === "closed"
                           ? "Закрыта для сборки"
@@ -387,7 +390,7 @@ export function SupplyDirections({
                             : job.lock === "partial"
                               ? "Частично закрыта"
                               : "Статус сборки проверяется"}
-                      </span>
+                      </span>}
                       <Button onClick={() => onOpenJob(job.id)}>
                         Открыть состав и управление
                       </Button>

@@ -19,6 +19,8 @@ import type { LivePrinting } from "./livePrinting";
 import { plannedAreaTotal, rollCut, rollPrinted } from "./liveSupplyProgress";
 import { num } from "./model";
 import { DispatchControl } from "./DispatchControl";
+import { useCloudAuth } from "./CloudAuth";
+import { localPrintingDepartmentUrls } from "./localRitmLinks";
 import {
   buildProductionGroups as buildGroups,
   productionFact as fact,
@@ -165,8 +167,10 @@ function DepartmentMetric({
 }
 
 function DepartmentPanel({ department }: { department: ProductionDepartment }) {
-  const printLabel = department.id === "box" ? "Печать · R" : "Печать · Т/Х";
-  const cutLabel = department.id === "box" ? "Резка · S" : "Резка · U";
+  const { localProduction } = useCloudAuth();
+  const sourceUrl = localProduction ? localPrintingDepartmentUrls[department.id] : department.sourceUrl;
+  const printLabel = localProduction ? "Печать" : department.id === "box" ? "Печать · R" : "Печать · Т/Х";
+  const cutLabel = localProduction ? "Резка" : department.id === "box" ? "Резка · S" : "Резка · U";
   return (
     <section className={`production-department-card is-${department.id}`}>
       <div className="production-department-heading">
@@ -179,15 +183,15 @@ function DepartmentPanel({ department }: { department: ProductionDepartment }) {
             {num(department.rows.length)} артикулов · {num(department.plan)} шт.
           </small>
         </div>
-        {department.sourceUrl && (
+        {sourceUrl && (
           <a
-            href={department.sourceUrl}
+            href={sourceUrl}
             target="_blank"
             rel="noreferrer"
-            aria-label={`Открыть исходный лист: ${department.label}`}
-            title="Открыть исходный лист"
+            aria-label={localProduction ? `Открыть в RITM Печать · ${department.label}` : `Открыть исходный лист: ${department.label}`}
+            title={localProduction ? "Открыть в RITM Печать" : "Открыть исходный лист"}
           >
-            Лист <ArrowSquareOut size={13} />
+            {localProduction ? "Открыть" : "Лист"} <ArrowSquareOut size={13} />
           </a>
         )}
       </div>

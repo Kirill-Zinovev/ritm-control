@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Empty, Field, Modal, Notice } from "./ui";
 import { ArrowSquareOut, Users, X } from "./icons";
 import { num } from "./model";
+import { useCloudAuth } from "./CloudAuth";
+import { localAssemblyUrl } from "./localRitmLinks";
 import "./assemblyTransfer.css";
 
 type Department = "roll" | "box";
@@ -48,7 +50,6 @@ type Operation = {
   } | null;
 };
 const storageKey = "ritm.assembly-transfer.operation";
-const assemblyUrl = import.meta.env.VITE_ASSEMBLY_WEB_APP_URL || "";
 async function responseJson(response: Response) {
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error(
@@ -80,6 +81,8 @@ const remember = (id: string | null) => {
 };
 
 export function AssemblyTransfer({ onDelivered }: { onDelivered?: () => void }) {
+  const { localProduction } = useCloudAuth();
+  const assemblyUrl = localProduction ? localAssemblyUrl : import.meta.env.VITE_ASSEMBLY_WEB_APP_URL || "";
   const [open, setOpen] = useState(false);
   const [sources, setSources] = useState<SourceGroup[]>([]);
   const [department, setDepartment] = useState<Department>("roll");

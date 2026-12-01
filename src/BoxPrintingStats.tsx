@@ -71,12 +71,14 @@ export function BoxPrintingStats({
   period,
   supplyFilter,
   liveSheetReport,
+  localProduction = false,
 }: {
   value: LivePrinting | null;
   date: string;
   period: Period;
   supplyFilter: string;
   liveSheetReport?: boolean;
+  localProduction?: boolean;
 }) {
   const [employee, setEmployee] = useState("");
   const [view, setView] = useState<"employees" | "days">("employees");
@@ -86,9 +88,10 @@ export function BoxPrintingStats({
   >("all");
   const [query, setQuery] = useState("");
   const source = value?.boxPrinting;
-  const { value: liveSheetCounts, refresh: refreshSheetCounts } = useBoxSheetReport(!!liveSheetReport);
-  const sheetReport = liveSheetReport ? liveSheetCounts?.report : value?.boxSheetReport;
-  const showSheetMetric = liveSheetReport || !!sheetReport;
+  const loadSheetReport = !localProduction && !!liveSheetReport;
+  const { value: liveSheetCounts, refresh: refreshSheetCounts } = useBoxSheetReport(loadSheetReport);
+  const sheetReport = localProduction ? undefined : loadSheetReport ? liveSheetCounts?.report : value?.boxSheetReport;
+  const showSheetMetric = loadSheetReport || !!sheetReport;
   const sheetReportUnavailable = liveSheetCounts?.state === "stale" || sheetReport?.status === "unavailable";
   const sheetReportTime = liveSheetCounts?.checkedAt && printingSnapshotTime(liveSheetCounts.checkedAt);
   const [showSheetReport, setShowSheetReport] = useState(false);
@@ -176,7 +179,7 @@ export function BoxPrintingStats({
               {showSheetMetric && (
                 <button type="button" className="box-sheet-kpi" aria-expanded={showSheetReport}
                   aria-controls={sheetReportId} onClick={() => {
-                    if (!showSheetReport && liveSheetReport) refreshSheetCounts();
+                    if (!showSheetReport && loadSheetReport) refreshSheetCounts();
                     setShowSheetReport(!showSheetReport);
                   }}>
                   <span>Фактически листов</span>
@@ -226,11 +229,11 @@ export function BoxPrintingStats({
         {showSheetMetric && (
           <BoxFbsSheetStats report={sheetReport?.fbs} date={date} period={period}
             stale={sheetReportUnavailable}
-            loading={!!liveSheetReport && (!liveSheetCounts || liveSheetCounts.state === "syncing")} />
+            loading={loadSheetReport && (!liveSheetCounts || liveSheetCounts.state === "syncing")} />
         )}
         {source?.status !== "available" ? (
           <p role="status">
-            {source?.reason || "Журнал бокса ещё не подключён к этому снимку."}
+            {localProduction ? "Журнал Бокса временно недоступен." : source?.reason || "Журнал бокса ещё не подключён к этому снимку."}
           </p>
         ) : (
           <>
@@ -238,6 +241,7 @@ export function BoxPrintingStats({
               print={events}
               cut={cutEvents}
               orders={[...(value?.supplies || []), ...(value?.stockBox?.orders || [])]}
+              localProduction={localProduction}
             />
             <div
               className="box-view-tabs"

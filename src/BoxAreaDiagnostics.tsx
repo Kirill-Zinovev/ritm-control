@@ -3,6 +3,7 @@ import { ArrowSquareOut, Warning } from "./icons";
 import { ASSEMBLY_URL } from "./liveAssembly";
 import type { BoxPrintingEvent, LiveOrder } from "./livePrinting";
 import { supplyMarketplace } from "./liveSupplyMarketplace";
+import { localAssemblyUrl, localPrintingDepartmentUrls } from "./localRitmLinks";
 import { num } from "./model";
 import "./boxAreaDiagnostics.css";
 
@@ -57,7 +58,7 @@ function orderLink(event: BoxPrintingEvent, order: LiveOrder | undefined) {
   return `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=${event.sheetId}${range ? "&range=" + range : ""}`;
 }
 
-function catalogLink(event: BoxPrintingEvent, order: LiveOrder | undefined) {
+function catalogLink(event: BoxPrintingEvent, order: LiveOrder | undefined, baseUrl: string) {
   const market = supplyMarketplace(event.shipment);
   const store = order?.shop?.match(/^(?:магазин\s*)?([1-9]\d*)$/iu)?.[1];
   if (!market || !store || order?.shopCatalogStatus !== "matched")
@@ -69,12 +70,13 @@ function catalogLink(event: BoxPrintingEvent, order: LiveOrder | undefined) {
     catalog_store: store,
     catalog_open: "1",
   });
-  return `${ASSEMBLY_URL}/?${params}`;
+  return new URL(`/?${params}`, baseUrl).href;
 }
 
 function areaExplanation(
   event: BoxPrintingEvent,
   order: LiveOrder | undefined,
+  localProduction: boolean,
 ) {
   if (event.areaOrigin === "historical") {
     return {
@@ -82,6 +84,14 @@ function areaExplanation(
         "В историческом отчёте для этой операции нет сохранённой площади.",
       action:
         "Найдите площадь операции по исходным данным на дату работы и передайте её владельцу РИТМа вместе с ID записи.",
+    };
+  }
+  if (localProduction) {
+    return {
+      reason: "В записи «РИТМ Печать» нет подтверждённой площади операции.",
+      action: order?.areaKnown === false
+        ? "Проверьте размер и количество листов на изделие в справочнике РИТМ Сборки. Для учёта операции передайте владельцу подтверждённые м² и ID записи."
+        : "Найдите операцию по дате и артикулу в журнале «РИТМ Печать». Для учёта площади передайте владельцу подтверждённые м² и ID записи.",
     };
   }
   if (event.nativeReceiptId) {
@@ -108,17 +118,19 @@ function areaExplanation(
 function BoxAreaRecord({
   record,
   orders,
+  localProduction,
 }: {
   record: MissingBoxArea;
   orders: LiveOrder[];
+  localProduction: boolean;
 }) {
   const { event, operation } = record;
   const order = matchingOrder(event, orders);
-  const { reason, action } = areaExplanation(event, order);
-  const supplyUrl = orderLink(event, order);
+  const { reason, action } = areaExplanation(event, order, localProduction);
+  const supplyUrl = localProduction ? undefined : orderLink(event, order);
   const productUrl =
-    order?.areaKnown === false ? catalogLink(event, order) : undefined;
-  const journalUrl =
+    order?.areaKnown === false ? catalogLink(event, order, localProduction ? localAssemblyUrl : ASSEMBLY_URL) : undefined;
+  const journalUrl = localProduction ? localPrintingDepartmentUrls.box :
     event.journalUrl ||
     (event.nativeReceiptId
       ? "https://ritm-print-d1.zinovevkirill234.chatgpt.site/box"
@@ -149,7 +161,7 @@ function BoxAreaRecord({
       <div className="box-area-diagnostics-links">
         {journalUrl && (
           <a href={journalUrl} target="_blank" rel="noreferrer">
-            {event.journalUrl
+            {!localProduction && event.journalUrl
               ? "Открыть запись в журнале"
               : "Открыть РИТМ Печать"}
             <ArrowSquareOut size={14} aria-hidden />
@@ -178,10 +190,12 @@ export function BoxAreaDiagnostics({
   print,
   cut,
   orders,
+  localProduction = false,
 }: {
   print: BoxPrintingEvent[];
   cut: BoxPrintingEvent[];
   orders: LiveOrder[];
+  localProduction?: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
   const listId = useId();
@@ -228,6 +242,7 @@ export function BoxAreaDiagnostics({
             key={`${record.operation}:${record.event.id}`}
             record={record}
             orders={orders}
+            localProduction={localProduction}
           />
         ))}
       </div>

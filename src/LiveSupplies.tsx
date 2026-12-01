@@ -17,6 +17,7 @@ import type { ArkadyAttentionItem } from "./arkadyAttentionData";
 import { checkArkadyDistribution, lookupArkadyCatalog, saveArkadyCatalog } from "./arkadyCatalogClient";
 import { buildProductionGroups, productionStoreName } from "./productionData";
 import { useCloudAuth } from "./CloudAuth";
+import { localAssemblyUrl, localPrintingDepartmentUrls, localPrintingUrl } from "./localRitmLinks";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileSpreadsheet } from "lucide-react";
 import { SupplyRoutingReview, needsSupplyRounding, type RoutingPreview, type RoundingDirection, type SupplyReviewFilter } from "./SupplyRoutingReview";
@@ -342,12 +343,14 @@ function LinkedBoxStageProgress({
   plan,
   positions,
   tone,
+  localProduction = false,
 }: {
   column: "R" | "S";
   metric: { total: number | null; observed: number; missing: number };
   plan: number | null;
   positions: number;
   tone: "blue" | "orange";
+  localProduction?: boolean;
 }) {
   const percent = stagePercent(metric.total, plan);
   const stageName = column === "R" ? "Печать" : "Резка";
@@ -361,7 +364,11 @@ function LinkedBoxStageProgress({
           <strong>Бокс</strong>
           <small>{stageName}</small>
         </span>
-        {column === "S" && (
+        {localProduction ? column === "R" && (
+          <a className="live-supply-source-pill" href={localPrintingDepartmentUrls.box} target="_blank" rel="noreferrer">
+            Бокс <ArrowSquareOut size={13} />
+          </a>
+        ) : column === "S" && (
           <span className="live-supply-linked-stage-column" aria-label={`Столбец ${column}`}>
             {column}
           </span>
@@ -422,7 +429,8 @@ function SupplyOverviewStage({ label, value, plan, partial = false, tone }: {
   );
 }
 
-function supplyOperationStatus(operation: Operation) {
+function supplyOperationStatus(operation: Operation, localProduction = false) {
+  const isLocal = localProduction || operation.mode === "local";
   if (operation.status === "partial")
     return "Загрузка не завершена — требуется сверка или продолжение";
   if (operation.action === "updateItem" || operation.action === "removeItem") {
@@ -444,7 +452,7 @@ function supplyOperationStatus(operation: Operation) {
       return removing ? "Артикул не удалён" : "Количество не изменено";
   }
   if (["delete", "deletePart", "deleteSupply"].includes(operation.action)) {
-    if (operation.mode === "local") {
+    if (isLocal) {
       if (operation.status === "writing") return "Переношу поставку в архив";
       if (operation.status === "verified") return "Поставка перенесена в архив";
     }
@@ -469,11 +477,11 @@ function supplyOperationStatus(operation: Operation) {
   if (operation.status === "writing")
     return operation.action === "append"
       ? "Добавляю товары в начало списка"
-      : "Создаю лист и записываю состав";
+      : isLocal ? "Создаю поставку" : "Создаю лист и записываю состав";
   if (operation.status === "verified")
     return operation.action === "append"
       ? "Товары добавлены в начало списка и проверены"
-      : "Лист создан и проверен";
+      : isLocal ? "Поставка создана" : "Лист создан и проверен";
   if (operation.status === "verified_with_calculation_errors")
     return "Состав записан; формулы требуют проверки";
   if (operation.status === "written_unverified")
@@ -482,7 +490,7 @@ function supplyOperationStatus(operation: Operation) {
     return "Результат записи неизвестен — повтор запрещён";
   if (operation.status === "failed") return "Операция отклонена";
   if (operation.status === "checking") return "Проверяю запись и формулы";
-  return "Записываю в Google Sheets";
+  return isLocal ? "Сохраняю поставку в РИТМ" : "Записываю в Google Sheets";
 }
 
 async function readRollSupplyResponse(response: Response) {
@@ -656,7 +664,8 @@ export function LiveSuppliesWorkspace({
   } | null>(null);
   const [arkadyPosition, setArkadyPosition] = useState<LiveOrder | null>(null);
   const [writer, setWriter] = useState<WriterState | null>(null);
-  const isLocal = writer?.mode === "local";
+  const isLocal = auth.localProduction || writer?.mode === "local";
+  const describeSupplyOperation = useCallback((operation: Operation) => supplyOperationStatus(operation, isLocal), [isLocal]);
   const assemblyControlsAvailable = !!writer && !isLocal;
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(location.search).get("supplySheet"));
   const [search, setSearch] = useState("");
@@ -713,6 +722,7 @@ export function LiveSuppliesWorkspace({
   const listLocksRef = useRef<SupplyLockRecord[] | null>(null);
   const lockReadSequence = useRef(0);
   const refreshListLocks = useCallback(async () => {
+    if (isLocal) return;
     const sequence = ++lockReadSequence.current;
     try {
       const response = await fetch("/api/shipment-locks", {cache: "no-store", credentials: "same-origin"});
@@ -722,7 +732,7 @@ export function LiveSuppliesWorkspace({
     } catch {
       if (sequence === lockReadSequence.current) { listLocksRef.current = null; setListLocks(null); }
     }
-  }, []);
+  }, [isLocal]);
   const updateListLocks = useCallback((locks: SupplyLockRecord[]) => {
     if (!listLocksRef.current) return;
     ++lockReadSequence.current;
@@ -782,6 +792,7 @@ export function LiveSuppliesWorkspace({
     return links;
   }, [assemblyBoxLinks, summaries, writer?.production?.supplies]);
   const refreshAssemblyBoxLinks = useCallback(async () => {
+    if (isLocal) return;
     try {
       const response = await fetch("/api/assembly-transfers/links", {
         cache: "no-store",
@@ -794,7 +805,7 @@ export function LiveSuppliesWorkspace({
     } catch {
       // Assembly transfer status is optional and does not block supply data.
     }
-  }, []);
+  }, [isLocal]);
   const refreshSupplyData = useCallback(async () => {
     await Promise.all([onRefresh(), refreshAssemblyBoxLinks(), refreshListLocks()]);
   }, [onRefresh, refreshAssemblyBoxLinks, refreshListLocks]);
@@ -1005,7 +1016,7 @@ export function LiveSuppliesWorkspace({
     return {
       id: item.id,
       title: item.name,
-      status: supplyOperationStatus(item),
+      status: describeSupplyOperation(item),
       detail: item.message || undefined,
       canResume: !!current.production?.available && scoped.some(entry => entry.id === item.id) && !busy && !autoRecovering.current &&
         recoverableSupply(item, current.busy, autoRecovery.current.get(item.id) || 0),
@@ -1026,7 +1037,7 @@ export function LiveSuppliesWorkspace({
       const result: Operation = (await readRollSupplyResponse(response)).operation;
       if (result?.id !== id) throw new Error("Сверьте сохранённый запрос через проверку состояния.");
       if (result.status === "verified") void onRefresh();
-      return {id, title: result.name, status: supplyOperationStatus(result), detail: result.message || undefined};
+      return {id, title: result.name, status: describeSupplyOperation(result), detail: result.message || undefined};
     } finally {
       setBusy(false);
       void reloadWriter();
@@ -1099,7 +1110,7 @@ export function LiveSuppliesWorkspace({
   useEffect(() => {
     setVisibilityDialog(false);
     setVisibilityError("");
-    if (!tabName || tabId === undefined || !["roll-printing", "box-printing"].includes(tabSource || "") ||
+    if (isLocal || !tabName || tabId === undefined || !["roll-printing", "box-printing"].includes(tabSource || "") ||
         tabId === writer?.template?.sheetId) return;
     const abort = new AbortController();
     const query = new URLSearchParams({ department: selectedDepartment, sheetId: String(tabId), name: tabName });
@@ -1108,7 +1119,7 @@ export function LiveSuppliesWorkspace({
       .then(data => setTabVisibility({ key: visibilityKey, hidden: data.hidden === true, available: data.available === true }))
       .catch(() => {});
     return () => abort.abort();
-  }, [visibilityKey, tabName, tabId, tabSource, selectedDepartment, writer?.template?.sheetId]);
+  }, [isLocal, visibilityKey, tabName, tabId, tabSource, selectedDepartment, writer?.template?.sheetId]);
   const visibility = tabVisibility?.key === visibilityKey ? tabVisibility : null;
   const changeTabVisibility = async () => {
     if (!visibility || tabId === undefined || !tabName || visibilityBusy) return;
@@ -1199,7 +1210,7 @@ export function LiveSuppliesWorkspace({
       ].find((item: Operation) => item.id === id);
       if (current) {
         setOperation(current);
-        setNotice(supplyOperationStatus(current));
+        setNotice(describeSupplyOperation(current));
         setFormError("");
       } else if (value.busy) {
         setNotice(
@@ -1275,12 +1286,12 @@ export function LiveSuppliesWorkspace({
         if (receipt?.status === "failed" || !receipt) {
           const result = { ...operation, ...receipt, status: receipt?.status || "retry_same_request" };
           setOperation(result);
-          setNotice(receipt ? supplyOperationStatus(result) : "Запрос пока не найден. Можно проверить запись повторно.");
+          setNotice(receipt ? describeSupplyOperation(result) : "Запрос пока не найден. Можно проверить запись повторно.");
           return;
         }
         const result = { ...operation, ...receipt };
         setOperation(result);
-        setNotice(supplyOperationStatus(result));
+        setNotice(describeSupplyOperation(result));
       } catch { /* The operation keeps its original ID across retries. */ }
       if (!controller.signal.aborted) timer = window.setTimeout(poll, 4000);
     };
@@ -1289,7 +1300,7 @@ export function LiveSuppliesWorkspace({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [busy, itemTarget, operation?.id, operation?.action, operation?.status, confirmRollRemoval]);
+  }, [busy, itemTarget, operation?.id, operation?.action, operation?.status, confirmRollRemoval, describeSupplyOperation]);
 
   useEffect(() => {
     void reloadWriter();
@@ -1310,9 +1321,9 @@ export function LiveSuppliesWorkspace({
     setFormError("");
     setBusy(false);
     if (operationId.current === confirmed.id) setDialog(null);
-    setNotice(supplyOperationStatus(confirmed));
+    setNotice(describeSupplyOperation(confirmed));
     void onRefresh();
-  },[writer?.production?.operations,operation?.id,operation?.status,onRefresh]);
+  },[writer?.production?.operations,operation?.id,operation?.status,onRefresh,describeSupplyOperation]);
 
   useEffect(() => {
     const item = pendingProduction;
@@ -1327,7 +1338,7 @@ export function LiveSuppliesWorkspace({
         const response = await fetch("/api/roll-supplies", {method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({action:"resume",operationId:item.id,explicitWriteApproval:true}),signal:AbortSignal.timeout(240000)});
         const data = await readRollSupplyResponse(response), result = data.operation as Operation;
         setOperation(current => current?.id === result.id ? result : current);
-        setNotice(supplyOperationStatus(result));
+        setNotice(describeSupplyOperation(result));
         if (result.status === "verified") {
           autoRecovery.current.delete(item.id);
           if (operationId.current === item.id) {
@@ -1344,7 +1355,7 @@ export function LiveSuppliesWorkspace({
       }
     },Math.min(60000,2500*2**attempts));
     return () => window.clearTimeout(timer);
-  },[pendingProduction?.id,pendingProduction?.status,pendingProduction?.updatedAt,writer?.busy,busy,onRefresh,reloadWriter]);
+  },[pendingProduction?.id,pendingProduction?.status,pendingProduction?.updatedAt,writer?.busy,busy,onRefresh,reloadWriter,describeSupplyOperation]);
 
   const openDialog = (mode: "create" | "append", draft?: ArkadySupplyDraftInput) => {
     setDialog(mode);
@@ -1479,7 +1490,7 @@ export function LiveSuppliesWorkspace({
       return;
     }
     if (dialog === "create" && /[:\\/?*\[\]]/.test(name.trim())) {
-      setFormError("В названии листа нельзя использовать символы : / ? * [ ].");
+      setFormError(isLocal ? "В названии поставки нельзя использовать символы : / ? * [ ]." : "В названии листа нельзя использовать символы : / ? * [ ].");
       return;
     }
     let lines: SupplyImportLine[];
@@ -1562,7 +1573,7 @@ export function LiveSuppliesWorkspace({
       spreadsheetUrl: "",
     };
     setOperation(pendingOperation);
-    setNotice(supplyOperationStatus(pendingOperation));
+    setNotice(describeSupplyOperation(pendingOperation));
     const requestOperationId = operationId.current;
     try {
       const choicesFor = (department: "roll" | "box") => previewLines.flatMap(line =>
@@ -1610,7 +1621,7 @@ export function LiveSuppliesWorkspace({
       const data = await readRollSupplyResponse(response);
       const result = data.operation as Operation;
       setOperation(result);
-      setNotice(supplyOperationStatus(result));
+      setNotice(describeSupplyOperation(result));
       if (
         result.status === "verified" ||
         result.status === "verified_with_calculation_errors"
@@ -1627,7 +1638,7 @@ export function LiveSuppliesWorkspace({
       setFormError(
         cause instanceof Error
           ? cause.message
-          : "Результат операции неизвестен. Проверьте историю и лист перед повтором.",
+          : isLocal ? "Результат операции пока неизвестен. Проверьте историю поставки." : "Результат операции неизвестен. Проверьте историю и лист перед повтором.",
       );
       const code = (cause as {code?: string})?.code;
       if (code === "production_routing_changed" || code === "production_preview_required" || code?.startsWith("production_xerox_")) {
@@ -1673,7 +1684,7 @@ export function LiveSuppliesWorkspace({
       spreadsheetUrl: "",
     };
     setOperation(pendingOperation);
-    setNotice(supplyOperationStatus(pendingOperation));
+    setNotice(describeSupplyOperation(pendingOperation));
     let polling = true;
     const pollTask = (async () => {
       while (polling) {
@@ -1702,7 +1713,7 @@ export function LiveSuppliesWorkspace({
       const data = await readRollSupplyResponse(response);
       const result = data.operation as Operation;
       setOperation(result);
-      setNotice(supplyOperationStatus(result));
+      setNotice(describeSupplyOperation(result));
       if (result.status === "verified") {
         await reloadWriter();
         await onRefresh();
@@ -1762,7 +1773,7 @@ export function LiveSuppliesWorkspace({
       spreadsheetUrl: "",
     };
     setOperation(pendingOperation);
-    setNotice(supplyOperationStatus(pendingOperation));
+    setNotice(describeSupplyOperation(pendingOperation));
     try {
       const response = await fetch("/api/roll-supplies", {
         method: "POST",
@@ -1784,7 +1795,7 @@ export function LiveSuppliesWorkspace({
       const data = await readRollSupplyResponse(response);
       const result = data.operation as Operation;
       setOperation(result);
-      setNotice(supplyOperationStatus(result));
+      setNotice(describeSupplyOperation(result));
       if (
         result.status === "verified" ||
         result.status === "verified_with_calculation_errors"
@@ -1853,8 +1864,9 @@ export function LiveSuppliesWorkspace({
               Аркадий
             </Button>
           )}
-          <a className="button secondary" href="https://assembly-v2.zinovevkirill234.chatgpt.site" target="_blank" rel="noreferrer">RITM Сборка <ArrowSquareOut size={17}/></a>
-          {writer && writer.mode !== "cloud" && <AssemblyTransfer onDelivered={() => void refreshSupplyData()} />}
+          <a className="button secondary" href={isLocal ? localAssemblyUrl : "https://assembly-v2.zinovevkirill234.chatgpt.site"} target="_blank" rel="noreferrer">RITM Сборка <ArrowSquareOut size={17}/></a>
+          {isLocal && <a className="button secondary" href={localPrintingUrl} target="_blank" rel="noreferrer">RITM Печать <ArrowSquareOut size={17}/></a>}
+          {!isLocal && writer && writer.mode !== "cloud" && <AssemblyTransfer onDelivered={() => void refreshSupplyData()} />}
           <Button onClick={() => void refreshSupplyData()} disabled={loading}>
             <Package size={17} />
             {loading ? "Обновляю…" : "Обновить данные"}
@@ -1926,16 +1938,18 @@ export function LiveSuppliesWorkspace({
                           : step.status === "failed"
                             ? "ошибка загрузки"
                             : "требует сверки"}
-                      {step.spreadsheetUrl && (
+                      {(isLocal ? step.department === "roll" || step.department === "box" : step.spreadsheetUrl) && (
                         <>
                           {" "}
                           ·{" "}
                           <a
-                            href={step.spreadsheetUrl}
+                            href={isLocal
+                              ? localPrintingDepartmentUrls[step.department === "box" ? "box" : "roll"]
+                              : step.spreadsheetUrl}
                             target="_blank"
                             rel="noreferrer"
                           >
-                            Открыть таблицу
+                            {isLocal ? (step.department === "box" ? "Открыть Бокс" : "Открыть Рулон") : "Открыть таблицу"}
                           </a>
                         </>
                       )}
@@ -2065,7 +2079,7 @@ export function LiveSuppliesWorkspace({
           <span>{writer.reason}</span>
         </div>
       )}
-      {writer?.sheetSync?.status === "error" && (
+      {!isLocal && writer?.sheetSync?.status === "error" && (
         <div className="live-supplies-guard" role="status">
           <Warning size={18} />
           <span>
@@ -2136,7 +2150,7 @@ export function LiveSuppliesWorkspace({
       {!live && loading ? (
         <section className="panel">
           <Empty title="Читаю рулонную печать">
-            Загружаю список листов и журнал производства.
+            {isLocal ? "Загружаю поставки и журнал производства." : "Загружаю список листов и журнал производства."}
           </Empty>
         </section>
       ) : !live ? (
@@ -2148,8 +2162,8 @@ export function LiveSuppliesWorkspace({
         </section>
       ) : summaries.length === 0 ? (
         <section className="panel">
-          <Empty title="Листы рулонной печати не найдены">
-            Источник доступен, но зарегистрированных вкладок поставок нет.
+          <Empty title={isLocal ? "Поставок пока нет" : "Листы рулонной печати не найдены"}>
+            {isLocal ? "Создайте поставку или обновите данные." : "Источник доступен, но зарегистрированных вкладок поставок нет."}
           </Empty>
         </section>
       ) : supplyView === 'jobs' ? (
@@ -2258,7 +2272,7 @@ export function LiveSuppliesWorkspace({
                     : "Рулонная печать"
                 }
                 sourceHref={
-                  selected.sheet.spreadsheetUrl ||
+                  isLocal ? localPrintingDepartmentUrls[selectedDepartment] : selected.sheet.spreadsheetUrl ||
                   (ROLL_PRINTING_URL
                     ? ROLL_PRINTING_URL.replace(
                         /#gid=\d+$/,
@@ -2266,6 +2280,7 @@ export function LiveSuppliesWorkspace({
                       )
                     : undefined)
                 }
+                sourceLabel={isLocal ? (selectedDepartment === "box" ? "Открыть Бокс" : "Открыть Рулон") : undefined}
                 actions={
                   <>
                     <Button
@@ -2500,13 +2515,13 @@ export function LiveSuppliesWorkspace({
                       ? "Готовность участков · рулон и бокс"
                       : `Готовность участка · ${selected.sheet.sourceId === "box-printing" ? "бокс" : "рулонная печать"}`}
                   </h2>
-                  <small>
+                  {!isLocal && <small>
                     {selectedBox
                       ? "Рулон: печать T/X, резка U · Бокс: печать по выпуску и готовности, резка S · упаковка: WorkLog RITM"
                       : selected.sheet.sourceId === "box-printing"
                         ? "Печать по выпуску и готовности · Резка по отметкам · Упаковка из WorkLog RITM"
                         : "Печать — T/X; резка — U; упаковка — WorkLog RITM"}
-                  </small>
+                  </small>}
                 </div>
                 <div className="live-supply-stage-grid">
                   <div
@@ -2557,6 +2572,7 @@ export function LiveSuppliesWorkspace({
                     {selectedBox && selectedBoxPrintedProgress && (
                       <LinkedBoxStageProgress
                         column="R"
+                        localProduction={isLocal}
                         metric={selectedBoxPrintedProgress}
                         plan={selectedBox.quantity}
                         positions={selectedBox.positions}
@@ -2586,7 +2602,7 @@ export function LiveSuppliesWorkspace({
                     ) : (
                       <p className="live-supply-stage-empty">
                         {selected.planned > 0
-                          ? selected.sheet.sourceId === "box-printing"
+                          ? isLocal || selected.sheet.sourceId === "box-printing"
                             ? "Готовность резки не указана"
                             : "Нет показаний в U"
                           : "Нет активных строк заказа"}
@@ -2614,6 +2630,7 @@ export function LiveSuppliesWorkspace({
                     {selectedBox && selectedBoxCutProgress && (
                       <LinkedBoxStageProgress
                         column="S"
+                        localProduction={isLocal}
                         metric={selectedBoxCutProgress}
                         plan={selectedBox.quantity}
                         positions={selectedBox.positions}
@@ -2629,14 +2646,14 @@ export function LiveSuppliesWorkspace({
                         <Package size={23} />
                       </span>
                       <strong>Упаковка · «RITM Сборка»</strong>
-                      {live?.packing?.sourceUrl && (
+                      {(isLocal || live?.packing?.sourceUrl) && (
                         <a
                           className="live-supply-source-pill"
-                          href={live.packing.sourceUrl}
+                          href={isLocal ? localAssemblyUrl : live?.packing?.sourceUrl}
                           target="_blank"
                           rel="noreferrer"
                         >
-                          WorkLog <ArrowSquareOut size={13} />
+                          {isLocal ? "RITM Сборка" : "WorkLog"} <ArrowSquareOut size={13} />
                         </a>
                       )}
                     </div>
@@ -2679,7 +2696,7 @@ export function LiveSuppliesWorkspace({
                           : `Учтены данные по ${num(selectedAssemblyPacking.observed)} из ${num(selectedAssemblyPositions)} позиций.`}
                       </span>
                       {packingCheckedAt && (
-                        <span>WorkLog проверен: {packingCheckedAt}</span>
+                        <span>{isLocal ? "Журнал проверен" : "WorkLog проверен"} · {packingCheckedAt}</span>
                       )}
                       {packingPartial && live?.packing?.status === "partial" &&
                         live.packing.reason && (
@@ -2934,7 +2951,7 @@ export function LiveSuppliesWorkspace({
         );
         const attentionOperations = (writer?.production?.operations ?? [])
           .filter(item => ["partial", "uncertain", "written_unverified", "verified_with_calculation_errors"].includes(item.status))
-          .map(item => ({ id: item.id, title: item.name, detail: supplyOperationStatus(item) }));
+          .map(item => ({ id: item.id, title: item.name, detail: describeSupplyOperation(item) }));
         const reminderSupplies = canReviewAttention && auth.mode === "cloud" ? summaries
           .filter(summary => !(summary.sheet.sourceId === "box-printing" && linkedBoxSheetIds.has(summary.sheet.sheetId)))
           .filter(summary => controlIdsForSummary(summary, summaries, effectiveBoxLinks, live?.sheets || []).length > 0)
@@ -3217,7 +3234,7 @@ export function LiveSuppliesWorkspace({
                     .join(", ")}
                 </span>
               )}
-              {operation?.spreadsheetUrl && (
+              {!isLocal && operation?.spreadsheetUrl && (
                 <a
                   href={operation.spreadsheetUrl}
                   target="_blank"
@@ -3226,6 +3243,14 @@ export function LiveSuppliesWorkspace({
                   Открыть вкладку <ArrowSquareOut size={14} />
                 </a>
               )}
+              {isLocal && operation?.status === "verified" && operation.steps?.filter(
+                (step) => step.department === "roll" || step.department === "box",
+              ).map((step) => (
+                <a key={step.department} href={localPrintingDepartmentUrls[step.department === "box" ? "box" : "roll"]}
+                  target="_blank" rel="noreferrer">
+                  {step.department === "box" ? "Открыть Бокс" : "Открыть Рулон"} <ArrowSquareOut size={14} />
+                </a>
+              ))}
               {operation &&
                 operation.status === "partial" && (
                   <Button type="button" disabled={busy} onClick={async () => {
@@ -3240,7 +3265,7 @@ export function LiveSuppliesWorkspace({
                       });
                       const data = await readRollSupplyResponse(response);
                       setOperation(data.operation);
-                      setNotice(supplyOperationStatus(data.operation));
+                      setNotice(describeSupplyOperation(data.operation));
                       await reloadWriter();
                       if (data.operation.status === "verified") await onRefresh();
                     } catch (cause) {

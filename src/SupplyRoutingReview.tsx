@@ -2,6 +2,8 @@ import { useState } from "react";
 import { ArrowDown, ArrowUp, RefreshCw, Scroll } from "lucide-react";
 import { ArrowSquareOut, Package, Warning } from "./icons";
 import { ASSEMBLY_URL } from "./liveAssembly";
+import { useCloudAuth } from "./CloudAuth";
+import { localAssemblyUrl } from "./localRitmLinks";
 import { supplyMarketplace } from "./liveSupplyMarketplace";
 import { num } from "./model";
 import { Button } from "./ui";
@@ -59,7 +61,7 @@ function isSkipped(line: ReviewLine) {
   return !line.department || line.plannedQuantity === 0;
 }
 
-function catalogUrl(name: string, line: RoutingLine, openCard: boolean) {
+function catalogUrl(name: string, line: RoutingLine, openCard: boolean, localProduction: boolean) {
   const params = new URLSearchParams({
     view: "catalog",
     catalog_q: line.article,
@@ -68,7 +70,7 @@ function catalogUrl(name: string, line: RoutingLine, openCard: boolean) {
   if (market) params.set("catalog_market", market.toUpperCase());
   if (line.store) params.set("catalog_store", line.store);
   if (openCard) params.set("catalog_open", "1");
-  return `${ASSEMBLY_URL}/?${params}`;
+  return new URL(`/?${params}`, localProduction ? localAssemblyUrl : ASSEMBLY_URL).href;
 }
 
 function recovery(line: ReviewLine) {
@@ -218,6 +220,7 @@ export function SupplyRoutingReview({
   onChoose: (article: string, direction: RoundingDirection) => void;
   onRecheck: () => void;
 }) {
+  const { localProduction } = useCloudAuth();
   const [expanded, setExpanded] = useState(false);
   const skipped = lines.filter(isSkipped);
   const pendingLines = lines.filter(needsSupplyRounding);
@@ -353,6 +356,7 @@ export function SupplyRoutingReview({
                               name,
                               line,
                               guidance.openCard === true,
+                              localProduction,
                             )}
                             target="_blank"
                             rel="noreferrer"
@@ -412,6 +416,7 @@ export function SupplyRoutingReview({
                               name,
                               line,
                               guidance.openCard === true,
+                              localProduction,
                             )}
                             target="_blank"
                             rel="noreferrer"

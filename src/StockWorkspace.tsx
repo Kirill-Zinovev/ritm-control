@@ -4,6 +4,8 @@ import { Button, Field, Notice } from './ui';
 import { parseSupplyWorkbook, type SupplyImportLine } from './supplySpreadsheet';
 import { runStockRequest } from './stockRecovery';
 import StockTaskHistory from './StockTaskHistory';
+import { useCloudAuth } from './CloudAuth';
+import { localPrintingDepartmentUrls } from './localRitmLinks';
 import './stockWorkspace.css';
 
 type Destination = 'warehouse' | 'urgent';
@@ -48,6 +50,7 @@ async function request<T>(path:string,body:unknown):Promise<T>{
 }
 
 export default function StockWorkspace(){
+  const { localProduction } = useCloudAuth();
   const [destination,setDestination]=useState<Destination>('warehouse'),[text,setText]=useState(''),[preview,setPreview]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
   const [pendingState]=useState(()=>{try{const raw=sessionStorage.getItem('ritm:stock-pending');if(!raw)return {value:null,invalid:false};const value=JSON.parse(raw) as Pending;if(!value||typeof value.operationId!=='string'||typeof value.expectedFingerprint!=='string'||!Array.isArray(value.input?.lines)||!['warehouse','urgent'].includes(value.input.destination))return {value:null,invalid:true};return {value,invalid:false};}catch{return {value:null,invalid:true};}});
   const [pending,setPending]=useState<Pending|null>(pendingState.value);
@@ -99,7 +102,16 @@ export default function StockWorkspace(){
     <p className="stock-input-hint">Каждый артикул — с новой строки. Количество укажите через точку с запятой.</p>
     <div className="stock-file"><span className="stock-file-icon"><FileSpreadsheet size={20}/></span><Field label="Или загрузите Excel"><input type="file" accept=".xlsx" disabled={busy||!!pending||pendingState.invalid} onChange={e=>void importFile(e.target.files?.[0])} /></Field></div>
     <div className="stock-form-actions"><span>Перед добавлением проверьте распределение.</span><Button kind="primary" disabled={busy||!!pending||pendingState.invalid} onClick={()=>void check()}>{busy?'Проверяем…':'Проверить и распределить'} <ArrowRight size={16}/></Button></div></div>
-    <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.</p><div className="stock-workspace-links"><a href="https://docs.google.com/spreadsheets/d/1VWIy6t3cIJzTMHgtwkiZKUbzjHf1TBSDNV1TJSrUMaI/edit" target="_blank" rel="noreferrer">Таблица бокса <ExternalLink size={15}/></a><a href="https://docs.google.com/spreadsheets/d/1vzLLRe7oi4IlvzIaWZd08dte7byCkqeXVAL4iSFqhOg/edit" target="_blank" rel="noreferrer">Таблица рулонной печати <ExternalLink size={15}/></a></div></aside></div>
+    <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.</p>
+      <div className="stock-workspace-links">
+        <a href={localProduction ? localPrintingDepartmentUrls.box : "https://docs.google.com/spreadsheets/d/1VWIy6t3cIJzTMHgtwkiZKUbzjHf1TBSDNV1TJSrUMaI/edit"} target="_blank" rel="noreferrer">
+          {localProduction ? "Открыть Бокс" : "Таблица бокса"} <ExternalLink size={15}/>
+        </a>
+        <a href={localProduction ? localPrintingDepartmentUrls.roll : "https://docs.google.com/spreadsheets/d/1vzLLRe7oi4IlvzIaWZd08dte7byCkqeXVAL4iSFqhOg/edit"} target="_blank" rel="noreferrer">
+          {localProduction ? "Открыть Рулонную печать" : "Таблица рулонной печати"} <ExternalLink size={15}/>
+        </a>
+      </div>
+    </aside></div>
     {preview&&<div className="stock-preview">
       <div className="stock-preview-heading">
         <div><h3>Проверка перед добавлением</h3>

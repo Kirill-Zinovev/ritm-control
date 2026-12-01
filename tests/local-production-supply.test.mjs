@@ -85,6 +85,17 @@ async function body(response, status = 200) {
   return data;
 }
 
+test("the session describes office production without changing its authentication mode", async t => {
+  const { api, ownerRequest, open, outbound } = setup(t);
+  const local = await body(await open("/api/runtime"));
+  assert.equal(local.localProduction, true);
+  assert.equal(local.mode, "cloud");
+  assert.equal(local.role, "owner");
+  const hosted = await body(await api(ownerRequest("/api/runtime"), { RITM_LOCAL_D1_PRODUCTION: "false" }));
+  assert.equal(hosted.localProduction, undefined);
+  assert.deepEqual(outbound, []);
+});
+
 test("local Arkady reports delivery availability without using the imported Bitrix queue", async t => {
   const { db, api, ownerRequest, open, outbound } = setup(t);
   const store = new CloudStore(db);
