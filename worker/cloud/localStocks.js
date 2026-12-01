@@ -34,6 +34,10 @@ const validUid = value => typeof value === "string" && value.length > 0 && value
 const activeOrders = list => list.orders.filter(order => !order.archived);
 const at = revision => new Date(revision).toISOString();
 
+export function isLocalRollStockSupply(supplyId) {
+  return stockLists.some(list => list.department === "roll" && list.id === supplyId);
+}
+
 function baselineOrders(snapshot, department) {
   const source = snapshot?.value?.[department === "box" ? "stockBox" : "stockRoll"];
   const lists = stockLists.filter(list => list.department === department);

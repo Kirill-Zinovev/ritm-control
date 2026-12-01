@@ -1,6 +1,7 @@
 import { cloudFetch } from "./fetch.js";
 import { ritmBridgeEmployee_ } from "../printing.js";
 import { sourceId } from "./config.js";
+import { isLocalRollStockSupply } from "./localStocks.js";
 
 const origin = "https://ritm-print-d1.zinovevkirill234.chatgpt.site";
 const freshFor = 8_000;
@@ -70,7 +71,7 @@ async function pullWork(fetcher, key, month, previous, local) {
   return { next, through, complete, work: [...rows.values()] };
 }
 
-export function projectD1PrintingWork(work, stockRollId = "") {
+export function projectD1PrintingWork(work, stockRollId = "", { local = false } = {}) {
   const rollPrint = [], rollCut = [], boxPrint = [], boxCut = [];
   let corrections = 0;
   // Only the recorded work has an employee. A progress edit without an original
@@ -95,9 +96,10 @@ export function projectD1PrintingWork(work, stockRollId = "") {
         ...common, shipment: row.supplyName, sheets: row.sheets,
       });
     } else {
-      const stock = spreadsheetId === stockRollId;
+      const stock = local ? isLocalRollStockSupply(row.supplyId) : spreadsheetId === stockRollId;
       (row.operation === "print" ? rollPrint : rollCut).push({
         ...common, uid: row.rowId || row.id, roll: row.rollName || "",
+        ...(local && hasText(row.rollId, 120) && { nativeRollId: row.rollId }),
         sheetName: row.supplyName, site: stock ? "Запасы · рулонная печать" : "Рулонная печать",
         sourceId: "roll-printing", source: "RITM Печать",
       });
@@ -115,7 +117,7 @@ export async function readD1PrintingWork(bindings, store, month, fetcher, { loca
   const empty = { next: "0:0", through: 0, complete: true, work: [] };
   const report = (state, snapshot) => ({
     state, checkedAt: snapshot ? new Date(snapshot.at).toISOString() : null,
-    ...projectD1PrintingWork(snapshot?.value?.work || [], stockRollId),
+    ...projectD1PrintingWork(snapshot?.value?.work || [], stockRollId, { local }),
   });
   if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) return report("disabled");
   const saved = await store.snapshot(cacheKey).catch(() => null);

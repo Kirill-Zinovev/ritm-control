@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { recoverLocalPrintingArea } from "../worker/cloud/localPrintingArea.js";
 import { readD1PrintingWork } from "../worker/cloud/printingD1Work.js";
+import { readLocalStockLists } from "../worker/cloud/localStocks.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { bindings } from "./cloud-env.mjs";
@@ -96,12 +97,16 @@ test("the normal monthly HTTP report refreshes an existing roll receipt after th
   const receipt = {id:"receipt:0", receiptId:"receipt", at:"2026-11-26T11:00:00Z", department:"roll",
     operation:"cut", employee:"Тест", supplyId:spreadsheetId + ":8", supplyName:line.sheetName,
     article:line.article, pieces:20, area:null, sheets:null, rowId:"8::position:9"};
+  const { lists } = await readLocalStockLists(store, "roll");
+  const warehouse = lists.find(list => list.destination === "warehouse");
+  const stockReceipt = { ...receipt, id: "stock:0", receiptId: "stock", supplyId: warehouse.id,
+    supplyName: warehouse.name, area: 0.6, rollId: "physical-stock-roll" };
   let size = "", catalogQueries = 0, nativeQueries = 0;
   const fetcher = async (url, init) => {
     const path = new URL(url).pathname;
     if (path === "/api/reporting/printing-work") {
       nativeQueries++;
-      return Response.json({schemaVersion:1, work:[receipt], next:"1:0", through:1, complete:true});
+      return Response.json({schemaVersion:1, work:[receipt,stockReceipt], next:"2:0", through:2, complete:true});
     }
     assert.equal(path, "/api/ritm/production-catalog");
     assert.deepEqual(JSON.parse(init.body), {market:"WB", articles:[line.article], includeProductDetails:true});
@@ -116,7 +121,10 @@ test("the normal monthly HTTP report refreshes an existing roll receipt after th
     const report = await response.json();
     assert.equal(response.status, 200, JSON.stringify(report));
     assert.equal(report.state, "ready");
-    assert.equal(report.rollCut.length, 1);
+    assert.equal(report.rollCut.length, 2);
+    assert.equal(report.rollCut[0].site, "Рулонная печать");
+    assert.equal(report.rollCut[1].site, "Запасы · рулонная печать");
+    assert.equal(report.rollCut[1].nativeRollId, "physical-stock-roll");
     return report.rollCut[0];
   }
   const before = await openMonthly();

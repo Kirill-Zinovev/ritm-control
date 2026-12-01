@@ -14,6 +14,7 @@ export type LiveEvent = {
   machine?: string | null;
   id: string;
   nativeReceiptId?: string;
+  nativeRollId?: string;
   uid: string;
   roll: string;
   employee: string;
@@ -254,20 +255,40 @@ export function useD1PrintingWork(enabled: boolean, date: string, period: Period
 
 function mergeWork<T extends LiveEvent | BoxPrintingEvent>(legacy: T[], additions: T[]) {
   const identity = (event: T, receipt: string) => JSON.stringify([
-    event.spreadsheetId, event.sheetId, receipt, event.date, event.article,
+    "receipt", event.spreadsheetId, event.sheetId, receipt, event.date, event.article,
     event.employee, event.quantity, event.area,
     "roll" in event ? event.roll : null,
   ]);
+  const rollIdentity = (event: T, rollId: string | undefined) => {
+    if (!rollId || !("roll" in event) || event.sourceId !== "roll-printing" || !event.spreadsheetId ||
+        !Number.isFinite(event.area) || event.area <= 0) return null;
+    return JSON.stringify(["roll", event.spreadsheetId, event.sheetId, rollId, event.date,
+      event.article, event.employee, event.quantity, Math.round(event.area * 1e8) / 1e8]);
+  };
   const ids = new Set(legacy.map(event => event.id));
-  const mirrored = new Set(legacy.flatMap(event => {
+  const mirrored = new Map<string, string>();
+  for (const event of legacy) {
+    if (!event.spreadsheetId) continue;
     const receipt = event.id.replace(/^journal:(?:(?:roll-printing|stock-roll):)?(?:cut:)?/, "");
-    return event.spreadsheetId ? [identity(event, receipt)] : [];
-  }));
+    mirrored.set(identity(event, receipt), event.id);
+    const rollId = /^journal:(?:roll-printing|stock-roll):(?:cut:)?AUTO_(?:PRINT|CUT)_([A-Za-z0-9_-]{1,120})$/.exec(event.id)?.[1];
+    const roll = rollIdentity(event, rollId);
+    if (roll) mirrored.set(roll, event.id);
+  }
+  const matched = new Set<string>();
+  const alreadyCredited = (key: string | null) => {
+    const id = key && mirrored.get(key);
+    if (!id || matched.has(id)) return false;
+    matched.add(id);
+    return true;
+  };
   const work = [...legacy];
   for (const event of additions) {
     if (ids.has(event.id)) continue;
     ids.add(event.id);
-    if (!event.nativeReceiptId || !mirrored.delete(identity(event, event.nativeReceiptId))) work.push(event);
+    if (event.nativeReceiptId && alreadyCredited(identity(event, event.nativeReceiptId))) continue;
+    if ("nativeRollId" in event && alreadyCredited(rollIdentity(event, event.nativeRollId))) continue;
+    work.push(event);
   }
   return work;
 }

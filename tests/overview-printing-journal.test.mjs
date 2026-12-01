@@ -38,6 +38,24 @@ test("overview counts the archived and new roll work once within the selected da
   assert.deepEqual(areaMetric(live, report.events), ["5,0 м²", "По журналу печати"]);
 });
 
+test("an automatic archive event matches one local credit on the same physical roll", () => {
+  const legacyStock = { ...archived, id: "journal:stock-roll:AUTO_PRINT_roll-1", sourceId: "roll-printing", area: 15.6996 };
+  const mirror = { ...legacyStock, id: "ritm-print:receipt:0", nativeReceiptId: "receipt", nativeRollId: "roll-1",
+    area: 15.699600000000002 };
+  const separate = [
+    { ...mirror, id: "different-roll", nativeRollId: "roll-2" },
+    { ...mirror, id: "different-order", sheetId: 2 },
+    { ...mirror, id: "different-area", area: 15.71 },
+    { ...mirror, id: "different-date", date: "2026-11-29" },
+  ];
+  const work = { state: "ready", checkedAt: day, rollCut: [], boxCut: [], boxPrint: [], corrections: 0,
+    rollPrint: [mirror, ...separate] };
+  assert.deepEqual(printingWorkView({ ...live, events: [legacyStock] }, work).events, [legacyStock, ...separate]);
+  const replay = { ...mirror, id: "second-fact" };
+  assert.deepEqual(printingWorkView({ ...live, events: [legacyStock] }, { ...work, rollPrint: [mirror, replay] }).events,
+    [legacyStock, replay]);
+});
+
 test("overview distinguishes a partial journal from a confirmed zero", () => {
   assert.deepEqual(areaMetric(live, [archived], true), ["2,0 м²", "По доступным записям журнала"]);
   assert.deepEqual(areaMetric(live, [], true), ["—", "По доступным записям журнала"]);
