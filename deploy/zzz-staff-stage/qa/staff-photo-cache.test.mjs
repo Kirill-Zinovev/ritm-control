@@ -152,6 +152,9 @@ test("the catalog uses an authenticated local thumbnail and preserves its origin
   const detail = {...known,photo:{id:"original",primary:source,urls:[other]}};
   const found = await media.decorate("assembly",get("/api/catalog/entry?barcode=TEST"),Response.json({status:"found",entry:detail}));
   assert.deepEqual(await found.json(),{status:"found",entry:{...detail,thumbnailUrl:thumb}});
+  const uploaded = { ...detail, photoUrl:"/api/catalog/media?sha256="+"9".repeat(64) };
+  const afterUpload = await media.decorate("assembly",get("/api/catalog/entry"),Response.json(uploaded));
+  assert.equal((await afterUpload.json()).thumbnailUrl,uploaded.photoUrl);
   const editor = Response.json(known);
   assert.equal(await media.decorate("assembly",get("/api/catalog/manage/products"),editor),editor);
 });

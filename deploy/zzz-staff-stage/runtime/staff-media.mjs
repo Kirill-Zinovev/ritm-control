@@ -281,6 +281,10 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   }
   function catalogThumbnail(entry) {
     if (!entry || typeof entry.sku !== "string" || typeof entry.importId !== "string") return;
+    if (typeof entry.photoUrl === "string" && /^\/api\/catalog\/media\?sha256=[a-f0-9]{64}$/.test(entry.photoUrl)) {
+      entry.thumbnailUrl = entry.photoUrl;
+      return;
+    }
     const item = [entry.photoUrl,...photos(entry.photo)].map(lookupUrl).find(Boolean) ||
       gallery.get(JSON.stringify([entry.importId,entry.photoId]))?.find(Boolean);
     // Keep the source value for the product editor, which saves it back.
