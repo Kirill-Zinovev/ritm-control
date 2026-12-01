@@ -79,16 +79,52 @@ export function inspectPrintingRouteSource({ dbFile, source }) {
   } finally { db.close(); }
 }
 
-export function readPrintingRouteReceipt({ dbFile, intent }) {
-  const { operationId, fingerprint } = prepare(intent);
-  const db = printDatabase(dbFile,true);
+function routeOutcome(db, { operationId, fingerprint }) {
+  const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE name=? AND type='table'");
+  const applied = exists.get('printing_route_receipts') && db.prepare(
+    'SELECT fingerprint,target_row_id FROM printing_route_receipts WHERE operation_id=?').get(operationId);
+  const cancelled = exists.get('printing_route_cancellations') && db.prepare(
+    'SELECT fingerprint FROM printing_route_cancellations WHERE operation_id=?').get(operationId);
+  if ((applied && cancelled) || (applied && applied.fingerprint !== fingerprint) ||
+      (cancelled && cancelled.fingerprint !== fingerprint)) return { operationId, status:'operation-conflict' };
+  if (applied) return { operationId, status:'already-applied', targetRowId:applied.target_row_id };
+  return cancelled ? { operationId, status:'cancelled' } : null;
+}
+
+function routeTransaction(dbFile, readOnly, work) {
+  const db = printDatabase(dbFile,readOnly);
   try {
-    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='printing_route_receipts' AND type='table'").get()) return null;
-    const row = db.prepare('SELECT fingerprint,target_row_id FROM printing_route_receipts WHERE operation_id=?').get(operationId);
-    if (!row) return null;
-    if (row.fingerprint !== fingerprint) throw new Error('Сохранён другой перенос с тем же идентификатором.');
-    return { operationId, status:'already-applied', targetRowId:row.target_row_id };
+    db.exec(readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
+    try {
+      const result = work(db);
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   } finally { db.close(); }
+}
+
+export function readPrintingRouteReceipt({ dbFile, intent }) {
+  const change = prepare(intent);
+  const result = routeTransaction(dbFile,true,db => routeOutcome(db,change));
+  if (result?.status === 'operation-conflict') throw new Error('Сохранён другой перенос с тем же идентификатором.');
+  return result;
+}
+
+export function cancelPrintingRoute({ dbFile, intent }) {
+  const change = prepare(intent);
+  return routeTransaction(dbFile,false,db => {
+    const prior = routeOutcome(db,change);
+    if (prior) return prior;
+    db.exec(`CREATE TABLE IF NOT EXISTS printing_route_cancellations (
+      operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, recorded_at TEXT NOT NULL
+    )`);
+    db.prepare(`INSERT INTO printing_route_cancellations(operation_id,fingerprint,recorded_at)
+      VALUES(?,?,?)`).run(change.operationId,change.fingerprint,new Date().toISOString());
+    return { operationId:change.operationId, status:'cancelled' };
+  });
 }
 
 function checkQueue(db, { shipmentName, market, source, target, normalized }) {
@@ -131,43 +167,29 @@ function checkQueue(db, { shipmentName, market, source, target, normalized }) {
 export function applyPrintingRoute({ dbFile, intent }) {
   const change = prepare(intent);
   const { operationId, fingerprint, source, target, normalized } = change;
-  const db = printDatabase(dbFile, false);
-  try {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.exec(`CREATE TABLE IF NOT EXISTS printing_route_receipts (
-        operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, recorded_at TEXT NOT NULL,
-        source_supply_id TEXT NOT NULL, source_row_id TEXT NOT NULL, source_payload TEXT NOT NULL,
-        target_supply_id TEXT NOT NULL, target_row_id TEXT NOT NULL
-      )`);
-      const prior = db.prepare('SELECT fingerprint,target_row_id FROM printing_route_receipts WHERE operation_id=?').get(operationId);
-      if (prior) {
-        db.exec('COMMIT');
-        return prior.fingerprint === fingerprint
-          ? { operationId, status:'already-applied', targetRowId:prior.target_row_id }
-          : { operationId, status:'operation-conflict' };
-      }
-      const checked = checkQueue(db,change);
-      if (checked.status !== 'ready') {
-        db.exec('COMMIT');
-        return { operationId, status:checked.status };
-      }
-      db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
-        VALUES(?,?,(SELECT ifnull(max(sort_order),-1)+1 FROM printing_positions WHERE supply_id=?),?,?,?,?,?)`)
-        .run(target.supplyId,normalized.id,target.supplyId,JSON.stringify(normalized),normalized.plan,
-          normalized.printed,normalized.cut,availableToCut(normalized,target.department));
-      const removed = db.prepare(`DELETE FROM printing_positions
-        WHERE supply_id=? AND row_id=? AND revision=? AND payload=?`)
-        .run(source.supplyId,source.rowId,source.expectedRevision,checked.old.payload);
-      if (removed.changes !== 1) throw new Error('Исходное задание изменилось во время переноса.');
-      db.prepare(`INSERT INTO printing_route_receipts VALUES(?,?,?,?,?,?,?,?)`)
-        .run(operationId,fingerprint,new Date().toISOString(),source.supplyId,source.rowId,JSON.stringify(checked.old),
-          target.supplyId,normalized.id);
-      db.exec('COMMIT');
-      return { operationId, status:'applied', targetRowId:normalized.id };
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-  } finally { db.close(); }
+  return routeTransaction(dbFile,false,db => {
+    const prior = routeOutcome(db,change);
+    if (prior) return prior;
+    const checked = checkQueue(db,change);
+    if (checked.status !== 'ready') return { operationId, status:checked.status };
+    db.exec(`CREATE TABLE IF NOT EXISTS printing_route_receipts (
+      operation_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, recorded_at TEXT NOT NULL,
+      source_supply_id TEXT NOT NULL, source_row_id TEXT NOT NULL, source_payload TEXT NOT NULL,
+      target_supply_id TEXT NOT NULL, target_row_id TEXT NOT NULL
+    )`);
+    db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
+      VALUES(?,?,(SELECT ifnull(max(sort_order),-1)+1 FROM printing_positions WHERE supply_id=?),?,?,?,?,?)`)
+      .run(target.supplyId,normalized.id,target.supplyId,JSON.stringify(normalized),normalized.plan,
+        normalized.printed,normalized.cut,availableToCut(normalized,target.department));
+    const removed = db.prepare(`DELETE FROM printing_positions
+      WHERE supply_id=? AND row_id=? AND revision=? AND payload=?`)
+      .run(source.supplyId,source.rowId,source.expectedRevision,checked.old.payload);
+    if (removed.changes !== 1) throw new Error('Исходное задание изменилось во время переноса.');
+    db.prepare(`INSERT INTO printing_route_receipts
+      (operation_id,fingerprint,recorded_at,source_supply_id,source_row_id,source_payload,target_supply_id,target_row_id)
+      VALUES(?,?,?,?,?,?,?,?)`)
+      .run(operationId,fingerprint,new Date().toISOString(),source.supplyId,source.rowId,JSON.stringify(checked.old),
+        target.supplyId,normalized.id);
+    return { operationId, status:'applied', targetRowId:normalized.id };
+  });
 }

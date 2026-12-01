@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { applyPrintingRoute, inspectPrintingRouteSource, readPrintingRouteReceipt } from '../scripts/office-print-route.mjs';
+import { applyPrintingRoute, cancelPrintingRoute, inspectPrintingRouteSource, readPrintingRouteReceipt } from '../scripts/office-print-route.mjs';
 
 const from = 'RITM_LOCAL_D1_ROLL_PRINTING:501';
 const to = 'RITM_LOCAL_D1_BOX_PRINTING:502';
@@ -80,6 +80,40 @@ test('preserves a job with recorded work even if its progress fields were reset'
   assert.equal(inspectPrintingRouteSource({dbFile,source}).hasWork,true);
   assert.equal(applyPrintingRoute({dbFile,intent:intent()}).status,'source-work-exists');
   assert.deepEqual(counts(dbFile),[[from,1]]);
+});
+
+test('cancellation before a pending apply is durable and blocks the delayed move',t => {
+  const dbFile = fixture(t);
+  const request = intent();
+  const cancelled = { operationId:request.operationId,status:'cancelled' };
+  const args = { dbFile,intent:request };
+  assert.equal(readPrintingRouteReceipt(args),null);
+  assert.deepEqual(cancelPrintingRoute(args),cancelled);
+  assert.deepEqual(readPrintingRouteReceipt(args),cancelled);
+  assert.deepEqual(applyPrintingRoute(args),cancelled);
+  assert.deepEqual(cancelPrintingRoute(args),cancelled);
+  assert.deepEqual(counts(dbFile),[[from,1]]);
+  const conflicting = { dbFile,intent:{...request,shipmentName:'Иное имя'} };
+  assert.throws(() => readPrintingRouteReceipt(conflicting),/с тем же идентификатором/);
+  assert.equal(applyPrintingRoute(conflicting).status,'operation-conflict');
+  assert.equal(cancelPrintingRoute(conflicting).status,'operation-conflict');
+  assert.deepEqual(readPrintingRouteReceipt(args),cancelled);
+  assert.deepEqual(counts(dbFile),[[from,1]]);
+});
+
+test('cancellation after a committed apply returns its receipt without undoing production',t => {
+  const dbFile = fixture(t);
+  const request = intent();
+  const args = { dbFile,intent:request };
+  assert.equal(applyPrintingRoute(args).status,'applied');
+  const applied = { operationId:request.operationId,status:'already-applied',targetRowId:target.row.id };
+  assert.deepEqual(cancelPrintingRoute(args),applied);
+  assert.deepEqual(readPrintingRouteReceipt(args),applied);
+  assert.deepEqual(cancelPrintingRoute(args),applied);
+  assert.deepEqual(counts(dbFile),[[to,1]]);
+  const conflicting = { dbFile,intent:{...request,shipmentName:'Иное имя'} };
+  assert.equal(cancelPrintingRoute(conflicting).status,'operation-conflict');
+  assert.deepEqual(readPrintingRouteReceipt(args),applied);
 });
 
 test('preserves the source when the target title is ambiguous or the source revision changed',t => {
