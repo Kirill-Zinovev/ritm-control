@@ -100,6 +100,17 @@ test("local photos retain exact supply, marketplace, store and unambiguous alias
   assert.equal((await unresolved.json()).rows[0].photo,"");
 });
 
+test("the local printing workspace hides links to imported sheet rows",async t => {
+  const {media} = await fixture(t);
+  const request = new Request(origin+"/api/printing-workspace",{headers:{cookie}});
+  const row = {id:rowId,article:"MATCH",plan:10,fingerprint:"current",
+    url:"https://docs.google.com/spreadsheets/d/source/edit#gid=1&range=4:4",
+    layoutUrl:"https://example.invalid/layout"};
+  const response = await media.decorate("printing",request,Response.json({rows:[row]}));
+  const {url,...expected} = row;
+  assert.deepEqual((await response.json()).rows,[expected]);
+});
+
 test("cached image verifies bytes, source parameter, session and HEAD",async t => {
   const {rows,image,cachedFile} = await fixture(t);
   const [row] = await rows(["MATCH"]);

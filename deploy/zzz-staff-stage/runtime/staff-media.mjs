@@ -256,6 +256,9 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       else catalogThumbnail(value?.entry ?? value);
       return Response.json(value,{status:response.status,headers});
     }
+    if (app === "printing" && url.pathname === "/api/printing-workspace" && Array.isArray(value?.rows)) {
+      for (const row of value.rows) delete row.url;
+    }
     const session = sessionKey(app,req);
     const identifier = url.searchParams.get("supply");
     const supply = app === "printing" && identifier ? printDb.prepare("SELECT market,name FROM printing_supplies WHERE id=?").get(identifier) : null;
