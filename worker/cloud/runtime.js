@@ -712,7 +712,16 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     }
     if (path === "/api/assembly") {
       methods(request, ["GET"]);
-      return json(await readAssemblyV2Report(url, bindings, { fetcher }));
+      const store = localProduction ? new CloudStore(bindings.DB) : null;
+      const saved = store && await store.readMeta("localAssemblyReportCarryover");
+      let carryover;
+      if (saved?.version === 1 && Array.isArray(saved.events) && saved.events.length <= 1500) {
+        const ids = JSON.stringify(saved.events.flatMap(row => [row.id, "av2:" + row.id]));
+        const { results = [] } = await store.db.prepare(`select event_id from assembly_v2_work_events
+          where kind='cancel' and event_id in (select value from json_each(?))`).bind(ids).all();
+        carryover = { ...saved, canceledIds: results.map(row => row.event_id.replace(/^av2:/, "")) };
+      }
+      return json(await readAssemblyV2Report(url, bindings, { fetcher, carryover }));
     }
     if (path === "/api/production-dispatch") {
       methods(request, ["POST"]);

@@ -33,7 +33,7 @@ function reportEvent(row) {
   };
 }
 
-export async function readAssemblyV2Report(url, bindings, { fetcher = fetch, now = Date.now } = {}) {
+export async function readAssemblyV2Report(url, bindings, { fetcher = fetch, now = Date.now, carryover } = {}) {
   const date = url.searchParams.get("date") || dayAt.format(new Date(now()));
   const period = url.searchParams.get("period") || "day";
   if (!validAssemblyDate(date) || !["day", "week", "month"].includes(period))
@@ -63,6 +63,16 @@ export async function readAssemblyV2Report(url, bindings, { fetcher = fetch, now
       else { events.push(event); ids.add(event.eventId); }
     }
     if (data.next === null) {
+      if (carryover?.date >= from && carryover.date <= to) {
+        const canceled = new Set(carryover.canceledIds);
+        for (const row of carryover.events) {
+          if (canceled.has(row.id) || ids.has(row.id)) continue;
+          const event = reportEvent(row);
+          if (!event || event.date !== carryover.date || Date.parse(event.createdAt) > carryover.capturedAt) invalidRecords++;
+          else { events.push(event); ids.add(event.eventId); }
+        }
+        events.sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.eventId.localeCompare(right.eventId));
+      }
       const updatedAt = new Date(now()).toISOString();
       const latest = events.at(-1)?.createdAt ?? null;
       const records = workLogRecords(events);
