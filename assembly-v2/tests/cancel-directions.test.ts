@@ -2,9 +2,29 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { openDatabase } from "../server/local-db";
 import { bootstrap, fixture } from "./fixtures";
-import type { Snapshot } from "../shared/model";
-import { groupDirections } from "../shared/directions";
+import type { Snapshot, Supply } from "../shared/model";
+import { collectorDirectionTitle, groupDirections } from "../shared/directions";
 import { readRitmWarehousePage } from "../server/ritm-warehouse";
+
+test("Ozon Yaroslavl groups collector shipments within the confirmed store", () => {
+  const first: Supply = {
+    id: "yaroslavl-17", externalId: "ritm-17", sourceVersion: 1,
+    market: "OZON", store: "1", destination: "Ярославль",
+    title: "OZON Ярославль 17.11.2026 (1 магазин)",
+  };
+  const second = { ...first, id: "yaroslavl-25", externalId: "ritm-25", title: "Ozon Ярославль - 1 магазин - 25.11.26" };
+  const otherStore = { ...first, id: "yaroslavl-16", externalId: "ritm-16", store: "2", title: "OZON Ярославль 16.11.2026 (2 магазин)" };
+  const cards = groupDirections([first, second, otherStore], second.id);
+  assert.deepEqual(cards.map(card => card.id), [second.id, otherStore.id]);
+  assert.deepEqual(cards[0].sources, [first, second]);
+  assert.deepEqual(cards[1].sources, [otherStore]);
+  assert.deepEqual(cards.map(collectorDirectionTitle), ["Ярославль · Магазин 1", "Ярославль · Магазин 2"]);
+  assert.equal(collectorDirectionTitle({ ...first, store: "2", title: "ОЗОН Питер 2-й магазин" }), "СПБ · Магазин 2");
+  assert.equal(collectorDirectionTitle({ ...first, store: "2", title: "Ozon Уфа 17.11 (2 магазин)" }), "Уфа · Магазин 2");
+  assert.equal(collectorDirectionTitle({ ...first, title: "Ozon Красноярск - 1 магазин - (25.11)" }), "Красноярск · Магазин 1");
+  assert.equal(collectorDirectionTitle({ ...first, store: "2", market: "WB", title: "WB ДАЧА 2" }), "ДАЧА · Магазин 2");
+  assert.equal(collectorDirectionTitle({ ...first, store: "", title: "OZON Ярославль" }), "Ярославль");
+});
 
 async function setup(t: { after(fn: () => void): void }) {
   const db = await openDatabase();

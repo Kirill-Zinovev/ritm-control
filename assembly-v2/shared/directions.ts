@@ -2,6 +2,19 @@ import type { Supply } from "./model";
 import { directionCity } from "./cities";
 export { directionCity } from "./cities";
 
+export function collectorDirectionTitle({ title, market, store }: Pick<Supply, "title" | "market" | "store">) {
+  const name = title.trim().replace(/^(?:OZON|ОЗОН|WB|ВБ|WILDBERRIES)\s+/iu, "");
+  if (!/^[1-9]\d*$/.test(store)) return name;
+
+  const city = directionCity(title, market)?.label ?? name
+    .replace(/\b\d{1,2}\.\d{1,2}(?:\.(?:\d{4}|\d{2}))?\b/gu, "")
+    .replace(/\(\s*\d+(?:-?(?:й|ый|ой))?\s+магазин\s*\)|(?<!\S)\d+(?:-?(?:й|ый|ой))?\s+магазин(?=\s|$)|магазин\s+\d+\s*$/giu, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/^[\s·–—-]+|[\s·–—-]+$/gu, "")
+    .replace(/\s{2,}/g, " ");
+  return city ? `${city} · Магазин ${store}` : name;
+}
+
 export function groupDirections(supplies: Supply[], selectedId: string | null) {
   const groups = new Map<string, Supply[]>();
   for (const s of supplies) {

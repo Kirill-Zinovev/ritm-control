@@ -15,6 +15,7 @@ import { isSearchablePosition, matchesPositionQuery } from "../shared/position-s
 import { AssemblySearch, type SearchDestination } from "./AssemblySearch";
 import { ProductionTasks } from "./ProductionTasks";
 import { compareDeadlines, compareShippingDates, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
+import { collectorDirectionTitle } from "../shared/directions";
 import { deadlineTone, shipmentDate, ShipmentSchedule, UpcomingDeadlines } from "./AssemblyDeadlines";
 import "./legacy.css";
 import "./legacy-adapter.css";
@@ -269,7 +270,7 @@ export function Collector({
                     {s.market}
                   </span>
                   <span className="shipment-copy">
-                    <strong className="shipment-name">{s.title.replace(/^(?:OZON|ОЗОН|WB|ВБ|WILDBERRIES)\s+/iu, "")}</strong>
+                    <strong className="shipment-name" title={s.title}>{collectorDirectionTitle(s)}</strong>
                     {s.sourceLocked ? (
                       <span className="shipment-meta">Закрыта в РИТМ</span>
                     ) : null}
@@ -320,7 +321,7 @@ export function Collector({
                     {supply.market}
                   </span>
                 ) : null}
-                <h1>{supply?.title ?? "Нет активных поставок"}</h1>
+                <h1>{supply ? collectorDirectionTitle(supply) : "Нет активных поставок"}</h1>
               </div>
               <div className="shipment-overview" aria-label="Сводка поставки">
                 <span>
