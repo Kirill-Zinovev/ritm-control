@@ -26,9 +26,10 @@ import { isPrintingWorkMonth, readD1PrintingWork } from "./printingD1Work.js";
 import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingArea.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
-import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, withImportedProduction } from "./localProduction.js";
-import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalStockHistory } from "./localStocks.js";
-import { localPrintingRevision, readLocalPrintingState } from "./local-printing-state.mjs";
+import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply } from "./localProduction.js";
+import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
+import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory } from "./localStocks.js";
+import { localPrintingRevision } from "./local-printing-state.mjs";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
 import { assertSameOrigin, changeManagerPin, createManagerUser, listManagerUsers, loginWithPin, logoutWithPin, readOwnerPinSettings, removeOwnerPin, resetManagerPin, resolvePrincipal, ritmOwnerAccount, saveOwnerPin, setManagerStatus } from "./auth.js";
 import { createServices } from "./services.js";
@@ -719,6 +720,51 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     }
     if (localProduction) {
       const store = new CloudStore(bindings.DB);
+      if (path === "/api/production-planning") {
+        methods(request, ["GET", "POST"]);
+        if (!principal || !["owner", "manager"].includes(principal.role))
+          throw new CloudError("planning_forbidden", "Войдите в RITM.", 403);
+        if (request.method === "GET") {
+          const before = await store.db.prepare("SELECT fence,expires_at FROM cloud_leases WHERE name='production'").first();
+          const [{ scope }, supplies, items] = await Promise.all([
+            localProductionSource(store), store.readMeta("productionSupplies"), store.readOperationsByKind("assembly-only-item"),
+          ]);
+          const after = await store.db.prepare("SELECT fence,expires_at FROM cloud_leases WHERE name='production'").first();
+          const confirmed = Number(before?.expires_at || 0) <= store.now() && Number(after?.expires_at || 0) <= store.now() &&
+            (before?.fence || 0) === (after?.fence || 0);
+          const planning = readPlanning({ meta: key => key === "productionPlanning" ? scope.meta(key) : supplies },
+            scope.meta("productionSupplies"));
+          const extraItems = items.filter(item => item.status !== "removed").map(
+            ({ shipmentId, positionId, article, quantity, status, createdAt }) =>
+              ({ shipmentId, positionId, article, quantity, status: status || "active", createdAt }),
+          );
+          return json({ ok: true, planning, extraItems, extraItemsConfirmed: confirmed });
+        }
+        const input = await readJson(request);
+        const baseline = await localProductionBaseline(bindings, store);
+        let printing = baseline.value;
+        if (["packing-stock", "cut-confirmation"].includes(input?.action)) {
+          printing = await localProductionReport(bindings, store, baseline, { fetcher, includeArea: false });
+          if (input.action === "cut-confirmation") {
+            if (printing.localPrinting.state !== "ready")
+              throw new CloudError("planning_stock_source_stale", "Местная Печать ещё не подтвердила состояние позиций. Обновите прогноз.", 409);
+            printing = { ...printing, supplies: printing.supplies.filter(order =>
+              Object.hasOwn(order, "localPrintingCutAvailable") && Number.isFinite(order.printProgress) && Number.isFinite(order.cutProgress)) };
+          } else if (!baseline.hasAssemblyArchive) {
+            printing = { ...printing, supplies: printing.supplies.slice(baseline.historicalCount) };
+          }
+        }
+        const planning = await store.withScope(scope => savePlanning(scope, input, {
+          principal, printing, localSupplies: baseline.localSupplies, now: store.now(),
+        }));
+        return json({ ok: true, planning });
+      }
+      if (path === "/api/assembly-stocks" && url.searchParams.get("view") === "forecast") {
+        methods(request, ["GET"]);
+        if (!principal || !["owner", "manager"].includes(principal.role))
+          throw new CloudError("planning_forbidden", "Войдите в RITM.", 403);
+        return json(await readLocalForecastStocks(store, bindings.RITM_LOCAL_PRINTING_STATE, bindings.RITM_LOCAL_STOCK_SEED));
+      }
       if (path === "/api/production-controls" && url.searchParams.get("view") === "bitrix-recipients") {
         methods(request, ["GET"]);
         if (principal?.role !== "owner")
@@ -798,32 +844,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           return json(await recoverLocalPrintingArea(source, work, bindings, fetcher));
         }
         if (view === "box-sheets") return json({ status: "unavailable", entered: 0, total: null, rows: [] });
-        const [{ snapshot }, previous, assemblyEvents] = await Promise.all([
-          localProductionSource(store),
-          store.snapshot("printing"),
-          readAssemblyV2Events(store),
-        ]);
-        const saved = withImportedProduction(previous?.value || {}, bindings.RITM_LOCAL_STOCK_SEED);
-        const current = snapshot.value;
-        const baseline = {
-          ...saved,
-          ...current,
-          supplies: [...(saved.supplies || []), ...current.supplies],
-          sheets: [...(saved.sheets || []), ...current.sheets],
-          events: saved.events || [],
-          cutEvents: saved.cutEvents || [],
-          ...(previous && { archivedSnapshotAt: new Date(previous.at).toISOString(),
-            quality: saved.quality || current.quality, issues: saved.issues || current.issues }),
-        };
-        const measured = await recoverLocalPrintingArea(baseline, null, bindings, fetcher);
-        const production = await readLocalPrintingState(measured, bindings.RITM_LOCAL_PRINTING_STATE);
-        if (saved._assemblyStages) return json(overlayPrintingV2(production, assemblyEvents));
-        // Only newly created local positions have a known empty journal baseline.
-        // Keep historical rows as they were when the archived journal is missing.
-        const historicalCount = saved.supplies?.length || 0;
-        const local = overlayPrintingV2({ ...production, supplies: production.supplies.slice(historicalCount),
-          _assemblyStages: { checkedAt: current.snapshotAt } }, assemblyEvents);
-        return json({ ...local, supplies: [...production.supplies.slice(0, historicalCount), ...local.supplies] });
+        return json(await localProductionReport(bindings, store, await localProductionBaseline(bindings, store), { fetcher }));
       }
       // This local adapter has no write path to Google and no fallback to the former sources.
       throw localRouteUnavailable();

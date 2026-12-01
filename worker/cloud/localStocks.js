@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { applyStockRounding, planStockAddition } from "../../agent/stockPlanning.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
+import { ASSEMBLY_STOCK_ID } from "./assemblyStock.js";
 import { stockCloseBatchInput } from "./stockCloseBatch.js";
 import { shipmentOrderFacts } from "./printing-workspace/shipment-progress.mjs";
 
@@ -106,6 +107,22 @@ export async function readLocalStockLists(store, department, seed) {
       archivedUids: list.orders.filter(order => order.archived).map(order => order.rawUid),
     })),
   };
+}
+
+export async function readLocalStockPlans(store, seed) {
+  const state = await loadLocalStockState(store, await store.readMeta(stateKey), seed);
+  const report = {};
+  for (const department of departments) {
+    const lists = state.lists.filter(list => list.department === department);
+    if (lists.length === 2 && lists.every(list => list.baselineConfirmed)) {
+      report[department === "box" ? "stockBox" : "stockRoll"] = {
+        status: "available", workspaceReady: true,
+        sheets: lists.map(list => ({ gid: list.sheetId, name: list.name })),
+        orders: lists.flatMap(activeOrders),
+      };
+    }
+  }
+  return report;
 }
 
 function stockInput(input) {
@@ -237,6 +254,35 @@ function stockTask(list, order, positions) {
   const cut = phase(matches ? position.cut : facts.cut);
   return { id, uid, article, quantity, department: list.department, destination: list.destination, print, cut,
     ...(matches && { confirmed: print === "done" && cut === "done" }) };
+}
+
+export async function readLocalForecastStocks(store, service, seed) {
+  const [state, positions] = await Promise.all([
+    store.readMeta(stateKey).then(saved => loadLocalStockState(store, saved, seed)),
+    printingFacts(service),
+  ]);
+  const warehouse = state.lists.filter(list => list.destination === "warehouse");
+  if (!positions || warehouse.length !== departments.length || warehouse.some(list => !list.baselineConfirmed))
+    throw new CloudError("assembly_stock_unavailable", "Запасы для сборки: состав или журнал местной Печати пока не подтверждён.", 503);
+  const items = [];
+  const seen = new Set();
+  for (const list of warehouse) {
+    for (const order of list.orders) {
+      if (order.archived && !order.closedAt) continue;
+      const { rawUid: uid, article, quantity, row } = order;
+      const { department, documentId, sheetId } = list;
+      const positionId = `${ASSEMBLY_STOCK_ID}|uid:${department}:${documentId}:${sheetId}:${uid}|${article}`;
+      if (!validUid(uid) || !validArticle(article) || !isQty(quantity) || !Number.isSafeInteger(row) ||
+          row < 5 || seen.has(positionId) || items.length === 1500)
+        throw new CloudError("assembly_stock_unavailable", "Запасы для сборки: проверьте состав и идентификаторы позиций.", 503);
+      seen.add(positionId);
+      const facts = order.closedAt ? { print: "done", cut: "done" } : stockTask(list, order, positions);
+      items.push({ department, documentId, sheetId, row, uid, article, quantity, positionId,
+        print: facts.print, cut: facts.cut, archivedAt: order.closedAt || "" });
+    }
+  }
+  return { ok: true, shipmentId: ASSEMBLY_STOCK_ID, destination: "warehouse", marketplace: "OZON", items,
+    revision: fingerprint(items), updatedAt: at(store.now()) };
 }
 
 export async function readLocalStockHistory(store, service, seed) {

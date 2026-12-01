@@ -5,11 +5,15 @@ import {
 } from "../../shared/productionPlanning.js";
 import { CloudError } from "./access.js";
 
-export function readPlanning(scope) {
+function planningSupplies(scope, localSupplies) {
+  return [...localSupplies, ...(scope.meta("productionSupplies") || [])];
+}
+
+export function readPlanning(scope, localSupplies = []) {
   const stored = scope.meta("productionPlanning");
   const state = (Array.isArray(stored) && stored[0]) || emptyPlanning();
   const deadlines = { ...state.deadlines };
-  for (const supply of scope.meta("productionSupplies") || []) {
+  for (const supply of planningSupplies(scope, localSupplies)) {
     const key = `shipment:${supply.id}`;
     if (!Object.hasOwn(deadlines, key) && supply.planning)
       deadlines[key] = supply.planning;
@@ -46,7 +50,7 @@ export function activePlanningKeys(printing) {
 export function savePlanning(
   scope,
   input,
-  { principal, printing, now = Date.now() } = {},
+  { principal, printing, localSupplies = [], now = Date.now() } = {},
 ) {
   if (!principal || !["owner", "manager"].includes(principal.role))
     throw new CloudError(
@@ -54,7 +58,7 @@ export function savePlanning(
       "Настройки доступны после входа в RITM.",
       403,
     );
-  const state = readPlanning(scope);
+  const state = readPlanning(scope, localSupplies);
   if (
     !Number.isSafeInteger(input?.revision) ||
     input.revision !== state.revision
@@ -138,7 +142,7 @@ export function savePlanning(
       }];
     } else if (input.action === "deadlines") {
       const keys = activePlanningKeys(printing);
-      for (const s of scope.meta("productionSupplies") || [])
+      for (const s of planningSupplies(scope, localSupplies))
         keys.add(`shipment:${s.id}`);
       if (!keys.has(input.key))
         throw new CloudError(
