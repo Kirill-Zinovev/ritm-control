@@ -15,7 +15,7 @@ const cookie = "__Host-ritm-print-d1=fixture-only";
 const origin = "https://zzz:8673";
 const rowId = "123::ritm-01234567-89ab-cdef-abcd-0123456789ab-42:15";
 
-async function fixture(t,{cache=true}={}) {
+async function fixture(t,{cache=true,fetchSource,role="manager"}={}) {
   const root = await mkdtemp(path.join(os.tmpdir(),"ritm-staff-photo-test-"));
   const files = [], dirs = [];
   let media;
@@ -74,10 +74,10 @@ async function fixture(t,{cache=true}={}) {
     const external = "RITM-SUPPLY-01234567-89ab-cdef-abcd-0123456789ab|box:123|uid:ritm-01234567-89ab-cdef-abcd-0123456789ab-42|NATIVE";
     a.prepare("INSERT INTO av2_source_photos VALUES(?,?,?)").run(external,"NATIVE",source);
   } finally { a.close(); p.close(); }
-  media = await staffMedia({stageRoot:root,filenames,key:Buffer.alloc(32,3),
+  media = await staffMedia({stageRoot:root,filenames,key:Buffer.alloc(32,3),fetchSource,
     getBucket:async()=>({get:async key=>key==="catalog/images/"+hash(other) ? {size:png.length,arrayBuffer:async()=>png} : null}),
     fetchWorker:async app=>Response.json(app === "main" ? {authorized:true,role:"manager"} :
-      app === "assembly" ? {role:"manager"} : {department:"box"})});
+      app === "assembly" ? {role} : {department:"box"})});
   async function rows(articles,supply="spb") {
     const request = new Request(origin+"/api/printing-workspace?supply="+supply,{headers:{cookie}});
     const rows = articles.map(article=>({article,id:rowId,photo:""}));
@@ -154,6 +154,47 @@ test("the catalog uses an authenticated local thumbnail and preserves its origin
   assert.deepEqual(await found.json(),{status:"found",entry:{...detail,thumbnailUrl:thumb}});
   const editor = Response.json(known);
   assert.equal(await media.decorate("assembly",get("/api/catalog/manage/products"),editor),editor);
+});
+
+test("the office editor previews the exact new WB URL without sending its session to the CDN",async t => {
+  const uri = source + "?1796121155281";
+  const calls = [];
+  const {media} = await fixture(t,{fetchSource:async (url,options) => {
+    calls.push({url,options});
+    return new Response(png,{headers:{"content-type":"image/png"}});
+  }});
+  const base = "https://zzz:8672";
+  const request = (source, cookie = "__Host-av2-manager-link=fixture-only") =>
+    new Request(base+"/api/catalog/photo?"+new URLSearchParams({source}),{headers:{cookie}});
+  const result = await media.image("assembly",request(uri));
+  assert.equal(result.status,200);
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()),png);
+  assert.equal(calls[0].url,uri);
+  assert.equal(calls[0].options.redirect,"error");
+  assert.equal(new Headers(calls[0].options.headers).has("cookie"),false);
+  assert.equal((await media.image("assembly",request(uri,""))).status,401);
+  assert.equal((await media.image("assembly",request("https://example.test/1.webp"))).status,404);
+  assert.equal((await media.image("assembly",request(source))).status,200);
+  assert.equal(calls.length,1);
+  const access = await media.decorate("assembly",new Request(base+"/api/access"),Response.json({role:"manager"}));
+  assert.deepEqual(await access.json(),{role:"manager",officePhotoLinks:true});
+});
+
+test("a collector cannot fetch uncached URLs and non-image responses never become previews",async t => {
+  const uri = source + "?1796121155281";
+  const request = new Request("https://zzz:8672/api/catalog/photo?"+new URLSearchParams({source:uri}),
+    {headers:{cookie:"fixture=1"}});
+  let downloads = 0;
+  const fetchSource = async () => {
+    downloads++;
+    return new Response("html content",{headers:{"content-type":"image/webp"}});
+  };
+  const collector = await fixture(t,{fetchSource,role:"collector"});
+  assert.equal((await collector.media.image("assembly",request)).status,404);
+  assert.equal(downloads,0);
+  const manager = await fixture(t,{fetchSource});
+  assert.equal((await manager.media.image("assembly",request)).status,502);
+  assert.equal(downloads,1);
 });
 
 test("the stock draft preview uses local photos without changing its fingerprint or write response",async t => {

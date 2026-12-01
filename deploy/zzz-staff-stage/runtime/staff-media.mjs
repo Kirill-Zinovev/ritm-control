@@ -9,6 +9,8 @@ const mediaRoute = /^\/api\/staff-media\/(images|media)\/([a-f0-9]{64})\/([a-f0-
 const localHeader = { "cache-control":"private, no-store", "x-content-type-options":"nosniff" };
 const hash = data => createHash("sha256").update(data).digest("hex");
 const maxPhotoBytes = 8 * 1024 * 1024;
+const maxSourceBytes = 1_000_000;
+const wbImageUrl = /^https:\/\/(?:basket-\d+\.wbbasket\.ru|mow-basket-cdn-\d+\.geobasket\.ru)\/vol\d+\/part\d+\/\d+\/images\/[A-Za-z0-9_-]+\/\d+\.(?:webp|jpg|jpeg|png|avif)(?:\?\d+)?$/;
 const signedSessions = { main:["__Host-ritm_owner_session","__Host-ritm_session"],printing:["__Host-ritm-print-d1"] };
 
 function photoType(bytes) {
@@ -40,7 +42,32 @@ function assemblyPositionId(department, rowId, sku) {
   return "RITM-SUPPLY-" + parts[3] + "|" + sheet + "uid:" + parts[2] + "|" + sku;
 }
 
-export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWorker }) {
+async function loadWbPhoto(source, fetchSource) {
+  const response = await fetchSource(source,{
+    redirect:"error", signal:AbortSignal.timeout(5000), headers:{accept:"image/webp,image/jpeg,image/png,image/avif"},
+  });
+  const type = response.headers.get("content-type")?.split(";")[0];
+  if (!response.ok || !/^image\/(?:webp|jpeg|png|avif)$/.test(type || "") ||
+      Number(response.headers.get("content-length")) > maxSourceBytes || !response.body) {
+    await response.body?.cancel();
+    return null;
+  }
+  const reader = response.body.getReader(), chunks = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxSourceBytes) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = Buffer.concat(chunks,length);
+  return photoType(bytes) === type ? {bytes,type} : null;
+}
+
+export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWorker, fetchSource = fetch }) {
   const proof = JSON.parse(await readFile(path.join(stageRoot,"r2-bulk","r2-verification.json"),"utf8"));
   const records = new Map(), bytesIndex = new Map();
   for (const entry of proof.verified) {
@@ -85,7 +112,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     let u;
     try { u = new URL(raw,catalogOrigin); } catch { return null; }
     if (u.protocol !== "https:" || u.username || u.password || u.port) return null;
-    if (/^https:\/\/(?:basket-\d+\.wbbasket\.ru|mow-basket-cdn-\d+\.geobasket\.ru)\/vol\d+\/part\d+\/\d+\/images\/[A-Za-z0-9_-]+\/\d+\.(?:webp|jpg|jpeg|png|avif)(?:\?\d+)?$/.test(raw))
+    if (wbImageUrl.test(raw))
       return record("images",hash(raw)) || null;
     if (u.origin !== catalogOrigin || u.pathname !== "/api/catalog/media") return null;
     return record("media",u.searchParams.get("sha256")) || null;
@@ -166,16 +193,16 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   }
   const sign = (app, session, item) => createHmac("sha256",key)
     .update(JSON.stringify(["staff-photo-v1",app,session,item.namespace,item.id])).digest("hex");
-  async function allowed(app,req) {
+  async function imageRole(app,req) {
     const endpoint = {main:"/api/runtime",assembly:"/api/access",printing:"/api/printing-access"}[app];
-    if (!endpoint || !req.headers.get("cookie")) return false;
+    if (!endpoint || !req.headers.get("cookie")) return null;
     const res = await fetchWorker(app,new Request(new URL(endpoint,req.url),{
       headers:{"cookie":req.headers.get("cookie")}}));
-    if (!res.ok) { await res.body?.cancel(); return false; }
+    if (!res.ok) { await res.body?.cancel(); return null; }
     const state = await res.json();
-    return app === "printing" ? ["box","roll","cutter"].includes(state.department) :
-      app === "main" ? state.authorized && ["owner","manager"].includes(state.role) :
-      ["collector","owner","manager"].includes(state.role);
+    if (app === "printing") return ["box","roll","cutter"].includes(state.department) ? state.department : null;
+    if (app === "main") return state.authorized && ["owner","manager"].includes(state.role) ? state.role : null;
+    return ["collector","owner","manager"].includes(state.role) ? state.role : null;
   }
   async function serve(item,req) {
     if (!item) return new Response(null,{status:404,headers:localHeader});
@@ -199,13 +226,15 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     if (!type || hash(bytes) !== item.sha) return new Response(null,{status:404,headers:localHeader});
     return new Response(req.method === "HEAD" ? null : bytes,{headers:{...localHeader,"content-type":type,"content-length":String(bytes.length)}});
   }
+  let activeDownloads = 0;
   async function image(app,req) {
     const u = new URL(req.url);
     const route = mediaRoute.exec(u.pathname);
     const assemblyMedia = app === "assembly" && ["/api/catalog/photo","/api/catalog/media"].includes(u.pathname);
     if (!route && !assemblyMedia) return null;
     if (!["GET","HEAD"].includes(req.method)) return route ? new Response(null,{status:405}) : null;
-    if (!await allowed(app,req)) return new Response(null,{status:401,headers:localHeader});
+    const role = await imageRole(app,req);
+    if (!role) return new Response(null,{status:401,headers:localHeader});
     refresh();
     if (route) {
       const item = record(route[1],route[2]);
@@ -222,7 +251,22 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       return !item && hex.test(digest || "") ? null : serve(item,req);
     }
     const source = u.searchParams.get("source");
-    if (source) return serve(lookupUrl(source),req);
+    if (source) {
+      const cached = lookupUrl(source);
+      if (cached) return serve(cached,req);
+      if (req.method !== "GET" || !["owner","manager"].includes(role) || source.length > 3000 || !wbImageUrl.test(source))
+        return new Response(null,{status:404,headers:localHeader});
+      if (activeDownloads >= 4) return new Response(null,{status:429,headers:localHeader});
+      activeDownloads++;
+      try {
+        const downloaded = await loadWbPhoto(source,fetchSource);
+        if (downloaded) return new Response(downloaded.bytes,{headers:{...localHeader,"content-type":downloaded.type,
+          "content-length":String(downloaded.bytes.length)}});
+        return new Response(null,{status:502,headers:localHeader});
+      } catch {
+        return new Response(null,{status:502,headers:localHeader});
+      } finally { activeDownloads--; }
+    }
     const index = Number(u.searchParams.get("index") || 0);
     const list = gallery.get(JSON.stringify([u.searchParams.get("import"),u.searchParams.get("id")]));
     // The native gallery reserves index zero for primary, then indexes the urls array directly.
@@ -244,6 +288,12 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   }
   async function decorate(app,req,response) {
     const url = new URL(req.url);
+    if (app === "assembly" && req.method === "GET" && url.pathname === "/api/access" && response.ok) {
+      const info = await response.json();
+      const headers = new Headers(response.headers);
+      for (const name of ["content-length","content-encoding","etag"]) headers.delete(name);
+      return Response.json({ ...info, officePhotoLinks:true },{ status:response.status,headers });
+    }
     const isCatalog = app === "assembly" && req.method === "GET" && ["/api/catalog","/api/catalog/entry"].includes(url.pathname);
     if (!response.ok || !(isCatalog || rewriteable(app,url,req.method)) ||
         !response.headers.get("content-type")?.includes("application/json")) return response;
