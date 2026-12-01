@@ -12,7 +12,6 @@ const printApis = new Set(["/api/printing-access", "/api/printing-workspace", "/
 const internalMain = /^\/api\/(?:assembly-v2|cloud|bridge|agent|machine-layout-photos)(?:\/|$)|^\/api\/printing-workspace-(?:feed|write)$/;
 const internalAssembly = /^\/api\/(?:ritm|backup|legacy|assembly-v2)(?:\/|$)|^\/api\/access\/link(?:\/|$)/;
 const policy = "default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob:; base-uri 'self'; form-action 'self'";
-const badge = '<aside aria-label="Режим сервера" style="padding:3px 12px;text-align:center;background:#fff3d8;color:#513507;font:600 12px system-ui">Проверка на ZZZ · копия данных</aside>';
 
 function externalCookie(app, native) {
   return "__Host-zzz-stage-" + app + "-" + native.slice("__Host-".length);
@@ -111,12 +110,10 @@ export function staffHandler({app, origin, dispatch}) {
       const set = responseCookies(app, upstream.headers);
       if (set.length) output["set-cookie"] = set;
       if (req.method === "HEAD" || !upstream.body) {res.writeHead(upstream.status,output); res.end(); return;}
-      if (!url.pathname.startsWith("/api/") && output["content-type"]?.startsWith("text/html")) {
-        let html = (await upstream.text()).replace(/<body(?:\s[^>]*)?>/i, tag => tag + badge);
-        if (app === "main") {
-          html = html.replace(/<script\b[^>]*\bsrc=["']https:\/\/telegram\.org\/js\/telegram-web-app\.js["'][^>]*>\s*<\/script>/gi,"")
-            .replace("</head>",'<style>.ritm-auth-footnote:has(a[href^="/signin-with-chatgpt"]){display:none}</style></head>');
-        }
+      if (app === "main" && !url.pathname.startsWith("/api/") && output["content-type"]?.startsWith("text/html")) {
+        const html = (await upstream.text())
+          .replace(/<script\b[^>]*\bsrc=["']https:\/\/telegram\.org\/js\/telegram-web-app\.js["'][^>]*>\s*<\/script>/gi,"")
+          .replace("</head>",'<style>.ritm-auth-footnote:has(a[href^="/signin-with-chatgpt"]){display:none}</style></head>');
         res.writeHead(upstream.status,output); res.end(html); return;
       }
       res.writeHead(upstream.status, output);

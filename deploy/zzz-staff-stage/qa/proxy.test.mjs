@@ -41,18 +41,34 @@ test("the rehearsal uses separate browser sessions and forwards only local appli
   assert.equal((await call("/api/printing-write","POST",{origin:"https://zzz:8573"})).status,403);
   assert.equal((await call("/","GET",{host:"zzz:8573"})).status,421);
   assert.equal(seen.length,count);
-  assert.match((await call("/")).body,/копия данных/);
+  assert.equal((await call("/")).body,"<html><body>РИТМ</body></html>");
+});
+
+test("the local Main page keeps the PIN login without a stage banner", async t => {
+  const page = '<html><head><script src="https://telegram.org/js/telegram-web-app.js"></script></head><body>Вход в РИТМ</body></html>';
+  const call = await openGateway(t,"main",8671,async () =>
+    new Response(page,{headers:{"content-type":"text/html"}}));
+  const result = await call("/");
+  assert.equal(result.status,200);
+  assert.match(result.body,/<body>Вход в РИТМ<\/body>/);
+  assert.match(result.body,/ritm-auth-footnote/);
+  assert.doesNotMatch(result.body,/telegram-web-app\.js|копия данных/);
+  assert.match(result.headers["content-security-policy"],/frame-ancestors 'none'/);
 });
 
 test("assembly can check its feed from a signed-in workplace", async t => {
   let fetched = 0;
+  const page = "<html><body>РИТМ Сборка</body></html>";
   const call = await openGateway(t,"assembly",8672,async (_app,req) => {
-    if (new URL(req.url).pathname === "/api/access") {
+    const route = new URL(req.url).pathname;
+    if (route === "/") return new Response(page,{headers:{"content-type":"text/html"}});
+    if (route === "/api/access") {
       return Response.json({role:req.headers.get("cookie") === "__Host-av2-workplace=fixture" ? "collector" : null});
     }
     fetched++;
     return Response.json({configured:true});
   });
+  assert.equal((await call("/")).body,page);
   const headers = {origin:"https://zzz:8672",cookie:"__Host-zzz-stage-assembly-av2-workplace=fixture","content-type":"application/json"};
   assert.equal((await call("/api/ritm/status")).status,401);
   assert.equal((await call("/api/ritm/status","GET",headers)).status,200);
