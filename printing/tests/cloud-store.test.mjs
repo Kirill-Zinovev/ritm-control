@@ -829,6 +829,89 @@ test('cutter must take a changed roll composition again before completion', asyn
   assert.ok((await detail()).rows.every(row=>row.rolls.every(roll=>!roll.cutterStart)));
 });
 
+test('cutter works on each imported warehouse roll separately when labels match', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const warehouse='fixture-stock-roll-warehouse:3';
+  const urgent='fixture-stock-roll-urgent-001:4';
+  const supply=h.sql.prepare(`INSERT INTO printing_supplies
+    (id,name,department,status,sort_order,market,kind,stock_destination)
+    VALUES (?,?,'roll','open',2,'OZON','stock',?)`);
+  supply.run(warehouse,'Запасы склад','warehouse');
+  supply.run(urgent,'Срочные 2 этаж','urgent');
+  const insert=h.sql.prepare(`INSERT INTO printing_positions
+    (supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
+    VALUES (?,?,0,?,?,?,0,?)`);
+  function add(supplyId,id,quantity,sourceGroupId) {
+    const printed=sourceGroupId ? quantity : 0;
+    const rolls=sourceGroupId ? [{id:'roll-'+id,name:'п382',number:1,quantity,printed,cut:0,sourceGroupId}] : [];
+    const row={id,article:'SKU-'+id,plan:quantity,printed,cut:0,areaPerPiece:0.03,rolls};
+    insert.run(supplyId,id,JSON.stringify(row),quantity,printed,printed);
+  }
+  const firstId='1'.repeat(64), secondId='2'.repeat(64);
+  add(warehouse,'a1',36,firstId);
+  add(warehouse,'a2',36,firstId);
+  add(warehouse,'b1',45,secondId);
+  add(warehouse,'b2',45,secondId);
+  add(warehouse,'ordinary',11,'not-a-source-group');
+  add(warehouse,'ordinary-next',10);
+  add(urgent,'u1',7,firstId);
+  add(urgent,'u2',8,secondId);
+
+  const operator=await h.login('cutter');
+  const printer=await h.login('roll');
+  const read=async()=>(await h.call(cutter,null,use(operator.cookie))).value;
+  const send=(action,rolls,requestId=randomUUID())=>h.call(cutterWork,
+    {action,requestId,rolls:rollSelection(rolls)},use(operator.cookie));
+  const detail=async()=>(await h.call(list+'roll&supply='+encodeURIComponent(warehouse),null,use(printer.cookie))).value;
+  const stored=id=>JSON.parse(h.sql.prepare('SELECT payload FROM printing_positions WHERE supply_id=? AND row_id=?').get(warehouse,id).payload);
+  const initial=await read();
+  const named=initial.ready.filter(roll=>roll.supplyId===warehouse);
+  assert.deepEqual(named.map(roll=>roll.remaining).sort((a,b)=>a-b),[11,72,90]);
+  assert.equal(new Set(named.map(roll=>roll.id)).size,3);
+  assert.ok(named.every(roll=>roll.name==='п382' && roll.number===1));
+  assert.equal(named.find(roll=>roll.remaining===11).id,warehouse+'/'+fingerprint(JSON.stringify(['п382',1])));
+  assert.deepEqual(initial.ready.filter(roll=>roll.supplyId===urgent).map(roll=>roll.remaining),[15]);
+
+  assert.equal((await send('take',[named.find(roll=>roll.remaining===72)])).status,200);
+  const cutting=(await read()).inProgress;
+  assert.deepEqual(cutting.map(roll=>roll.remaining),[72]);
+  const cutRequest=randomUUID();
+  const cut=await send('cut',cutting,cutRequest);
+  assert.equal(cut.status,200);
+  assert.equal(cut.value.quantity,72);
+  assert.deepEqual((await send('cut',cutting,cutRequest)).value,cut.value);
+  const receipt=h.sql.prepare('SELECT facts FROM printing_receipts WHERE id=?').get(cutRequest);
+  assert.deepEqual(JSON.parse(receipt.facts).map(fact=>[fact.rollId,fact.pieces]),[['roll-a1',36],['roll-a2',36]]);
+  assert.equal(stored('a1').rolls[0].sourceGroupId,firstId);
+  assert.equal(stored('b1').cut,0);
+
+  const create=await h.call(write,{department:'roll',supplyId:warehouse,command:'create',requestId:randomUUID(),
+    sourceGroupId:firstId,items:[{rowId:'ordinary-next',name:'п382',quantity:10,count:1,
+      expectedPlan:10,expectedAllocated:0,sourceGroupId:firstId}]},use(printer.cookie));
+  assert.equal(create.status,200);
+  assert.equal(stored('ordinary-next').rolls[0].sourceGroupId,undefined);
+
+  const twin=(await read()).ready.find(roll=>roll.supplyId===warehouse && roll.remaining===90);
+  assert.equal((await send('take',[twin])).status,200);
+  const active=(await read()).inProgress;
+  const rename=async name=>{
+    const row=(await detail()).rows.find(item=>item.id==='b1');
+    return h.call(write,{department:'roll',supplyId:warehouse,command:'correct',requestId:randomUUID(),
+      items:[{rowId:'b1',rollId:'roll-b1',revision:row.workRevision,name,sourceGroupId:firstId}]},use(printer.cookie));
+  };
+  assert.equal((await rename('П382')).status,200);
+  assert.equal(stored('b1').rolls[0].sourceGroupId,secondId);
+  assert.deepEqual(rollSelection((await read()).inProgress),rollSelection(active));
+
+  assert.equal((await rename('п383')).status,200);
+  assert.equal(stored('b1').rolls[0].sourceGroupId,undefined);
+  assert.equal(stored('b2').rolls[0].sourceGroupId,secondId);
+  assert.equal((await send('cut',active)).status,409);
+  const reopened=(await read()).ready.filter(roll=>roll.supplyId===warehouse && roll.remaining===45);
+  assert.deepEqual(reopened.map(roll=>[roll.name,roll.items[0].article]),[['п382','SKU-b2'],['п383','SKU-b1']]);
+});
+
 test('cutter shows catalog names for ready and completed rolls in the matching market and shop', async t=>{
   const h=host(t);
   await transferPrinting(snapshot(),h.admin);

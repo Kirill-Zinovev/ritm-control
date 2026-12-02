@@ -209,6 +209,8 @@ function editRoll(row, item) {
     1+row.rolls.reduce((max,value)=>value.id!==roll.id && normalize(value.name)===normalize(name)
       ? Math.max(max,Number(value.number)||1) : max,0);
   const nextRoll={...roll,...progress,name,quantity,number:numberInGroup};
+  // Renaming to a different normalized name moves this entry out of its imported group.
+  if (!sameGroup) delete nextRoll.sourceGroupId;
   if (!sameGroup || quantity!==roll.quantity || nextRoll.printed!==roll.printed || nextRoll.cut!==roll.cut) {
     clearCutterStart(nextRoll);
   }

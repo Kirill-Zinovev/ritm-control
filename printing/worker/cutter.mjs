@@ -55,7 +55,13 @@ function supplyRolls(supply) {
       if (archived && (!count(roll.cut) || roll.cut<roll.quantity)) continue;
       const number=Math.max(1,Number(roll.number)||1);
       // A reused name in an open stock order must remain separate from its historical roll.
-      const key=JSON.stringify(archived ? [name,number,'archived'] : [name,number]);
+      const identity=archived ? [name,number,'archived'] : [name,number];
+      // Imported warehouse rolls can have the same name and number on separate physical rolls.
+      if (supply.kind==='stock' && supply.stock_destination==='warehouse' &&
+          typeof roll.sourceGroupId==='string' && hex.test(roll.sourceGroupId)) {
+        identity.push('source',roll.sourceGroupId);
+      }
+      const key=JSON.stringify(identity);
       if (!rolls.has(key)) rolls.set(key,{name:String(roll.name).trim(),number,positions:[]});
       const group=rolls.get(key);
       // The same imported legacy entry can be mapped into more than one order row.
