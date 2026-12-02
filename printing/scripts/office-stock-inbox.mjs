@@ -22,13 +22,16 @@ function stockListNumber(supply, department, stockMode) {
   return Number(number);
 }
 
-export function validateStockLists(supplies, department, stockMode) {
+export function validateStockLists(supplies, department, stockMode, sourceRevision) {
   const invalid = () => new Error('Главный РИТМ не подтвердил списки запасов.');
   if (!Array.isArray(supplies) || (stockMode !== 'local' && supplies.length !== 2)) throw invalid();
   const ids = new Set(), names = new Set(), legacy = new Set();
   for (const supply of supplies) {
     const number = stockListNumber(supply, department, stockMode);
     if (ids.has(supply.id) || names.has(supply.name)) throw invalid();
+    if (stockMode === 'local' && (number || supply.stockRevision !== undefined) &&
+      (!Number.isSafeInteger(supply.stockRevision) || supply.stockRevision < 1_000_000_000_000 ||
+        supply.stockRevision > sourceRevision || supply.stockRevision >= 10_000_000_000_000)) throw invalid();
     ids.add(supply.id);
     names.add(supply.name);
     if (!number) legacy.add(supply.destination);
@@ -67,11 +70,12 @@ function applyPlan(previous, plan, department) {
   return row;
 }
 
-export function pendingStockLists({ dbFile, supplies, sourceRevision }) {
+export function pendingStockLists({ dbFile, supplies, sourceRevision, stockMode }) {
   const db = printDatabase(dbFile, true);
   try {
     const query = db.prepare("SELECT stock_source_revision FROM printing_supplies WHERE kind='stock' AND id=?");
-    return supplies.filter(supply => (query.get(supply.id)?.stock_source_revision ?? 0) < sourceRevision);
+    return supplies.filter(supply => (query.get(supply.id)?.stock_source_revision ?? 0) <
+      ((stockMode === 'local' ? supply.stockRevision : undefined) ?? sourceRevision));
   } finally {
     db.close();
   }

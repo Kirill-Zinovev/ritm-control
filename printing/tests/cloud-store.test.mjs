@@ -204,16 +204,23 @@ test('local stock batches with repeated articles stay separate in Printing and t
   ]);
   let stockMode='local';
   let revision=1;
+  const firstRevision=1_796_197_000_000;
+  const stockRevision = id => id===first ? firstRevision+(revision===3 ? 2 : 0) :
+    id===second ? firstRevision+1 : id===firstBox ? firstRevision : undefined;
+  const requestedDetails=[];
   const sync=createPrintingSync({dbFile,secret:hash,activatedAt:1,fetcher:async url=>{
     const query=new URL(url).searchParams;
     const department=query.get('department');
-    const metadata={stale:false,sourceRevision:revision};
+    const metadata={stale:false,sourceRevision:firstRevision+revision-1};
     if (!query.has('stock')) return Response.json({...metadata,supplies:[]});
     const detail=query.get('supply');
     const archived=revision===3 && detail===first;
-    if (detail) return Response.json({...metadata,stockMode,id:detail,detailsAvailable:true,
-      rows:rows.has(detail) && !archived ? [rows.get(detail)] : [],
-      archivedUids:archived ? [rows.get(first).rawUid] : []});
+    if (detail) {
+      requestedDetails.push(detail);
+      return Response.json({...metadata,stockMode,stockRevision:stockRevision(detail),id:detail,detailsAvailable:true,
+        rows:rows.has(detail) && !archived ? [rows.get(detail)] : [],
+        archivedUids:archived ? [rows.get(first).rawUid] : []});
+    }
     const legacy=[
       {id:department==='roll' ? oldRoll : 'fixture-warehouse-for-box:1', name:'Запасы склад', destination:'warehouse'},
       {id:'fixture-urgent-for-'+department+':1', name:'Срочные 2 этаж', destination:'urgent'},
@@ -222,7 +229,8 @@ test('local stock batches with repeated articles stay separate in Printing and t
       id,name:'Запасы склад · Заявка №'+(id===second ? 2 : 1),destination:'warehouse',
     }));
     return Response.json({...metadata,stockMode,supplies:[...legacy,...batches].map(group=>({
-      ...group,kind:'stock',market:'OZON',department,count:rows.has(group.id) && !(revision===3 && group.id===first) ? 1 : 0,
+      ...group,kind:'stock',market:'OZON',department,stockRevision:stockRevision(group.id),
+      count:rows.has(group.id) && !(revision===3 && group.id===first) ? 1 : 0,
     }))});
   }});
   assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:2});
@@ -247,7 +255,10 @@ test('local stock batches with repeated articles stay separate in Printing and t
   stockMode=undefined;
   assert.equal((await sync()).stocks.roll.status,'rejected');
   stockMode='local';
+  requestedDetails.length=0;
   assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:1});
+  assert.ok(requestedDetails.includes(second));
+  assert.ok(!requestedDetails.includes(first) && !requestedDetails.includes(firstBox));
   assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:0});
   const workspace=(await h.call(list+'roll',null,use(rollCookie))).value;
   assert.deepEqual(workspace.supplies.filter(group=>group.kind==='stock').slice(0,2).map(group=>group.id),[second,first]);

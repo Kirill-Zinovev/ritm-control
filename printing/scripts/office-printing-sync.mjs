@@ -62,16 +62,18 @@ export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainR
     const list = await get({ department, stock: '1' });
     if (!list) return { deferred: true, changed: 0 };
     const { stockMode } = list;
-    validateStockLists(list.supplies, department, stockMode);
+    validateStockLists(list.supplies, department, stockMode, list.sourceRevision);
     let changed = 0;
-    for (const supply of pendingStockLists({ dbFile, supplies: list.supplies, sourceRevision: list.sourceRevision })) {
+    for (const supply of pendingStockLists({ dbFile, supplies: list.supplies, sourceRevision: list.sourceRevision, stockMode })) {
       const detail = await get({ department, stock: '1', supply: supply.id, revision: String(list.sourceRevision) });
       if (!detail || detail.sourceRevision !== list.sourceRevision) return { deferred: true, changed };
-      if (detail.id !== supply.id || !detail.detailsAvailable || detail.stockMode !== stockMode) {
+      if (detail.id !== supply.id || !detail.detailsAvailable || detail.stockMode !== stockMode ||
+        (stockMode === 'local' && detail.stockRevision !== supply.stockRevision)) {
         throw new Error('Главный РИТМ не подтвердил состав запасов.');
       }
       changed += syncPrintingStock({ dbFile, supply, rows: detail.rows, archivedUids: detail.archivedUids,
-        department, sourceRevision: detail.sourceRevision, stockMode }).changed;
+        department, sourceRevision: (stockMode === 'local' ? supply.stockRevision : undefined) ?? detail.sourceRevision,
+        stockMode }).changed;
     }
     return { deferred: false, changed };
   }
