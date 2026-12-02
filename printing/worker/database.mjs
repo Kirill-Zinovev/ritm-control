@@ -141,9 +141,8 @@ async function currentState(db, request, receiptIds) {
 
 // D1 batches are transactions. The receipt is inserted only if every row is
 // still at its read revision. Its token enables exactly this batch's updates.
-async function commit(db, group, plans) {
+async function commit(db, group, plans, at=new Date().toISOString()) {
   const token=randomUUID();
-  const at=new Date().toISOString();
   const sql=[];
   for (const plan of plans) {
     const changes=JSON.stringify(plan.changes.map(({row,revision})=>({
@@ -248,8 +247,9 @@ async function writeRoll(db, request) {
         return reject('Задание запасов уже в архиве.');
       }
       if (attempt===2) break;
-      const plan=rollPlan(group,request,positions);
-      const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}]);
+      const at=new Date().toISOString();
+      const plan=rollPlan(group,request,positions,at);
+      const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}],at);
       if (applied.size) return confirmedRoll(plan.changes.map(({row,revision})=>workPatch(row,revision+1)));
     }
     return reject('Остаток изменился. Обновите поставку.');

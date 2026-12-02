@@ -95,7 +95,7 @@ function allocate(group, items, positions) {
   });
 }
 
-function recordRoll(position, operation, item, batch) {
+function recordRoll(position, operation, item, batch, at) {
   const row=position?.row;
   const roll=row?.rolls?.find(value=>value.id===item.rollId);
   const employee=rollEmployee(roll,row,operation);
@@ -107,29 +107,32 @@ function recordRoll(position, operation, item, batch) {
   const remaining=batch ? rollBatchQuantity(row,roll,operation) : workRemaining(operation,roll.quantity,roll.printed,roll.cut);
   if (number(remaining)==null || item.quantity>remaining) throw workError('Количество превышает доступный остаток рулона.');
   const nextRoll=clearCutterStart({...roll,[key]:roll[key]+item.quantity});
-  if (operation==='print') nextRoll.printEmployee=employee;
+  if (operation==='print') {
+    nextRoll.printEmployee=employee;
+    nextRoll.printedAt=nextRoll.printed>=nextRoll.quantity ? at : null;
+  }
   const next={...row,[key]:(row[key]??sum(row.rolls,key))+item.quantity,
     rolls:row.rolls.map(value=>value.id===roll.id?nextRoll:value)};
   return {row:next,revision:position.revision,fact:fact(row,operation,employee,item.quantity,null,{roll})};
 }
 
-function recordRolls(request, positions) {
+function recordRolls(request, positions, at) {
   const changes=new Map();
   const facts=[];
   for (const item of request.items) {
     const position=changes.get(item.rowId) ?? positions.get(item.rowId);
-    const {fact,...change}=recordRoll(position,request.operation,item,request.command==='work-many');
+    const {fact,...change}=recordRoll(position,request.operation,item,request.command==='work-many',at);
     changes.set(item.rowId,change);
     facts.push(fact);
   }
   return {changes:[...changes.values()],facts};
 }
 
-export function rollPlan(group, request, positions) {
+export function rollPlan(group, request, positions, at) {
   const {command,items}=request;
   const change=command==='create'
     ? {changes:allocate(group,items,positions),facts:[]}
-    : recordRolls(request,positions);
+    : recordRolls(request,positions,at);
   return {...change,result:{rowIds:change.changes.map(({row})=>row.id)}};
 }
 
@@ -170,7 +173,9 @@ function resetRollProgress(row, operation) {
   const next={...row,...reset};
   const facts=correctionFacts(row,row,next);
   if (Array.isArray(row.rolls)) {
-    next.rolls=row.rolls.map(roll=>roll.legacyOnly || roll[key]===0 ? roll : clearCutterStart({...roll,...reset}));
+    next.rolls=row.rolls.map(roll=>roll.legacyOnly || roll[key]===0 ? roll : clearCutterStart({
+      ...roll,...reset,...(operation==='print' && {printedAt:null}),
+    }));
     const rollFacts=row.rolls.flatMap((roll,index)=>correctionFacts(row,roll,next.rolls[index],roll));
     for (const entry of facts) {
       entry.rolls=rollFacts.filter(roll=>roll.operation===entry.operation)
@@ -218,6 +223,7 @@ function editRoll(row, item) {
     1+row.rolls.reduce((max,value)=>value.id!==roll.id && normalize(value.name)===normalize(name)
       ? Math.max(max,Number(value.number)||1) : max,0);
   const nextRoll={...roll,...progress,name,quantity,number:numberInGroup};
+  if (quantity!==roll.quantity || nextRoll.printed!==roll.printed) nextRoll.printedAt=null;
   // Renaming to a different normalized name moves this entry out of its imported group.
   if (!sameGroup) delete nextRoll.sourceGroupId;
   if (!sameGroup || quantity!==roll.quantity || nextRoll.printed!==roll.printed || nextRoll.cut!==roll.cut) {

@@ -17,6 +17,12 @@ const stageEntries = Object.entries(stages);
 const completedFormat = new Intl.DateTimeFormat('ru-RU', {
   dateStyle:'short', timeStyle:'short', timeZone:'Europe/Moscow',
 });
+const printedDateFormat = new Intl.DateTimeFormat('ru-RU', {
+  day:'2-digit', month:'2-digit', year:'numeric', timeZone:'Europe/Moscow',
+});
+const printedTimeFormat = new Intl.DateTimeFormat('ru-RU', {
+  hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZone:'Europe/Moscow',
+});
 
 function rollSupplyLabel({supplyName, kind, stockDestination, createdAt}) {
   return supplyLabel({name:supplyName, kind, stockDestination, createdAt});
@@ -72,6 +78,7 @@ function RollRows({roll, stage, selected, blocked, onToggle, onWork}) {
   const title = rollTitle(roll);
   const supply = rollSupplyLabel(roll);
   const description = [title,supply].join(', ');
+  const printed = roll.printedAt && new Date(roll.printedAt);
   const completed = roll.completedAt && new Date(roll.completedAt);
   return <>
     <tr className="cutter-roll-row" data-selected={selected || expanded}>
@@ -83,13 +90,17 @@ function RollRows({roll, stage, selected, blocked, onToggle, onWork}) {
         <span className="cutter-chevron" aria-hidden="true"/>{title}
       </button></th>
       <td>{supply}</td>
+      <td className="cutter-time">{printed && Number.isFinite(+printed)
+        ? <time dateTime={printed.toISOString()}>{printedDateFormat.format(printed)}
+          <span className="cutter-time-secondary">{' · '}{printedTimeFormat.format(printed)}</span>
+        </time> : '—'}</td>
       <td className="cutter-number">{showAmount(isComplete ? roll.cut : roll.remaining)}</td>
       {isComplete ? <td className="cutter-time">{completed && Number.isFinite(+completed)
         ? <time dateTime={completed.toISOString()}>{completedFormat.format(completed)}</time> : '—'}</td>
         : <td className="cutter-row-action"><button type="button" className="outline" aria-label={stage.actionLabel+' · '+description}
           onClick={() => onWork([roll])} disabled={blocked}>{stage.actionLabel}</button></td>}
     </tr>
-    {expanded && <tr className="cutter-detail-row"><td colSpan={isComplete ? 4 : 5}>
+    {expanded && <tr className="cutter-detail-row"><td colSpan={isComplete ? 5 : 6}>
       <section className="cutter-composition" id={detailsId}>
         <h3>Состав рулона {title}</h3>
         <table>
@@ -120,6 +131,7 @@ function RollTable({rolls, stage, selected, blocked, onToggle, onToggleAll, onWo
         {!isComplete && <th scope="col" className="cutter-check-cell"><input type="checkbox" ref={selectAll}
           aria-label="Выбрать все показанные рулоны" checked={allSelected} onChange={() => onToggleAll(rolls,!allSelected)} disabled={blocked}/></th>}
         <th scope="col">Рулон</th><th scope="col">{stock ? 'Список запасов' : 'Поставка'}</th>
+        <th scope="col" className="cutter-time">Напечатан <span className="cutter-time-secondary">МСК</span></th>
         <th scope="col" className="cutter-number">{isComplete ? 'Порезано, шт.' : 'К порезке, шт.'}</th>
         {isComplete ? <th scope="col" className="cutter-time">Завершён</th> : <th scope="col"><span className="sr-only">Действие</span></th>}
       </tr></thead>

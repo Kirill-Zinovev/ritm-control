@@ -164,6 +164,7 @@
 .cutter-table .cutter-number { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cutter-roll-row > .cutter-number { font-size: 1.1rem; font-weight: 750; }
 .cutter-table .cutter-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cutter-time-secondary { color: var(--muted); font-weight: 400; }
 .cutter-table .cutter-row-action { text-align: end; }
 .cutter-row-action .outline:not(:disabled) {
   border-color: var(--accent);
