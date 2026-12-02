@@ -74,11 +74,12 @@ async function packPrinting(dist) {
     { version: 31, feature: 'local-supply-retirements', commit: 'e781b6228a1e1d99ad744c238177b6bad99ddb57' },
     { version: 32, feature: 'empty-stock-queues', commit: 'a676d44782de4308a99933a287dc7d143e1eaaa8' },
     { version: 33, feature: 'catalog-route-moves', commit: 'd81ea25e1a7de4c69bcf8413e81c81290202236b' },
+    { version: 34, feature: 'warehouse-roll-groups', commit: '3eadbf4dfdbb3cd3a5e054b4e72e0e7024c31dfa' },
   ];
   if (metadata.workerCommit !== metadata.clientCommit || !knownReleases.some(release =>
     metadata.version === release.version && metadata.feature === release.feature && metadata.clientCommit === release.commit
   )) throw Error('Expected a verified printing release.');
-  const entries = metadata.version === 33 ? [...printingFiles, 'office-print-route.mjs'] : printingFiles;
+  const entries = metadata.version >= 33 ? [...printingFiles, 'office-print-route.mjs'] : printingFiles;
   return packProgram(dist, 'printing-app/client', entries);
 }
 const files = await Promise.all(paths.map(async relative => ({ path: relative,
