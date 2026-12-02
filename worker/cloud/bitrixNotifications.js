@@ -248,10 +248,10 @@ export function bitrixConfigured(bindings) {
 
 export const ARKADY_COMPLETION_RECIPIENTS = Object.freeze(['1698', '2374']);
 
-export async function sendBitrixNotification(bindings, event, fetcher = fetch, dialogId = bindings.RITM_BITRIX_ROLL_CHAT) {
+export async function sendBitrixNotification(bindings, event, fetcher = fetch, dialogId = bindings.RITM_BITRIX_ROLL_CHAT, { requireReceipt = false } = {}) {
   if (!bitrixConfigured(bindings) || !departments.has(event.department) ||
       (dialogId !== bindings.RITM_BITRIX_ROLL_CHAT && !ARKADY_COMPLETION_RECIPIENTS.includes(dialogId))) return { status: 'not_configured' };
-  return deliverBitrixNotification(bindings, event, fetcher, dialogId);
+  return deliverBitrixNotification(bindings, event, fetcher, dialogId, requireReceipt);
 }
 
 export async function sendBitrixTaskReminder(bindings, schedule, controls, fetcher = fetch) {

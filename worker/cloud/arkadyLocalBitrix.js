@@ -1,5 +1,8 @@
 import { CloudError, readJson } from './access.js';
-import { bitrixConfigured, decryptBitrixConfig, encryptBitrixConfig } from './bitrixNotifications.js';
+import { assignmentPresentation } from './arkadyCards.js';
+import {
+  ARKADY_COMPLETION_RECIPIENTS, bitrixConfigured, decryptBitrixConfig, encryptBitrixConfig, sendBitrixNotification,
+} from './bitrixNotifications.js';
 import { readBitrixRecipient } from './bitrixRecipients.js';
 import {
   cutReminderRecipients, cutReminderRecipientsKey, saveBitrixConfiguration, saveBitrixPreference,
@@ -74,6 +77,28 @@ function requireConfig(config) {
 
 export async function localBitrixConfig(bindings, store) {
   return requireConfig(await savedConfig(bindings, await localBitrixStore(store).readMeta(configKey)));
+}
+
+export async function localBitrixTestNotification(bindings, store, manager, { fetcher = fetch } = {}) {
+  const config = await localBitrixConfig(bindings, store);
+  const notice = {
+    department: 'roll',
+    presentation: assignmentPresentation({
+      kind: 'production', title: 'OZON ТЕСТ', sample: true, manager,
+      sections: [
+        { department: 'roll', articles: 35, quantity: 2700 },
+        { department: 'box', articles: 9, quantity: 668 },
+      ],
+    }),
+  };
+  const result = await sendBitrixNotification({
+    ...config, ASSETS: bindings.ASSETS, RITM_BITRIX_LOCAL_MODE: true,
+  }, notice, fetcher, ARKADY_COMPLETION_RECIPIENTS[0], { requireReceipt: true });
+  if (result.status === 'not_configured')
+    throw new CloudError('bitrix_not_configured', 'Проверьте подключение Аркадия к Битрикс24 на ZZZ.', 409);
+  if (result.status !== 'sent')
+    throw new CloudError('bitrix_test_unconfirmed', 'Битрикс24 не подтвердил доставку. Проверьте личный чат перед повторной отправкой.', 502);
+  return { ok: true, results: { private: result.status } };
 }
 
 async function chatHasBot(config, chatId, fetcher) {

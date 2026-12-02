@@ -229,7 +229,8 @@ export function layoutArkadyCard(model, assets) {
         titleWords.every((word) => measure(word, assets.fonts[style]) <= heroTextWidth)) || "body";
     y += block(subject, inset, y, heroTextWidth, subjectStyle, "#ffffff");
     const appended = model.totalLabel === "Добавлено";
-    text(appended ? "Дополнена на ZZZ" : "Создана на ZZZ", inset, y - 4, "body", secondary);
+    const status = model.sample ? "Тест уведомления на ZZZ" : appended ? "Дополнена на ZZZ" : "Создана на ZZZ";
+    text(status, inset, y - 4, "body", secondary);
     y += 42;
 
     const quantity = `${fmt(model.quantity)} шт.`;

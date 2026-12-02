@@ -66,7 +66,7 @@ import { arkadyWbIntake, arkadyWbIntakeMaxBytes } from "./arkadyWbIntake.js";
 import { ARKADY_COMPLETION_RECIPIENTS, bitrixConfigured, decryptBitrixConfig, drainBitrixNotifications, encryptBitrixConfig, sendBitrixNotification, sendBitrixTaskReminder, sendBitrixCutReminder, completionPraise, retireObsoleteBitrixNotifications } from './bitrixNotifications.js';
 import { cutReminderRecipients, cutReminderRecipientsKey, saveBitrixPreference, saveBitrixConfiguration, validateCutReminderRecipients } from './bitrixSettings.js';
 import { runArkadyCutReminders } from './arkadyCutReminders.js';
-import { localBitrixConfig, localBitrixSettings, localBitrixSetup } from './arkadyLocalBitrix.js';
+import { localBitrixConfig, localBitrixSettings, localBitrixSetup, localBitrixTestNotification } from './arkadyLocalBitrix.js';
 import { runLocalArkady } from './arkadyLocalWatch.js';
 import { listBitrixRecipients, readBitrixRecipient } from './bitrixRecipients.js';
 import { drainProductionTaskReminders, normalizeProductionTaskReminder, TASK_REMINDER_KIND } from './productionTaskReminders.js';
@@ -799,11 +799,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         methods(request, ["POST"]);
         if (path === "/api/bitrix-setup")
           return json(await localBitrixSetup(request, bindings, store, { fetcher }));
-        const config = await localBitrixConfig(bindings, store);
-        const result = await sendBitrixNotification({ ...config, RITM_BITRIX_LOCAL_MODE: true }, {
-          department: "roll", message: "🦎 Аркадий на связи. Проверка уведомлений с сервера ZZZ.",
-        }, fetcher, ARKADY_COMPLETION_RECIPIENTS[0]);
-        return json({ ok: true, results: { private: result.status } });
+        return json(await localBitrixTestNotification(bindings, store, principal.displayName, { fetcher }));
       }
       if (["/api/stocks", "/api/stocks/preview", "/api/stocks/history", "/api/stocks/close", "/api/stocks/close/batch"].includes(path)) {
         if (!principal || !["owner", "manager"].includes(principal.role))

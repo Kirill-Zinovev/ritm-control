@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import './cloud-env.mjs';
+import { saveOwnerPin } from '../worker/cloud/auth.js';
 import {
   localBitrixBindings, localBitrixSettings, localBitrixSetup, localBitrixStore,
 } from '../worker/cloud/arkadyLocalBitrix.js';
-import { decryptBitrixConfig, drainBitrixNotifications } from '../worker/cloud/bitrixNotifications.js';
+import { ARKADY_COMPLETION_RECIPIENTS, decryptBitrixConfig, drainBitrixNotifications } from '../worker/cloud/bitrixNotifications.js';
+import { cloudApi } from '../worker/cloud/runtime.js';
 import { CloudStore } from '../worker/cloud/store.js';
 import { cloudSchemaStatements } from './helpers/cloud-schema.mjs';
 import { LocalD1 } from './helpers/d1-sqlite.mjs';
@@ -105,4 +109,80 @@ test('existing delivery claims and checkpoints only the isolated local outbox', 
   assert.equal(calls, 1);
   assert.equal((await settings()).pending, 0);
   assert.ok((await settings()).lastSentAt);
+});
+
+test('a PIN-authenticated owner can send the local preview only to the existing private recipient', async t => {
+  const { store, local, setup, settings } = fixture(t);
+  const ownerId = 'local-owner-fixture';
+  const origin = 'https://zzz.test';
+  const testPath = '/api/bitrix-setup/test';
+  const account = { username: 'test-owner', pin: '1469' };
+  const env = {
+    ...bindings, DB: store.db, RITM_LOCAL_D1_PRODUCTION: 'true', RITM_OWNER_PIN_KEY: 'c'.repeat(64),
+    RITM_OWNER_USER_IDS: ownerId, ASSETS: {
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        assert.match(path, /^\/images\/(arkady-render-assets-v1\.(json|bin)|arkady-supply-hero-v1\.bin)$/);
+        return new Response(await readFile(new URL('../public' + path, import.meta.url)));
+      },
+    },
+  };
+  const post = (path, body = {}, cookie = '', pageOrigin = origin) => new Request(origin + path, {
+    method: 'POST', headers: { origin: pageOrigin, 'content-type': 'application/json', cookie }, body: JSON.stringify(body),
+  });
+  const testSend = (cookie, options = {}) => cloudApi(post(testPath, { recipient: 'chat12345' }, cookie, options.origin),
+    { ...env, ...options.env }, undefined, { fetcher: options.fetcher || (() => assert.fail('Unexpected outbound request')) });
+  const denied = await testSend('');
+  assert.equal(denied.status, 401);
+  assert.match((await denied.json()).message, /локальный РИТМ по PIN/);
+  const hosted = await cloudApi(post(testPath), { ...env, RITM_LOCAL_D1_PRODUCTION: 'false' });
+  assert.equal(hosted.status, 401);
+  assert.match((await hosted.json()).message, /через ChatGPT/);
+  await saveOwnerPin(env, ownerId, account);
+  const login = await cloudApi(post('/api/auth/login', account), env);
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie').split(';', 1)[0];
+  const unconfigured = await testSend(cookie);
+  assert.equal(unconfigured.status, 409);
+  assert.equal((await unconfigured.json()).error, 'bitrix_not_configured');
+  await setup();
+  assert.equal((await testSend(cookie, { origin: 'https://another.test' })).status, 403);
+
+  const dialogId = ARKADY_COMPLETION_RECIPIENTS[0];
+  const caption = '[URL=https://zzz:8673/roll]Рулонная печать ↗[/URL]   ·   [URL=https://zzz:8673/box]Бокс ↗[/URL]';
+  const calls = [];
+  const sent = await testSend(cookie, { fetcher: async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(url);
+    if (url.endsWith('File.upload')) {
+      assert.equal(body.dialogId, dialogId);
+      assert.equal(body.fields.message, caption);
+      assert.equal(Buffer.from(body.fields.content, 'base64').subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+      return Response.json({ result: { messageId: 456, dialogId, file: { id: 789 } } });
+    }
+    assert.deepEqual(body.fields, { message: caption, urlPreview: 'N' });
+    assert.equal(body.messageId, 456);
+    return Response.json({ result: true });
+  } });
+  assert.equal(sent.status, 200);
+  assert.deepEqual(await sent.json(), { ok: true, results: { private: 'sent' } });
+  assert.deepEqual(calls, ['imbot.v2.File.upload', 'imbot.v2.Chat.Message.update'].map(method => credentials.webhook + method));
+
+  const nativeCalls = [];
+  const unconfirmed = await testSend(cookie, { env: { ASSETS: undefined }, fetcher: async (url, init) => {
+    nativeCalls.push(url);
+    const body = JSON.parse(init.body);
+    assert.equal(body.DIALOG_ID, dialogId);
+    const card = JSON.stringify(body.ATTACH);
+    assert.match(card, /ТЕСТОВОЕ УВЕДОМЛЕНИЕ/);
+    assert.match(card, /https:\/\/zzz:8673\/roll/);
+    assert.match(card, /https:\/\/zzz:8673\/box/);
+    assert.doesNotMatch(card, /docs\.google\.com|chatgpt\.site/);
+    return Response.json({ result: true });
+  } });
+  assert.deepEqual(nativeCalls, [credentials.webhook + 'imbot.message.add']);
+  assert.equal(unconfirmed.status, 502);
+  assert.equal((await unconfirmed.json()).error, 'bitrix_test_unconfirmed');
+  assert.equal((await settings()).enabled, false);
+  assert.equal((await local.scope()).operations.size, 0);
 });

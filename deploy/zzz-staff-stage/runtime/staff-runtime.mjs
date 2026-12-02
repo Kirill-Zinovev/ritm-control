@@ -208,6 +208,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
   let printingDb, assemblyDb, media, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
+  let assemblyFeedFailure;
   let catalogRouteFailure;
   function start(app, folder, module, dbSettings, config) {
     const worker = new Miniflare({
@@ -224,11 +225,62 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     const worker = apps.get(app);
     if (!worker) return new LocalResponse(null, { status: 503 });
     const body = ["GET", "HEAD"].includes(req.method) ? undefined : await req.arrayBuffer();
-    return worker.dispatchFetch(req.url, { method: req.method, headers, body, redirect: "manual" });
+    const readSignal = body === undefined ? req.signal : undefined;
+    return worker.dispatchFetch(req.url, { method: req.method, headers, body, redirect: "manual", signal: readSignal });
   }
 
   function asLocal(response) {
     return new LocalResponse(response.body, { status: response.status, headers: response.headers });
+  }
+
+  async function officeAssemblyFeed(req) {
+    let phase = "main-fetch";
+    let upstreamStatus;
+    try {
+      // The office form of the signed feed supplies creation timestamps.
+      const upstream = await fetchWorker("main", req, signed(keys.printing, "GET", assemblyFeed));
+      upstreamStatus = upstream.status;
+      if (!upstream.ok) {
+        if (upstream.status < 500 || upstream.headers.get("content-type")?.includes("application/json"))
+          return asLocal(upstream);
+        phase = "main-http";
+        await upstream.arrayBuffer();
+        throw new Error("Unexpected assembly feed response");
+      }
+      phase = "main-body";
+      const feed = await upstream.json();
+      phase = "assembly-roster";
+      const { results } = await assemblyDb.prepare("SELECT DISTINCT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id IS NOT NULL AND source_active=1").all();
+      const known = currentSupply ? await assemblyDb.prepare(
+        "SELECT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id=? UNION SELECT shipment_id AS id FROM av2_ritm_links WHERE shipment_id=? LIMIT 1")
+        .bind(currentSupply.assembly.shipmentId, currentSupply.assembly.shipmentId).all() : { results: [] };
+      phase = "projection";
+      const live = stageFeed(feed, results.map(r => r.id), activatedAt, retired, {
+        currentSupply, knownShipmentIds: known.results.map(r => r.id),
+      });
+      const payload = JSON.stringify(live);
+      const etag = '"' + sha(payload) + '"';
+      if (assemblyFeedFailure) {
+        console.info("ritm_staff_feed_recovered");
+        assemblyFeedFailure = undefined;
+      }
+      if (etag === req.headers.get("if-none-match")) return new LocalResponse(null, { status: 304, headers: { etag } });
+      return new LocalResponse(payload, { headers: { "content-type": "application/json", etag } });
+    } catch (error) {
+      const failure = {
+        phase,
+        status: upstreamStatus ?? null,
+        cause: error?.name === "AbortError" || error?.name === "TimeoutError" ? "timeout-or-abort" : "read-failed",
+      };
+      const detail = JSON.stringify(failure);
+      if (assemblyFeedFailure !== detail) {
+        console.warn("ritm_staff_feed_error", detail);
+        assemblyFeedFailure = detail;
+      }
+      return new LocalResponse(JSON.stringify({ ok: false, error: "staff_assembly_feed_unavailable",
+        message: "Не удалось прочитать состав поставок на ZZZ. Сборка повторит чтение, прежние данные сохранены." }),
+      { status: 503, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+    }
   }
 
   async function outbound(from, req) {
@@ -243,22 +295,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       return asLocal(await fetchWorker("assembly", req));
     if (from === "assembly" && url.origin === mainOrigin && route === "POST /api/assembly-v2/events")
       return asLocal(await fetchWorker("main", req));
-    if (from === "assembly" && url.href === mainOrigin + assemblyFeed && req.method === "GET") {
-      // The office form of the signed feed supplies creation timestamps.
-      const upstream = await fetchWorker("main", req, signed(keys.printing, "GET", assemblyFeed));
-      if (!upstream.ok) return asLocal(upstream);
-      const { results } = await assemblyDb.prepare("SELECT DISTINCT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id IS NOT NULL AND source_active=1").all();
-      const known = currentSupply ? await assemblyDb.prepare(
-        "SELECT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id=? UNION SELECT shipment_id AS id FROM av2_ritm_links WHERE shipment_id=? LIMIT 1")
-        .bind(currentSupply.assembly.shipmentId, currentSupply.assembly.shipmentId).all() : { results: [] };
-      const live = stageFeed(await upstream.json(), results.map(r => r.id), activatedAt, retired, {
-        currentSupply, knownShipmentIds: known.results.map(r => r.id),
-      });
-      const payload = JSON.stringify(live);
-      const etag = '"' + sha(payload) + '"';
-      if (etag === req.headers.get("if-none-match")) return new LocalResponse(null, { status: 304, headers: { etag } });
-      return new LocalResponse(payload, { headers: { "content-type": "application/json", etag } });
-    }
+    if (from === "assembly" && url.href === mainOrigin + assemblyFeed && req.method === "GET")
+      return officeAssemblyFeed(req);
     const bitrix = await forwardStaffBitrixRequest(from, req);
     if (bitrix) return asLocal(bitrix);
     denied[from]++;
@@ -283,7 +321,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       method: "POST",
       headers: { authorization: "Bearer " + arkadyKey, "content-type": "application/json" },
       body: "{}",
-    })).then(response => response.body?.cancel()).catch(() => undefined)
+    })).then(response => response.arrayBuffer()).catch(() => undefined)
       .finally(() => { arkadyRunning = undefined; });
   }
 
@@ -294,7 +332,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       headers: { authorization: "Bearer " + catalogRouteKey, "content-type": "application/json" },
       body: "{}",
     })).then(async response => {
-      await response.body?.cancel();
+      await response.arrayBuffer();
       if (response.status === 409) return;
       if (!response.ok) throw new Error("HTTP " + response.status);
       catalogRouteFailure = undefined;

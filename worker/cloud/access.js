@@ -11,7 +11,9 @@ export class CloudError extends Error {
 export function requireOwner(request, bindings, { write = false } = {}) {
   const id = request.headers.get("oai-authenticated-user-id");
   const owners = cloudConfig(bindings).owners;
-  if (!id) throw new CloudError("authentication_required", "Войдите через ChatGPT, чтобы открыть рабочий RITM.", 401);
+  if (!id) throw new CloudError("authentication_required", bindings.RITM_LOCAL_D1_PRODUCTION === "true"
+    ? "Войдите в локальный РИТМ по PIN."
+    : "Войдите через ChatGPT, чтобы открыть рабочий RITM.", 401);
   if (!owners.length || !owners.includes(id)) throw new CloudError("owner_required", "Доступ к этому рабочему RITM не настроен для вашего аккаунта.", 403);
   if (write) {
     const origin = request.headers.get("origin");

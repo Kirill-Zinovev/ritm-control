@@ -30,14 +30,14 @@ function localAssignmentLinks(card) {
     .map(([department, url]) => ({url, label: labels[department]}));
 }
 
-export function assignmentPresentation({kind, action, title, urgent, sections, manager, joke = ''}) {
+export function assignmentPresentation({kind, action, title, urgent, sections, manager, joke = '', sample = false}) {
   return {
     version: 1, type: 'assignment', kind, action: action === 'append' ? 'append' : 'create', urgent: Boolean(urgent), title: text(title, 180),
     sections: sections.filter(row => labels[row.department] && validQuantity(row.quantity)).map(row => ({
       department: row.department, articles: row.articles, quantity: row.quantity, url: sheetUrl(row.url),
       entries: kind === 'stock' ? (row.entries || []).filter(entry => text(entry.article, 120) && validQuantity(entry.quantity)).map(entry => ({article: text(entry.article, 120), quantity: entry.quantity})) : [],
     })),
-    manager: text(manager, 180) || 'RITM', joke: text(joke),
+    manager: text(manager, 180) || 'RITM', joke: text(joke), ...(sample === true && {sample}),
   };
 }
 
@@ -133,6 +133,7 @@ export function arkadyCardContent(event) {
     subject:`${stock?'Запасы · ':''}${text(card.title,180)}`,
     sections,count,quantity:sections.reduce((sum,row)=>sum+row.quantity,0),manager:text(card.manager,180),joke:text(card.joke,500),
     totalLabel:card.type==='assignment'&&card.action==='append'?'Добавлено':'Всего', ...delivery,
+    ...(local && card.sample === true && {sample: true}),
   };
 }
 
@@ -205,9 +206,11 @@ function nativeCardFields(card, articleLimit, local) {
   let heading;
   if (card.type === 'assignment') {
     heading = card.urgent ? 'СРОЧНОЕ ЗАДАНИЕ' : card.kind === 'stock' ? 'НОВОЕ ЗАДАНИЕ · ЗАПАСЫ' : card.action === 'append' ? 'ТОВАРЫ ДОБАВЛЕНЫ В ПОСТАВКУ' : 'НОВАЯ ПОСТАВКА';
-    if (local && card.kind === 'production' && card.urgent) heading = 'СРОЧНАЯ ПОСТАВКА';
+    const sample = local && card.kind === 'production' && card.sample === true;
+    if (sample) heading = 'ТЕСТОВОЕ УВЕДОМЛЕНИЕ';
+    else if (local && card.kind === 'production' && card.urgent) heading = 'СРОЧНАЯ ПОСТАВКА';
     blocks.push({GRID: [grid(heading, card.title, 'BLOCK', {WIDTH: 560})]});
-    blocks.push({MESSAGE: 'Задания распределены по участкам'});
+    blocks.push({MESSAGE: sample ? 'Пример поставки с ZZZ' : 'Задания распределены по участкам'});
     for (const section of card.sections) {
       blocks.push(delimiter());
       blocks.push({GRID: [grid(labels[section.department], `${articles(section.articles)} · ${number(section.quantity)} шт.`, 'BLOCK', {WIDTH: 560})]});

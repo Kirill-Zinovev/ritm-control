@@ -322,6 +322,19 @@ test("local supply uses the premium artwork and an amber badge when urgent", asy
   assert.equal(binding.calls.filter((path) => path === artPath).length, 1);
 });
 
+test("the private local preview identifies its figures as sample data", async () => {
+  const result = await renderArkadyCard({ local: true, presentation: assignment({
+    title: "OZON ТЕСТ", sample: true,
+    sections: [
+      { department: "roll", articles: 35, quantity: 2700 },
+      { department: "box", articles: 9, quantity: 668 },
+    ],
+  }) }, assetBinding);
+  const lines = result.layout.lines.map((value) => value.replace(/\s+/g, " "));
+  assert.deepEqual(lines.slice(1, 5), ["OZON ТЕСТ", "Тест уведомления на ZZZ", "3 368 шт.", "44 позиции"]);
+  assert.ok(!lines.includes("Создана на ZZZ"));
+});
+
 test("local supply still renders a long name and a single department when artwork is unavailable", async () => {
   const binding = {
     fetch(request) {
