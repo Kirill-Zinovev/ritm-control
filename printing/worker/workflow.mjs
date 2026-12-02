@@ -1,4 +1,4 @@
-import { isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
+import { boxTakeCount, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
 import { rollCutAvailable, summarizeShipment } from '../src/shipment-progress.mjs';
 import { rollBatchQuantity } from '../src/roll-batch-work.mjs';
 
@@ -28,6 +28,9 @@ export function groupScope(group) {
 
 export function summarize(group, positions) {
   const progress=summarizeShipment(positions);
+  if (group.kind==='stock' && group.department==='box') {
+    progress.toTake=group.status==='open' ? boxTakeCount(positions,true) : 0;
+  }
   const emptyStock=group.kind==='stock' && progress.total===0;
   const cutComplete=progress.cut===progress.total;
   const completed=progress.total>0 && progress.printed===progress.total &&

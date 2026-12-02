@@ -156,7 +156,7 @@ test('roll search and batch operations match complete names without regard to ca
 
 test('direct Box, Roll, and Cutter URLs serve the app without a redirect to the home URL', async ()=>{
   const assets={fetch:request=>new URL(request.url).pathname==='/' ? new Response('print app') : Response.redirect(url)};
-  for (const section of ['/box','/roll','/cutter','/cutter/']) {
+  for (const section of ['/box','/roll','/box?stock=1','/roll?stock=1','/cutter','/cutter/']) {
     const response=await worker.fetch(new Request(url+section),{ASSETS:assets});
     assert.equal(response.status,200);
     assert.equal(await response.text(),'print app');
@@ -195,18 +195,21 @@ test('local stock batches with repeated articles stay separate in Printing and t
   const first='ritm-stock-11111111-1111-4111-8111-111111111111:1';
   const firstBox='ritm-stock-11111111-1111-4111-8111-111111111111:2';
   const second='ritm-stock-22222222-2222-4222-8222-222222222222:1';
-  const idsFor = department => department==='roll' ? [first,...(revision>=2 ? [second] : [])] : [firstBox];
+  const secondBox='ritm-stock-22222222-2222-4222-8222-222222222222:2';
+  const idsFor = department => department==='roll'
+    ? [first,...(revision>=2 ? [second] : [])] : [firstBox,...(revision>=2 ? [secondBox] : [])];
   const rows = new Map([
     [oldRoll, {rawUid:'legacy-stock-row',article:'SKU-B',plan:5,printed:5,cut:5,rolls:[]}],
     [first, {rawUid:'first-stock-row',article:'SKU-B',plan:4,printed:0,cut:0,rolls:[],areaPerPiece:0.04}],
-    [firstBox, {rawUid:'first-stock-box-row',article:'SKU-A',plan:6,printed:0,cut:0,areaPerPiece:0.03}],
+    [firstBox, {rawUid:'first-stock-box-row',article:'SKU-A',machine:'УФ',plan:6,taken:0,printed:0,cut:0,areaPerPiece:0.03}],
+    [secondBox, {rawUid:'second-stock-box-row',article:'SKU-A',machine:'УФ',plan:8,taken:0,printed:0,cut:0,areaPerPiece:0.03}],
     [second, {rawUid:'second-stock-row',article:'SKU-B',plan:6,printed:0,cut:0,rolls:[],areaPerPiece:0.04}],
   ]);
   let stockMode='local';
   let revision=1;
   const firstRevision=1_796_197_000_000;
   const stockRevision = id => id===first ? firstRevision+(revision===3 ? 2 : 0) :
-    id===second ? firstRevision+1 : id===firstBox ? firstRevision : undefined;
+    id===second || id===secondBox ? firstRevision+1 : id===firstBox ? firstRevision : undefined;
   const requestedDetails=[];
   const sync=createPrintingSync({dbFile,secret:hash,activatedAt:1,fetcher:async url=>{
     const query=new URL(url).searchParams;
@@ -226,7 +229,7 @@ test('local stock batches with repeated articles stay separate in Printing and t
       {id:'fixture-urgent-for-'+department+':1', name:'Срочные 2 этаж', destination:'urgent'},
     ];
     const batches=idsFor(department).map(id=>({
-      id,name:'Запасы склад · Заявка №'+(id===second ? 2 : 1),destination:'warehouse',
+      id,name:'Запасы склад · Заявка №'+(id===second || id===secondBox ? 2 : 1),destination:'warehouse',
     }));
     return Response.json({...metadata,stockMode,supplies:[...legacy,...batches].map(group=>({
       ...group,kind:'stock',market:'OZON',department,stockRevision:stockRevision(group.id),
@@ -237,6 +240,18 @@ test('local stock batches with repeated articles stay separate in Printing and t
   const [{cookie:rollCookie},{cookie:boxCookie},{cookie:cutterCookie}]=await Promise.all([
     h.login('roll'),h.login('box'),h.login('cutter'),
   ]);
+  const boxDetail = async id => (await h.call(list+'box&supply='+encodeURIComponent(id),null,use(boxCookie))).value;
+  const boxSummary = async () => (await h.call(list+'box',null,use(boxCookie))).value.supplies;
+  const initialBox = (await boxDetail(firstBox)).rows[0];
+  assert.equal(initialBox.taken,0);
+  assert.equal(boxTakeBlockReason(initialBox,[],true),'');
+  assert.equal((await boxSummary()).find(group=>group.id===firstBox).progress.toTake,1);
+  const taken = await h.call(write,{department:'box',supplyId:firstBox,command:'work',items:[{
+    rowId:initialBox.id,requestId:randomUUID(),action:'take',unit:'pieces',employeeId:'e1',
+    fingerprint:initialBox.fingerprint,quantity:initialBox.plan,
+  }]},use(boxCookie));
+  assert.equal(taken.status,200);
+  assert.equal((await boxSummary()).find(group=>group.id===firstBox).progress.toTake,0);
   const rollDetail = async id => (await h.call(list+'roll&supply='+encodeURIComponent(id),null,use(rollCookie))).value;
   const send = (payload) => h.call(write,{
     department:'roll',supplyId:first,requestId:randomUUID(),...payload,
@@ -258,6 +273,7 @@ test('local stock batches with repeated articles stay separate in Printing and t
   requestedDetails.length=0;
   assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:1});
   assert.ok(requestedDetails.includes(second));
+  assert.ok(requestedDetails.includes(secondBox));
   assert.ok(!requestedDetails.includes(first) && !requestedDetails.includes(firstBox));
   assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:0});
   const workspace=(await h.call(list+'roll',null,use(rollCookie))).value;
@@ -266,8 +282,16 @@ test('local stock batches with repeated articles stay separate in Printing and t
   assert.deepEqual([legacy,one,two].map(({rows:[row]})=>[row.article,row.plan,row.printed,row.cut]),[
     ['SKU-B',5,5,5],['SKU-B',4,4,0],['SKU-B',6,0,0],
   ]);
-  const box=(await h.call(list+'box&supply='+encodeURIComponent(firstBox),null,use(boxCookie))).value;
-  assert.equal(box.rows[0].article,'SKU-A');
+  const takenBox = (await boxDetail(firstBox)).rows[0];
+  const freshBox = (await boxDetail(secondBox)).rows[0];
+  assert.deepEqual([takenBox,freshBox].map(row=>[row.article,row.plan,row.taken]),[
+    ['SKU-A',6,6],['SKU-A',8,0],
+  ]);
+  assert.notEqual(takenBox.id,freshBox.id);
+  assert.equal(boxTakeBlockReason(takenBox,[],true),'Уже взято в работу');
+  assert.equal(boxTakeBlockReason(freshBox,[],true),'');
+  assert.deepEqual((await boxSummary()).filter(group=>[firstBox,secondBox].includes(group.id))
+    .map(group=>[group.id,group.status,group.progress.toTake]),[[secondBox,'open',1],[firstBox,'open',0]]);
   const ready=(await h.call(cutter,null,use(cutterCookie))).value.ready;
   assert.deepEqual(ready.map(group=>group.supplyId),[first]);
   const cutStock = (action,rolls) => h.call(cutterWork,{

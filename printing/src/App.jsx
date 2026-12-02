@@ -9,7 +9,7 @@ import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxTakeBlockReason, boxWorkEntry, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxTakeBlockReason, boxTakeCount, boxWorkEntry, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено'};
 const unknown = 'Не указано';
@@ -104,11 +104,11 @@ function rowRecords(work, id, rowId) {
   return work.filter(entry => entry.supplyId === id && entry.rowId === rowId);
 }
 
-export function App({department, onSessionExpired, onLogout, loggingOut, accessError, themeControl}) {
+export function App({department, onSessionExpired, onLogout, loggingOut, accessError, themeControl, initialStock = false}) {
   const pendingKey = previousPendingKey+':'+department;
   const [metadata, setMetadata] = useState(null);
   const [serverJournal,setServerJournal] = useState({work:[],error:''});
-  const [stock, setStock] = useState(false);
+  const [stock, setStock] = useState(initialStock);
   const [chosenSupplies, setChosenSupplies] = useState({});
   const [shipmentsOpen, setShipmentsOpen] = useState(true);
   const [queueOpen, setQueueOpen] = useState(true);
@@ -137,7 +137,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const [batchView, setBatchView] = useState(true);
   const [allocate, setAllocate] = useState(false);
   const [rollMode, setRollMode] = useState('individual');
-  const [rollStage, setRollStage] = useState('all');
+  const [rollStage, setRollStage] = useState(initialStock ? 'to-print' : 'all');
   const [sharedName, setSharedName] = useState('');
   const [feedback, setFeedback] = useState(null);
   const [currentPending, setPendingWork] = useState(() => pendingOperation(pendingKey));
@@ -226,7 +226,9 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const supplies = useMemo(() => allSupplies.filter(item => (item.kind === 'stock') === stock),[allSupplies,stock]);
   const supplyIds = useMemo(() => new Set(allSupplies.map(item => item.id)),[allSupplies]);
   const pendingWork = currentPending || (supplyIds.has(previousPending?.supplyId) ? previousPending : null);
-  const supply = supplies.find(item => item.id === chosenSupplies[stock]) || supplies.find(item => item.status === 'open') || supplies[0];
+  const supply = supplies.find(item => item.id === chosenSupplies[stock]) ||
+    (stock && supplies.find(item => item.status === 'open' && item.progress?.[department === 'box' ? 'toTake' : 'toPrint'] > 0)) ||
+    supplies.find(item => item.status === 'open') || supplies[0];
   const id = supply?.id;
   useEffect(() => {
     if (id) setChosenSupplies(current => current[stock] === id ? current : {...current,[stock]:id});
@@ -309,8 +311,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     const currentProgress = summarizeShipment(rows.map(row => ({
       ...row,...(isRoll ? {cutAvailable:rollCutAvailable(row.rolls,row.printed,row.cut)} : {}),
     })));
+    if (stock && !isRoll) currentProgress.toTake = boxTakeCount(rows,working);
     return supplies.map(item => item.id === id && item.count === rows.length ? {...item,progress:currentProgress} : item);
-  },[loadedDetails?.confirmedWrite,supplies,rows,isRoll,id]);
+  },[loadedDetails?.confirmedWrite,supplies,rows,stock,isRoll,working,id]);
+  const stockTakeCount = isRoll || !working ? 0 : (stock ? pickerSupplies : allSupplies)
+    .reduce((count, item) => item.kind === 'stock' ? count + (item.progress?.toTake || 0) : count, 0);
   const editable = supply?.status === 'open' && !readOnly && !!loadedDetails && loadedDetails.writeReady !== false;
   const canCorrect = working && !readOnly && loadedDetails?.correctionReady === true;
   const activeBoxMode = editable ? boxMode : 'correct';
@@ -411,10 +416,19 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     shipmentButton.current?.focus({preventScroll:true});
   }
 
+  function showStockIntake() {
+    setBoxMode('take');
+    setRollStage('to-print');
+  }
+
   function chooseJobSource(nextStock) {
     if (blocked || nextStock === stock) return;
     resetScope(false);
     setEmployee('');
+    if (nextStock) {
+      showStockIntake();
+      setChosenSupplies(previous => ({...previous,true:undefined}));
+    }
     setStock(nextStock);
     setQueueOpen(true);
     queuePane.current?.scrollTo(0,0);
@@ -428,6 +442,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     if (busy) return;
     if (item.id !== id) {
       resetScope(keepQuery);
+      if (stock) showStockIntake();
       queuePane.current?.scrollTo(0,0);
     }
     rememberSupply(item.id);
@@ -761,7 +776,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
             onKeyDown={event => { if (event.key === 'Escape') closeShipments(); }}>
             {metadata && <ShipmentPicker key={department+':'+stock} supplies={pickerSupplies} current={supply}
               loading={summaryLoading} stale={metadata.stale || !!error} busy={busy} onPick={chooseSupply}
-              isRoll={isRoll} stock={stock} onChangeSource={chooseJobSource} sourceDisabled={blocked}/>}
+              isRoll={isRoll} stock={stock} stockTakeCount={stockTakeCount}
+              onChangeSource={chooseJobSource} sourceDisabled={blocked}/>}
           </aside>
           <section className="queue-pane" id="article-queue" aria-labelledby="queue-title" ref={queuePane} hidden={!queueOpen}>
               <div className="queue-toolbar">

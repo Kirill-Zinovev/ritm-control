@@ -103,7 +103,7 @@ export function RollJobFilters({groups, options, filters, onToggle, onReset, dis
   </div>;
 }
 
-export function ShipmentPicker({supplies, current, loading, stale, busy, onPick, isRoll, stock, onChangeSource, sourceDisabled}) {
+export function ShipmentPicker({supplies, current, loading, stale, busy, onPick, isRoll, stock, stockTakeCount, onChangeSource, sourceDisabled}) {
   const currentTab = current?.status === 'completed' ? 'completed' : 'open';
   const [status, setStatus] = useState(currentTab);
   const [query, setQuery] = useState('');
@@ -132,7 +132,9 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
         <span className="shipment-remaining">
           {complete ? <strong className="shipment-done">{isRoll ? 'Всё напечатано' : 'Всё готово'}</strong> : <>
             {!isRoll && progress?.canCut > 0 && <strong>Можно порезать {showAmount(progress.canCut)} поз.</strong>}
-            {progress?.toPrint > 0 && <span>К печати {showAmount(progress.toPrint)} поз.</span>}
+            {stock && !isRoll && progress?.toTake > 0
+              ? <strong>В работу {showAmount(progress.toTake)} поз.</strong>
+              : progress?.toPrint > 0 && <span>К печати {showAmount(progress.toPrint)} поз.</span>}
             {(!progress || incompleteData) && <small>Данные неполные</small>}
             {progress && !progress.total && <small>{stock ? 'Ожидает заданий' : 'Нет позиций'}</small>}
           </>}
@@ -143,7 +145,7 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
 
   return <section aria-labelledby="shipment-title">
     <div className="shipment-toolbar">
-      <JobSourceTabs stock={stock} onChange={onChangeSource} disabled={sourceDisabled}/>
+      <JobSourceTabs stock={stock} stockTakeCount={stockTakeCount} onChange={onChangeSource} disabled={sourceDisabled}/>
       <h2 id="shipment-title">{stock ? 'Списки запасов' : 'Поставки'}</h2>
       <SearchField label={stock ? 'Найти список запасов' : 'Найти поставку'} className="shipment-search" value={query}
         onChange={event => setQuery(event.target.value)}/>

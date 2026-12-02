@@ -101,6 +101,10 @@ export function boxTakeBlockReason(row, records, working) {
   return '';
 }
 
+export function boxTakeCount(rows, working) {
+  return rows.filter(row => !row.stockArchived && !boxTakeBlockReason(row,[],working)).length;
+}
+
 const clipboardQuantity = new Intl.NumberFormat('ru-RU', {
   useGrouping:false, maximumFractionDigits:8,
 });

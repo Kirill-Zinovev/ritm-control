@@ -138,8 +138,9 @@ export function PrintingAccess() {
   </button>;
   if (department && access?.department === department && (department !== 'cutter' || access.cutterConfigured)) {
     const Workspace = department === 'cutter' ? CutterWorkspace : App;
+    const initialStock = new URLSearchParams(window.location.search).get('stock') === '1';
     return <Workspace key={department} department={department} onSessionExpired={expire} onLogout={logout}
-      loggingOut={busy} accessError={workspaceError} themeControl={themeControl}/>;
+      loggingOut={busy} accessError={workspaceError} themeControl={themeControl} initialStock={initialStock}/>;
   }
 
   return <main className="access-screen">

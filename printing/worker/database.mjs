@@ -68,7 +68,11 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   if (!id) {
     const [supplies, facts, meta, version] = await db.batch([
       db.prepare('SELECT id,name,department,status,kind,stock_destination FROM printing_supplies WHERE department=? AND retired=0 ORDER BY sort_order').bind(department),
-      db.prepare(`SELECT p.supply_id,p.plan,p.printed,p.cut,p.cut_available AS cutAvailable
+      db.prepare(`SELECT p.supply_id,p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
+        p.stock_archived AS stockArchived,
+        CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
+        CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine,
+        CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.fingerprint') END AS fingerprint
         FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id WHERE s.department=? AND s.retired=0`).bind(department),
       db.prepare('SELECT captured_at,ready FROM printing_import WHERE singleton=1'),
       db.prepare('SELECT count(*) AS revision FROM printing_receipts'),
