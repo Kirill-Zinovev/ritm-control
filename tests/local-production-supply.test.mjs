@@ -219,7 +219,8 @@ test("local stock bootstrap accepts verified sources only and never replaces pla
   await body(await signedApi(list, accidental), 503);
   const listContents = await body(await signedApi(detail));
   assert.deepEqual(listContents.archivedUids, ["legacy-archived-roll"]);
-  assert.deepEqual(listContents.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut]), [["legacy-active-roll", 20, 15, 5]]);
+  assert.deepEqual(listContents.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut, row.rolls]),
+    [["legacy-active-roll", 20, 15, 5, null]]);
   assert.equal(await new CloudStore(db).readMeta("localStockState"), null);
   const input = { destination: "warehouse", lines: base.lines };
   const { preview } = await body(await stockApi("/api/stocks/preview", input));
@@ -238,9 +239,11 @@ test("local stock bootstrap accepts verified sources only and never replaces pla
   const oldOrder = replacement.value.stockRoll.orders[0];
   replacement.value.stockRoll.orders[0] = { ...oldOrder, rawUid: "import-row-collision", article: "NEW02.A0002" };
   replacement.value.stockRoll.orders.push({ ...oldOrder, row: 19,
-    rawUid: "imported-later", article: "NEW01.A0003", quantity: 25, planningPrinted: 0, planningCut: 0 });
+    rawUid: "imported-later", article: "NEW01.A0003", quantity: 25, planningPhysicalUnits: false,
+    planningPrinted: 0, planningCut: 0 });
   const added = await body(await signedApi(detail, replacement));
-  assert.deepEqual(added.rows.map(row => [row.rawUid, row.plan]), [["legacy-active-roll", 40], ["imported-later", 25]]);
+  assert.deepEqual(added.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut, row.rolls]),
+    [["legacy-active-roll", 40, 15, 5, null], ["imported-later", 25, 0, 0, []]]);
   assert.ok(added.sourceRevision > after.sourceRevision);
   const noSeed = await body(await signed(detail));
   assert.equal(noSeed.rows[0].plan, 40);

@@ -103,7 +103,8 @@ function stockRows(group) {
   return formatRows(group).rows.map((row, index) => {
     const order = group.orders[index];
     const facts = workspaceFacts(order, group.department);
-    const rolls = order.workspaceRolls ?? null;
+    const confirmedEmpty = facts.printed === 0 && facts.cut === 0 ? facts.rolls : null;
+    const rolls = order.workspaceRolls ?? confirmedEmpty;
     const rollTotal = field => rolls?.reduce((sum, roll) => sum + roll[field], 0);
     const areaPerPiece = order.areaKnown === true && positive(order.plannedArea)
       ? order.plannedArea / row.plan : null;
