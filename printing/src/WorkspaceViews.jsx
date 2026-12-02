@@ -8,6 +8,14 @@ const layouts = {available:'Есть макет', missing:'Нет макета',
 const stockDate = new Intl.DateTimeFormat('ru-RU', {
   day:'2-digit', month:'2-digit', year:'numeric', timeZone:'Europe/Moscow',
 });
+const stockDestinations = {warehouse:'Запасы на склад', urgent:'Срочное на 2 этаж'};
+
+export function supplyLabel(supply) {
+  if (supply?.kind !== 'stock') return supply?.name;
+  const name = stockDestinations[supply.stockDestination] ?? supply.name;
+  const createdAt = typeof supply.createdAt === 'string' ? Date.parse(supply.createdAt) : NaN;
+  return Number.isFinite(createdAt) ? `${name} · ${stockDate.format(createdAt)}` : name;
+}
 
 const quickFilters = new Set(['size','machine','layout','extension']);
 const sizeSearchKey = value => normalize(value).replace(/\s+/gu,'').replace(/[xх]/gu,'×');
@@ -112,7 +120,11 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
   const [query, setQuery] = useState('');
   useEffect(() => { setStatus(currentTab); }, [current?.id,currentTab]);
   const words = normalize(query).split(/\s+/).filter(Boolean);
-  const matches = supply => words.every(word => normalize(supply.name).includes(word));
+  const matches = supply => {
+    const label = normalize(supplyLabel(supply));
+    const savedName = normalize(supply.name);
+    return words.every(word => label.includes(word) || savedName.includes(word));
+  };
   const open = supplies.filter(item => item.status === 'open');
   const completed = supplies.filter(item => item.status === 'completed');
   const visible = (status === 'open' ? open : completed).filter(matches);
@@ -121,16 +133,13 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
   function item(supply) {
     const selected = supply.id === current?.id;
     const progress = supply.progress;
-    const createdAt = stock && typeof supply.createdAt === 'string' ? Date.parse(supply.createdAt) : NaN;
     const complete = progress?.total > 0 && progress.printed === progress.total && (isRoll || progress.cut === progress.total);
     const incompleteData = progress?.total > 0 && (progress.printKnown < progress.total ||
       (!isRoll && (progress.cutKnown < progress.total || progress.cutAvailabilityUnknown > 0)));
     return <li key={supply.id}>
       <button className="shipment-row" type="button" aria-current={selected ? 'true' : undefined} disabled={busy}
         onClick={() => onPick(supply)}>
-        <span className="shipment-name">{supply.name}
-          {Number.isFinite(createdAt) && <> · <time dateTime={supply.createdAt}>{stockDate.format(createdAt)}</time></>}
-        </span>
+        <span className="shipment-name">{supplyLabel(supply)}</span>
         <span className="shipment-caret" aria-hidden="true"/>
         <span className="shipment-count">{showAmount(supply.count)} поз.</span>
         <ShipmentMeter label="Печать" total={supply.count} done={progress?.printed} known={progress?.printKnown}/>
@@ -211,7 +220,7 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock}) {
               <button className="article-match" type="button" disabled={busy} onClick={() => onOpen(hit)}>
                 <span className="match-product">
                   <span className="product-heading"><strong>{hit.article}</strong><PrintExtension value={hit.extension}/></span>
-                  <small>{hit.supplyName}</small>
+                  <small>{supplyLabel({...hit,name:hit.supplyName})}</small>
                 </span>
                 <span>
                   <small className="quiet" aria-hidden="true">Печать</small>

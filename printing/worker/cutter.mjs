@@ -22,10 +22,12 @@ async function loadSupplies(db, ids) {
   const projection=ids ? 'p.payload' : `json_object('id',p.row_id,'article',json_extract(p.payload,'$.article'),
     'name',json_extract(p.payload,'$.name'),'catalogStore',json_extract(p.payload,'$.catalogStore'),
     'rolls',json_extract(p.payload,'$.rolls')) AS payload`;
-  const positionFilter=ids ? '' : "AND json_array_length(p.payload,'$.rolls')>0";
-  const supplyFilter=ids ? 'AND s.id IN (SELECT value FROM json_each(?))' : '';
+  const positionFilter=ids ? '' : `AND json_array_length(p.payload,'$.rolls')>0
+    AND (s.kind<>'stock' OR p.stock_archived=0)`;
+  const supplyFilter=ids ? 'AND s.id IN (SELECT value FROM json_each(?))' : 'AND s.retired=0';
   const selection=db.prepare(`
-    SELECT s.id,s.name,s.status,s.market,s.kind,s.stock_destination,s.retired,p.row_id AS rowId,p.revision,p.stock_archived,${projection}
+    SELECT s.id,s.name,s.status,s.market,s.kind,s.stock_destination,s.stock_created_at,s.retired,
+      p.row_id AS rowId,p.revision,p.stock_archived,${projection}
     FROM printing_supplies s LEFT JOIN printing_positions p ON p.supply_id=s.id ${positionFilter}
     WHERE s.department='roll' ${supplyFilter}
     ORDER BY s.sort_order,p.sort_order`);
@@ -34,7 +36,7 @@ async function loadSupplies(db, ids) {
   for (const value of results) {
     if (!supplies.has(value.id)) supplies.set(value.id,{
       id:value.id,name:value.name,status:value.status,market:value.market,kind:value.kind,retired:!!value.retired,
-      stock_destination:value.stock_destination,rows:[],revision:0,
+      stock_destination:value.stock_destination,stock_created_at:value.stock_created_at,rows:[],revision:0,
     });
     const supply=supplies.get(value.id);
     if (value.rowId!=null) {
@@ -148,7 +150,7 @@ async function cutterFeed(db) {
       byStage[roll.stage].push(roll);
       if (roll.stage!=='completed') remaining++;
     }
-    if (!supply.retired && (supply.status==='open' || rolls.length)) supplies.push({id:supply.id,name:supply.name,remaining,...groupScope(supply)});
+    if (supply.status==='open' || rolls.length) supplies.push({id:supply.id,name:supply.name,remaining,...groupScope(supply)});
   }
   const {ready,inProgress,completed}=byStage;
   const [times]=await Promise.all([historicCutTimes(db,completed),decorateRollItems(db,data,[...ready,...inProgress,...completed])]);

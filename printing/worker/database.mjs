@@ -20,13 +20,14 @@ export async function searchPrintingPositions(db, department, excludedId, input)
   if (!query) return response({hits:[],total:0});
   const {results} = await db.prepare(`
     SELECT p.supply_id AS supplyId,s.name AS supplyName,s.market,p.row_id AS rowId,
-      s.kind,s.stock_destination,p.stock_archived,
+      s.kind,s.stock_destination,s.stock_created_at,p.stock_archived,
       json_extract(p.payload,'$.article') AS article,json_extract(p.payload,'$.name') AS name,
       json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
       CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken
     FROM printing_supplies s JOIN printing_positions p ON p.supply_id=s.id
     WHERE s.department=? AND s.retired=0 AND s.id<>coalesce(?,'')
+      AND (s.kind<>'stock' OR p.stock_archived=0)
       AND s.kind=coalesce((SELECT kind FROM printing_supplies WHERE id=? AND department=s.department AND retired=0),'supply')
     ORDER BY s.sort_order,p.sort_order`).bind(department,excludedId,excludedId).all();
   const exact = [], similar = [];
@@ -48,8 +49,8 @@ export async function searchPrintingPositions(db, department, excludedId, input)
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,extension,kind,stock_destination,stock_archived,taken,...position} = hit;
-      return {...position,...groupScope({kind,stock_destination}),...(stock_archived ? {stockArchived:true} : {}),
+      const {market,catalogStore,extension,kind,stock_destination,stock_created_at,stock_archived,taken,...position} = hit;
+      return {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
         ...(kind==='stock' && department==='box' ? {taken} : {}),
         extension:extension || extensions.get(hit) || ''};
     }),
@@ -82,8 +83,15 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
     if (!one(meta)?.ready) return response({message:'Поставки ещё переносятся в облако.'},503);
     const bySupply=new Map(supplies.results.map(supply=>[supply.id,[]]));
     for (const item of facts.results) bySupply.get(item.supply_id).push(item);
+    const visibleSupplies=supplies.results.flatMap(supply=>{
+      const positions=bySupply.get(supply.id);
+      if (supply.kind!=='stock') return [summarize(supply,positions)];
+      const active=positions.filter(position=>!position.stockArchived);
+      if (!active.length && (positions.length || supply.status==='completed')) return [];
+      return [summarize(supply,active)];
+    });
     return response({
-      supplies:supplies.results.map(supply=>summarize(supply,bySupply.get(supply.id))),
+      supplies:visibleSupplies,
       at:one(meta).captured_at,revision:one(version).revision,
       cloud:true,stale:false,working:true,readOnly:false,supportsSupplyPreview:false,
     });
@@ -98,8 +106,8 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   if (group?.department!==department) return response({message:'Поставка отсутствует на этом участке.'},404);
   const rows=positions.results.map(value=>({...JSON.parse(value.payload),workRevision:value.revision,
     ...(value.stock_archived ? {stockArchived:true} : {})}));
-  const complete=summarize(group,rows.map(row=>progressFacts(row,department))).status!=='open';
   const activeRows=rows.filter(row=>!row.stockArchived);
+  const complete=summarize(group,activeRows.map(row=>progressFacts(row,department))).status!=='open';
   return response({
     id,...groupScope(group),rows:await decorateRows(db,group,rows),employees:employees?.results??[],
     delivery:{market:group.market},detailsAvailable:true,cloud:true,partial:preview,

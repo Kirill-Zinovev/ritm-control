@@ -370,18 +370,32 @@ test('local stock batches with repeated articles stay separate in Printing and t
     [[secondBox,'open',1,secondCreated],[firstBox,'open',0,firstCreated]]);
   const ready=(await h.call(cutter,null,use(cutterCookie))).value.ready;
   assert.deepEqual(ready.map(group=>group.supplyId),[first]);
+  assert.equal(ready[0].createdAt,firstCreated);
   const cutStock = (action,rolls) => h.call(cutterWork,{
     action,requestId:randomUUID(),rolls:rollSelection(rolls),
   },use(cutterCookie));
   assert.equal((await cutStock('take',ready)).status,200);
   const active=(await h.call(cutter,null,use(cutterCookie))).value.inProgress;
-  const cut=await cutStock('cut',active);
+  const cutRequest={action:'cut',requestId:randomUUID(),rolls:rollSelection(active)};
+  const cut=await h.call(cutterWork,cutRequest,use(cutterCookie));
   assert.equal(cut.status,200);
   assert.equal((await rollDetail(first)).rows[0].cut,4);
+  const rollSummary=async()=> (await h.call(list+'roll',null,use(rollCookie))).value.supplies;
+  const cutterFeed=async()=> (await h.call(cutter,null,use(cutterCookie))).value;
+  const rollJournal=async()=> (await h.call(list+'roll&journal=1',null,use(rollCookie))).value.work;
+  assert.equal((await rollSummary()).find(group=>group.id===first).status,'completed');
+  assert.ok((await cutterFeed()).completed.some(roll=>roll.supplyId===first));
+  const journalBefore=await rollJournal();
+  assert.ok(journalBefore.some(fact=>fact.rollId===roll.id && fact.operation==='cut'));
   revision=3;
   assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:1});
   assert.equal((await rollDetail(first)).rows[0].stockArchived,true);
   assert.equal((await rollDetail(second)).rows[0].printed,0);
+  assert.ok(!(await rollSummary()).some(group=>group.id===first));
+  assert.ok(!(await cutterFeed()).completed.some(roll=>roll.supplyId===first));
+  assert.ok(!(await cutterFeed()).supplies.some(group=>group.id===first));
+  assert.deepEqual(await h.call(cutterWork,cutRequest,use(cutterCookie)),cut);
+  assert.deepEqual(await rollJournal(),journalBefore);
 });
 
 test('confirmed local retirement hides Box and Roll tasks and blocks stale work without changing KPIs or journals', async t=>{
@@ -415,6 +429,7 @@ test('confirmed local retirement hides Box and Roll tasks and blocks stale work 
   const readCutter=async()=>(await h.call(cutter,null,use(cutterLogin.cookie))).value;
   const initialCutter=await readCutter();
   assert.equal(initialCutter.ready[0].supplyId,rollId);
+  assert.equal(initialCutter.completed[0].supplyId,rollId);
   const kpi=await h.call(reports,null,reportAccess);
   assert.ok(kpi.value.work.some(row=>row.supplyId===boxId));
   const journal=async()=>(await h.call(list+'box&journal=1',null,use(box.cookie))).value.work;
@@ -446,7 +461,7 @@ test('confirmed local retirement hides Box and Roll tasks and blocks stale work 
   assert.equal((await h.call(list+'box&supply='+encodeURIComponent(boxId),null,use(box.cookie))).status,404);
   assert.equal((await h.call(list+'roll&search=SKU-B',null,use(rollLogin.cookie))).value.hits.some(row=>row.supplyId===rollId),false);
   assert.deepEqual((await readCutter()).ready,[]);
-  assert.deepEqual((await readCutter()).completed,initialCutter.completed);
+  assert.deepEqual((await readCutter()).completed,[]);
   assert.equal((await h.call(cutterWork,{action:'take',requestId:randomUUID(),
     rolls:rollSelection(initialCutter.ready)},use(cutterLogin.cookie))).status,409);
   const stale={...snapshot().old[1],requestId:randomUUID()};
@@ -1156,6 +1171,8 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
   const stockBox='fixture-stock-box-warehouse:1';
   const urgentBox='fixture-stock-box-urgent:2';
   const stockRoll='fixture-stock-roll-warehouse:3';
+  const emptyBox='fixture-stock-box-empty:4';
+  const closedEmptyBox='fixture-stock-box-closed-empty:5';
   const supply=h.sql.prepare(`INSERT INTO printing_supplies
     (id,name,department,status,sort_order,market,kind,stock_destination)
     VALUES (?,?,?,'open',2,'OZON','stock',?)`);
@@ -1165,6 +1182,11 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
   supply.run(stockBox,'Запасы склад','box','warehouse');
   supply.run(urgentBox,'Срочные 2 этаж','box','urgent');
   supply.run(stockRoll,'Запасы склад','roll','warehouse');
+  const createdAt='2026-12-01T22:00:00.000Z';
+  h.sql.prepare('UPDATE printing_supplies SET stock_created_at=? WHERE id IN (?,?)').run(createdAt,stockBox,stockRoll);
+  supply.run(emptyBox,'Пустой список','box','warehouse');
+  supply.run(closedEmptyBox,'Закрытый список без строк','box','warehouse');
+  h.sql.prepare("UPDATE printing_supplies SET status='completed' WHERE id=?").run(closedEmptyBox);
   const boxRow=JSON.parse(data.parts.positions[0][0][3]);
   const archived={...boxRow,printed:2,cut:2};
   position.run(stockBox,archived.id,JSON.stringify({...archived,cut:0}),2,2,0,2,0);
@@ -1183,12 +1205,6 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
     items:[{rowId:archived.id,requestId:randomUUID(),action:'cut',unit:'sheets',employeeId:'e1',fingerprint:hash,quantity:1}]};
   const saved=await h.call(write,work,use(boxLogin.cookie));
   assert.equal(saved.value.results[0].ok,true);
-  h.sql.prepare("UPDATE printing_supplies SET status='completed' WHERE id=?").run(stockBox);
-  h.sql.prepare('UPDATE printing_positions SET stock_archived=1,revision=revision+1 WHERE supply_id=?').run(stockBox);
-  const replay=await h.call(write,work,use(boxLogin.cookie));
-  assert.equal(replay.value.results[0].repeated,true);
-  const rejected=await h.call(write,{...work,items:[{...work.items[0],requestId:randomUUID()}]},use(boxLogin.cookie));
-  assert.equal(rejected.value.results[0].notSaved,true);
   const search=id=>h.call(list+'box&supply='+encodeURIComponent(id)+'&search=SKU-A',null,use(boxLogin.cookie));
   assert.equal((await search(boxSupply)).value.total,0);
   const stocks=(await search(urgentBox)).value;
@@ -1196,6 +1212,19 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
   assert.equal(stocks.hits[0].supplyId,stockBox);
   assert.equal(stocks.hits[0].kind,'stock');
   assert.equal(stocks.hits[0].stockDestination,'warehouse');
+  assert.equal(stocks.hits[0].createdAt,createdAt);
+  const boxSummary=async()=> (await h.call(list+'box',null,use(boxLogin.cookie))).value.supplies;
+  assert.equal((await boxSummary()).find(group=>group.id===stockBox).status,'completed');
+  assert.equal((await boxSummary()).find(group=>group.id===emptyBox).status,'open');
+  assert.ok(!(await boxSummary()).some(group=>group.id===closedEmptyBox));
+  h.sql.prepare("UPDATE printing_supplies SET status='completed' WHERE id=?").run(stockBox);
+  h.sql.prepare('UPDATE printing_positions SET stock_archived=1,revision=revision+1 WHERE supply_id=?').run(stockBox);
+  assert.ok(!(await boxSummary()).some(group=>group.id===stockBox));
+  const replay=await h.call(write,work,use(boxLogin.cookie));
+  assert.equal(replay.value.results[0].repeated,true);
+  const rejected=await h.call(write,{...work,items:[{...work.items[0],requestId:randomUUID()}]},use(boxLogin.cookie));
+  assert.equal(rejected.value.results[0].notSaved,true);
+  assert.deepEqual((await search(urgentBox)).value,{hits:[],total:0});
   const detail=await h.call(list+'box&supply='+encodeURIComponent(stockBox),null,use(boxLogin.cookie));
   assert.equal(detail.value.rows[0].stockArchived,true);
   assert.equal(detail.value.writeReady,false);
@@ -1207,14 +1236,14 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
   const rollLogin=await h.login('roll');
   const rollSummary=async()=> (await h.call(list+'roll',null,use(rollLogin.cookie))).value.supplies.find(s=>s.id===stockRoll);
   assert.equal((await rollSummary()).status,'open','full print still leaves cutting for a stock group');
+  assert.equal((await rollSummary()).count,2,'archived rows are excluded from the visible stock total');
   const cutterLogin=await h.login('cutter');
   const read=async()=> (await h.call(cutter,null,use(cutterLogin.cookie))).value;
   const initial=await read();
   const ready=initial.ready.find(roll=>roll.kind==='stock');
-  const historical=initial.completed.find(roll=>roll.kind==='stock');
+  assert.equal(ready.createdAt,createdAt);
   assert.deepEqual(ready.items.map(item=>[item.article,item.remaining]),[['SKU-A',2],['SKU-B',3]]);
-  assert.deepEqual(historical.items.map(item=>item.article),['SKU-C']);
-  assert.notEqual(ready.id,historical.id);
+  assert.ok(!initial.completed.some(roll=>roll.kind==='stock'));
   assert.equal(ready.remaining,5);
   assert.equal(initial.supplies.find(group=>group.id===stockRoll).stockDestination,'warehouse');
   const take=await h.call(cutterWork,{action:'take',requestId:randomUUID(),rolls:rollSelection([ready])},use(cutterLogin.cookie));
@@ -1222,7 +1251,7 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
   const cut=await h.call(cutterWork,{action:'cut',requestId:randomUUID(),
     rolls:rollSelection((await read()).inProgress)},use(cutterLogin.cookie));
   assert.equal(cut.value.quantity,5);
-  assert.equal((await rollSummary()).status,'open','unconfirmed archived cutting is not treated as completed work');
+  assert.equal((await rollSummary()).status,'completed','archived rows do not prevent active stock work from completing');
 });
 
 test('missing cutter PIN leaves existing sign-ins available and cutter access fails closed', async t=>{

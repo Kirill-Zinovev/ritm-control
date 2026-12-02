@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BoxBatchDock, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
 import { InlineWork } from './InlineWork.jsx';
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
-import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker } from './WorkspaceViews.jsx';
+import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows } from './job-filters.mjs';
 import { printingDepartments } from './printing-departments.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
@@ -230,6 +230,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     (stock && supplies.find(item => item.status === 'open' && item.progress?.[department === 'box' ? 'toTake' : 'toPrint'] > 0)) ||
     supplies.find(item => item.status === 'open') || supplies[0];
   const id = supply?.id;
+  const stockPositionCount = stock ? supply?.count : undefined;
   useEffect(() => {
     if (id) setChosenSupplies(current => current[stock] === id ? current : {...current,[stock]:id});
   }, [id,stock]);
@@ -293,7 +294,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     }
     load(0,fresh);
     return () => { controller.abort();clearTimeout(next); };
-  }, [department,id,onSessionExpired,reload]);
+  }, [department,id,onSessionExpired,reload,stockPositionCount]);
 
   const loadedDetails = loaded?.id === id ? loaded : null;
   const preview = selectedPreview?.id === id ? selectedPreview : metadata?.preview?.id === id ? metadata.preview : null;
@@ -304,7 +305,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const employees = working ? details?.employees || empty : undefined;
   const draftRolls = working || readOnly ? empty : localRolls;
   const draftWork = working || readOnly ? empty : work;
-  const rows = useMemo(() => (sourceRows || []).map(row => mergeRolls(row,draftRolls,id)), [sourceRows,draftRolls,id]);
+  const rows = useMemo(() => (sourceRows || []).filter(row => !stock || !row.stockArchived)
+    .map(row => mergeRolls(row,draftRolls,id)), [sourceRows,stock,draftRolls,id]);
   const isRoll = department === 'roll';
   const boxScope = !isRoll && boxStockScope(supply);
   const pickerSupplies = useMemo(() => {
@@ -774,7 +776,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
               disabled={!metadata || busy} aria-controls="shipment-picker"
               onClick={() => setShipmentsOpen(open => !open)}>
             <span className="quiet">{stock ? 'Список запасов' : 'Поставка'}</span>
-            <strong>{supply?.name || '—'}</strong>
+            <strong>{supplyLabel(supply) || '—'}</strong>
             <span className="supply-chevron" aria-hidden="true"/>
           </button>
           <button className="outline pane-toggle" type="button" aria-expanded={queueOpen} aria-controls="article-queue"
@@ -797,7 +799,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
           <section className="queue-pane" id="article-queue" aria-labelledby="queue-title" ref={queuePane} hidden={!queueOpen}>
               <div className="queue-toolbar">
                 <div className="queue-heading">
-                  <h1 id="queue-title">{stock ? supply?.name || 'Запасы' : 'Задания на печать'}</h1>
+                  <h1 id="queue-title">{stock ? supplyLabel(supply) || 'Запасы' : 'Задания на печать'}</h1>
                   <button className="link refresh" type="button" disabled={busy}
                     onClick={() => { clearSelection();setReload(value => value+1); }}>Обновить</button>
                 </div>

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { showAmount } from './BatchWork.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
+import { supplyLabel } from './WorkspaceViews.jsx';
 import { MAX_ROLLS, matchesRoll, rollTitle } from './printing-workflow.mjs';
 import './cutter.css';
 
@@ -16,6 +17,10 @@ const stageEntries = Object.entries(stages);
 const completedFormat = new Intl.DateTimeFormat('ru-RU', {
   dateStyle:'short', timeStyle:'short', timeZone:'Europe/Moscow',
 });
+
+function rollSupplyLabel({supplyName, kind, stockDestination, createdAt}) {
+  return supplyLabel({name:supplyName, kind, stockDestination, createdAt});
+}
 
 function savedRequest() {
   try {
@@ -54,7 +59,7 @@ function ShipmentList({supplies, selected, onSelect, stock, onChangeSource, bloc
       {[{id:'',name:stock ? 'Все запасы' : 'Все поставки',remaining},...supplies].map(supply => <button key={supply.id}
         type="button" className="outline cutter-shipment" aria-pressed={selected === supply.id}
         onClick={() => onSelect(supply.id)}>
-        <span>{supply.name}</span><strong>{showAmount(supply.remaining)}</strong>
+        <span>{supplyLabel(supply)}</span><strong>{showAmount(supply.remaining)}</strong>
       </button>)}
     </nav>
   </aside>;
@@ -65,18 +70,19 @@ function RollRows({roll, stage, selected, blocked, onToggle, onWork}) {
   const [expanded,setExpanded] = useState(false);
   const detailsId = useId();
   const title = rollTitle(roll);
-  const description = [title,roll.supplyName].join(', ');
+  const supply = rollSupplyLabel(roll);
+  const description = [title,supply].join(', ');
   const completed = roll.completedAt && new Date(roll.completedAt);
   return <>
     <tr className="cutter-roll-row" data-selected={selected || expanded}>
       {!isComplete && <td className="cutter-check-cell"><input type="checkbox" aria-label={'Выбрать рулон '+description}
         checked={selected} onChange={onToggle} disabled={blocked}/></td>}
       <th scope="row"><button type="button" className="link cutter-expand" aria-expanded={expanded}
-        aria-controls={expanded ? detailsId : undefined} aria-label={title+', состав рулона, '+roll.supplyName}
+        aria-controls={expanded ? detailsId : undefined} aria-label={title+', состав рулона, '+supply}
         onClick={() => setExpanded(value => !value)}>
         <span className="cutter-chevron" aria-hidden="true"/>{title}
       </button></th>
-      <td>{roll.supplyName}</td>
+      <td>{supply}</td>
       <td className="cutter-number">{showAmount(isComplete ? roll.cut : roll.remaining)}</td>
       {isComplete ? <td className="cutter-time">{completed && Number.isFinite(+completed)
         ? <time dateTime={completed.toISOString()}>{completedFormat.format(completed)}</time> : '—'}</td>
@@ -129,7 +135,7 @@ function SelectedRolls({rolls, actionLabel, blocked, onClear, onWork}) {
   return <aside className="cutter-selection" aria-labelledby="cutter-selection-title">
     <h2 id="cutter-selection-title">Выбранные рулоны</h2>
     <ul>{rolls.map(roll => <li key={roll.id}>
-      <div><strong>{rollTitle(roll)}</strong><small>{roll.supplyName}</small></div>
+      <div><strong>{rollTitle(roll)}</strong><small>{rollSupplyLabel(roll)}</small></div>
       <strong>{showAmount(roll.remaining)} шт.</strong>
     </li>)}</ul>
     <div className="cutter-selection-footer">
