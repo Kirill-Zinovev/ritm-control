@@ -134,6 +134,17 @@
 .cutter-queue-list > .notice { margin: 0; }
 .cutter-pending { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .cutter-search { width: min(100%, 35rem); }
+.cutter-date-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: .875rem;
+}
+.cutter-date-filter label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.cutter-date-filter input { color: var(--ink); font-variant-numeric: tabular-nums; }
+.cutter-date-filter .link { min-height: 36px; }
+.cutter-date-filter .error { width: 100%; }
 .cutter-empty {
   padding: 24px 16px;
   border: 1px solid var(--line);
@@ -256,4 +267,5 @@
 @media (max-width: 440px) {
   .cutter-tabs { justify-self: stretch; }
   .cutter-shell .cutter-tabs button { flex: 1; padding-inline: 5px; font-size: .8125rem; }
+  .cutter-date-filter > strong { flex-basis: 100%; }
 }
