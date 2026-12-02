@@ -56,6 +56,30 @@ test("the local Main page keeps the PIN login without a stage banner", async t =
   assert.match(result.headers["content-security-policy"],/frame-ancestors 'none'/);
 });
 
+test("the Box FBS/FBO tab forwards authenticated requests through the real gateway", async t => {
+  const calls = [];
+  const call = await openGateway(t,"printing",8673,async (_app,req) => {
+    calls.push([req.method,new URL(req.url).pathname+new URL(req.url).search,
+      req.headers.get("cookie"),req.method === "GET" ? null : await req.json()]);
+    return Response.json({configured:true});
+  });
+  const path = "/api/printing-fbs-fbo";
+  const cookie = "__Host-zzz-stage-printing-ritm-print-d1=fixture";
+  const day = path+"?date=2026-12-02";
+  const payload = {date:"2026-12-02",employeeId:"fixture",expectedRevision:1};
+  const body = JSON.stringify(payload);
+  const options = {origin:"https://zzz:8673",cookie,"content-type":"application/json","content-length":Buffer.byteLength(body)};
+  assert.equal((await call(day,"GET",{cookie})).status,200);
+  for (const method of ["POST","DELETE"]) {
+    assert.equal((await call(path,method,options,body)).status,200);
+    assert.equal((await call(path,method,{...options,origin:"https://zzz:8671"},body)).status,403);
+  }
+  assert.equal((await call("/api/reporting/printing-work?report=fbs-fbo","GET",{cookie})).status,404);
+  assert.deepEqual(calls,[["GET",day,"__Host-ritm-print-d1=fixture",null],
+    ["POST",path,"__Host-ritm-print-d1=fixture",payload],
+    ["DELETE",path,"__Host-ritm-print-d1=fixture",payload]]);
+});
+
 test("assembly can check its feed from a signed-in workplace", async t => {
   let fetched = 0;
   const page = "<html><body>РИТМ Сборка</body></html>";
