@@ -6,6 +6,7 @@ import { isPrintingDepartment, printingDepartments, printingPinDigits, printingP
 const accessUrl = '/api/printing-access';
 const accessChangeKey = 'ritm-printing-session-change';
 const themeKey = 'ritm-printing-theme';
+const maxTimeout = 2 ** 31 - 1;
 
 function darkThemeSaved() {
   try { return localStorage.getItem(themeKey) === 'dark'; } catch { return false; }
@@ -82,7 +83,13 @@ export function PrintingAccess() {
   const expiresAt = access?.department === department ? access?.expiresAt : null;
   useEffect(() => {
     if (!expiresAt) return;
-    const timer = setTimeout(expire,Math.max(0,expiresAt-Date.now()));
+    let timer;
+    function checkExpiry() {
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0) expire();
+      else timer = setTimeout(checkExpiry,Math.min(remaining,maxTimeout));
+    }
+    checkExpiry();
     return () => clearTimeout(timer);
   },[expiresAt,expire]);
 

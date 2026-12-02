@@ -2,10 +2,12 @@ import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'no
 import { promisify } from 'node:util';
 import { isPrintingDepartment, printingPinDigits } from '../src/printing-departments.mjs';
 import { json, readJson, sameOriginJson } from './http.mjs';
+import { validPrintingReportKey } from './work-report.mjs';
 
 const stretch=promisify(scrypt);
 const cookieName='__Host-ritm-print-d1';
-const life=8*60*60*1000;
+const hostedSessionSeconds=8*60*60;
+const officeSessionSeconds=30*24*60*60;
 const minute=60_000;
 const pinPattern=new RegExp(`^${printingPinDigits}$`);
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -86,7 +88,8 @@ export async function printingAccess(db, request, env) {
   const hash=await stretch(input.pin,record.salt,32);
   if (!timingSafeEqual(hash,Buffer.from(record.hash,'hex'))) return json({message:'Неверный PIN.'},401);
   const previous=sessionToken(request);
-  const token=randomBytes(32).toString('hex'), expiresAt=now+life;
+  const maxAge=validPrintingReportKey(env.PRINTING_KPI_READ_KEY) ? officeSessionSeconds : hostedSessionSeconds;
+  const token=randomBytes(32).toString('hex'), expiresAt=now+maxAge*1000;
   const statements=[
     db.prepare('DELETE FROM printing_login_attempts WHERE id=?').bind(id),
     db.prepare('DELETE FROM printing_sessions WHERE expires_at<=?').bind(now),
@@ -94,7 +97,7 @@ export async function printingAccess(db, request, env) {
   ];
   if (previous) statements.push(db.prepare('DELETE FROM printing_sessions WHERE token_hash=?').bind(previous));
   await db.batch(statements);
-  return json({...configured,department,expiresAt},200,{'Set-Cookie':cookie(token,life/1000)});
+  return json({...configured,department,expiresAt},200,{'Set-Cookie':cookie(token,maxAge)});
 }
 
 export async function checkPinRuntime(env) {

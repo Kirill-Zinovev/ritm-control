@@ -75,12 +75,14 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:'}={}) {
+function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true}={}) {
   const sql=new DatabaseSync(dbFile);
   t.after(()=>sql.close());
-  const migrations = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json',import.meta.url),'utf8'));
-  for (const {tag} of migrations.entries) {
-    sql.exec(readFileSync(new URL('../drizzle/'+tag+'.sql',import.meta.url),'utf8'));
+  if (initialize) {
+    const migrations = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json',import.meta.url),'utf8'));
+    for (const {tag} of migrations.entries) {
+      sql.exec(readFileSync(new URL('../drizzle/'+tag+'.sql',import.meta.url),'utf8'));
+    }
   }
   const configs={box:'2580',roll:'1479',cutter:'3692'};
   const pins=Object.fromEntries(Object.entries(configs).map(([key,pin])=>{
@@ -93,7 +95,8 @@ function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:'}=
   async function call(route, body, headers={}, method=body ? 'POST' : 'GET') {
     const init=body?{method,headers:{Origin:url,'Content-Type':'application/json',...headers},body:JSON.stringify(body)}:{method,headers};
     const result=await worker.fetch(new Request(url+route,init),env,{});
-    return {status:result.status,value:await result.json(),cookie:result.headers.get('set-cookie')?.split(';',1)[0]};
+    const setCookie=result.headers.get('set-cookie');
+    return {status:result.status,value:await result.json(),cookie:setCookie?.split(';',1)[0],setCookie};
   }
   async function admin(input) {
     const result=await call('/api/printing-import',input,{'X-Ritm-Printing-Import':env.PRINTING_IMPORT_KEY});
@@ -112,6 +115,57 @@ const cutter='/api/printing-cutter';
 const cutterWork=cutter+'/work';
 const use = cookie => ({Cookie:cookie});
 const rollSelection = rolls => rolls.map(({id,revision})=>({id,revision}));
+
+test('office PIN sessions remain valid across database connections, retain department scope and expire after 30 days', async t=>{
+  const folder=mkdtempSync(path.join(tmpdir(),'ritm-print-sessions-'));
+  const dbFile=path.join(folder,'printing.sqlite');
+  const h=host(t,{dbFile});
+  const reopened=host(t,{dbFile,initialize:false});
+  t.after(() => {
+    for (const name of readdirSync(folder)) unlinkSync(path.join(folder,name));
+    rmdirSync(folder);
+  });
+  const cloud=host(t,{kpiConfigured:false});
+  await Promise.all([transferPrinting(snapshot(),h.admin),transferPrinting(snapshot(),cloud.admin)]);
+  const hour=60*60*1000;
+  const start=Date.now();
+  let now=start;
+  t.mock.method(Date,'now',()=>now);
+
+  const officeLogin=await h.login('box');
+  const office=use(officeLogin.cookie);
+  assert.equal(officeLogin.status,200);
+  assert.match(officeLogin.setCookie,/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000$/);
+  assert.equal(officeLogin.value.expiresAt,start+30*24*hour);
+  const persisted=h.sql.prepare('SELECT token_hash,department,expires_at FROM printing_sessions').get();
+  assert.match(persisted.token_hash,/^[a-f0-9]{64}$/);
+  assert.notEqual(persisted.token_hash,officeLogin.cookie.split('=')[1]);
+  assert.deepEqual([persisted.department,persisted.expires_at],['box',officeLogin.value.expiresAt]);
+
+  const hostedLogin=await cloud.login('box');
+  const hosted=use(hostedLogin.cookie);
+  assert.match(hostedLogin.setCookie,/; Max-Age=28800$/);
+  assert.equal(hostedLogin.value.expiresAt,start+8*hour);
+  now=start+9*hour;
+  const access=await reopened.call('/api/printing-access',null,office);
+  assert.equal(access.value.department,'box');
+  assert.equal(access.value.expiresAt,officeLogin.value.expiresAt);
+  assert.equal(access.setCookie,null);
+  assert.equal((await reopened.call(list+'box',null,office)).status,200);
+  assert.equal((await reopened.call(list+'roll',null,office)).status,401);
+  assert.equal((await cloud.call(list+'box',null,hosted)).status,401);
+
+  const second=await reopened.login('roll');
+  const secondCookie=use(second.cookie);
+  const logout=await reopened.call('/api/printing-access',{action:'logout'},secondCookie);
+  assert.match(logout.setCookie,/; Max-Age=0$/);
+  assert.equal((await h.call(list+'roll',null,secondCookie)).status,401);
+  now=officeLogin.value.expiresAt-1;
+  assert.equal((await reopened.call(list+'box',null,office)).status,200);
+  now=officeLogin.value.expiresAt;
+  assert.equal((await reopened.call(list+'box',null,office)).status,401);
+  assert.equal((await reopened.call('/api/printing-access',null,office)).value.department,null);
+});
 
 const sheetRoute='/api/printing-fbs-fbo';
 const sheetReport=(from,to)=>`/api/reporting/printing-work?report=fbs-fbo&from=${from}&to=${to}`;
