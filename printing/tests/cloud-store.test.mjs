@@ -11,7 +11,7 @@ import { refreshCatalog } from '../worker/catalog.mjs';
 import { correctionPlan, progressFacts } from '../worker/workflow.mjs';
 import { transferPrinting } from '../scripts/import-snapshot.mjs';
 import { createPrintingSync } from '../scripts/office-printing-sync.mjs';
-import { boxSelectionText, boxStockScope, boxTakeBlockReason, boxWorkEntry, boxWorkRemaining, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
+import { boxSelectionText, boxStockScope, boxTakeBlockReason, boxWorkComplete, boxWorkEntry, boxWorkRemaining, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows } from '../src/job-filters.mjs';
 import { rollBatchEntries, rollChoiceMatches, rollWorkChoice } from '../src/roll-batch-work.mjs';
 
@@ -1012,6 +1012,46 @@ test('Box corrections reopen completed work, preserve history and reject stale t
     [['print',2,1,-1],['cut',2,0,-2]]);
   assert.equal(work.filter(value=>!value.correction).length,3);
   assert.equal(corrections[0].area,-0.03);
+});
+
+test('Box correction search returns only finished rows and allows corrections from a working row', async t=>{
+  const h=host(t), data=snapshot();
+  const otherBox='fixture-correction-search-box:1';
+  const base={...JSON.parse(data.parts.positions[0][0][3]),name:'Проверка',plan:20,taken:20};
+  const rows=[
+    {...base,id:'offline',article:'TEST-1',printed:0,cut:0},
+    {...base,id:'uncut',article:'TEST-2',printed:20,cut:18},
+    {...base,id:'unknown',article:'TEST-3',printed:20,cut:null},
+    {...base,id:'complete',article:'TEST-4',printed:20,cut:20},
+  ];
+  assert.deepEqual(rows.map(row=>boxWorkComplete(row)),[false,false,false,true]);
+  assert.equal(boxWorkComplete({...rows[3],printed:20-1e-10}),true);
+  data.parts.supplies[0].push([otherBox,'OZON Бокс','box','open',2,'OZON']);
+  data.parts.positions[0].push(...rows.map((row,index)=>[otherBox,row.id,index,JSON.stringify(row),row.plan,
+    row.printed,row.cut,row.cut==null ? null : row.printed-row.cut]));
+  for (const kind of ['supplies','positions']) {
+    data.manifest[kind]={count:data.parts[kind][0].length,chunks:[fingerprint(data.parts[kind][0])]};
+  }
+  data.manifestHash=fingerprint([data.snapshotId,data.capturedAt,data.catalogAt,data.manifest]);
+  await transferPrinting(data,h.admin);
+  const {cookie}=await h.login('box');
+  const search=list+'box&supply='+encodeURIComponent(boxSupply)+'&search=test-';
+  const find=async completed=>{
+    const result=await h.call(search+(completed ? '&completed=1' : ''),null,use(cookie));
+    assert.equal(result.status,200);
+    return result.value.hits.map(hit=>hit.rowId);
+  };
+  assert.deepEqual(await find(false),rows.map(row=>row.id));
+  assert.deepEqual(await find(true),['complete']);
+
+  const correct=async (rowId,cut)=>{
+    const result=await h.call(write,{department:'box',supplyId:otherBox,command:'correct',requestId:randomUUID(),
+      items:[{rowId,revision:0,cut}]},use(cookie));
+    assert.equal(result.status,200,JSON.stringify(result.value));
+  };
+  await correct('uncut',20);
+  await correct('complete',18);
+  assert.deepEqual(await find(true),['uncut']);
 });
 
 test('roll corrections rename and resize a roll and reset article progress independently', async t=>{

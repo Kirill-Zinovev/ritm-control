@@ -10,7 +10,7 @@ import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено'};
 const unknown = 'Не указано';
@@ -63,7 +63,7 @@ function initialLocal(key) {
   try { return readLocal(key); } catch { return []; }
 }
 
-async function api(department,id,signal,{summary = false,fresh = false,preview = false,journal = false,search = ''} = {}) {
+async function api(department,id,signal,{summary = false,fresh = false,preview = false,journal = false,search = '',completedOnly = false} = {}) {
   const params = new URLSearchParams({department});
   if (id) params.set('supply',id);
   if (summary) params.set('summary','1');
@@ -71,6 +71,7 @@ async function api(department,id,signal,{summary = false,fresh = false,preview =
   if (preview) params.set('preview','1');
   if (journal) params.set('journal','1');
   if (search) params.set('search',search);
+  if (completedOnly) params.set('completed','1');
   const response = await fetch('/api/printing-workspace?'+params, {signal});
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.message || 'Источник недоступен'),{status:response.status});
@@ -237,24 +238,6 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     if (id) setChosenSupplies(current => current[stock] === id ? current : {...current,[stock]:id});
   }, [id,stock]);
   const needsPreview = !!metadata?.supportsSupplyPreview && !!id && metadata.preview?.id !== id;
-  const searchKey = keyword && id ? JSON.stringify([id,keyword,reload,summaryReload]) : '';
-
-  useEffect(() => {
-    if (page !== 'jobs' || !queueOpen || !searchKey) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      api(department,id,controller.signal,{search:keyword}).then(result => {
-        if (controller.signal.aborted) return;
-        const hits = result.hits.filter(hit => supplies.some(item => item.id === hit.supplyId));
-        setSearchResults({key:searchKey,...result,hits,total:hits.length === result.hits.length ? result.total : hits.length});
-      }).catch(failure => {
-        if (controller.signal.aborted) return;
-        if (failure.status === 401) onSessionExpired();
-        else setSearchResults({key:searchKey,error:failure.message});
-      });
-    },220);
-    return () => { clearTimeout(timer);controller.abort(); };
-  }, [department,id,keyword,onSessionExpired,page,queueOpen,searchKey,supplies]);
 
   useEffect(() => {
     if (!needsPreview) return;
@@ -326,21 +309,46 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     .reduce((count, item) => item.kind === 'stock' ? count + (item.progress?.toTake || 0) : count, 0);
   const editable = supply?.status === 'open' && !readOnly && !!loadedDetails && loadedDetails.writeReady !== false;
   const canCorrect = working && !readOnly && loadedDetails?.correctionReady === true;
-  const activeBoxMode = editable ? boxMode : 'correct';
-  const showTake = editable && !isRoll && activeBoxMode === 'take';
-  const showBoxWork = editable && !isRoll && activeBoxMode === 'work';
-  const boxCorrections = !isRoll && activeBoxMode === 'correct' && canCorrect;
+  const canBrowseBoxWork = !isRoll && (editable || (canCorrect && rows.some(row => !boxWorkComplete(row))));
+  const activeBoxMode = canBrowseBoxWork ? (boxMode === 'work' && !editable ? 'take' : boxMode) : 'correct';
+  const showTake = editable && activeBoxMode === 'take';
+  const showBoxWork = editable && activeBoxMode === 'work';
+  const completedBoxOnly = !isRoll && activeBoxMode === 'correct' && (canCorrect || boxMode === 'correct');
+  const boxCorrections = completedBoxOnly && canCorrect;
+  const browseIncompleteBox = !editable && activeBoxMode === 'take';
+  const searchKey = keyword && id ? JSON.stringify([id,keyword,reload,summaryReload,completedBoxOnly]) : '';
+
+  useEffect(() => {
+    if (page !== 'jobs' || !queueOpen || !searchKey) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api(department,id,controller.signal,{search:keyword,completedOnly:completedBoxOnly}).then(result => {
+        if (controller.signal.aborted) return;
+        const hits = result.hits.filter(hit => supplies.some(item => item.id === hit.supplyId));
+        setSearchResults({key:searchKey,...result,hits,total:hits.length === result.hits.length ? result.total : hits.length});
+      }).catch(failure => {
+        if (controller.signal.aborted) return;
+        if (failure.status === 401) onSessionExpired();
+        else setSearchResults({key:searchKey,error:failure.message});
+      });
+    },220);
+    return () => { clearTimeout(timer);controller.abort(); };
+  }, [department,id,keyword,onSessionExpired,page,queueOpen,searchKey,supplies,completedBoxOnly]);
+
   const boxAction = showTake ? 'take' : boxOperation;
   const boxSubmitLabel = showTake ? 'Взять в работу' : boxOperation === 'cut' ? 'Записать порезку' : 'Записать печать';
   const groups = isRoll ? rollGroups : boxGroups;
-  const filterIndex = useMemo(() => buildJobFilterIndex(rows,groups),[rows,groups]);
+  const queueSourceRows = useMemo(() => completedBoxOnly || browseIncompleteBox
+    ? rows.filter(row => boxWorkComplete(row,rowRecords(draftWork,id,row.id)) === completedBoxOnly) : rows,
+    [completedBoxOnly,browseIncompleteBox,rows,draftWork,id]);
+  const filterIndex = useMemo(() => buildJobFilterIndex(queueSourceRows,groups),[queueSourceRows,groups]);
   const matchingRows = useMemo(() => filterJobRows(filterIndex,filters,row => {
     if (machine && row.machine !== machine) return false;
     if (keyword && !matchesArticle(row,keyword)) return false;
     return !isRoll || !rollQuery.trim() || row.rolls?.some(roll => matchesRoll(roll,rollQuery));
   }),[filterIndex,filters,machine,keyword,isRoll,rollQuery]);
-  const machines = useMemo(() => isRoll ? empty : [...new Set(rows.map(row => row.machine).filter(Boolean))]
-    .sort((a,b) => a.localeCompare(b,'ru')),[isRoll,rows]);
+  const machines = useMemo(() => isRoll ? empty : [...new Set(queueSourceRows.map(row => row.machine).filter(Boolean))]
+    .sort((a,b) => a.localeCompare(b,'ru')),[isRoll,queueSourceRows]);
 
   const boxChoices = useMemo(() => showTake || showBoxWork ? new Map(matchingRows.map(row => {
     if (row.stockArchived) return [row.id,{error:'Задание в архиве.'}];
@@ -371,9 +379,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const emptyQueue = showTake ? 'Нет доступных артикулов для взятия в работу.' : showBoxWork
     ? (boxOperation === 'cut' ? 'Нет доступного остатка для порезки.' :
       needsBoxIntake ? 'Сначала возьмите артикулы во вкладке «В работу».' : 'Нет доступного остатка для печати.')
-    : isRoll ? rollQueueEmpty[rollStage] : undefined;
+    : isRoll ? rollQueueEmpty[rollStage] : completedBoxOnly && !queueSourceRows.length
+      ? 'Пока нет полностью напечатанных и порезанных позиций.' : undefined;
   const selected = selectedJobRows(visible,checked,eligible);
-  const activeRow = rows.find(row => row.id === articleId);
+  const activeRow = queueSourceRows.find(row => row.id === articleId);
   const recordsForRow = rowId => rowRecords(draftWork,id,rowId);
   const blocked = !!pendingWork || busy;
   const boxBatch = !!boxChoices && selected.length > 0 && batchView;
@@ -383,7 +392,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const allocationOpen = allocate && assignmentRows.length > 0;
   const rollBatch = working && rollSelection.length > 0 && batchView && !allocationOpen;
   const batchDetails = boxBatch || rollBatch || allocationOpen;
-  const hasDetail = !!(articleId || batchDetails || feedback);
+  const hasDetail = !!((completedBoxOnly ? activeRow : articleId) || batchDetails || feedback);
   const detailVisible = detailOpen && hasDetail;
   const detailArticle = batchDetails ? undefined : activeRow;
 
@@ -398,7 +407,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   function chooseBoxMode(mode) {
     if (boxMode === mode) return;
     clearSelection();
-    if (boxScope) {
+    if (boxScope || mode === 'correct') {
       setArticleId('');
       setDetailOpen(false);
     }
@@ -491,6 +500,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     }
     chooseSupply(item,true);
     if (isRoll) setRollStage('all');
+    if (completedBoxOnly) setBoxMode('correct');
     openArticle(match.rowId);
   }
 
@@ -613,9 +623,14 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   }
 
   async function saveCorrection(item) {
-    if (blocked || !canCorrect || !id || activeRow?.stockArchived) throw new Error('Откройте актуальный артикул перед исправлением.');
+    if (blocked || !canCorrect || !id || !activeRow || activeRow.stockArchived) throw new Error('Откройте актуальный артикул перед исправлением.');
     if (boxCorrections) setBoxMode('correct');
     const reply = await sendWork({supplyId:id,command:'correct',requestId:crypto.randomUUID(),items:[item]});
+    const patch = reply.patches?.find(row => row.id === activeRow.id);
+    if (boxCorrections && patch && !boxWorkComplete({...activeRow,...patch})) {
+      setArticleId('');
+      setFeedback({value:reply.message || 'Исправление сохранено.'});
+    }
     return reply.message;
   }
 
@@ -847,7 +862,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   </div>}
                   {!isRoll && (editable || canCorrect) && <div className="queue-mode-controls">
                     <div className="segments" aria-label="Режим бокса">
-                      <button type="button" disabled={busy || !editable} aria-pressed={showTake}
+                      <button type="button" disabled={busy || !canBrowseBoxWork} aria-pressed={activeBoxMode === 'take'}
                         onClick={() => chooseBoxMode('take')}>В работу</button>
                       <button type="button" disabled={busy || !editable} aria-pressed={showBoxWork}
                         onClick={() => chooseBoxMode('work')}>Печать и порезка</button>
@@ -893,7 +908,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                       {selected.length > 0 && (!isRoll || working) && <button className="link" type="button" disabled={busy}
                         onClick={() => { setAllocate(false);setBatchView(true);setDetailOpen(true);focusArticlePane(); }}>К выбранным</button>}
                     </SelectionBar>}
-                    <span className="queue-count">{visible.length}{visible.length !== rows.length && ' из '+rows.length} поз.</span>
+                    <span className="queue-count">{visible.length}{visible.length !== queueSourceRows.length && ' из '+queueSourceRows.length} поз.</span>
                   </div>
                   <JobQueue rows={visible} showChecks={selectable} selectionDisabled={busy} chosen={checked} eligible={eligible} emptyMessage={emptyQueue}
                     activeId={detailVisible ? detailArticle?.id : undefined} onOpen={openArticle} onChoose={toggleCheck} recordsForRow={recordsForRow}

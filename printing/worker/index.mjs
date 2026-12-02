@@ -73,7 +73,8 @@ export default {
         if (id!=null && !validSupplyId(id)) return json({message:'Некорректная поставка.'},400);
         const search=url.searchParams.get('search');
         if (search!=null) {
-          const result=await searchPrintingPositions(db,session.department,id,search);
+          const completedOnly=session.department==='box' && url.searchParams.get('completed')==='1';
+          const result=await searchPrintingPositions(db,session.department,id,search,completedOnly);
           return json(result.value,result.status);
         }
         const preview=url.searchParams.get('preview')==='1';

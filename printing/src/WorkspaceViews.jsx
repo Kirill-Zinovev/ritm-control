@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { PrintExtension, ProductPhoto, showAmount } from './BatchWork.jsx';
 import { Meter } from './InlineWork.jsx';
 import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
-import { boxPrintUsesIntake, boxStockScope, boxWorkRemaining, localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
+import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет', missing:'Нет макета', unknown:'Не проверено'};
 const stockDate = new Intl.DateTimeFormat('ru-RU', {
@@ -266,7 +266,7 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
         const remaining = showTakeRemaining ? takeRemaining(row,records) : isBox
           ? boxWorkRemaining(row,records,'print',boxScope) : workRemaining('print',row.plan,printed);
         const rollStage = rollStages?.get(row.id);
-        const ready = isBox ? row.plan > 0 && printed >= row.plan && cut >= row.plan : rollStage === 'completed';
+        const ready = isBox ? boxWorkComplete(row,records) : rollStage === 'completed';
         const fullyTaken = row.machine && Number.isSafeInteger(row.plan) && row.plan > 0 && taken >= row.plan - 1e-8;
         const found = rollQuery.trim() ? row.rolls?.filter(roll => matchesRoll(roll,rollQuery)) : null;
         const needsRoll = rollStage === 'to-print' && rollChoices?.get(row.id)?.needsAssignment;

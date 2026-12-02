@@ -107,6 +107,11 @@ function printPlanComplete(row, records) {
     row.printed + localTotal(records,'print') >= row.plan - EPSILON;
 }
 
+export function boxWorkComplete(row, records = []) {
+  return printPlanComplete(row,records) && Number.isFinite(row.cut) &&
+    row.cut + localTotal(records,'cut') >= row.plan - EPSILON;
+}
+
 export function takeRemaining(row, records) {
   if (printPlanComplete(row,records)) return 0;
   if (row.taken == null || !row.machine || !Number.isSafeInteger(row.plan) || row.plan < 1) return null;

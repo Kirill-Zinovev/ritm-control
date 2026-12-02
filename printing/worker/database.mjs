@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { boxStockScope, matchesArticle, normalize } from '../src/printing-workflow.mjs';
+import { boxStockScope, boxWorkComplete, matchesArticle, normalize } from '../src/printing-workflow.mjs';
 import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs';
 import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
@@ -14,7 +14,7 @@ const response = (value,status=200) => ({value,status});
 const reject = message => response({rejected:true,message},409);
 const knownSupply = group => group && ['open','completed'].includes(group.status);
 
-export async function searchPrintingPositions(db, department, excludedId, input) {
+export async function searchPrintingPositions(db, department, excludedId, input, completedOnly = false) {
   const query = normalize(input);
   if (query.length > 160) return response({message:'Введите артикул или часть названия.'},400);
   if (!query) return response({hits:[],total:0});
@@ -33,6 +33,7 @@ export async function searchPrintingPositions(db, department, excludedId, input)
     ORDER BY s.sort_order,p.sort_order`).bind(department,excludedId,excludedId).all();
   const exact = [], similar = [];
   for (const row of results) {
+    if (completedOnly && !boxWorkComplete(row)) continue;
     if (normalize(row.article) === query) exact.push(row);
     else if (matchesArticle(row,query)) similar.push(row);
   }
