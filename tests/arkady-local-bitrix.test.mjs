@@ -36,7 +36,9 @@ function fixture(t) {
     chatReads.push(body.CHAT_ID);
     return Response.json({ result: [5768] });
   };
-  const setup = opts => localBitrixSetup(request('/api/bitrix-setup', credentials), bindings, store, opts || { fetcher });
+  const setup = (opts, fields = {}) => localBitrixSetup(
+    request('/api/bitrix-setup', { ...credentials, ...fields }), bindings, store, opts || { fetcher },
+  );
   const settings = input => localBitrixSettings(request('/api/bitrix-settings', input), bindings, store, { fetcher });
   return { store, local, at, advance: () => { now += 1; }, setup, settings, chatReads };
 }
@@ -80,6 +82,27 @@ test('local connection starts disabled and ignores imported cloud configuration 
   assert.equal((await settings({ humorLevel: 'off' })).humorLevel, 'off');
   assert.equal(await store.readMeta('bitrixHumorLevel'), null);
   assert.deepEqual(await store.readMeta('bitrixNotificationConfig'), { imported: true });
+});
+
+test('local setup verifies and saves the chosen common chat without using the previous chat IDs', async t => {
+  const { local, setup, settings, chatReads } = fixture(t);
+  await assert.rejects(setup(undefined, { chatId: 'https://kaleidoskop.bitrix24.ru/online/' }), { code: 'bitrix_chat_invalid' });
+  await assert.rejects(setup({ fetcher: async () => Response.json({ result: [123] }) }, { chatId: 'chat45210' }),
+    { code: 'bitrix_connection_failed' });
+  assert.deepEqual(chatReads, []);
+  assert.equal((await settings()).configured, false);
+  await setup(undefined, { chatId: 'chat45210' });
+  assert.deepEqual(chatReads, [45210]);
+  const state = await settings();
+  assert.equal(state.chatId, 'chat45210');
+  assert.equal(state.enabled, false);
+  const saved = await local.readMeta('bitrixNotificationConfig');
+  const config = await decryptBitrixConfig(localBitrixBindings(bindings), saved);
+  assert.deepEqual([config.RITM_BITRIX_ROLL_CHAT, config.RITM_BITRIX_BOX_CHAT], ['chat45210', 'chat45210']);
+  await assert.rejects(setup({ fetcher: () => assert.fail('Existing connection must be preserved') },
+    { chatId: 'chat45211', onlyIfUnconfigured: true }), { code: 'bitrix_already_configured' });
+  assert.deepEqual(await local.readMeta('bitrixNotificationConfig'), saved);
+  assert.doesNotMatch(JSON.stringify(state) + JSON.stringify(saved), /fictional/);
 });
 
 test('existing delivery claims and checkpoints only the isolated local outbox', async t => {

@@ -59,6 +59,7 @@ export default function ArkadySettings() {
       await request('/api/bitrix-setup', {
         webhook: String(fields.get('webhook') ?? '').trim(),
         clientId: String(fields.get('clientId') ?? '').trim(),
+        chatId: String(fields.get('chatId') ?? '').trim(),
       }, AbortSignal.timeout(20000));
       form.reset();
       setEditingConnection(false);
@@ -162,12 +163,14 @@ export default function ArkadySettings() {
       {localMode && (!settings.configured || editingConnection) && <div className="arkady-row">
         <div>
           <h3>Подключение на ZZZ</h3>
-          <p>Укажите адрес подключения и код бота. Аркадий проверит доступ к чатам и сохранит данные в зашифрованном виде.</p>
+          <p>Аркадий проверит своё участие в указанном общем чате и сохранит подключение в зашифрованном виде.</p>
           <form className="arkady-chat-form" onSubmit={saveLocalConnection} autoComplete="off">
             <label htmlFor="arkady-local-webhook">Адрес подключения Битрикс24</label>
             <input id="arkady-local-webhook" name="webhook" type="password" autoComplete="off" disabled={busy} required />
             <label htmlFor="arkady-local-token">Код бота CLIENT_ID</label>
             <input id="arkady-local-token" name="clientId" type="password" autoComplete="off" disabled={busy} required />
+            <label htmlFor="arkady-local-chat">ID общего чата Битрикс24</label>
+            <input id="arkady-local-chat" name="chatId" placeholder="Например, chat12345" pattern="chat[1-9][0-9]{0,14}" maxLength={19} spellCheck={false} disabled={busy} required />
             <Button kind="primary" disabled={busy}>Подключить</Button>
             {settings.configured && <Button type="button" onClick={() => setEditingConnection(false)} disabled={busy}>Отмена</Button>}
           </form>

@@ -15,6 +15,7 @@ const storedKind = 'local-arkady-notification';
 const configKey = 'bitrixNotificationConfig';
 const enabledKey = 'bitrixNotificationsEnabled';
 const activatedAtKey = 'bitrixNotificationsEnabledAt';
+const validChat = /^chat[1-9]\d{0,14}$/;
 
 export function localBitrixBindings(bindings) {
   return { RITM_ASSEMBLY_SYNC_SECRET: bindings.RITM_LOCAL_ARKADY_KEY };
@@ -161,7 +162,7 @@ export async function localBitrixSettings(request, bindings, store, { fetcher = 
         throw new CloudError('bitrix_recipient_unavailable', 'Выбранный сотрудник недоступен в Битрикс24. Проверьте получателей.', 409);
     }
     await saveBitrixPreference(store, field, recipients, prefix);
-  } else if (field === 'chatId' && typeof input.chatId === 'string' && /^chat\d+$/.test(input.chatId)) {
+  } else if (field === 'chatId' && typeof input.chatId === 'string' && validChat.test(input.chatId)) {
     const previous = await local.readMeta(configKey);
     const config = requireConfig(await savedConfig(bindings, previous));
     let hasBot;
@@ -171,6 +172,7 @@ export async function localBitrixSettings(request, bindings, store, { fetcher = 
     }
     if (!hasBot)
       throw new CloudError('bitrix_chat_unavailable', 'Битрикс24 не подтвердил участие Аркадия в этом чате. Проверьте ID и участие бота.', 409);
+    if (config.RITM_BITRIX_BOX_CHAT === config.RITM_BITRIX_ROLL_CHAT) config.RITM_BITRIX_BOX_CHAT = input.chatId;
     config.RITM_BITRIX_ROLL_CHAT = input.chatId;
     await saveBitrixConfiguration(store, await encryptBitrixConfig(requireLocalKey(bindings), config), previous, prefix);
   } else if (field === 'humorLevel' || field === 'reminderHumorLevel') {
@@ -186,20 +188,28 @@ export async function localBitrixSetup(request, bindings, store, { fetcher = fet
   const cryptoBindings = requireLocalKey(bindings);
   const input = await readJson(request, 4096);
   const previous = await localBitrixStore(store).readMeta(configKey);
+  if (input?.onlyIfUnconfigured === true && previous != null)
+    throw new CloudError('bitrix_already_configured', 'На ZZZ уже сохранено подключение Аркадия.', 409);
+  const commonChat = typeof input?.chatId === 'string' ? input.chatId.trim() : '';
+  if (input?.chatId !== undefined && !validChat.test(commonChat))
+    throw new CloudError('bitrix_chat_invalid', 'Укажите ID общего чата в формате chat12345.', 400);
   const value = {
     RITM_BITRIX_WEBHOOK_URL: typeof input?.webhook === 'string' ? input.webhook.trim() : '',
     RITM_BITRIX_BOT_TOKEN: typeof input?.clientId === 'string' ? input.clientId.trim() : '',
     RITM_BITRIX_BOT_ID: '5768',
-    RITM_BITRIX_BOX_CHAT: 'chat37626',
-    RITM_BITRIX_ROLL_CHAT: 'chat37628',
+    RITM_BITRIX_BOX_CHAT: commonChat || 'chat37626',
+    RITM_BITRIX_ROLL_CHAT: commonChat || 'chat37628',
   };
   if (!bitrixConfigured(value)) throw new CloudError('bitrix_config_invalid', 'Проверьте адрес подключения и код бота.', 400);
   try {
-    for (const chat of [value.RITM_BITRIX_BOX_CHAT, value.RITM_BITRIX_ROLL_CHAT]) {
+    for (const chat of new Set([value.RITM_BITRIX_BOX_CHAT, value.RITM_BITRIX_ROLL_CHAT])) {
       if (!await chatHasBot(value, chat, fetcher)) throw new Error('Rejected');
     }
   } catch {
-    throw new CloudError('bitrix_connection_failed', 'Битрикс24 не подтвердил доступ бота к обоим чатам. Проверьте данные подключения.', 409);
+    const message = commonChat
+      ? 'Битрикс24 не подтвердил участие Аркадия в общем чате. Проверьте ID чата и подключение бота.'
+      : 'Битрикс24 не подтвердил доступ бота к обоим чатам. Проверьте данные подключения.';
+    throw new CloudError('bitrix_connection_failed', message, 409);
   }
   await saveBitrixConfiguration(store, await encryptBitrixConfig(cryptoBindings, value), previous, prefix);
   return { ok: true, mode: 'local', configured: true };
