@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { syncPrintingStock } from '../scripts/office-stock-inbox.mjs';
-import { summarize } from '../worker/workflow.mjs';
+import { rollPlan, summarize } from '../worker/workflow.mjs';
 
 const group = {
   id: 'stock-roll-fixture-document:42',
@@ -79,4 +79,55 @@ test('the stock inbox merges a new plan by UID, preserves work, and keeps archiv
     db.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('local roll stock fills only missing confirmed area without changing the work or requiring a plan change', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ritm-stock-area-'));
+  const dbFile = path.join(root, 'printing.sqlite');
+  const db = new DatabaseSync(dbFile);
+  t.after(async () => {
+    db.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const journal = JSON.parse(await readFile(new URL('../drizzle/meta/_journal.json', import.meta.url), 'utf8'));
+  for (const { tag } of journal.entries) {
+    db.exec(await readFile(new URL('../drizzle/' + tag + '.sql', import.meta.url), 'utf8'));
+  }
+  db.exec(`INSERT INTO printing_import(singleton,snapshot_id,captured_at,manifest,manifest_hash,ready)
+    VALUES (1,'test','2026-11-30','{}','test',1)`);
+
+  const missing = { ...row, machine: 'УФ', sheetsInProduct: 1 };
+  const known = { ...missing, rawUid: 'known-stock-area', areaPerPiece: 0.3 };
+  const sync = (sourceRevision, next, stockMode = 'local') => syncPrintingStock({
+    dbFile, supply: { ...group, count: 2 }, rows: [next, known], archivedUids: [],
+    department: 'roll', sourceRevision, stockMode,
+  });
+  assert.equal(sync(1, missing).changed, 2);
+  db.prepare('UPDATE printing_positions SET cut_available=7 WHERE row_id=?').run(missing.rawUid);
+  const read = uid => db.prepare('SELECT * FROM printing_positions WHERE row_id=?').get(uid);
+  const before = read(missing.rawUid);
+  assert.equal(JSON.parse(before.payload).areaPerPiece, null);
+  assert.equal(sync(2, { ...missing, size: '100х20', plannedArea: 6 }).changed, 0);
+  assert.equal(sync(3, { ...missing, areaPerPiece: 0.2, machine: '2-GO' }).changed, 0);
+  assert.equal(sync(4, { ...missing, areaPerPiece: 0.2, sheetsInProduct: 2 }).changed, 0);
+  assert.equal(sync(5, { ...missing, areaPerPiece: 0.2 }, 'legacy').changed, 0);
+  assert.deepEqual(read(missing.rawUid), before);
+
+  assert.equal(sync(6, { ...missing, areaPerPiece: 0.2 }).changed, 1);
+  const restored = read(missing.rawUid);
+  const payload = JSON.parse(restored.payload);
+  assert.deepEqual(payload, { ...JSON.parse(before.payload), areaPerPiece: 0.2 });
+  assert.deepEqual({ ...restored }, { ...before, payload: restored.payload, revision: before.revision + 1 });
+  assert.equal(sync(6, { ...missing, areaPerPiece: 0.2 }).changed, 0);
+  assert.equal(sync(7, { ...missing, areaPerPiece: 0.4 }).changed, 0);
+  assert.deepEqual(read(missing.rawUid), restored);
+  assert.equal(JSON.parse(read(known.rawUid).payload).areaPerPiece, 0.3);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM printing_receipts').get().n, 0);
+
+  const print = rollPlan(group, {
+    command: 'work', operation: 'print',
+    items: [{ rowId: missing.rawUid, rollId: 'roll-1', quantity: 10, expectedQuantity: 30, expectedActual: 20 }],
+  }, new Map([[missing.rawUid, { row: payload, revision: restored.revision }]]), '2026-12-02T09:00:00Z');
+  assert.equal(print.facts[0].area, 2);
+  assert.equal(print.changes[0].row.printed, 30);
 });

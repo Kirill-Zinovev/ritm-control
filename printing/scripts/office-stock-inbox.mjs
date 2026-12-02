@@ -6,6 +6,7 @@ const supplyIdPattern = /^[\w-]{20,100}:\d{1,16}$/;
 const batchIdPattern = /^ritm-stock-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}:([12])$/i;
 const validUid = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 240;
 const key = value => value.trim().normalize('NFC').toUpperCase();
+const positive = value => Number.isFinite(value) && value > 0;
 
 function stockListNumber(supply, department, stockMode) {
   const invalid = () => new Error('Источник списка запасов не подтверждён.');
@@ -92,21 +93,32 @@ export function syncStockCreationDates({ dbFile, supplies, department, stockMode
   }
 }
 
-function stockRows(supply, rows, archivedUids) {
+function stockRows(supply, rows, archivedUids, stockMode) {
   if (!Array.isArray(rows) || rows.length !== supply.count || !Array.isArray(archivedUids) ||
       archivedUids.some(uid => !validUid(uid)) || new Set(archivedUids).size !== archivedUids.length) {
     throw new Error('Состав запасов подтверждён не полностью.');
   }
   const archived = new Set(archivedUids);
   const active = new Map();
+  const localRoll = stockMode === 'local' && supply.department === 'roll';
   for (const row of rows) {
     const uid = row?.rawUid;
     if (!validUid(uid) || archived.has(uid) || active.has(uid)) {
       throw new Error('Идентификаторы строк запасов требуют сверки.');
     }
-    active.set(uid, normalizedRow({ ...row, id: uid }, supply, supply.department));
+    active.set(uid, {
+      row: normalizedRow({ ...row, id: uid }, supply, supply.department),
+      confirmedArea: localRoll && positive(row.areaPerPiece) ? row.areaPerPiece : null,
+    });
   }
   return { active, archived };
+}
+
+function missingRollArea(previous, incoming, confirmedArea) {
+  if (confirmedArea == null || positive(previous.areaPerPiece) ||
+      incoming.sheetsInProduct == null || previous.sheetsInProduct !== incoming.sheetsInProduct ||
+      !incoming.machine || typeof previous.machine !== 'string' || key(previous.machine) !== key(incoming.machine)) return null;
+  return confirmedArea;
 }
 
 function applyPlan(previous, plan, department) {
@@ -140,7 +152,7 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
   if (!Number.isSafeInteger(sourceRevision) || sourceRevision <= 0) {
     throw new Error('Источник списка запасов не подтверждён.');
   }
-  const { active, archived } = stockRows(supply, rows, archivedUids);
+  const { active, archived } = stockRows(supply, rows, archivedUids, stockMode);
   const db = printDatabase(dbFile, false);
   try {
     db.exec('BEGIN IMMEDIATE');
@@ -184,7 +196,9 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
         VALUES (?,?,?,?,?,?,?,?)`);
       const update = db.prepare(`UPDATE printing_positions SET payload=?,plan=?,cut_available=?,
         revision=revision+1,stock_archived=0 WHERE supply_id=? AND row_id=?`);
-      for (const [uid, incoming] of active) {
+      const updateArea = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1
+        WHERE supply_id=? AND row_id=?`);
+      for (const [uid, { row: incoming, confirmedArea }] of active) {
         const previous = byUid.get(uid);
         if (!previous) {
           insert.run(supply.id, incoming.id, nextOrder++, JSON.stringify(incoming), incoming.plan,
@@ -195,9 +209,15 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
         if (key(previous.row.article) !== key(incoming.article) || previous.stock_archived) {
           throw new Error('Артикул или состояние существующего задания запасов требует сверки.');
         }
-        if (previous.row.plan === incoming.plan) continue;
-        const row = applyPlan(previous.row, incoming.plan, department);
-        update.run(JSON.stringify(row), row.plan, availableToCut(row, department), supply.id, previous.row_id);
+        const area = missingRollArea(previous.row, incoming, confirmedArea);
+        if (previous.row.plan === incoming.plan) {
+          if (area == null) continue;
+          updateArea.run(JSON.stringify({ ...previous.row, areaPerPiece: area }), supply.id, previous.row_id);
+        } else {
+          const row = applyPlan(previous.row, incoming.plan, department);
+          if (area != null) row.areaPerPiece = area;
+          update.run(JSON.stringify(row), row.plan, availableToCut(row, department), supply.id, previous.row_id);
+        }
         changed++;
       }
       for (const [uid, previous] of byUid) {
