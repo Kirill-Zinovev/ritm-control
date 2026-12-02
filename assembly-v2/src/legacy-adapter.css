@@ -259,6 +259,16 @@
 .legacy-assembly .article .item-source-label {
   white-space: normal;
 }
+.legacy-assembly .shipment-button .shipment-meta.shipment-lock-label,
+.legacy-assembly .direction-read-status.is-restricted,
+.legacy-assembly .article-main .item-source-label.is-locked {
+  color: var(--warning);
+}
+.legacy-assembly .article-main .item-source-label.is-locked {
+  background: var(--warning-soft);
+  margin-left: 4px;
+  overflow-wrap: anywhere;
+}
 .legacy-assembly .worker-operation-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));

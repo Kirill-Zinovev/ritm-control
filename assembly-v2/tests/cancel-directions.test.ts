@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { openDatabase } from "../server/local-db";
 import { bootstrap, fixture } from "./fixtures";
 import type { Snapshot, Supply } from "../shared/model";
-import { collectorDirectionTitle, groupDirections } from "../shared/directions";
+import { collectorDirectionTitle, directionLockState, groupDirections } from "../shared/directions";
 import { readRitmWarehousePage } from "../server/ritm-warehouse";
 
 test("Ozon Yaroslavl groups collector shipments within the confirmed store", () => {
@@ -24,6 +24,24 @@ test("Ozon Yaroslavl groups collector shipments within the confirmed store", () 
   assert.equal(collectorDirectionTitle({ ...first, title: "Ozon Красноярск - 1 магазин - (25.11)" }), "Красноярск · Магазин 1");
   assert.equal(collectorDirectionTitle({ ...first, store: "2", market: "WB", title: "WB ДАЧА 2" }), "ДАЧА · Магазин 2");
   assert.equal(collectorDirectionTitle({ ...first, store: "", title: "OZON Ярославль" }), "Ярославль");
+});
+
+test("direction lock status reflects all active shipments without counting archived neighbors", () => {
+  const locked: Supply = { id: "locked", externalId: "ritm-17", sourceVersion: 1,
+    market: "OZON", store: "1", destination: "Ярославль",
+    title: "OZON Ярославль 17.11.2026 (1 магазин)", sourceActive: true, sourceLocked: true };
+  const open = { ...locked, id: "open", externalId: "ritm-25", title: "OZON Ярославль 25.11 (1 магазин)", sourceLocked: false };
+  for (const [sources, expected] of [
+    [[locked, open], "partial"],
+    [[locked, { ...open, sourceActive: false }], "locked"],
+    [[{ ...locked, sourceActive: false }, open], "open"],
+  ] as const) {
+    const [direction] = groupDirections([...sources], locked.id);
+    assert.equal(directionLockState(direction.sources), expected);
+    assert.equal(direction.sourceLocked, expected === "locked");
+    assert.equal(direction.sources[0].title, locked.title);
+    assert.equal(direction.sources[0].sourceLocked, true);
+  }
 });
 
 async function setup(t: { after(fn: () => void): void }) {

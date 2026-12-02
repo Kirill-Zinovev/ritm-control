@@ -39,12 +39,13 @@ export function AssemblyProduct({
   onSelectLabel(selected: boolean): void;
 }) {
   const workBlock = workBlockedReason(p, supply);
+  const lockLabel = supply.sourceLocked ? `Закрыта в РИТМ · ${supply.title}` : "";
   return (
     <article id={`position-${p.id}`} className={`article${expanded ? " expanded" : ""}${highlighted ? " is-search-target" : ""}`}>
       <button
         type="button"
         className="article-main"
-        aria-label={`${p.sku} · ${expanded ? "свернуть" : "развернуть"} подробности`}
+        aria-label={[p.sku, `${expanded ? "свернуть" : "развернуть"} подробности`, lockLabel].filter(Boolean).join(" · ")}
         aria-expanded={expanded}
         onClick={onExpand}
       >
@@ -66,6 +67,7 @@ export function AssemblyProduct({
               {p.catalog?.kind || "Вид не указан"}
             </div>
             <span className="item-source-label">{p.department}</span>
+            {lockLabel && <span className="item-source-label is-locked">{lockLabel}</span>}
           </div>
         </div>
         <div className="type-cell">{p.catalog?.kind || "—"}</div>

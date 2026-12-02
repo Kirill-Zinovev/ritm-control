@@ -18,7 +18,7 @@ function storeCorrection(p: Position, supply: Supply): string {
 
 export function workBlockedReason(p: Position, supply: Supply): string {
   if (supply.sourceLocked)
-    return "Поставка закрыта для сборки в РИТМ. Чтобы продолжить, откройте её замок в РИТМ.";
+    return `Поставка «${supply.title}» закрыта для сборки в РИТМ. Чтобы продолжить, откройте её замок в РИТМ.`;
   if (p.storeNeedsReview && supply.sourceActive !== false) return storeCorrection(p, supply);
   if (p.sourceActive === false || supply.sourceActive === false)
     return "Позиция больше не активна в РИТМ. Если её вернули в поставку, обновите Сборку.";

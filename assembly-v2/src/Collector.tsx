@@ -15,7 +15,7 @@ import { isSearchablePosition, matchesPositionQuery } from "../shared/position-s
 import { AssemblySearch, type SearchDestination } from "./AssemblySearch";
 import { ProductionTasks } from "./ProductionTasks";
 import { compareDeadlines, compareShippingDates, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
-import { collectorDirectionTitle } from "../shared/directions";
+import { collectorDirectionTitle, directionLockState } from "../shared/directions";
 import { deadlineTone, shipmentDate, ShipmentSchedule, UpcomingDeadlines } from "./AssemblyDeadlines";
 import "./legacy.css";
 import "./legacy-adapter.css";
@@ -97,13 +97,15 @@ export function Collector({
     setLabelSelection(old => [...old].every(id => available.has(id)) ? old : new Set([...old].filter(id => available.has(id))));
   }, [state.positions]);
   const supply = state.supplies.find((s) => s.id === state.selectedSupplyId);
+  const supplyLock = supply ? directionLockState(supply.sources ?? [supply]) : "open";
   const selectedSource = supply?.sources?.find(source => source.id === state.selectedSupplyId) ?? supply;
   const directions = useMemo(() => state.supplies.filter(s => s.sourceActive !== false).map(direction => {
     const sources = (direction.sources ?? [direction])
       .filter(s => s.sourceActive !== false)
       .map(supply => ({ supply, deadlines: supplyDeadlines(supply, now), title: direction.title }));
     sources.sort((first, second) => compareDeadlines(first.deadlines, second.deadlines));
-    return { direction, sources, priority: sources[0] ?? { supply: direction, deadlines: supplyDeadlines(direction, now), title: direction.title } };
+    return { direction, sources, lock: directionLockState(direction.sources ?? [direction]),
+      priority: sources[0] ?? { supply: direction, deadlines: supplyDeadlines(direction, now), title: direction.title } };
   }).sort((first, second) => compareDeadlines(first.priority.deadlines, second.priority.deadlines)), [state.supplies, now]);
   const upcoming = useMemo(() => directions.flatMap(d => d.sources)
     .filter(({deadlines}) => deadlines.next || deadlines.urgent)
@@ -252,7 +254,7 @@ export function Collector({
             />
             <div className="assembly-deadline-order"><ArrowDownUp size={13} aria-hidden="true" />Сначала срочные</div>
             <div className="shipment-list">
-              {supplies.map(({direction: s, priority}) => (
+              {supplies.map(({direction: s, lock, priority}) => (
                 <button
                   className="shipment-button direction-button assembly-deadline-direction"
                   data-tone={deadlineTone(priority.deadlines)}
@@ -271,8 +273,10 @@ export function Collector({
                   </span>
                   <span className="shipment-copy">
                     <strong className="shipment-name" title={s.title}>{collectorDirectionTitle(s)}</strong>
-                    {s.sourceLocked ? (
-                      <span className="shipment-meta">Закрыта в РИТМ</span>
+                    {lock !== "open" ? (
+                      <span className="shipment-meta shipment-lock-label">
+                        {lock === "locked" ? "Закрыта в РИТМ" : "Часть поставок закрыта"}
+                      </span>
                     ) : null}
                     {s.sourceActive === false ? (
                       <span className="shipment-meta">
@@ -488,9 +492,10 @@ export function Collector({
                   {w.loading ? "Обновляем данные…" : "Автообновление"}
                 </span>
               </div>
-              <p className="direction-read-status">
-                {supply?.sourceLocked
-                  ? "Поставка закрыта для сборки в РИТМ. Откройте её замок в РИТМ, чтобы записывать работу. История доступна."
+              <p className={`direction-read-status${supplyLock === "open" ? "" : " is-restricted"}`}>
+                {supplyLock === "locked"
+                  ? "Поставки направления закрыты для сборки. Чтобы записывать работу, откройте нужную поставку в главном РИТМе. История доступна."
+                  : supplyLock === "partial" ? "Часть поставок закрыта. Название закрытой поставки указано под артикулом."
                   : "Готовые товары и вся история остаются доступны"}
               </p>
               <section className="list-shell" aria-label="Позиции поставки">

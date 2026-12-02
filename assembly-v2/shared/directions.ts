@@ -15,6 +15,13 @@ export function collectorDirectionTitle({ title, market, store }: Pick<Supply, "
   return city ? `${city} · Магазин ${store}` : name;
 }
 
+export function directionLockState(sources: readonly Supply[]): "open" | "partial" | "locked" {
+  const active = sources.filter(source => source.sourceActive !== false);
+  const current = active.length ? active : sources;
+  if (!current.some(source => source.sourceLocked)) return "open";
+  return current.every(source => source.sourceLocked) ? "locked" : "partial";
+}
+
 export function groupDirections(supplies: Supply[], selectedId: string | null) {
   const groups = new Map<string, Supply[]>();
   for (const s of supplies) {
@@ -37,7 +44,7 @@ export function groupDirections(supplies: Supply[], selectedId: string | null) {
           ? `${selected.market} ${direction.label} · Магазин ${selected.store}`
           : selected.title,
       sourceActive: sources.some((s) => s.sourceActive !== false),
-      sourceLocked: sources.every((s) => s.sourceLocked === true),
+      sourceLocked: directionLockState(sources) === "locked",
       sources,
     };
   });
