@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { PrintExtension, ProductPhoto, showAmount } from './BatchWork.jsx';
 import { Meter } from './InlineWork.jsx';
 import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
+import { sortJobRowsByArticle } from './job-filters.mjs';
 import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет', missing:'Нет макета', unknown:'Не проверено'};
@@ -206,14 +207,14 @@ function RemainingQuantity({label, amount}) {
   </small>;
 }
 
-export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock}) {
+export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock, sortByArticle}) {
   return <section className="article-search-results" aria-labelledby="other-supplies-title">
     <h2 className="search-section-title" id="other-supplies-title">{stock ? 'В других списках запасов' : 'В других поставках'}</h2>
     {!result ? <p className="quiet" role="status">Ищем артикулы…</p> : result.error ?
       <p className="error" role="alert">{result.error}</p> : !result.total ?
       <p className="quiet" role="status">Совпадений нет.</p> : <>
         <ul className="article-matches">
-          {result.hits.map(hit => {
+          {(sortByArticle ? sortJobRowsByArticle(result.hits) : result.hits).map(hit => {
             const boxScope = stock && !isRoll && boxStockScope({kind:hit.kind,id:hit.supplyId});
             const needsIntake = !isRoll && boxPrintUsesIntake(hit,boxScope) && !hit.stockArchived && hit.taken === 0 && hit.printed === 0;
             const remaining = isRoll ? workRemaining('print',hit.plan,hit.printed) : boxWorkRemaining(hit,[],'print',boxScope);

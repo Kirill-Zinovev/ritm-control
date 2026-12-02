@@ -1,4 +1,5 @@
 const collator = new Intl.Collator('ru',{numeric:true});
+const articleCollator = new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
 
 export function buildJobFilterIndex(rows, groups) {
   const fields = groups.map(([key,,read]) => ({key,read,options:new Set()}));
@@ -30,4 +31,8 @@ export function filterJobRows(index, filters, includeRow) {
 
 export function selectedJobRows(rows, checked, eligible) {
   return rows.filter(row => checked.has(row.id) && eligible.has(row.id));
+}
+
+export function sortJobRowsByArticle(rows) {
+  return [...rows].sort((a,b) => articleCollator.compare(a.article,b.article));
 }

@@ -4,7 +4,7 @@ import { FbsFboSheets } from './FbsFboSheets.jsx';
 import { InlineWork } from './InlineWork.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
-import { buildJobFilterIndex, filterJobRows, selectedJobRows } from './job-filters.mjs';
+import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from './job-filters.mjs';
 import { printingDepartments } from './printing-departments.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
@@ -35,6 +35,7 @@ const rollGroups = [
 ];
 const workKey = 'ritm-printing-local-work-v1';
 const rollKey = 'ritm-printing-local-rolls-v1';
+const boxArticleOrderKey = 'ritm-printing-box-article-order';
 const previousPendingKey = 'ritm-printing-pending-v1';
 const empty = [];
 const rollQueues = [
@@ -61,6 +62,11 @@ function readLocal(key) {
 
 function initialLocal(key) {
   try { return readLocal(key); } catch { return []; }
+}
+
+function savedBoxArticleOrder() {
+  try { return localStorage.getItem(boxArticleOrderKey) === 'article' ? 'article' : 'default'; }
+  catch { return 'default'; }
 }
 
 async function api(department,id,signal,{summary = false,fresh = false,preview = false,journal = false,search = '',completedOnly = false} = {}) {
@@ -137,6 +143,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const [employee, setEmployee] = useState('');
   const [boxMode, setBoxMode] = useState('take');
   const [boxOperation, setBoxOperation] = useState('cut');
+  const [boxArticleOrder, setBoxArticleOrder] = useState(savedBoxArticleOrder);
   const [batchView, setBatchView] = useState(true);
   const [allocate, setAllocate] = useState(false);
   const [rollMode, setRollMode] = useState('individual');
@@ -362,9 +369,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const rollStages = useMemo(() => isRoll
     ? new Map(matchingRows.map(row => [row.id,row.stockArchived ? 'completed' : rollQueueStage(row,rowRecords(draftWork,id,row.id))])) : null,
     [isRoll,matchingRows,draftWork,id]);
-  const queueRows = useMemo(() => rollStages && rollStage !== 'all'
-    ? matchingRows.filter(row => rollStages.get(row.id) === rollStage) : matchingRows,
-    [rollStages,rollStage,matchingRows]);
+  const sortBoxArticles = !isRoll && boxArticleOrder === 'article';
+  const queueRows = useMemo(() => {
+    if (rollStages && rollStage !== 'all') return matchingRows.filter(row => rollStages.get(row.id) === rollStage);
+    return sortBoxArticles ? sortJobRowsByArticle(matchingRows) : matchingRows;
+  },[rollStages,rollStage,matchingRows,sortBoxArticles]);
   const selectable = !!(boxChoices || (rollChoices && rollStage !== 'completed'));
   const eligible = useMemo(() => new Set((selectable ? queueRows : [])
     .filter(row => isRoll
@@ -402,6 +411,13 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     setBatchView(true);
     setAllocate(false);
     setFeedback(null);
+  }
+
+  function changeBoxArticleOrder(order) {
+    setBoxArticleOrder(order);
+    try { localStorage.setItem(boxArticleOrderKey,order); }
+    catch { /* The preference remains available in the current tab. */ }
+    queuePane.current?.scrollTo(0,0);
   }
 
   function chooseBoxMode(mode) {
@@ -849,6 +865,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                           <option value="">Все станки</option>
                           {machines.map(option => <option key={option}>{option}</option>)}
                         </select>
+                        <select aria-label="Сортировка артикулов" value={boxArticleOrder} disabled={busy}
+                          onChange={event => changeBoxArticleOrder(event.target.value)}>
+                          <option value="default">Порядок задания</option>
+                          <option value="article">По артикулу</option>
+                        </select>
                         <JobFilters groups={groups} options={filterIndex.options} filters={filters} onToggle={toggleFilter}
                           onReset={resetJobFilters} disabled={busy}/>
                       </div>)}
@@ -893,7 +914,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                     stock ? 'Загружаем артикулы запасов…' : 'Загружаем артикулы поставки…'}</p>}
                 {detailError && <p className="notice error" role="alert">{detailError}</p>}
                 {searchKey && <OtherShipmentMatches result={searchResults?.key === searchKey ? searchResults : null}
-                  busy={busy} onOpen={openSearchMatch} isRoll={isRoll} stock={stock}/>}
+                  busy={busy} onOpen={openSearchMatch} isRoll={isRoll} stock={stock} sortByArticle={sortBoxArticles}/>}
                 {details && <>
                   {!details.partial && !details.detailsAvailable && <p className="notice">Дополнительные поля из таблицы пока недоступны.</p>}
                   {details.writeMessage && <p className="notice error" role="alert">{details.writeMessage}</p>}

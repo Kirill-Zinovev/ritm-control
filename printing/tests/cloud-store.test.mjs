@@ -12,7 +12,7 @@ import { correctionPlan, progressFacts } from '../worker/workflow.mjs';
 import { transferPrinting } from '../scripts/import-snapshot.mjs';
 import { createPrintingSync } from '../scripts/office-printing-sync.mjs';
 import { boxSelectionText, boxStockScope, boxTakeBlockReason, boxWorkComplete, boxWorkEntry, boxWorkRemaining, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
-import { buildJobFilterIndex, filterJobRows, selectedJobRows } from '../src/job-filters.mjs';
+import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from '../src/job-filters.mjs';
 import { rollBatchEntries, rollChoiceMatches, rollWorkChoice } from '../src/roll-batch-work.mjs';
 
 const boxSupply='fixture-workspace-box-0001:1';
@@ -891,6 +891,18 @@ test('article search shows current progress from other supplies in the signed-in
   assert.equal(rollSearch.status,200);
   assert.deepEqual(rollSearch.value.hits.map(hit=>[hit.supplyId,hit.cutAvailable]),[[otherRoll,1],[otherRoll,null]]);
   assert.deepEqual(rollSearch.value.hits.map(hit=>hit.extension),['PDF','PDF']);
+});
+
+test('sorting Box articles uses natural numbers and preserves source order for equivalent articles', ()=>{
+  const rows=[
+    {id:'b',article:'BS0001.A0002'},
+    {id:'ten',article:'AS0001.A0010'},
+    {id:'two',article:'as0001.a0002'},
+    {id:'repeat',article:'AS0001.A0002'},
+  ];
+  const sorted=sortJobRowsByArticle(rows);
+  assert.deepEqual(sorted.map(row=>row.id),['two','repeat','ten','b']);
+  assert.deepEqual(rows.map(row=>row.id),['b','ten','two','repeat']);
 });
 
 test('Box selection copies the selected operation amounts as spreadsheet columns in pieces', ()=>{
