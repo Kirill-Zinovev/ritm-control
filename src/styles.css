@@ -9557,11 +9557,19 @@ td small {
 .box-fbs-days { margin-top: 12px; max-height: 400px; overflow: auto; }
 .box-fbs-days table { min-width: 0; }
 .box-fbs-days thead { position: sticky; top: 0; }
+.box-fbs-fbo { background: white; }
+.box-fbs-fbo .box-fbs-totals > div { background: #f8faff; }
+.printing-employee-table.box-fbs-materials { margin-top: 12px; }
+.printing-employee-table.box-fbs-materials table { min-width: 0; }
+.box-fbs-materials th:not(:first-child), .box-fbs-materials td { text-align: right; }
+.box-fbs-materials tbody th { background: transparent; }
+.box-fbs-fbo .box-fbs-grand-total { padding: 10px 12px; border-radius: 8px; background: #edf4fe; font-weight: 700; }
 @media (max-width: 1100px) { .printing-kpis--box-sheets { max-width: none; } }
 @media (max-width: 620px) {
   .printing-kpis--box-sheets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .box-sheet-kpi { grid-column: 1 / -1; grid-row: 1; }
   .box-sheet-report-table th:last-child,.box-sheet-report-table td:last-child { width: 135px; }
+  .box-fbs-materials th, .box-fbs-materials td { padding: 10px 8px; }
 }
 .box-view-tabs {
   display: inline-flex;

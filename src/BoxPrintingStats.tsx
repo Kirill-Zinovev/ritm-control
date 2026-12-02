@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useState } from "react";
+import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 import { Package, CaretRight } from "./icons";
 import { inPeriod, num, type Period } from "./model";
 import type { BoxPrintingEvent, LivePrinting } from "./livePrinting";
@@ -72,6 +72,7 @@ export function BoxPrintingStats({
   supplyFilter,
   liveSheetReport,
   localProduction = false,
+  localFbsFbo,
 }: {
   value: LivePrinting | null;
   date: string;
@@ -79,6 +80,7 @@ export function BoxPrintingStats({
   supplyFilter: string;
   liveSheetReport?: boolean;
   localProduction?: boolean;
+  localFbsFbo?: ReactNode;
 }) {
   const [employee, setEmployee] = useState("");
   const [view, setView] = useState<"employees" | "days">("employees");
@@ -231,6 +233,7 @@ export function BoxPrintingStats({
             stale={sheetReportUnavailable}
             loading={loadSheetReport && (!liveSheetCounts || liveSheetCounts.state === "syncing")} />
         )}
+        {localFbsFbo}
         {source?.status !== "available" ? (
           <p role="status">
             {localProduction ? "Журнал Бокса временно недоступен." : source?.reason || "Журнал бокса ещё не подключён к этому снимку."}

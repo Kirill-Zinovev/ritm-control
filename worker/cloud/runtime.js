@@ -22,7 +22,7 @@ import { printingWorkspaceFeed, printingWorkspaceWrite } from "./printing-worksp
 import { zzzPrintingSupplyFeed } from "./printing-workspace/zzz-supply-feed.mjs";
 import { hasSupplyReadSignature, matchesSupplyReadSignature } from "./ritmSupplyReadAuth.js";
 import { printingReadModel } from "./printing-workspace/read-model.mjs";
-import { isPrintingWorkMonth, readD1PrintingWork } from "./printingD1Work.js";
+import { isPrintingWorkMonth, readD1FbsFboSheets, readD1PrintingWork } from "./printingD1Work.js";
 import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingArea.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
@@ -736,6 +736,13 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (!principal || !["owner", "manager"].includes(principal.role))
         throw new CloudError("production_dispatch_forbidden", "Войдите в РИТМ, чтобы увидеть отгрузки.", 403);
       return json(await readAssemblyDispatchReport(await readJson(request, 8192), bindings, { fetcher }));
+    }
+    if (path === "/api/printing" && url.searchParams.get("view") === "fbs-fbo") {
+      methods(request, ["GET"]);
+      if (!localProduction) throw localRouteUnavailable();
+      if (!["owner", "manager"].includes(principal?.role))
+        throw new CloudError("printing_fbs_fbo_forbidden", "Войдите в РИТМ, чтобы увидеть листы FBS/FBO.", 403);
+      return json(await readD1FbsFboSheets(bindings, url.searchParams.get("from"), url.searchParams.get("to"), fetcher));
     }
     if (localProduction) {
       const store = new CloudStore(bindings.DB);

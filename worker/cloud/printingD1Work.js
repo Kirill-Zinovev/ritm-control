@@ -2,6 +2,7 @@ import { cloudFetch } from "./fetch.js";
 import { ritmBridgeEmployee_ } from "../printing.js";
 import { sourceId } from "./config.js";
 import { isLocalRollStockSupply } from "./localStocks.js";
+import { CloudError } from "./access.js";
 
 const origin = "https://ritm-print-d1.zinovevkirill234.chatgpt.site";
 const freshFor = 8_000;
@@ -13,6 +14,52 @@ const supplyPattern = /^([\w-]{20,100}):(\d{1,16})$/;
 export const isPrintingWorkMonth = value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value || "");
 const isQuantity = value => typeof value === "number" && Number.isFinite(value) && value > 0;
 const hasText = (value, length) => typeof value === "string" && value.trim() && value.length <= length;
+const materialFields = ["acrylicFbs", "acrylicFbo", "petFbs", "petFbo"];
+
+function parseCalendarDay(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) return NaN;
+  const parsed = new Date(day + "T00:00:00Z");
+  return Number.isFinite(+parsed) && parsed.toISOString().slice(0, 10) === day ? +parsed : NaN;
+}
+
+export async function readD1FbsFboSheets(bindings, from, to, fetcher) {
+  const span = (parseCalendarDay(to) - parseCalendarDay(from)) / 86_400_000;
+  if (!Number.isInteger(span) || span < 0 || span >= 31) {
+    throw new CloudError("printing_fbs_fbo_range_invalid", "Выберите период не длиннее 31 дня.", 400);
+  }
+  const unavailable = () => new CloudError("printing_fbs_fbo_unavailable", "Не удалось прочитать листы FBS/FBO из РИТМ Печати.");
+  const key = bindings.RITM_PRINTING_D1_WORK_KEY;
+  if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) throw unavailable();
+  const request = new URL("/api/reporting/printing-work", origin);
+  request.search = new URLSearchParams({ report: "fbs-fbo", from, to }).toString();
+  try {
+    const response = await cloudFetch(fetcher, request.href, {
+      headers: { Authorization: "Bearer " + key },
+      signal: AbortSignal.timeout(4000),
+      redirect: "error",
+    });
+    if (!response.ok) throw unavailable();
+    const value = await response.json();
+    if (!Array.isArray(value?.entries)) throw unavailable();
+    const seen = new Set();
+    let total = 0;
+    const entries = value.entries.map(row => {
+      if (!row || !Number.isFinite(parseCalendarDay(row.date)) || row.date < from || row.date > to ||
+          !hasText(row.employeeId, 160) || materialFields.some(field => !Number.isSafeInteger(row[field]) || row[field] < 0))
+        throw unavailable();
+      const identity = JSON.stringify([row.date, row.employeeId]);
+      if (seen.has(identity)) throw unavailable();
+      seen.add(identity);
+      const { date, acrylicFbs, acrylicFbo, petFbs, petFbo } = row;
+      total += acrylicFbs + acrylicFbo + petFbs + petFbo;
+      if (!Number.isSafeInteger(total)) throw unavailable();
+      return { date, acrylicFbs, acrylicFbo, petFbs, petFbo };
+    });
+    return { entries };
+  } catch {
+    throw unavailable();
+  }
+}
 
 function validEvent(row, allowMissingRollArea) {
   return row && hasText(row.id, 100) && hasText(row.receiptId, 80) &&

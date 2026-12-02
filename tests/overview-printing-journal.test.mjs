@@ -4,13 +4,15 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
-let server, OverviewDashboard, BoxPrintingStats, printingWorkView;
+let server, OverviewDashboard, BoxPrintingStats, BoxFbsFboSummary, printingWorkView, periodStart;
 before(async () => {
   server = await createServer({ configFile: false, appType: "custom",
     optimizeDeps: { noDiscovery: true, include: [] },
     esbuild: { jsx: "automatic" }, server: { middlewareMode: true, hmr: false, watch: null } });
   ({ OverviewDashboard } = await server.ssrLoadModule("/src/OverviewDashboard.tsx"));
   ({ BoxPrintingStats } = await server.ssrLoadModule("/src/BoxPrintingStats.tsx"));
+  ({ BoxFbsFboSummary } = await server.ssrLoadModule("/src/BoxFbsFboStats.tsx"));
+  ({ periodStart } = await server.ssrLoadModule("/src/model.ts"));
   ({ printingWorkView } = await server.ssrLoadModule("/src/livePrinting.ts"));
 });
 after(async () => { await server?.close(); });
@@ -92,4 +94,30 @@ test("the office Box report keeps journal metrics and local links without sheet-
   assert.match(hosted, /Фактически листов/);
   assert.match(hosted, /FBS листы/);
   assert.ok(hosted.includes(sheetUrl));
+});
+
+test("the Box FBS/FBO report matches the mockup totals and distinguishes zero from absent data", () => {
+  const summary = entries => renderToStaticMarkup(createElement(BoxFbsFboSummary, { entries }));
+  const populated = summary([
+    { acrylicFbs: 120, acrylicFbo: 80, petFbs: 45, petFbo: 30 },
+    { acrylicFbs: 40, acrylicFbo: 25, petFbs: 30, petFbo: 25 },
+  ]);
+  assert.match(populated, /<dt>FBS<\/dt><dd>235 листов/);
+  assert.match(populated, /<dt>FBO<\/dt><dd>160 листов/);
+  assert.match(populated, /Акрил<\/th><td>160<\/td><td>105/);
+  assert.match(populated, /ПЭТ<\/th><td>75<\/td><td>55/);
+  assert.match(populated, /Всего 395 листов/);
+  assert.match(summary([{ acrylicFbs: 0, acrylicFbo: 0, petFbs: 0, petFbo: 0 }]), /Всего 0 листов/);
+  assert.match(summary([]), /За выбранный период записей нет/);
+  assert.match(summary(null), /Загружаем листы FBS\/FBO/);
+  const unavailable = renderToStaticMarkup(createElement(BoxFbsFboSummary, { entries: null, failed: true }));
+  assert.match(unavailable, /Не удалось загрузить листы/);
+  assert.doesNotMatch(unavailable, /Всего 0/);
+});
+
+test("the Box sheets report follows the same work-day, week, and month start boundaries", () => {
+  assert.equal(periodStart("2026-12-02", "day"), "2026-12-02");
+  assert.equal(periodStart("2026-12-02", "week"), "2026-11-30");
+  assert.equal(periodStart("2026-12-07", "week"), "2026-12-07");
+  assert.equal(periodStart("2026-12-02", "month"), "2026-12-01");
 });

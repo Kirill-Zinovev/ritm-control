@@ -110,13 +110,18 @@ export const fullDate = (date: string) =>
     year: "numeric",
     timeZone: "Europe/Moscow",
   }).format(new Date(date + "T12:00:00Z"));
+export function periodStart(date: string, period: Period) {
+  if (period === "day") return date;
+  if (period === "month") return date.slice(0, 7) + "-01";
+  const start = new Date(date + "T12:00:00Z");
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  return start.toISOString().slice(0, 10);
+}
 export function inPeriod(value: string, date: string, period: Period) {
   if (period === "day") return value === date;
   if (period === "month")
     return value.slice(0, 7) === date.slice(0, 7) && value <= date;
-  const start = new Date(date + "T12:00:00Z");
-  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
-  return value >= start.toISOString().slice(0, 10) && value <= date;
+  return value >= periodStart(date, period) && value <= date;
 }
 export const coefficient = (row: Work) => row.quantity / row.norm;
 export function employeeResult(

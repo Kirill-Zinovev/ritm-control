@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { projectD1PrintingWork, readD1PrintingWork } from "../worker/cloud/printingD1Work.js";
+import { cloudApi } from "../worker/cloud/runtime.js";
 
 const key = "d".repeat(64);
 const roll = { id: "work-a:0", receiptId: "work-a", supplyId: "sample-rolling-printing-123:21",
@@ -53,4 +54,60 @@ test("month snapshots resume a verified cursor and retain confirmed data after a
   assert.equal(stale.state, "stale");
   assert.deepEqual(stale.rollCut, result.rollCut);
   assert.equal(stale.checkedAt, result.checkedAt);
+});
+
+const officeOwner = "fixture-box-owner";
+const office = { RITM_LOCAL_D1_PRODUCTION: "true", RITM_OWNER_USER_IDS: officeOwner, RITM_PRINTING_D1_WORK_KEY: key };
+const fbsApi = (range, fetcher, { bindings = office, signedIn = true } = {}) => cloudApi(
+  new Request(`https://zzz.test/api/printing?view=fbs-fbo&${new URLSearchParams(range)}`, {
+    headers: signedIn ? { "oai-authenticated-user-id": officeOwner } : {},
+  }), bindings, undefined, { fetcher },
+);
+const crossingWeek = { from: "2026-11-30", to: "2026-12-02" };
+const firstDay = { date: "2026-11-30", acrylicFbs: 120, acrylicFbo: 80, petFbs: 45, petFbo: 30 };
+const secondDay = { date: "2026-12-02", acrylicFbs: 40, acrylicFbo: 25, petFbs: 30, petFbo: 25 };
+
+test("the local FBS/FBO report reads both sides of a month boundary and projects only totals data", async () => {
+  const result = await fbsApi(crossingWeek, async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.origin, "https://ritm-print-d1.zinovevkirill234.chatgpt.site");
+    assert.equal(url.pathname, "/api/reporting/printing-work");
+    assert.deepEqual(Object.fromEntries(url.searchParams), { report: "fbs-fbo", ...crossingWeek });
+    assert.equal(options.headers.Authorization, "Bearer " + key);
+    assert.equal(options.redirect, "manual");
+    return Response.json({ entries: [
+      { ...firstDay, employeeId: "employee-one", employee: "Артём", revision: 1 },
+      { ...secondDay, employeeId: "employee-two", employee: "Роман", revision: 2 },
+    ] });
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { entries: [firstDay, secondDay] });
+  assert.equal(result.headers.get("cache-control"), "no-store");
+});
+
+test("FBS/FBO is scoped to the local workspace, signed-in accounts and real calendar dates", async () => {
+  let outbound = 0;
+  const fetcher = async () => { outbound++; return Response.json({ entries: [] }); };
+  assert.equal((await fbsApi(crossingWeek, fetcher, { signedIn: false })).status, 401);
+  assert.equal((await fbsApi(crossingWeek, fetcher, { bindings: { ...office, RITM_LOCAL_D1_PRODUCTION: "false" } })).status, 503);
+  for (const range of [{ ...crossingWeek, to: "2026-02-29" }, { ...crossingWeek, from: "2026-10-28" },
+    { ...crossingWeek, from: "2026-12-03" }]) {
+    assert.equal((await fbsApi(range, fetcher)).status, 400);
+  }
+  assert.equal(outbound, 0);
+  assert.deepEqual(await (await fbsApi({ from: "2026-12-02", to: "2026-12-02" }, fetcher)).json(), { entries: [] });
+  assert.equal(outbound, 1);
+});
+
+test("an unavailable FBS/FBO source or duplicate worker-day never becomes a zero or inflated total", async () => {
+  const one = { ...firstDay, employeeId: "employee-one" };
+  for (const source of [new Response(null, { status: 503 }), Response.json({ entries: [one, one] }),
+    Response.json({ entries: [{ ...one, petFbo: 0.5 }] }),
+    Response.json({ entries: [{ ...one, date: "2026-11-29" }] })]) {
+    const result = await fbsApi(crossingWeek, async () => source);
+    assert.equal(result.status, 503);
+    const body = await result.json();
+    assert.equal(body.error, "printing_fbs_fbo_unavailable");
+    assert.equal(body.entries, undefined);
+  }
 });

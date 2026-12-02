@@ -1,4 +1,5 @@
 import { BoxPrintingStats } from "./BoxPrintingStats";
+import { BoxFbsFboStats } from "./BoxFbsFboStats";
 import { TelegramMiniApp } from "./TelegramMiniApp";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -229,6 +230,7 @@ function AppShell() {
   const [query, setQuery] = useState("");
   const [site, setSite] = useState("Все участки");
   const [printingDepartment, setPrintingDepartment] = useState("all");
+  const [fbsFboRefresh, setFbsFboRefresh] = useState(0);
   const [mode, setMode] = useState<"demo" | "imported">("imported");
   const [stockView, setStockView] = useState<WarehouseView>("cartons");
   const warehouse = useLiveWarehouse(page === "stock" && mode === "imported" && stockView !== "stock");
@@ -380,6 +382,7 @@ function AppShell() {
     }
     if (mode === "imported") {
       void live.reload(true);
+      if (page === "printing" && cloudAuth.localProduction) setFbsFboRefresh(value => value + 1);
       if (page === "overview") void assemblyLive.reload(true);
       return;
     }
@@ -395,6 +398,8 @@ function AppShell() {
     }, 450);
   };
   const printingKnown = mode === "demo" || !!printingReport;
+  const localFbsFbo = page === "printing" && cloudAuth.localProduction && mode === "imported" && printingDepartment !== "roll"
+    ? <BoxFbsFboStats date={date} period={period} refreshVersion={fbsFboRefresh} /> : null;
   const activeSourceLoading = page === "stock" && stockView !== "stock" ? warehouse.loading : live.loading || (page === "overview" && mode === "imported" && assemblyLive.loading);
   const contains = (value: string) =>
     value.toLocaleLowerCase("ru").includes(query.toLocaleLowerCase("ru"));
@@ -1378,6 +1383,7 @@ function AppShell() {
               </Notice>
             )}
             {mode === "imported" && !printingReport ? (
+              <>
               <section className="panel">
                 <Empty
                   title={
@@ -1391,6 +1397,8 @@ function AppShell() {
                     : "Повторите обновление. Показатели появятся после успешного чтения."}
                 </Empty>
               </section>
+              {localFbsFbo && <div className="panel printing-department">{localFbsFbo}</div>}
+              </>
             ) : (
               <>
                 {mode === "imported" && (
@@ -1532,7 +1540,7 @@ function AppShell() {
                 </div>
                 {printingDepartment!=='roll'&&<BoxPrintingStats value={printingReport} date={date} period={period}
                   supplyFilter={supplyFilter} liveSheetReport={mode === "imported" && cloudAuth.mode === "cloud"}
-                  localProduction={cloudAuth.localProduction} />}
+                  localProduction={cloudAuth.localProduction} localFbsFbo={localFbsFbo} />}
                 <div hidden={printingDepartment === "box"}>
                 {mode === "imported" && live.value && (
                   <section className="panel">
