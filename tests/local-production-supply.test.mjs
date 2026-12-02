@@ -156,10 +156,13 @@ test("local stock requests keep their own plans and progress even when their art
     await body(await stockFeed(department, query + "&revision=" + (list.sourceRevision - 1)), 409);
     const detail = await body(await stockFeed(department, query + "&revision=" + list.sourceRevision));
     assert.equal(detail.stockMode, "local");
+    assert.equal(detail.createdAt, list.supplies.find(supply => supply.id === supplyId).createdAt);
     return { supplyId, ...detail };
   };
   const roll = await readBatch("roll");
   const box = await readBatch("box");
+  assert.equal(roll.createdAt, first.operation.updatedAt);
+  assert.equal(box.createdAt, first.operation.updatedAt);
   assert.deepEqual(roll.rows.map(row => [row.article, row.plan, row.rolls]), [[base.lines[0].article, 20, []]]);
   assert.deepEqual(box.rows.map(row => [row.article, row.plan, row.printed, row.cut]), [[base.lines[1].article, 20, 0, 0]]);
   positions = [roll, box].map(({ supplyId, rows: [row] }, index) => ({
@@ -170,6 +173,12 @@ test("local stock requests keep their own plans and progress even when their art
   assert.equal((await body(await open("/api/stocks", repeat))).operation.batchName, "Запасы склад · Заявка №2");
   const nextRoll = await readBatch("roll", repeat.operationId);
   const nextBox = await readBatch("box", repeat.operationId);
+  await new CloudStore(db).withScope(scope => {
+    const state = scope.meta("localStockState");
+    for (const list of state.lists) if (list.batchId === first.operation.id) delete list.createdAt;
+    scope.meta("localStockState", state);
+  });
+  assert.equal((await readBatch("box")).createdAt, first.operation.updatedAt);
   for (const [next, old] of [[nextRoll, roll], [nextBox, box]]) {
     assert.notEqual(next.rows[0].rawUid, old.rows[0].rawUid);
     assert.equal(next.rows[0].plan, 20);
@@ -196,6 +205,7 @@ test("local stock requests keep their own plans and progress even when their art
     const detail = await readBatch(department);
     assert.deepEqual(detail.rows, []);
     assert.deepEqual(detail.archivedUids, [row.rawUid]);
+    assert.equal(detail.createdAt, first.operation.updatedAt);
   }
   assert.deepEqual((await readBatch("roll", repeat.operationId)).rows, nextRoll.rows);
   assert.deepEqual((await readBatch("box", repeat.operationId)).rows, nextBox.rows);

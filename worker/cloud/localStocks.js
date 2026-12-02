@@ -106,11 +106,22 @@ async function loadLocalStockState(store, saved, seed) {
 
 export async function readLocalStockLists(store, department, seed) {
   const state = await loadLocalStockState(store, await store.readMeta(stateKey), seed);
+  const departmentLists = state.lists.filter(list => list.department === department);
+  const datedReceipts = new Map();
+  if (departmentLists.some(list => list.batchId && !list.createdAt)) {
+    for (const receipt of await store.readOperationsByKind(additionKind)) {
+      if (operationId.test(receipt.id ?? "") && receipt.operation?.status === "verified" &&
+          receipt.operation.id === receipt.id && receipt.operation.updatedAt === receipt.date &&
+          Number.isFinite(Date.parse(receipt.date))) {
+        datedReceipts.set(receipt.id.toLowerCase(), new Date(receipt.date).toISOString());
+      }
+    }
+  }
   return {
     sourceRevision: state.revision,
-    lists: state.lists.filter(list => list.department === department).map(list => ({
+    lists: departmentLists.map(list => ({
       id: list.id, name: list.name, department, destination: list.destination, kind: "stock", market: "OZON",
-      ...(list.batchId && { stockRevision: list.stockRevision }),
+      ...(list.batchId && { stockRevision: list.stockRevision, createdAt: list.createdAt ?? datedReceipts.get(list.batchId) }),
       orders: activeOrders(list),
       archivedUids: list.orders.filter(order => order.archived).map(order => order.rawUid),
     })),
@@ -210,7 +221,8 @@ export async function createLocalStocks(body, bindings, store, fetcher, manager)
       if (!plan.length) continue;
       const sheetId = department === "roll" ? 1 : 2;
       const list = { id: `${documentId}:${sheetId}`, department, destination: input.destination,
-        name: batchName, documentId, sheetId, batchId, stockRevision: revision, baselineConfirmed: true, orders: [] };
+        name: batchName, documentId, sheetId, batchId, stockRevision: revision, createdAt: at(revision),
+        baselineConfirmed: true, orders: [] };
       list.orders = plan.map((change, index) => {
         const uid = crypto.randomUUID();
         added.push({ uid, quantity: change.quantity, article: change.article, department, destination: list.destination });

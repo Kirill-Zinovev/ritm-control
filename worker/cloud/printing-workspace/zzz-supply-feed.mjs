@@ -179,6 +179,7 @@ function projectStockFeed(groups, sourceRevision, id, local = false) {
     const selected = groups.find(group => group.id === id);
     if (!selected) throw new CloudError("unknown_printing_stock", "РИТМ не подтвердил этот список запасов.", 404);
     return { id, ...metadata, ...(selected.stockRevision && { stockRevision: selected.stockRevision }),
+      ...(selected.createdAt && { createdAt: selected.createdAt }),
       detailsAvailable:true, rows:stockRows(selected), archivedUids:selected.archivedUids };
   }
   const supplies = groups.map(group => {
