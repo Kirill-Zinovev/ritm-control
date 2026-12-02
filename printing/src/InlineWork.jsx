@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { BoxEmployee, showAmount } from './BatchWork.jsx';
 import { PrintingCorrection } from './PrintingCorrection.jsx';
-import { isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { boxWorkRemaining, isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 export function Meter({label, value, plan, cut = false}) {
   return <span className={'meter'+(cut?' cut':'')} title={label}>
@@ -10,7 +10,7 @@ export function Meter({label, value, plan, cut = false}) {
   </span>;
 }
 
-export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCorrect, correctionsOnly, rollQuery, working, employees, blocked, readOnly, defaultOperation}) {
+export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCorrect, correctionsOnly, rollQuery, working, employees, blocked, readOnly, defaultOperation, boxScope}) {
   const xerox = !isRoll && isXerox(row);
   const [rollId, setRollId] = useState('');
   const [chosenOperation, setOperation] = useState('');
@@ -29,13 +29,15 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
   const printed = base.printed == null ? null : base.printed + localTotal(records, 'print', current?.id);
   const cut = base.cut == null ? null : base.cut + localTotal(records, 'cut', current?.id);
   const operation = isRoll ? 'print' : chosenOperation || defaultOperation || 'print';
-  const limit = workRemaining(operation,current?.quantity ?? row.plan,printed,cut);
+  const limit = isRoll ? workRemaining(operation,current?.quantity ?? row.plan,printed,cut) :
+    boxWorkRemaining(row,records,operation,boxScope);
   const employee = isRoll ? rollEmployee(current, row, operation) : employees ? employees.find(item => item.id === name)?.id : name.trim();
   const factor = unitFactor(row, unit);
   const available = !readOnly && supply.status === 'open' && (!isRoll || !!current) &&
     (!working || (isRoll ? !current?.legacyOnly : !!row.fingerprint && !!employees?.length));
   const maximum = limit == null || factor == null ? null : Math.floor(limit / factor + 1e-8);
-  const noWorkMessage = !isRoll && limit === 0 && (operation === 'print' ? 'Весь тираж напечатан.' :
+  const noWorkMessage = !isRoll && limit === 0 && (operation === 'print' ?
+    (boxScope && printed < row.plan ? 'Сначала возьмите остальное количество в работу.' : 'Весь тираж напечатан.') :
     printed === 0 ? 'Порезка доступна после печати.' : 'Всё напечатанное уже порезано.');
   const assigned = row.rolls?.reduce((sum, roll) => sum + roll.quantity, 0);
   const unassigned = assigned == null ? null : Math.max(0, row.plan - assigned);

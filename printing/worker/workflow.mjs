@@ -1,4 +1,4 @@
-import { boxTakeCount, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
+import { boxPrintCount, boxStockScope, boxTakeCount, boxWorkRemaining, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
 import { rollCutAvailable, summarizeShipment } from '../src/shipment-progress.mjs';
 import { rollBatchQuantity } from '../src/roll-batch-work.mjs';
 
@@ -23,13 +23,15 @@ export function progressFacts(row, department) {
 }
 
 export function groupScope(group) {
-  return group.kind==='stock' ? {kind:'stock',stockDestination:group.stock_destination} : {};
+  return group.kind==='stock' ? {kind:'stock',stockDestination:group.stock_destination,
+    ...(group.stock_created_at ? {createdAt:group.stock_created_at} : {})} : {};
 }
 
 export function summarize(group, positions) {
   const progress=summarizeShipment(positions);
   if (group.kind==='stock' && group.department==='box') {
     progress.toTake=group.status==='open' ? boxTakeCount(positions,true) : 0;
+    progress.toPrint=group.status==='open' ? boxPrintCount(positions,boxStockScope(group)) : 0;
   }
   const emptyStock=group.kind==='stock' && progress.total===0;
   const cutComplete=progress.cut===progress.total;
@@ -51,19 +53,23 @@ function fact(row, operation, employee, pieces, sheets, {unit='pieces',quantity=
 
 export function boxTotals(row) {
   const factor=isXerox(row) ? unitFactor(row,'sheets') : 1;
-  return Object.fromEntries(Object.values(fields).map(key=>[key,row[key]/factor]));
+  return Object.fromEntries(Object.values(fields).map(key=>[key,factor && number(row[key])!==null ? row[key]/factor : null]));
 }
 
-export function recordBox(position, item, employee) {
+export function recordBox(position, item, employee, stock = false) {
   const row=position?.row;
   if (!row?.fingerprint || row.fingerprint!==item.fingerprint || !employee) {
     throw workError('Обновите поставку и подтвердите сотрудника.');
   }
   const factor=unitFactor(row,item.unit);
   const sheets=isXerox(row) ? unitFactor(row,'sheets') : null;
-  const remaining=item.action==='take' ? takeRemaining(row,[]) : workRemaining(item.action,row.plan,row.printed,row.cut);
+  const remaining=item.action==='take' ? takeRemaining(row,[]) : boxWorkRemaining(row,[],item.action,stock);
   const pieces=item.quantity*factor;
   if (!factor || (isXerox(row) && !sheets) || number(remaining)==null || pieces-remaining>epsilon) {
+    if (item.action==='print' && stock && row.printed<row.plan &&
+        (remaining===null || remaining<workRemaining('print',row.plan,row.printed))) {
+      throw workError('Сначала возьмите нужное количество в работу.');
+    }
     throw workError('Количество превышает доступный остаток.');
   }
   const key=fields[item.action];

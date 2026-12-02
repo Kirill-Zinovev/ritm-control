@@ -11,7 +11,7 @@ import { refreshCatalog } from '../worker/catalog.mjs';
 import { correctionPlan, progressFacts } from '../worker/workflow.mjs';
 import { transferPrinting } from '../scripts/import-snapshot.mjs';
 import { createPrintingSync } from '../scripts/office-printing-sync.mjs';
-import { boxSelectionText, boxTakeBlockReason, boxWorkEntry, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
+import { boxSelectionText, boxStockScope, boxTakeBlockReason, boxWorkEntry, boxWorkRemaining, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows } from '../src/job-filters.mjs';
 import { rollBatchEntries, rollChoiceMatches, rollWorkChoice } from '../src/roll-batch-work.mjs';
 
@@ -182,6 +182,65 @@ test('imports position state and existing receipts, preserves shop scope, and bl
   assert.equal((await h.call(list+'box&journal=1',null,use(login.cookie))).value.work.length,1);
 });
 
+test('Box stocks expose and record printing only for the quantity already taken into work', async t=>{
+  const h=host(t);
+  const data=snapshot();
+  await transferPrinting(data,h.admin);
+  const batch='ritm-stock-11111111-1111-4111-8111-111111111111:2';
+  const legacy='fixture-stock-box-warehouse:1';
+  const supply=h.sql.prepare(`INSERT INTO printing_supplies
+    (id,name,department,status,sort_order,market,kind,stock_destination)
+    VALUES (?,?,'box','open',2,'OZON','stock','warehouse')`);
+  supply.run(batch,'Запасы склад · Заявка №1');
+  supply.run(legacy,'Запасы склад');
+  const insert=h.sql.prepare(`INSERT INTO printing_positions
+    (supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available) VALUES (?,?,0,?,?,?,?,?)`);
+  const original=JSON.parse(data.parts.positions[0][0][3]);
+  function add(id, rowId, taken, printed=0) {
+    const row={...original,id:rowId,plan:6,taken,printed};
+    insert.run(id, rowId, JSON.stringify(row), row.plan, printed, 0, printed);
+  }
+  add(batch,'fresh',0);
+  add(batch,'another',0);
+  add(batch,'unconfirmed',null);
+  add(legacy,'historical',null,2);
+  const {cookie}=await h.login('box');
+  const send=(supplyId, items)=>h.call(write,{department:'box',supplyId,command:'work',
+    items:items.map(([rowId,action,quantity])=>({rowId,requestId:randomUUID(),action,quantity,
+      unit:'sheets',employeeId:'e1',fingerprint:hash})),
+  },use(cookie));
+  const summary=async()=> (await h.call(list+'box',null,use(cookie))).value.supplies.find(group=>group.id===batch);
+  const detail=async()=> (await h.call(list+'box&supply='+encodeURIComponent(batch),null,use(cookie))).value;
+  assert.equal((await summary()).progress.toTake,2);
+  assert.equal((await summary()).progress.toPrint,0);
+  const scope=boxStockScope(await summary());
+  const initial=(await detail()).rows.find(row=>row.id==='fresh');
+  assert.ok(boxWorkEntry(initial,[],'print',true,scope).error);
+  assert.equal(boxWorkRemaining(initial,[{operation:'take',pieces:2}],'print',scope),2);
+  const receiptCount=()=>h.sql.prepare('SELECT count(*) AS total FROM printing_receipts').get().total;
+  const before=receiptCount();
+  assert.equal((await send(batch,[['fresh','print',1]])).value.results[0].notSaved,true);
+  assert.ok((await send(batch,[['fresh','print',1],['another','print',1],['unconfirmed','print',1]]))
+    .value.results.every(result=>result.notSaved));
+  assert.equal(receiptCount(),before);
+  assert.equal((await send(batch,[['fresh','take',1]])).value.results[0].ok,true);
+  assert.equal((await summary()).progress.toTake,2);
+  assert.equal((await summary()).progress.toPrint,1);
+  const partial=(await detail()).rows.find(row=>row.id==='fresh');
+  assert.equal(boxWorkEntry(partial,[],'print',true,scope).pieces,2);
+  assert.equal((await send(batch,[['fresh','print',2]])).value.results[0].notSaved,true);
+  assert.equal((await send(batch,[['fresh','print',1]])).value.results[0].ok,true);
+  assert.equal((await send(batch,[['fresh','print',1]])).value.results[0].notSaved,true);
+  assert.equal((await summary()).progress.toPrint,0);
+  assert.equal((await send(batch,[['fresh','cut',1]])).value.results[0].ok,true);
+  assert.equal((await send(legacy,[['historical','cut',1]])).value.results[0].ok,true);
+  const legacyPrint=(await send(legacy,[['historical','print',1]])).value.results[0];
+  assert.equal(legacyPrint.ok,true);
+  assert.equal(legacyPrint.totals.taken,null);
+  h.sql.prepare("UPDATE printing_positions SET payload=json_set(payload,'$.taken',0) WHERE supply_id=?").run(boxSupply);
+  assert.equal((await send(boxSupply,[['a','print',1]])).value.results[0].ok,true);
+});
+
 test('local stock batches with repeated articles stay separate in Printing and the cutter queue', async t=>{
   const folder=mkdtempSync(path.join(tmpdir(),'ritm-print-stock-batches-'));
   const dbFile=path.join(folder,'printing.sqlite');
@@ -207,6 +266,9 @@ test('local stock batches with repeated articles stay separate in Printing and t
   ]);
   let stockMode='local';
   let revision=1;
+  const firstCreated='2026-12-02T07:53:09.051Z';
+  const secondCreated='2026-12-02T08:03:00.000Z';
+  let backfillDate=false;
   const firstRevision=1_796_197_000_000;
   const stockRevision = id => id===first ? firstRevision+(revision===3 ? 2 : 0) :
     id===second || id===secondBox ? firstRevision+1 : id===firstBox ? firstRevision : undefined;
@@ -230,6 +292,7 @@ test('local stock batches with repeated articles stay separate in Printing and t
     ];
     const batches=idsFor(department).map(id=>({
       id,name:'Запасы склад · Заявка №'+(id===second || id===secondBox ? 2 : 1),destination:'warehouse',
+      ...(id===second || id===secondBox ? {createdAt:secondCreated} : backfillDate ? {createdAt:firstCreated} : {}),
     }));
     return Response.json({...metadata,stockMode,supplies:[...legacy,...batches].map(group=>({
       ...group,kind:'stock',market:'OZON',department,stockRevision:stockRevision(group.id),
@@ -246,12 +309,24 @@ test('local stock batches with repeated articles stay separate in Printing and t
   assert.equal(initialBox.taken,0);
   assert.equal(boxTakeBlockReason(initialBox,[],true),'');
   assert.equal((await boxSummary()).find(group=>group.id===firstBox).progress.toTake,1);
+  assert.equal((await boxSummary()).find(group=>group.id===firstBox).createdAt,undefined);
   const taken = await h.call(write,{department:'box',supplyId:firstBox,command:'work',items:[{
     rowId:initialBox.id,requestId:randomUUID(),action:'take',unit:'pieces',employeeId:'e1',
     fingerprint:initialBox.fingerprint,quantity:initialBox.plan,
   }]},use(boxCookie));
   assert.equal(taken.status,200);
   assert.equal((await boxSummary()).find(group=>group.id===firstBox).progress.toTake,0);
+  const savedBoxRows=() => h.sql.prepare('SELECT * FROM printing_positions WHERE supply_id=?').all(firstBox);
+  const beforeDate= savedBoxRows();
+  const beforeReceipts=h.sql.prepare('SELECT count(*) AS total FROM printing_receipts').get().total;
+  backfillDate=true;
+  requestedDetails.length=0;
+  assert.deepEqual((await sync()).stocks.box.value,{deferred:false,changed:0});
+  assert.deepEqual(requestedDetails,[]);
+  assert.equal((await boxSummary()).find(group=>group.id===firstBox).createdAt,firstCreated);
+  assert.equal((await boxDetail(firstBox)).createdAt,firstCreated);
+  assert.deepEqual(savedBoxRows(),beforeDate);
+  assert.equal(h.sql.prepare('SELECT count(*) AS total FROM printing_receipts').get().total,beforeReceipts);
   const rollDetail = async id => (await h.call(list+'roll&supply='+encodeURIComponent(id),null,use(rollCookie))).value;
   const send = (payload) => h.call(write,{
     department:'roll',supplyId:first,requestId:randomUUID(),...payload,
@@ -291,7 +366,8 @@ test('local stock batches with repeated articles stay separate in Printing and t
   assert.equal(boxTakeBlockReason(takenBox,[],true),'Уже взято в работу');
   assert.equal(boxTakeBlockReason(freshBox,[],true),'');
   assert.deepEqual((await boxSummary()).filter(group=>[firstBox,secondBox].includes(group.id))
-    .map(group=>[group.id,group.status,group.progress.toTake]),[[secondBox,'open',1],[firstBox,'open',0]]);
+    .map(group=>[group.id,group.status,group.progress.toTake,group.createdAt]),
+    [[secondBox,'open',1,secondCreated],[firstBox,'open',0,firstCreated]]);
   const ready=(await h.call(cutter,null,use(cutterCookie))).value.ready;
   assert.deepEqual(ready.map(group=>group.supplyId),[first]);
   const cutStock = (action,rolls) => h.call(cutterWork,{

@@ -64,13 +64,28 @@ export function workRemaining(operation, plan, printed, cut) {
   return null;
 }
 
-export function boxWorkEntry(row, records, operation, working) {
-  if (working && !row.fingerprint) return {error:'Строка не подтверждена журналом'};
+export function boxStockScope(supply) {
+  if (supply?.kind !== 'stock') return false;
+  return /^ritm-stock-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}:2$/i.test(supply.id) ? 'strict' : 'legacy';
+}
+
+export function boxWorkRemaining(row, records, operation, stock = false) {
   const printed = row.printed == null ? null : row.printed + localTotal(records,'print');
   const cut = row.cut == null ? null : row.cut + localTotal(records,'cut');
-  const remaining = workRemaining(operation,row.plan,printed,cut);
+  if (operation !== 'print' || !stock || (stock === 'legacy' && row.taken == null)) {
+    return workRemaining(operation,row.plan,printed,cut);
+  }
+  const taken = Number.isFinite(row.taken) && row.taken >= 0 ? row.taken + localTotal(records,'take') : null;
+  if (taken === null || !Number.isFinite(row.plan)) return null;
+  return workRemaining(operation,Math.min(row.plan,taken),printed,cut);
+}
+
+export function boxWorkEntry(row, records, operation, working, stock = false) {
+  if (working && !row.fingerprint) return {error:'Строка не подтверждена журналом'};
+  const remaining = boxWorkRemaining(row,records,operation,stock);
   if (remaining == null) return {error:'Остаток не подтверждён'};
-  if (remaining <= EPSILON) return {error:operation === 'cut' ? 'Нет напечатанного остатка для порезки' : 'Весь тираж напечатан'};
+  if (remaining <= EPSILON) return {error:operation === 'cut' ? 'Нет напечатанного остатка для порезки' :
+    stock && !printPlanComplete(row,records) ? 'Нет взятого в работу остатка для печати' : 'Весь тираж напечатан'};
   const sheetFactor = isXerox(row) ? unitFactor(row,'sheets') : 1;
   if (sheetFactor == null) return {error:'Количество листов не подтверждено'};
   const useSheets = isXerox(row) && (remaining + EPSILON >= sheetFactor || remaining + EPSILON < 1);
@@ -103,6 +118,10 @@ export function boxTakeBlockReason(row, records, working) {
 
 export function boxTakeCount(rows, working) {
   return rows.filter(row => !row.stockArchived && !boxTakeBlockReason(row,[],working)).length;
+}
+
+export function boxPrintCount(rows, stock) {
+  return rows.filter(row => !row.stockArchived && boxWorkRemaining(row,[],'print',stock) > EPSILON).length;
 }
 
 const clipboardQuantity = new Intl.NumberFormat('ru-RU', {

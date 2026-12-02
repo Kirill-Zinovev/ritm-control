@@ -22,12 +22,24 @@ function stockListNumber(supply, department, stockMode) {
   return Number(number);
 }
 
+function creationDate(supply, batchNumber) {
+  const value = supply.createdAt;
+  if (value == null) return null;
+  if (!batchNumber || typeof value !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value) ||
+      !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
+    throw new Error('Дата создания заявки на запасы не подтверждена.');
+  }
+  return value;
+}
+
 export function validateStockLists(supplies, department, stockMode, sourceRevision) {
   const invalid = () => new Error('Главный РИТМ не подтвердил списки запасов.');
   if (!Array.isArray(supplies) || (stockMode !== 'local' && supplies.length !== 2)) throw invalid();
   const ids = new Set(), names = new Set(), legacy = new Set();
   for (const supply of supplies) {
     const number = stockListNumber(supply, department, stockMode);
+    creationDate(supply, number);
     if (ids.has(supply.id) || names.has(supply.name)) throw invalid();
     if (stockMode === 'local' && (number || supply.stockRevision !== undefined) &&
       (!Number.isSafeInteger(supply.stockRevision) || supply.stockRevision < 1_000_000_000_000 ||
@@ -37,6 +49,47 @@ export function validateStockLists(supplies, department, stockMode, sourceRevisi
     if (!number) legacy.add(supply.destination);
   }
   if (legacy.size !== Object.keys(destinations).length) throw invalid();
+}
+
+function requireSameDate(saved, received) {
+  if (saved != null && received != null && saved !== received) {
+    throw new Error('Дата создания заявки на запасы изменилась.');
+  }
+}
+
+export function syncStockCreationDates({ dbFile, supplies, department, stockMode }) {
+  const dated = supplies.flatMap(supply => supply.createdAt == null ? [] : [{
+    supply, date: creationDate(supply, stockListNumber(supply, department, stockMode)),
+  }]);
+  if (!dated.length) return;
+  const db = printDatabase(dbFile, false);
+  try {
+    const read = db.prepare(`SELECT stock_created_at FROM printing_supplies
+      WHERE id=? AND kind='stock' AND department=? AND stock_destination=? AND name=? AND retired=0`);
+    const args = supply => [supply.id, department, supply.destination, supply.name];
+    const missing = dated.filter(({ supply, date }) => {
+      const group = read.get(...args(supply));
+      requireSameDate(group?.stock_created_at, date);
+      return group && group.stock_created_at == null;
+    });
+    if (!missing.length) return;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const update = db.prepare(`UPDATE printing_supplies SET stock_created_at=?
+        WHERE id=? AND kind='stock' AND department=? AND stock_destination=? AND name=? AND retired=0
+          AND stock_created_at IS NULL`);
+      for (const {supply, date} of missing) {
+        requireSameDate(read.get(...args(supply))?.stock_created_at, date);
+        update.run(date, ...args(supply));
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
 }
 
 function stockRows(supply, rows, archivedUids) {
@@ -83,6 +136,7 @@ export function pendingStockLists({ dbFile, supplies, sourceRevision, stockMode 
 
 export function syncPrintingStock({ dbFile, supply, rows, archivedUids, department, sourceRevision, stockMode }) {
   const batchNumber = stockListNumber(supply, department, stockMode);
+  const date = creationDate(supply, batchNumber);
   if (!Number.isSafeInteger(sourceRevision) || sourceRevision <= 0) {
     throw new Error('Источник списка запасов не подтверждён.');
   }
@@ -96,7 +150,11 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
           (group.kind === 'stock' && group.stock_destination !== supply.destination))) {
         throw new Error('Назначение списка запасов изменилось.');
       }
+      requireSameDate(group?.stock_created_at, date);
       if (group?.stock_source_revision >= sourceRevision) {
+        if (date != null && group.stock_created_at == null) {
+          db.prepare('UPDATE printing_supplies SET stock_created_at=? WHERE id=?').run(date, supply.id);
+        }
         db.exec('COMMIT');
         return { changed: 0 };
       }
@@ -105,12 +163,12 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
       if (other) throw new Error('Для списка запасов найден второй источник. Нужна сверка.');
       const status = active.size || !archived.size ? 'open' : 'completed';
       if (group) {
-        db.prepare(`UPDATE printing_supplies SET kind='stock', stock_destination=?, stock_source_revision=?, status=?
-          WHERE id=?`).run(supply.destination, sourceRevision, status, supply.id);
+        db.prepare(`UPDATE printing_supplies SET kind='stock', stock_destination=?, stock_source_revision=?, status=?,
+          stock_created_at=coalesce(stock_created_at,?) WHERE id=?`).run(supply.destination, sourceRevision, status, date, supply.id);
       } else {
-        db.prepare(`INSERT INTO printing_supplies(id,name,department,status,sort_order,market,kind,stock_destination,stock_source_revision)
-          VALUES (?,?,?,?,?,?,'stock',?,?)`)
-          .run(supply.id, supply.name, department, status, -batchNumber, supply.market, supply.destination, sourceRevision);
+        db.prepare(`INSERT INTO printing_supplies(id,name,department,status,sort_order,market,kind,stock_destination,stock_source_revision,stock_created_at)
+          VALUES (?,?,?,?,?,?,'stock',?,?,?)`)
+          .run(supply.id, supply.name, department, status, -batchNumber, supply.market, supply.destination, sourceRevision, date);
       }
       const saved = db.prepare('SELECT row_id, sort_order, payload, stock_archived FROM printing_positions WHERE supply_id=?').all(supply.id);
       const byUid = new Map();

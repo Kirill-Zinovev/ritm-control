@@ -5,6 +5,7 @@ import { backup, DatabaseSync } from 'node:sqlite';
 
 const migrationTag = '0003_printing_stocks';
 const retirementTag = '0004_printing_retirements';
+const creationTag = '0005_printing_stock_creation';
 
 function columns(db, table) {
   return new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name));
@@ -42,14 +43,23 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       retirement.length !== 1 || typeof retirement[0] !== 'string' || !retirement[0].trim())) {
     throw new Error('Миграция архива поставок Печати не подтверждена.');
   }
+  const creationMigrations = migrations.filter(step => step.tag === creationTag);
+  const creation = creationMigrations[0]?.statements;
+  if (creationMigrations.length && (creationMigrations.length !== 1 || !Array.isArray(creation) ||
+      creation.length !== 1 || typeof creation[0] !== 'string' ||
+      creation[0].trim().replace(/;$/, '') !== 'ALTER TABLE printing_supplies ADD COLUMN stock_created_at TEXT')) {
+    throw new Error('Миграция даты создания запасов Печати не подтверждена.');
+  }
 
   const db = new DatabaseSync(dbFile, { timeout:5000, allowExtension:false });
   try {
     db.exec('BEGIN IMMEDIATE');
     try {
       const needsStocks = !stockSchema(db);
-      const needsRetirement = !!retirement && !columns(db, 'printing_supplies').has('retired');
-      if (!needsStocks && !needsRetirement) {
+      const supplyColumns = columns(db, 'printing_supplies');
+      const needsRetirement = !!retirement && !supplyColumns.has('retired');
+      const needsCreationDate = !!creation && !supplyColumns.has('stock_created_at');
+      if (!needsStocks && !needsRetirement && !needsCreationDate) {
         db.exec('COMMIT');
         return { migrated:false, backupPath:null };
       }
@@ -72,9 +82,14 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       }
       if (needsStocks) for (const sql of statements) db.exec(sql);
       if (needsRetirement) db.exec(retirement[0]);
+      if (needsCreationDate) db.exec(creation[0]);
       if (!stockSchema(db)) throw new Error('База не подтвердила схему запасов Печати.');
-      if (retirement && !columns(db, 'printing_supplies').has('retired')) {
+      const migratedColumns = columns(db, 'printing_supplies');
+      if (retirement && !migratedColumns.has('retired')) {
         throw new Error('База не подтвердила архив поставок Печати.');
+      }
+      if (creation && !migratedColumns.has('stock_created_at')) {
+        throw new Error('База не подтвердила дату создания запасов Печати.');
       }
       db.exec('COMMIT');
       return { migrated:true, backupPath };

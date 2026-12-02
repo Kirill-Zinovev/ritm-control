@@ -31,13 +31,15 @@ test('the existing office version is backed up and migrated once with committed 
     const fallback = new DatabaseSync(migration.backupPath,{readOnly:true});
     try {
       assert.equal(fallback.prepare('SELECT name FROM printing_supplies').get().name,'Существующая поставка');
-      assert.equal(fallback.prepare('PRAGMA table_info(printing_supplies)').all().some(column=>column.name==='kind'),false);
+      assert.equal(fallback.prepare('PRAGMA table_info(printing_supplies)').all()
+        .some(column=>column.name==='kind' || column.name==='stock_created_at'),false);
     } finally {
       fallback.close();
     }
-    const existing = db.prepare('SELECT kind,retired FROM printing_supplies').get();
+    const existing = db.prepare('SELECT kind,retired,stock_created_at FROM printing_supplies').get();
     assert.equal(existing.kind,'supply');
     assert.equal(existing.retired,0);
+    assert.equal(existing.stock_created_at,null);
     assert.deepEqual(await ensureOfficeStockSchema(dbFile,migrations),{migrated:false,backupPath:null});
   } finally {
     db.close();

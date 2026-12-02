@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { missingPrintingSupplies, insertPrintingSupply, retirePrintingSupplies } from "./office-print-inbox.mjs";
-import { pendingStockLists, syncPrintingStock, validateStockLists } from "./office-stock-inbox.mjs";
+import { pendingStockLists, syncPrintingStock, syncStockCreationDates, validateStockLists } from "./office-stock-inbox.mjs";
 
 const mainRitm = "https://ritm-erp.zinovevkirill234.chatgpt.site";
 const feedPath = "/api/printing-workspace-feed";
@@ -63,6 +63,7 @@ export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainR
     if (!list) return { deferred: true, changed: 0 };
     const { stockMode } = list;
     validateStockLists(list.supplies, department, stockMode, list.sourceRevision);
+    syncStockCreationDates({ dbFile, supplies: list.supplies, department, stockMode });
     let changed = 0;
     for (const supply of pendingStockLists({ dbFile, supplies: list.supplies, sourceRevision: list.sourceRevision, stockMode })) {
       const detail = await get({ department, stock: '1', supply: supply.id, revision: String(list.sourceRevision) });

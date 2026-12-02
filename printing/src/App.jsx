@@ -9,7 +9,7 @@ import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxTakeBlockReason, boxTakeCount, boxWorkEntry, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintCount, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено'};
 const unknown = 'Не указано';
@@ -306,14 +306,18 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const draftWork = working || readOnly ? empty : work;
   const rows = useMemo(() => (sourceRows || []).map(row => mergeRolls(row,draftRolls,id)), [sourceRows,draftRolls,id]);
   const isRoll = department === 'roll';
+  const boxScope = !isRoll && boxStockScope(supply);
   const pickerSupplies = useMemo(() => {
     if (!loadedDetails?.confirmedWrite) return supplies;
     const currentProgress = summarizeShipment(rows.map(row => ({
       ...row,...(isRoll ? {cutAvailable:rollCutAvailable(row.rolls,row.printed,row.cut)} : {}),
     })));
-    if (stock && !isRoll) currentProgress.toTake = boxTakeCount(rows,working);
+    if (boxScope) {
+      currentProgress.toTake = boxTakeCount(rows,working);
+      currentProgress.toPrint = boxPrintCount(rows,boxScope);
+    }
     return supplies.map(item => item.id === id && item.count === rows.length ? {...item,progress:currentProgress} : item);
-  },[loadedDetails?.confirmedWrite,supplies,rows,stock,isRoll,working,id]);
+  },[loadedDetails?.confirmedWrite,supplies,rows,boxScope,isRoll,working,id]);
   const stockTakeCount = isRoll || !working ? 0 : (stock ? pickerSupplies : allSupplies)
     .reduce((count, item) => item.kind === 'stock' ? count + (item.progress?.toTake || 0) : count, 0);
   const editable = supply?.status === 'open' && !readOnly && !!loadedDetails && loadedDetails.writeReady !== false;
@@ -338,8 +342,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     if (row.stockArchived) return [row.id,{error:'Задание в архиве.'}];
     const records = rowRecords(draftWork,id,row.id);
     return [row.id,showTake ? {error:boxTakeBlockReason(row,records,working)} :
-      boxWorkEntry(row,records,boxOperation,working)];
-  })) : null,[showTake,showBoxWork,matchingRows,draftWork,id,working,boxOperation]);
+      boxWorkEntry(row,records,boxOperation,working,boxScope)];
+  })) : null,[showTake,showBoxWork,matchingRows,draftWork,id,working,boxOperation,boxScope]);
   const rollChoices = useMemo(() => editable && isRoll
     ? new Map(rows.map(row => [row.id,rollWorkChoice(row,rollQuery,working,{includeCut:false})])) : null,
     [editable,isRoll,rows,rollQuery,working]);
@@ -357,8 +361,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     .map(row => row.id)),[selectable,queueRows,isRoll,rollStages,rollChoices,boxChoices]);
   const queueOperation = showBoxWork ? boxOperation : isRoll && rollStage === 'printing' ? 'print' : '';
   const visible = boxChoices ? queueRows.filter(row => eligible.has(row.id)) : queueRows;
+  const needsStockIntake = boxScope && showBoxWork && boxOperation === 'print' && !visible.length &&
+    matchingRows.some(row => !row.stockArchived && !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
   const emptyQueue = showTake ? 'Нет доступных артикулов для взятия в работу.' : showBoxWork
-    ? (boxOperation === 'cut' ? 'Нет доступного остатка для порезки.' : 'Нет доступного остатка для печати.')
+    ? (boxOperation === 'cut' ? 'Нет доступного остатка для порезки.' :
+      needsStockIntake ? 'Сначала возьмите артикулы во вкладке «В работу».' : 'Нет доступного остатка для печати.')
     : isRoll ? rollQueueEmpty[rollStage] : undefined;
   const selected = selectedJobRows(visible,checked,eligible);
   const activeRow = rows.find(row => row.id === articleId);
@@ -386,6 +393,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   function chooseBoxMode(mode) {
     if (boxMode === mode) return;
     clearSelection();
+    if (boxScope) {
+      setArticleId('');
+      setDetailOpen(false);
+    }
     setEmployee('');
     setBoxMode(mode);
     queuePane.current?.scrollTo(0,0);
@@ -577,8 +588,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
           const row = current.rows.find(item => item.id === result.rowId);
           if (!row) continue;
           const factor = isXerox(row) ? unitFactor(row,'sheets') : 1;
-          if (factor) patches.set(row.id,{taken:result.totals.taken*factor,printed:result.totals.printed*factor,
-            cut:result.totals.cut*factor,workRevision:result.workRevision ?? row.workRevision});
+          if (factor) {
+            const pieces = value => value == null ? null : value * factor;
+            patches.set(row.id,{taken:pieces(result.totals.taken),printed:pieces(result.totals.printed),
+              cut:pieces(result.totals.cut),workRevision:result.workRevision ?? row.workRevision});
+          }
         }
         return {...current,confirmedWrite:patches.size > 0,rows:current.rows.map(row => ({...row,...patches.get(row.id)}))};
       });
@@ -622,7 +636,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       const at = new Date().toISOString();
       const entries = selected.flatMap(row => {
         const records = rowRecords(previous,id,row.id);
-        const result = showTake ? takeEntry(row,records,drafts[row.id]) : boxWorkEntry(row,records,boxOperation,working);
+        const result = showTake ? takeEntry(row,records,drafts[row.id]) : boxWorkEntry(row,records,boxOperation,working,boxScope);
         if (result.error) throw new Error(row.article + ' — ' + result.error);
         return result.skip ? [] : [{
           ...result,id:crypto.randomUUID(),supplyId:id,rowId:row.id,article:row.article,
@@ -724,7 +738,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     };
     const printed = current('print');
     const cut = current('cut');
-    const remaining = workRemaining(entry.operation,roll?.quantity ?? row.plan,printed,cut);
+    const remaining = isRoll ? workRemaining(entry.operation,roll.quantity,printed,cut) :
+      boxWorkRemaining(row,records,entry.operation,boxScope);
     if (remaining == null || entry.pieces - remaining > 1e-8) throw new Error('Доступное количество изменилось. Проверьте остаток.');
     if (working) {
       const item = {rowId:entry.rowId,quantity:entry.quantity};
@@ -828,7 +843,12 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                       {['print','cut'].map(operation => <button type="button" key={operation} disabled={busy}
                         aria-pressed={boxOperation === operation} onClick={() => {
                           if (boxOperation !== operation) {
-                            clearSelection();setEmployee('');setBoxOperation(operation);
+                            clearSelection();
+                            if (boxScope) {
+                              setArticleId('');
+                              setDetailOpen(false);
+                            }
+                            setEmployee('');setBoxOperation(operation);
                             queuePane.current?.scrollTo(0,0);
                           }
                         }}>{operationNames[operation]}</button>)}
@@ -863,7 +883,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   <JobQueue rows={visible} showChecks={selectable} selectionDisabled={busy} chosen={checked} eligible={eligible} emptyMessage={emptyQueue}
                     activeId={detailVisible ? detailArticle?.id : undefined} onOpen={openArticle} onChoose={toggleCheck} recordsForRow={recordsForRow}
                     rollQuery={rollQuery} rollStages={rollStages} rollChoices={rollChoices} boxChoices={boxChoices}
-                    showTake={showTake} isBox={!isRoll} showRemaining={stock || !!keyword}/>
+                    showTake={showTake} isBox={!isRoll} boxScope={boxScope} showRemaining={stock || !!keyword}/>
                 </>}
           </section>
           <section className={'detail-pane'+(allocationOpen ? ' allocation-open' : boxBatch || rollBatch ? ' box-batch-open' : activeRow ? ' article-open' : '')}
@@ -897,8 +917,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                 <ArticleSummary row={activeRow} records={recordsForRow(activeRow.id)} isRoll={isRoll}/>
                 <div className="article-scroller" key={JSON.stringify([id,activeRow.id,normalize(rollQuery),!isRoll && activeBoxMode,queueOperation])}>
                   <InlineWork row={activeRow} supply={supply} isRoll={isRoll} records={recordsForRow(activeRow.id)} onSave={saveWork} onCreate={handleCreate}
-                    rollQuery={rollQuery} working={working} employees={employees} blocked={blocked}
-                    readOnly={!editable || boxCorrections || activeRow.stockArchived}
+                    rollQuery={rollQuery} working={working} employees={employees} blocked={blocked} boxScope={boxScope}
+                    readOnly={!editable || boxCorrections || activeRow.stockArchived || Boolean(boxScope && !showBoxWork)}
                     onCorrect={canCorrect && !activeRow.stockArchived ? saveCorrection : undefined} correctionsOnly={boxCorrections}
                     defaultOperation={queueOperation || undefined}/>
                 </div>

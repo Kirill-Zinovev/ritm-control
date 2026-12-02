@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { matchesArticle, normalize } from '../src/printing-workflow.mjs';
+import { boxStockScope, matchesArticle, normalize } from '../src/printing-workflow.mjs';
 import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs';
 import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
 
-const selectSupply='SELECT id,name,department,status,market,kind,stock_destination FROM printing_supplies WHERE id=? AND retired=0';
+const selectSupply='SELECT id,name,department,status,market,kind,stock_destination,stock_created_at FROM printing_supplies WHERE id=? AND retired=0';
 const selectEmployees='SELECT id,name FROM printing_employees ORDER BY sort_order';
 const selectPositions='SELECT row_id,payload,revision,stock_archived FROM printing_positions WHERE supply_id=?';
 const idsSql='SELECT value FROM json_each(?)';
@@ -23,7 +23,8 @@ export async function searchPrintingPositions(db, department, excludedId, input)
       s.kind,s.stock_destination,p.stock_archived,
       json_extract(p.payload,'$.article') AS article,json_extract(p.payload,'$.name') AS name,
       json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,
-      p.plan,p.printed,p.cut,p.cut_available AS cutAvailable
+      p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
+      CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken
     FROM printing_supplies s JOIN printing_positions p ON p.supply_id=s.id
     WHERE s.department=? AND s.retired=0 AND s.id<>coalesce(?,'')
       AND s.kind=coalesce((SELECT kind FROM printing_supplies WHERE id=? AND department=s.department AND retired=0),'supply')
@@ -47,8 +48,9 @@ export async function searchPrintingPositions(db, department, excludedId, input)
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,extension,kind,stock_destination,stock_archived,...position} = hit;
+      const {market,catalogStore,extension,kind,stock_destination,stock_archived,taken,...position} = hit;
       return {...position,...groupScope({kind,stock_destination}),...(stock_archived ? {stockArchived:true} : {}),
+        ...(kind==='stock' && department==='box' ? {taken} : {}),
         extension:extension || extensions.get(hit) || ''};
     }),
     total:exact.length+similar.length,
@@ -67,7 +69,7 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   }
   if (!id) {
     const [supplies, facts, meta, version] = await db.batch([
-      db.prepare('SELECT id,name,department,status,kind,stock_destination FROM printing_supplies WHERE department=? AND retired=0 ORDER BY sort_order').bind(department),
+      db.prepare('SELECT id,name,department,status,kind,stock_destination,stock_created_at FROM printing_supplies WHERE department=? AND retired=0 ORDER BY sort_order').bind(department),
       db.prepare(`SELECT p.supply_id,p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
         p.stock_archived AS stockArchived,
         CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
@@ -198,7 +200,7 @@ async function writeBox(db, request) {
         }
         if (group.status!=='open' || position?.archived) throw workError('Задание запасов уже в архиве.');
         if (attempt===2) throw workError('Остаток изменился. Обновите поставку.');
-        const plan=recordBox(position,item,people.get(item.employeeId));
+        const plan=recordBox(position,item,people.get(item.employeeId),boxStockScope(group));
         plans.push({...plan,payload,signature,id});
         return plan.result;
       } catch (error) {

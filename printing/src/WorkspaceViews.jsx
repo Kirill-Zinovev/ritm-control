@@ -2,9 +2,12 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { PrintExtension, ProductPhoto, showAmount } from './BatchWork.jsx';
 import { Meter } from './InlineWork.jsx';
 import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
-import { localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, workRemaining } from './printing-workflow.mjs';
+import { boxStockScope, boxWorkRemaining, localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет', missing:'Нет макета', unknown:'Не проверено'};
+const stockDate = new Intl.DateTimeFormat('ru-RU', {
+  day:'2-digit', month:'2-digit', year:'numeric', timeZone:'Europe/Moscow',
+});
 
 const quickFilters = new Set(['size','machine','layout','extension']);
 const sizeSearchKey = value => normalize(value).replace(/\s+/gu,'').replace(/[xх]/gu,'×');
@@ -118,13 +121,16 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
   function item(supply) {
     const selected = supply.id === current?.id;
     const progress = supply.progress;
+    const createdAt = stock && typeof supply.createdAt === 'string' ? Date.parse(supply.createdAt) : NaN;
     const complete = progress?.total > 0 && progress.printed === progress.total && (isRoll || progress.cut === progress.total);
     const incompleteData = progress?.total > 0 && (progress.printKnown < progress.total ||
       (!isRoll && (progress.cutKnown < progress.total || progress.cutAvailabilityUnknown > 0)));
     return <li key={supply.id}>
       <button className="shipment-row" type="button" aria-current={selected ? 'true' : undefined} disabled={busy}
         onClick={() => onPick(supply)}>
-        <span className="shipment-name">{supply.name}</span>
+        <span className="shipment-name">{supply.name}
+          {Number.isFinite(createdAt) && <> · <time dateTime={supply.createdAt}>{stockDate.format(createdAt)}</time></>}
+        </span>
         <span className="shipment-caret" aria-hidden="true"/>
         <span className="shipment-count">{showAmount(supply.count)} поз.</span>
         <ShipmentMeter label="Печать" total={supply.count} done={progress?.printed} known={progress?.printKnown}/>
@@ -197,31 +203,37 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock}) {
       <p className="error" role="alert">{result.error}</p> : !result.total ?
       <p className="quiet" role="status">Совпадений нет.</p> : <>
         <ul className="article-matches">
-          {result.hits.map(hit => <li key={JSON.stringify([hit.supplyId,hit.rowId])}>
-            <button className="article-match" type="button" disabled={busy} onClick={() => onOpen(hit)}>
-              <span className="match-product">
-                <span className="product-heading"><strong>{hit.article}</strong><PrintExtension value={hit.extension}/></span>
-                <small>{hit.supplyName}</small>
-              </span>
-              <span>
-                <small className="quiet" aria-hidden="true">Печать</small>
-                <Meter label="Печать" value={hit.printed} plan={hit.plan}/>
-                <RemainingQuantity label="К печати" amount={workRemaining('print',hit.plan,hit.printed)}/>
-              </span>
-              {!isRoll && <span>
-                <small className="quiet" aria-hidden="true">Порезка</small>
-                <Meter cut label="Порезка" value={hit.cut} plan={hit.plan}/>
-                <RemainingQuantity label="Можно порезать" amount={hit.cutAvailable}/>
-              </span>}
-            </button>
-          </li>)}
+          {result.hits.map(hit => {
+            const boxScope = stock && !isRoll && boxStockScope({kind:hit.kind,id:hit.supplyId});
+            const needsIntake = boxScope && !hit.stockArchived && hit.taken === 0 && hit.printed === 0;
+            const remaining = boxScope ? boxWorkRemaining(hit,[],'print',boxScope) : workRemaining('print',hit.plan,hit.printed);
+            return <li key={JSON.stringify([hit.supplyId,hit.rowId])}>
+              <button className="article-match" type="button" disabled={busy} onClick={() => onOpen(hit)}>
+                <span className="match-product">
+                  <span className="product-heading"><strong>{hit.article}</strong><PrintExtension value={hit.extension}/></span>
+                  <small>{hit.supplyName}</small>
+                </span>
+                <span>
+                  <small className="quiet" aria-hidden="true">Печать</small>
+                  <Meter label="Печать" value={hit.printed} plan={hit.plan}/>
+                  {needsIntake ? <small className="quiet">Ещё не взято в работу</small> :
+                    <RemainingQuantity label="К печати" amount={remaining}/>}
+                </span>
+                {!isRoll && <span>
+                  <small className="quiet" aria-hidden="true">Порезка</small>
+                  <Meter cut label="Порезка" value={hit.cut} plan={hit.plan}/>
+                  <RemainingQuantity label="Можно порезать" amount={hit.cutAvailable}/>
+                </span>}
+              </button>
+            </li>;
+          })}
         </ul>
         {result.hits.length < result.total && <p className="quiet">Показано {result.hits.length} из {result.total}. Уточните поиск.</p>}
       </>}
   </section>;
 }
 
-export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible, activeId, onOpen, onChoose, recordsForRow, rollQuery, rollStages, rollChoices, boxChoices, showTake, isBox, showRemaining, emptyMessage = 'По выбранным условиям нет артикулов.'}) {
+export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible, activeId, onOpen, onChoose, recordsForRow, rollQuery, rollStages, rollChoices, boxChoices, showTake, isBox, boxScope, showRemaining, emptyMessage = 'По выбранным условиям нет артикулов.'}) {
   const columns = 3 + Number(showChecks) + Number(isBox);
   return <table className="job-table" data-selectable={showChecks}>
     <colgroup>{showChecks && <col className="job-check"/>}<col/><col className="job-machine"/>
@@ -240,6 +252,9 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
         const printed = fact(row.printed,'print');
         const cut = isBox ? fact(row.cut,'cut') : null;
         const taken = isBox ? fact(row.taken,'take') : null;
+        const showTakeRemaining = boxScope && showTake;
+        const remaining = showTakeRemaining ? takeRemaining(row,records) : boxScope
+          ? boxWorkRemaining(row,records,'print',boxScope) : workRemaining('print',row.plan,printed);
         const rollStage = rollStages?.get(row.id);
         const ready = isBox ? row.plan > 0 && printed >= row.plan && cut >= row.plan : rollStage === 'completed';
         const fullyTaken = row.machine && Number.isSafeInteger(row.plan) && row.plan > 0 && taken >= row.plan - 1e-8;
@@ -275,7 +290,7 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
           </td>
           <td className="meter-cell">
             <Meter label="Печать" value={printed} plan={row.plan}/>
-            {showRemaining && <RemainingQuantity label="К печати" amount={workRemaining('print',row.plan,printed)}/>}
+            {showRemaining && <RemainingQuantity label={showTakeRemaining ? 'Взять в работу' : 'К печати'} amount={remaining}/>}
           </td>
           {isBox && <td className="meter-cell">
             <Meter cut label="Порезка" value={cut} plan={row.plan}/>
