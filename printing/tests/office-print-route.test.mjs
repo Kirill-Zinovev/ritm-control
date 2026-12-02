@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { applyPrintingRoute, cancelPrintingRoute, inspectPrintingRouteSource, readPrintingRouteReceipt } from '../scripts/office-print-route.mjs';
+import {
+  applyPrintingAreaRepair, applyPrintingRoute, cancelPrintingRoute, inspectPrintingAreaRepair, inspectPrintingRouteSource, readPrintingRouteReceipt,
+} from '../scripts/office-print-route.mjs';
 
 const from = 'RITM_LOCAL_D1_ROLL_PRINTING:501';
 const to = 'RITM_LOCAL_D1_BOX_PRINTING:502';
@@ -127,4 +129,74 @@ test('preserves the source when the target title is ambiguous or the source revi
   });
   assert.equal(applyPrintingRoute({dbFile,intent:intent()}).status,'source-changed');
   assert.deepEqual(counts(dbFile),[[from,1]]);
+});
+
+test('confirmed stock dimensions update only the exact active job and a retry is idempotent',t => {
+  const dbFile = fixture(t);
+  const job = { supplyId: from, rowId: source.rowId };
+  const roll = { id:'legacy-roll', name:'п385', quantity:15, printed:7, cut:3 };
+  const initialRow = {
+    id: job.rowId, rawUid:'legacy-uid', article, machine:source.machine, extension:source.extension,
+    size:'100х20', heightM:0.2, sheetsInProduct:1, plan:15, printed:7, cut:3, rolls:[roll],
+  };
+  open(dbFile, db => {
+    db.prepare(`UPDATE printing_supplies SET name='Запасы склад',kind='stock' WHERE id=?`).run(from);
+    db.prepare('UPDATE printing_positions SET payload=?,printed=7,cut=3,cut_available=4,revision=3')
+      .run(JSON.stringify(initialRow));
+    db.prepare("INSERT INTO printing_receipts VALUES(?, '[]', ?, 'employee')").run(from,
+      JSON.stringify([{article,operation:'cut',pieces:3,rollId:roll.id}]));
+  });
+  const read = () => open(dbFile, db => ({
+    row: { ...db.prepare('SELECT * FROM printing_positions').get() },
+    journal: db.prepare('SELECT * FROM printing_receipts').all(),
+  }));
+  const before = read();
+  const preview = inspectPrintingAreaRepair({ dbFile, target:job });
+  assert.deepEqual(preview, { status:'ready', target:{
+    ...job, rawUid:'legacy-uid', revision:3, supplyName:'Запасы склад', department:'roll',
+    kind:'stock', market:'OZON', store:'', article, machine:source.machine, extension:source.extension,
+    plan:15, size:'100х20', widthM:null, heightM:0.2, sheetsInProduct:1, areaPerPiece:null,
+  } });
+  const dimensions = { widthM:1, heightM:0.2, sheetsInProduct:1 };
+  const apply = target => applyPrintingAreaRepair({ dbFile, target, dimensions });
+  assert.equal(apply({ ...preview.target, store:'1' }).status,'stale');
+  assert.deepEqual(read(),before);
+  const saved = apply(preview.target);
+  assert.deepEqual(saved,{status:'applied',target:{...preview.target,...dimensions,areaPerPiece:0.2,revision:4}});
+  const after = read();
+  assert.deepEqual(after, { ...before, row:{ ...before.row, revision:4,
+    payload:JSON.stringify({ ...initialRow, ...dimensions, areaPerPiece:0.2 }) } });
+  assert.deepEqual(apply(preview.target),{status:'unchanged',target:saved.target});
+  assert.deepEqual(read(),after);
+});
+
+test('area repair rejects stale identity, conflicts with stored measurements, and inaccessible rows',t => {
+  const dbFile = fixture(t);
+  const job = { supplyId:from, rowId:source.rowId };
+  const setRow = (fields, extra = '') => open(dbFile,db => {
+    const stored = JSON.parse(db.prepare('SELECT payload FROM printing_positions').get().payload);
+    db.prepare('UPDATE printing_positions SET payload=?'+extra).run(JSON.stringify({ ...stored, ...fields }));
+  });
+  setRow({catalogStore:'1',size:'100 × 20',sheetsInProduct:1});
+  const probe = () => inspectPrintingAreaRepair({ dbFile, target:job });
+  const dimensions = { widthM:1, heightM:0.2, sheetsInProduct:1 };
+  const current = probe().target;
+  const apply = (target, fields = dimensions) => applyPrintingAreaRepair({ dbFile, target, dimensions:fields }).status;
+  assert.equal(current.store,'1');
+  assert.equal(apply({ ...current, article:article+'(OZ)' }),'stale');
+  assert.equal(apply(current,{...dimensions,widthM:2}),'conflict');
+  assert.equal(apply(current,{...dimensions,sheetsInProduct:2}),'conflict');
+  assert.equal(apply(current,{...dimensions,sheetsInProduct:1.5}),'conflict');
+  setRow({},',revision=revision+1');
+  assert.equal(apply(current),'stale');
+  setRow({areaPerPiece:0.3});
+  assert.equal(apply(probe().target),'conflict');
+  assert.equal(probe().target.areaPerPiece,0.3);
+  setRow({store:'2'});
+  assert.deepEqual(probe(),{status:'unavailable'});
+  setRow({store:'1'},',stock_archived=1');
+  assert.equal(apply(current),'unavailable');
+  open(dbFile,db => db.exec("UPDATE printing_positions SET stock_archived=0; UPDATE printing_supplies SET retired=1"));
+  assert.deepEqual(probe(),{status:'unavailable'});
+  assert.deepEqual(inspectPrintingAreaRepair({ dbFile, target:{ ...job, supplyId:to } }),{status:'unavailable'});
 });

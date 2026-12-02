@@ -20,7 +20,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
   const [adding, setAdding] = useState(false);
   const [correcting, setCorrecting] = useState(false);
   const [draft, setDraft] = useState({});
-  const [error, setError] = useState('');
+  const [error, setError] = useState(null);
   const [info, setInfo] = useState('');
   const current = row.rolls?.find(roll => roll.id === rollId)
     || row.rolls?.find(roll => matchesRoll(roll, rollQuery))
@@ -48,14 +48,14 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
   function selectOperation(value) {
     setOperation(value);
     setQuantity('');
-    setError('');
+    setError(null);
     setInfo('');
   }
 
   async function save(event) {
     event.preventDefault();
     if (!canSave) {
-      setError('Проверьте сотрудника и доступное количество.');
+      setError({message:'Проверьте сотрудника и доступное количество.'});
       return;
     }
     try {
@@ -66,9 +66,11 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
         at:new Date().toISOString(),
       });
       setQuantity('');
-      setError('');
+      setError(null);
       setInfo(message);
-    } catch (failure) { setError(failure.message || 'Не удалось сохранить запись.'); }
+    } catch (failure) {
+      setError({message:failure.message || 'Не удалось сохранить запись.',repairUrl:failure.repairUrl});
+    }
   }
 
   async function add(event) {
@@ -76,7 +78,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
     if (blocked) return;
     const check = rollDraft(row, draft);
     if (check.error) {
-      setError(check.error);
+      setError({message:check.error});
       return;
     }
     try {
@@ -86,13 +88,13 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
       setAdding(false);
       setDraft({});
       setInfo(working ? 'Рулон добавлен через РИТМ.' : 'Рулон добавлен в этом браузере.');
-    } catch (failure) { setError(failure.message || 'Не удалось сохранить рулон.'); }
+    } catch (failure) { setError({message:failure.message || 'Не удалось сохранить рулон.'}); }
   }
 
   async function correct(item) {
     const message = await onCorrect(item);
     setInfo(message);
-    setError('');
+    setError(null);
   }
 
   return <section className="inline" aria-label={'Работа по артикулу '+row.article}>
@@ -100,7 +102,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
       <div className="inline-head">
         <h2>Рулоны</h2>
         {!readOnly && !correctingWork && supply.status === 'open' && assigned != null && <button className="outline inline-add" disabled={!unassigned}
-          type="button" onClick={() => { setAdding(!adding); setError(''); }}>
+          type="button" onClick={() => { setAdding(!adding); setError(null); }}>
           {adding ? 'Скрыть добавление' : 'Добавить рулон'}
         </button>}
       </div>
@@ -132,7 +134,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
     {working && !isRoll && !readOnly && supply.status === 'open' && !available &&
       <p className="quiet">Запись по артикулу недоступна. Проверьте строку в таблице.</p>}
     {onCorrect && !correctionsOnly && <button className="outline correction-toggle" type="button" aria-expanded={correctingWork}
-      disabled={blocked} onClick={() => {setCorrecting(!correcting);setAdding(false);setInfo('');setError('');}}>
+      disabled={blocked} onClick={() => {setCorrecting(!correcting);setAdding(false);setInfo('');setError(null);}}>
       {correctingWork ? 'Закрыть исправления' : 'Исправить запись'}
     </button>}
     {correctingWork && <PrintingCorrection key={JSON.stringify([current?.id,row.workRevision])} row={row} roll={current}
@@ -164,7 +166,8 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
         {operation === 'cut' ? 'Записать порезку' : 'Записать печать'}{editable ? ' · '+showAmount(Number(quantity))+(unit === 'sheets' ? ' л.' : ' шт.') : ''}
       </button>
     </form>}
-    {error && <p className="error" role="alert">{error}</p>}
+    {error && <p className="error" role="alert">{error.message}{error.repairUrl && <> <a href={error.repairUrl}
+      target="_blank" rel="noopener noreferrer">Исправить в справочнике</a></>}</p>}
     {info && <p className="success" role="status">{info}</p>}
     <div className="inline-links">
       {records.length > 0 && <details><summary>Локальная история</summary><ul>{records.map(record =>

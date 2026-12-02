@@ -9,6 +9,7 @@ const articleKey = value => String(value ?? '').trim().normalize('NFC').toUpperC
 const titleKey = value => String(value ?? '').trim().normalize('NFC').toLocaleLowerCase('ru').replace(/\s+/gu, ' ');
 const empty = value => value == null || value === 0;
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
+const positive = value => Number.isFinite(value) && value > 0;
 
 function prepare(intent) {
   const { operationId, shipmentName, market, source, target } = intent || {};
@@ -104,6 +105,100 @@ function routeTransaction(dbFile, readOnly, work) {
       throw error;
     }
   } finally { db.close(); }
+}
+
+function areaTargetIds(target) {
+  return typeof target?.supplyId === 'string' && supplyId.test(target.supplyId) &&
+    typeof target.rowId === 'string' && target.rowId.length > 0 &&
+    target.rowId.length <= 240 && target.rowId.trim() === target.rowId;
+}
+
+function observedStore(row) {
+  const store = value => value === 1 || value === '1' ? '1' : value === 2 || value === '2' ? '2' : '';
+  const assigned = store(row.catalogStore);
+  const source = store(row.store);
+  return assigned && source && assigned !== source ? null : assigned || source;
+}
+
+function areaRepairState(db, { supplyId, rowId }) {
+  const supply = db.prepare(`SELECT name,market,department,status,kind,retired FROM printing_supplies WHERE id=?`).get(supplyId);
+  if (supply?.department !== 'roll' || supply.retired !== 0 || supply.status !== 'open' ||
+      !['stock', 'supply'].includes(supply.kind) || !['OZON', 'WB'].includes(supply.market)) return null;
+  const position = getPosition(db, supplyId, rowId);
+  if (!position || position.stock_archived || !positiveInt(position.plan)) return null;
+  const row = JSON.parse(position.payload);
+  const store = observedStore(row);
+  if (store === null || row.id !== rowId || row.plan !== position.plan ||
+      typeof row.article !== 'string' || !row.article.trim() ||
+      typeof row.machine !== 'string' || !row.machine.trim()) return null;
+  return {
+    payload: position.payload,
+    row,
+    target: {
+      supplyId, rowId, rawUid: typeof row.rawUid === 'string' ? row.rawUid : '',
+      revision: position.revision, supplyName: supply.name, department: supply.department,
+      kind: supply.kind, market: supply.market, store, article: row.article, machine: row.machine,
+      extension: typeof row.extension === 'string' ? row.extension : '', plan: position.plan,
+      size: typeof row.size === 'string' ? row.size : '',
+      widthM: positive(row.widthM) ? row.widthM : null,
+      heightM: positive(row.heightM) ? row.heightM : null,
+      sheetsInProduct: positiveInt(row.sheetsInProduct) ? row.sheetsInProduct : null,
+      areaPerPiece: positive(row.areaPerPiece) ? row.areaPerPiece : null,
+    },
+  };
+}
+
+export function inspectPrintingAreaRepair({ dbFile, target }) {
+  if (!areaTargetIds(target)) return { status:'unavailable' };
+  return routeTransaction(dbFile, true, db => {
+    const state = areaRepairState(db, target);
+    return state ? { status:'ready', target:state.target } : { status:'unavailable' };
+  });
+}
+
+function sizeInMeters(size) {
+  const match = /^(\d+(?:[.,]\d+)?)\s*[xх×]\s*(\d+(?:[.,]\d+)?)(?:\s*см)?$/iu.exec(size.trim());
+  if (!match) return [];
+  return match.slice(1).map(value => Number(value.replace(',', '.')) / 100);
+}
+
+const sameMeasurement = (stored, confirmed) => Math.abs(stored - confirmed) < 1e-9;
+const agreesWith = (stored, confirmed) => stored == null || sameMeasurement(stored, confirmed);
+const areaIdentity = ['supplyId', 'rowId', 'rawUid', 'supplyName', 'department', 'kind', 'market', 'store', 'article', 'machine', 'extension', 'plan'];
+
+export function applyPrintingAreaRepair({ dbFile, target, dimensions }) {
+  const { widthM, heightM, sheetsInProduct } = dimensions ?? {};
+  if (!areaTargetIds(target) || !Number.isSafeInteger(target.revision) || target.revision < 0 ||
+      !positive(widthM) || !positive(heightM) || !positiveInt(sheetsInProduct)) {
+    return { status:'conflict' };
+  }
+  const areaPerPiece = widthM * heightM * sheetsInProduct;
+  if (!positive(areaPerPiece)) return { status:'conflict' };
+  return routeTransaction(dbFile, false, db => {
+    const state = areaRepairState(db, target);
+    if (!state) return { status:'unavailable' };
+    const current = state.target;
+    if (areaIdentity.some(field => current[field] !== target[field])) return { status:'stale' };
+
+    const [existingWidth, existingHeight] = sizeInMeters(current.size);
+    if (!agreesWith(current.widthM, widthM) || !agreesWith(current.heightM, heightM) ||
+        !agreesWith(existingWidth, widthM) || !agreesWith(existingHeight, heightM) ||
+        (current.sheetsInProduct != null && current.sheetsInProduct !== sheetsInProduct)) return { status:'conflict' };
+    if (current.areaPerPiece != null) {
+      const applied = current.widthM != null && current.heightM != null &&
+        current.sheetsInProduct === sheetsInProduct && sameMeasurement(current.areaPerPiece, areaPerPiece);
+      return applied ? { status:'unchanged', target:current } : { status:'conflict' };
+    }
+    if (current.revision !== target.revision) return { status:'stale' };
+
+    const fields = { widthM, heightM, sheetsInProduct, areaPerPiece };
+    const update = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1
+      WHERE supply_id=? AND row_id=? AND revision=? AND payload=? AND stock_archived=0`);
+    const saved = update.run(JSON.stringify({ ...state.row, ...fields }), current.supplyId, current.rowId,
+      current.revision, state.payload);
+    return saved.changes === 1 ? { status:'applied', target:{ ...current, ...fields, revision:current.revision+1 } }
+      : { status:'stale' };
+  });
 }
 
 export function readPrintingRouteReceipt({ dbFile, intent }) {

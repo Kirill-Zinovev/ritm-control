@@ -609,7 +609,17 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       }
       if (reply.rejected) {
         setReload(value => value+1);
-        throw new Error(reply.message || 'Журнал отклонил запись.');
+        const failure = new Error(reply.message || 'Журнал отклонил запись.');
+        if (isRoll && request.operation === 'print' && failure.message === 'Проверьте листы на изделие, ширину и высоту.' &&
+            window.location.hostname.toLowerCase() === 'zzz') {
+          const rowIds = new Set(request.items.map(item => item.rowId));
+          const [row] = rowIds;
+          if (rowIds.size === 1 && row) {
+            const params = new URLSearchParams({page:'printing-parameters',supply:request.supplyId,row});
+            failure.repairUrl = `https://zzz:8671/?${params}`;
+          }
+        }
+        throw failure;
       }
       workGeneration.current++;
       if (isRoll && request.supplyId === id) rememberSupply(id);
@@ -753,7 +763,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       clearSelection();
       setFeedback({value:'Печать записана · '+showAmount(total)+' шт. · позиций '+result.confirmed});
     } catch (failure) {
-      setFeedback({error:true,value:failure.message || 'Не удалось записать работу по выбранным рулонам.'});
+      setFeedback({error:true,value:failure.message || 'Не удалось записать работу по выбранным рулонам.',repairUrl:failure.repairUrl});
     }
   }
 
@@ -941,7 +951,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
             id="article-details" aria-label="Рабочая панель" ref={articlePane} hidden={!detailVisible}>
             <button className="link detail-close" type="button" disabled={busy} onClick={closeDetail}>Свернуть панель</button>
             {feedback && <p className={'notice '+(feedback.error ? 'error' : 'success')}
-              role={feedback.error ? 'alert' : 'status'}>{feedback.value}</p>}
+              role={feedback.error ? 'alert' : 'status'}>{feedback.value}{feedback.repairUrl && <> <a href={feedback.repairUrl}
+                target="_blank" rel="noopener noreferrer">Исправить в справочнике</a></>}</p>}
             {allocationOpen ? <RollAllocation rows={assignmentRows} drafts={drafts} changeDraft={changeDraft}
               mode={rollMode} setMode={setRollMode} sharedName={sharedName} setSharedName={setSharedName}
               onSave={saveSelectedRolls} onBack={() => setAllocate(false)} blocked={blocked}/> : rollBatch ?
