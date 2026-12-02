@@ -75,6 +75,7 @@ async function packPrinting(dist) {
     { version: 32, feature: 'empty-stock-queues', commit: 'a676d44782de4308a99933a287dc7d143e1eaaa8' },
     { version: 33, feature: 'catalog-route-moves', commit: 'd81ea25e1a7de4c69bcf8413e81c81290202236b' },
     { version: 34, feature: 'warehouse-roll-groups', commit: '3eadbf4dfdbb3cd3a5e054b4e72e0e7024c31dfa' },
+    { version: 35, feature: 'visible-roll-allocation-actions', commit: 'c2ac440956dc9df0af921bca8b79a9b4e24ae3ff' },
   ];
   if (metadata.workerCommit !== metadata.clientCommit || !knownReleases.some(release =>
     metadata.version === release.version && metadata.feature === release.feature && metadata.clientCommit === release.commit
