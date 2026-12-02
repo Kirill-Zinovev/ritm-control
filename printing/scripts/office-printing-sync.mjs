@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { missingPrintingSupplies, insertPrintingSupply, retirePrintingSupplies } from "./office-print-inbox.mjs";
-import { pendingStockLists, syncPrintingStock } from "./office-stock-inbox.mjs";
+import { pendingStockLists, syncPrintingStock, validateStockLists } from "./office-stock-inbox.mjs";
 
 const mainRitm = "https://ritm-erp.zinovevkirill234.chatgpt.site";
 const feedPath = "/api/printing-workspace-feed";
@@ -61,19 +61,17 @@ export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainR
   async function syncStocks(department) {
     const list = await get({ department, stock: '1' });
     if (!list) return { deferred: true, changed: 0 };
-    if (!Array.isArray(list.supplies) ||
-        list.supplies.length !== 2 || new Set(list.supplies.map(supply => supply.destination)).size !== 2) {
-      throw new Error('Главный РИТМ не подтвердил оба списка запасов.');
-    }
+    const { stockMode } = list;
+    validateStockLists(list.supplies, department, stockMode);
     let changed = 0;
     for (const supply of pendingStockLists({ dbFile, supplies: list.supplies, sourceRevision: list.sourceRevision })) {
       const detail = await get({ department, stock: '1', supply: supply.id, revision: String(list.sourceRevision) });
       if (!detail || detail.sourceRevision !== list.sourceRevision) return { deferred: true, changed };
-      if (detail.id !== supply.id || !detail.detailsAvailable) {
+      if (detail.id !== supply.id || !detail.detailsAvailable || detail.stockMode !== stockMode) {
         throw new Error('Главный РИТМ не подтвердил состав запасов.');
       }
       changed += syncPrintingStock({ dbFile, supply, rows: detail.rows, archivedUids: detail.archivedUids,
-        department, sourceRevision: detail.sourceRevision }).changed;
+        department, sourceRevision: detail.sourceRevision, stockMode }).changed;
     }
     return { deferred: false, changed };
   }

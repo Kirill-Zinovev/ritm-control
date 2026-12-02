@@ -182,6 +182,97 @@ test('imports position state and existing receipts, preserves shop scope, and bl
   assert.equal((await h.call(list+'box&journal=1',null,use(login.cookie))).value.work.length,1);
 });
 
+test('local stock batches with repeated articles stay separate in Printing and the cutter queue', async t=>{
+  const folder=mkdtempSync(path.join(tmpdir(),'ritm-print-stock-batches-'));
+  const dbFile=path.join(folder,'printing.sqlite');
+  const h=host(t,{dbFile});
+  t.after(()=>{
+    for (const name of readdirSync(folder)) unlinkSync(path.join(folder,name));
+    rmdirSync(folder);
+  });
+  await transferPrinting(snapshot(),h.admin);
+  const oldRoll='fixture-warehouse-for-roll:1';
+  const first='ritm-stock-11111111-1111-4111-8111-111111111111:1';
+  const firstBox='ritm-stock-11111111-1111-4111-8111-111111111111:2';
+  const second='ritm-stock-22222222-2222-4222-8222-222222222222:1';
+  const idsFor = department => department==='roll' ? [first,...(revision>=2 ? [second] : [])] : [firstBox];
+  const rows = new Map([
+    [oldRoll, {rawUid:'legacy-stock-row',article:'SKU-B',plan:5,printed:5,cut:5,rolls:[]}],
+    [first, {rawUid:'first-stock-row',article:'SKU-B',plan:4,printed:0,cut:0,rolls:[],areaPerPiece:0.04}],
+    [firstBox, {rawUid:'first-stock-box-row',article:'SKU-A',plan:6,printed:0,cut:0,areaPerPiece:0.03}],
+    [second, {rawUid:'second-stock-row',article:'SKU-B',plan:6,printed:0,cut:0,rolls:[],areaPerPiece:0.04}],
+  ]);
+  let stockMode='local';
+  let revision=1;
+  const sync=createPrintingSync({dbFile,secret:hash,activatedAt:1,fetcher:async url=>{
+    const query=new URL(url).searchParams;
+    const department=query.get('department');
+    const metadata={stale:false,sourceRevision:revision};
+    if (!query.has('stock')) return Response.json({...metadata,supplies:[]});
+    const detail=query.get('supply');
+    const archived=revision===3 && detail===first;
+    if (detail) return Response.json({...metadata,stockMode,id:detail,detailsAvailable:true,
+      rows:rows.has(detail) && !archived ? [rows.get(detail)] : [],
+      archivedUids:archived ? [rows.get(first).rawUid] : []});
+    const legacy=[
+      {id:department==='roll' ? oldRoll : 'fixture-warehouse-for-box:1', name:'Запасы склад', destination:'warehouse'},
+      {id:'fixture-urgent-for-'+department+':1', name:'Срочные 2 этаж', destination:'urgent'},
+    ];
+    const batches=idsFor(department).map(id=>({
+      id,name:'Запасы склад · Заявка №'+(id===second ? 2 : 1),destination:'warehouse',
+    }));
+    return Response.json({...metadata,stockMode,supplies:[...legacy,...batches].map(group=>({
+      ...group,kind:'stock',market:'OZON',department,count:rows.has(group.id) && !(revision===3 && group.id===first) ? 1 : 0,
+    }))});
+  }});
+  assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:2});
+  const [{cookie:rollCookie},{cookie:boxCookie},{cookie:cutterCookie}]=await Promise.all([
+    h.login('roll'),h.login('box'),h.login('cutter'),
+  ]);
+  const rollDetail = async id => (await h.call(list+'roll&supply='+encodeURIComponent(id),null,use(rollCookie))).value;
+  const send = (payload) => h.call(write,{
+    department:'roll',supplyId:first,requestId:randomUUID(),...payload,
+  },use(rollCookie));
+  const initialRow=(await rollDetail(first)).rows[0];
+  const created=await send({command:'create',items:[
+    {rowId:initialRow.id,name:'д13',quantity:4,count:1,expectedPlan:4,expectedAllocated:0},
+  ]});
+  assert.equal(created.status,200);
+  const [roll]=created.value.patches[0].rolls;
+  const printed=await send({command:'work',operation:'print',items:[
+    {rowId:initialRow.id,rollId:roll.id,quantity:4,expectedQuantity:4,expectedActual:0},
+  ]});
+  assert.equal(printed.status,200);
+  revision=2;
+  stockMode=undefined;
+  assert.equal((await sync()).stocks.roll.status,'rejected');
+  stockMode='local';
+  assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:1});
+  assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:0});
+  const workspace=(await h.call(list+'roll',null,use(rollCookie))).value;
+  assert.deepEqual(workspace.supplies.filter(group=>group.kind==='stock').slice(0,2).map(group=>group.id),[second,first]);
+  const [legacy,one,two] = await Promise.all([oldRoll,first,second].map(rollDetail));
+  assert.deepEqual([legacy,one,two].map(({rows:[row]})=>[row.article,row.plan,row.printed,row.cut]),[
+    ['SKU-B',5,5,5],['SKU-B',4,4,0],['SKU-B',6,0,0],
+  ]);
+  const box=(await h.call(list+'box&supply='+encodeURIComponent(firstBox),null,use(boxCookie))).value;
+  assert.equal(box.rows[0].article,'SKU-A');
+  const ready=(await h.call(cutter,null,use(cutterCookie))).value.ready;
+  assert.deepEqual(ready.map(group=>group.supplyId),[first]);
+  const cutStock = (action,rolls) => h.call(cutterWork,{
+    action,requestId:randomUUID(),rolls:rollSelection(rolls),
+  },use(cutterCookie));
+  assert.equal((await cutStock('take',ready)).status,200);
+  const active=(await h.call(cutter,null,use(cutterCookie))).value.inProgress;
+  const cut=await cutStock('cut',active);
+  assert.equal(cut.status,200);
+  assert.equal((await rollDetail(first)).rows[0].cut,4);
+  revision=3;
+  assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:1});
+  assert.equal((await rollDetail(first)).rows[0].stockArchived,true);
+  assert.equal((await rollDetail(second)).rows[0].printed,0);
+});
+
 test('confirmed local retirement hides Box and Roll tasks and blocks stale work without changing KPIs or journals', async t=>{
   const folder=mkdtempSync(path.join(tmpdir(),'ritm-print-retirement-'));
   const dbFile=path.join(folder,'printing.sqlite');

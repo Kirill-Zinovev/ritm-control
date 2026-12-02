@@ -2,8 +2,39 @@ import { createHash } from 'node:crypto';
 import { availableToCut, normalizedRow, printDatabase } from './office-print-inbox.mjs';
 
 const destinations = { warehouse: 'Запасы склад', urgent: 'Срочные 2 этаж' };
+const supplyIdPattern = /^[\w-]{20,100}:\d{1,16}$/;
+const batchIdPattern = /^ritm-stock-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}:([12])$/i;
 const validUid = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 240;
 const key = value => value.trim().normalize('NFC').toUpperCase();
+
+function stockListNumber(supply, department, stockMode) {
+  const invalid = () => new Error('Источник списка запасов не подтверждён.');
+  if (!['box', 'roll'].includes(department) || supply?.department !== department || supply.kind !== 'stock' ||
+      typeof supply.id !== 'string' || !supplyIdPattern.test(supply.id) || supply.market !== 'OZON' ||
+      !Object.hasOwn(destinations, supply.destination) || typeof supply.name !== 'string') throw invalid();
+  const title = destinations[supply.destination];
+  if (!supply.id.toLowerCase().startsWith('ritm-stock-') && supply.name === title) return 0;
+  const section = batchIdPattern.exec(supply.id)?.[1];
+  const prefix = title + ' · Заявка №';
+  const number = supply.name.startsWith(prefix) ? supply.name.slice(prefix.length) : '';
+  if (stockMode !== 'local' || section !== (department === 'roll' ? '1' : '2') ||
+      !/^[1-9]\d*$/.test(number) || !Number.isSafeInteger(Number(number))) throw invalid();
+  return Number(number);
+}
+
+export function validateStockLists(supplies, department, stockMode) {
+  const invalid = () => new Error('Главный РИТМ не подтвердил списки запасов.');
+  if (!Array.isArray(supplies) || (stockMode !== 'local' && supplies.length !== 2)) throw invalid();
+  const ids = new Set(), names = new Set(), legacy = new Set();
+  for (const supply of supplies) {
+    const number = stockListNumber(supply, department, stockMode);
+    if (ids.has(supply.id) || names.has(supply.name)) throw invalid();
+    ids.add(supply.id);
+    names.add(supply.name);
+    if (!number) legacy.add(supply.destination);
+  }
+  if (legacy.size !== Object.keys(destinations).length) throw invalid();
+}
 
 function stockRows(supply, rows, archivedUids) {
   if (!Array.isArray(rows) || rows.length !== supply.count || !Array.isArray(archivedUids) ||
@@ -46,10 +77,9 @@ export function pendingStockLists({ dbFile, supplies, sourceRevision }) {
   }
 }
 
-export function syncPrintingStock({ dbFile, supply, rows, archivedUids, department, sourceRevision }) {
-  if (!['box', 'roll'].includes(department) || supply?.department !== department || supply.kind !== 'stock' ||
-      destinations[supply.destination] !== supply.name || !/^[\w-]{20,100}:\d{1,16}$/.test(supply.id) ||
-      supply.market !== 'OZON' || !Number.isSafeInteger(sourceRevision) || sourceRevision <= 0) {
+export function syncPrintingStock({ dbFile, supply, rows, archivedUids, department, sourceRevision, stockMode }) {
+  const batchNumber = stockListNumber(supply, department, stockMode);
+  if (!Number.isSafeInteger(sourceRevision) || sourceRevision <= 0) {
     throw new Error('Источник списка запасов не подтверждён.');
   }
   const { active, archived } = stockRows(supply, rows, archivedUids);
@@ -75,8 +105,8 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
           WHERE id=?`).run(supply.destination, sourceRevision, status, supply.id);
       } else {
         db.prepare(`INSERT INTO printing_supplies(id,name,department,status,sort_order,market,kind,stock_destination,stock_source_revision)
-          VALUES (?,?,?,?,0,?,'stock',?,?)`)
-          .run(supply.id, supply.name, department, status, supply.market, supply.destination, sourceRevision);
+          VALUES (?,?,?,?,?,?,'stock',?,?)`)
+          .run(supply.id, supply.name, department, status, -batchNumber, supply.market, supply.destination, sourceRevision);
       }
       const saved = db.prepare('SELECT row_id, sort_order, payload, stock_archived FROM printing_positions WHERE supply_id=?').all(supply.id);
       const byUid = new Map();
