@@ -15,13 +15,20 @@ function lineKey(row, source) {
   return JSON.stringify([source, row.spreadsheetId, row.sheetId, sku(row.article)]);
 }
 
-function dimensionsFrom(card, order) {
-  const match = /^(\d+(?:[.,]\d+)?)\s*[×xх]\s*(\d+(?:[.,]\d+)?)$/iu.exec(String(card?.size ?? "").trim());
+export function parsePrintingCatalogSize(value) {
+  const match = /^(\d+(?:[.,]\d+)?)\s*[×xх]\s*(\d+(?:[.,]\d+)?)(?:\s*см)?$/iu.exec(String(value ?? "").trim());
   if (!match) return null;
   const widthM = Number(match[1].replace(",", ".")) / 100;
   const heightM = Number(match[2].replace(",", ".")) / 100;
+  return positive(widthM) && positive(heightM) ? { widthM, heightM } : null;
+}
+
+function dimensionsFrom(card, order) {
+  const size = parsePrintingCatalogSize(card?.size);
+  if (!size) return null;
+  const { widthM, heightM } = size;
   const sheetsInProduct = Number(card.sheetsPerUnit);
-  if (!positive(widthM) || !positive(heightM) || !Number.isSafeInteger(sheetsInProduct) || sheetsInProduct <= 0 ||
+  if (!Number.isSafeInteger(sheetsInProduct) || sheetsInProduct <= 0 ||
       !agrees(order.widthM, widthM) || !agrees(order.heightM, heightM) ||
       (order.sheetsInProduct != null && order.sheetsInProduct !== sheetsInProduct)) return null;
   const plannedArea = order.quantity * widthM * heightM * sheetsInProduct;

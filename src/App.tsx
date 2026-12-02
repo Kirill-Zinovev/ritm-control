@@ -88,6 +88,7 @@ const LiveSuppliesWorkspace = lazy(() =>
 );
 const AICenter = lazy(() => import("./AICenter").then((module) => ({ default: module.AICenter })));
 const StockWorkspace = lazy(() => import("./StockWorkspace"));
+const PrintingAreaRepair = lazy(() => import("./PrintingAreaRepair"));
 const ArkadySettings = lazy(() => import("./ArkadySettings"));
 const HelpWorkspace = lazy(() => import("./HelpWorkspace"));
 const FirstVisitWelcome = lazy(() => import("./FirstVisitWelcome"));
@@ -125,6 +126,7 @@ const TITLES: Record<Page, string> = {
   overview: "Обзор производства",
   assembly: "Сборщики",
   printing: "Печать",
+  "printing-parameters": "Параметры задания печати",
   production: "Производство",
   machines: "Загрузка станков",
   stock: "Склад",
@@ -139,6 +141,7 @@ const SUBTITLES: Record<Page, string> = {
   overview: "Вся смена на одном экране",
   assembly: "Производительность сотрудников · фактические дневные итоги",
   printing: "Фактический выпуск · сезонная и рулонная печать",
+  "printing-parameters": "Сверка размеров и площади со справочником товаров",
   production: "План и выполненное по каждому артикулу",
   machines: "Поставки, участки и прогресс по станкам",
   stock: "Готовый товар, ячейки хранения и свободный остаток",
@@ -165,9 +168,11 @@ function writeStorage(key: string, value: unknown) {
 }
 function initialPage(): Page {
   const value = new URLSearchParams(location.search).get("page");
+  if (value === "printing-parameters") return value;
   return NAV.some((n) => n.id === value) ? (value as Page) : "overview";
 }
 function accessiblePage(page: Page, role: string | null, localProduction: boolean): Page {
+  if (page === "printing-parameters") return localProduction && (role === "owner" || role === "manager") ? page : "printing";
   if (page !== "intelligence") return page;
   if (localProduction) return "sources";
   return role === "manager" ? "overview" : page;
@@ -238,7 +243,7 @@ function AppShell() {
   const [real, setReal] = useState<Dataset>(() =>
     readStorage("ritm-real-v1", emptyDataset()),
   );
-  const live = useLivePrinting(page !== "intelligence" && page !== "help", {
+  const live = useLivePrinting(page !== "intelligence" && page !== "help" && page !== "printing-parameters", {
     refreshOnOpen: page === "overview" && mode === "imported",
   });
   const d1PrintingWork = useD1PrintingWork((page === "printing" || page === "overview") && mode === "imported", date, period);
@@ -1064,7 +1069,7 @@ function AppShell() {
                 <span>Меню</span>
               </button>
               <h1>{TITLES[page]}</h1>
-              {page !== "intelligence" && page !== "arkady" && page !== "help" && (
+              {page !== "intelligence" && page !== "arkady" && page !== "help" && page !== "printing-parameters" && (
                 <Badge
                   tone={
                     page === "assembly"
@@ -1108,7 +1113,7 @@ function AppShell() {
           </div>
           {page !== "help" && page !== "intelligence" &&
             page !== "assembly" &&
-            page !== "production" && page !== "machines" && page !== "stock" && page !== "arkady" && (
+            page !== "production" && page !== "machines" && page !== "stock" && page !== "arkady" && page !== "printing-parameters" && (
               <div className="header-controls">
                 <div
                   className="segments"
@@ -1140,7 +1145,7 @@ function AppShell() {
               </div>
             )}
         </header>
-        {page !== "help" && page !== "intelligence" && page !== "assembly" && page !== "machines" && page !== "arkady" && (
+        {page !== "help" && page !== "intelligence" && page !== "assembly" && page !== "machines" && page !== "arkady" && page !== "printing-parameters" && (
           <div className="context-bar">
             {page !== "sources" && (
               <span>
@@ -1181,14 +1186,14 @@ function AppShell() {
             </div>
           </div>
         )}
-        {arkadyNewsOpen && (
+        {page !== "printing-parameters" && arkadyNewsOpen && (
           <PageErrorBoundary quiet>
             <Suspense fallback={null}>
               <ArkadyWhatsNew open={arkadyNewsOpen} onClose={dismissArkadyNews} onOpenArkady={openArkadyFromNews} />
             </Suspense>
           </PageErrorBoundary>
         )}
-        {canSeeArkadyNews && !arkadyNewsOpen && dismissedArkadyNews !== arkadyNewsKey && (
+        {page !== "printing-parameters" && canSeeArkadyNews && !arkadyNewsOpen && dismissedArkadyNews !== arkadyNewsKey && (
           <PageErrorBoundary quiet>
             <Suspense fallback={null}>
               <FirstVisitWelcome key={firstVisitIdentity} identity={firstVisitIdentity} onOpen={() => go("help")} />
@@ -1208,6 +1213,7 @@ function AppShell() {
         </Suspense>}
         {page === "arkady" && <Suspense fallback={<section className="panel"><Busy label="Открываю настройки…" /></section>}><ArkadySettings /></Suspense>}
         {page === "reserves" && <Suspense fallback={<section className="panel"><Busy label="Загружаю запасы…" /></section>}><StockWorkspace /></Suspense>}
+        {page === "printing-parameters" && <Suspense fallback={<section className="panel"><Busy label="Загружаю параметры задания…" /></section>}><PrintingAreaRepair /></Suspense>}
         {page === "overview" && mode === "imported" && (
           <OverviewDashboard live={live.value} liveError={live.error}
             printEvents={printingReport?.events} printJournalPending={!d1PrintingWork || ["syncing", "stale"].includes(d1PrintingWork.state)}

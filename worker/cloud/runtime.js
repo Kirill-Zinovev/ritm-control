@@ -24,6 +24,7 @@ import { hasSupplyReadSignature, matchesSupplyReadSignature } from "./ritmSupply
 import { printingReadModel } from "./printing-workspace/read-model.mjs";
 import { isPrintingWorkMonth, readD1FbsFboSheets, readD1PrintingWork } from "./printingD1Work.js";
 import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingArea.js";
+import { printingAreaRepair, printingAreaRepairPath } from "./printingAreaRepair.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
@@ -98,6 +99,7 @@ function managerRouteAllowed(method, path) {
     "/api/assembly-transfers/sources", "/api/assembly-transfers/links",
     "/api/assembly-transfers/source", "/api/assembly-transfers/operation",
     "/api/production-controls", "/api/printing/revision",
+    printingAreaRepairPath,
     "/api/production-tabs",
     "/api/assembly-only-items",
     "/api/assembly-only-catalog",
@@ -114,6 +116,7 @@ function managerRouteAllowed(method, path) {
     "/api/warehouse/dispatch",
     "/api/warehouse/dispatch/batch",
     "/api/warehouse/export",
+    printingAreaRepairPath,
     "/api/production-controls",
     "/api/assembly-only-items",
     "/api/shipment-locks",
@@ -853,6 +856,13 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (!principal || !["owner", "manager"].includes(principal.role))
         throw new CloudError("production_dispatch_forbidden", "Войдите в РИТМ, чтобы увидеть отгрузки.", 403);
       return json(await readAssemblyDispatchReport(await readJson(request, 8192), bindings, { fetcher }));
+    }
+    if (path === printingAreaRepairPath) {
+      methods(request, ["GET", "POST"]);
+      if (!localProduction) throw localRouteUnavailable();
+      if (!["owner", "manager"].includes(principal?.role))
+        throw new CloudError("printing_area_repair_forbidden", "Проверка площади доступна руководителю РИТМа.", 403);
+      return await printingAreaRepair(request, url, bindings, new CloudStore(bindings.DB), { fetcher });
     }
     if (path === "/api/printing" && url.searchParams.get("view") === "fbs-fbo") {
       methods(request, ["GET"]);

@@ -1,0 +1,56 @@
+.printing-area-repair {
+  max-inline-size: 760px;
+}
+
+.printing-area-repair .panel-heading p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+.printing-area-repair .notice {
+  margin: 0 18px 14px;
+}
+
+.printing-area-job-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding: 0 19px;
+  margin: 0 0 16px;
+}
+
+.printing-area-job-facts dt {
+  font-size: .85em;
+  color: var(--muted);
+}
+
+.printing-area-job-facts dd {
+  margin: 4px 0 0;
+  font-weight: 650;
+}
+
+.printing-area-comparison {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: start;
+}
+
+.printing-area-comparison th,
+.printing-area-comparison td {
+  padding: 10px clamp(8px, 2vw, 19px);
+  border-top: 1px solid var(--border);
+  text-align: start;
+}
+
+.printing-area-comparison thead {
+  background: var(--surface-muted);
+}
+
+.printing-area-comparison td {
+  font-variant-numeric: tabular-nums;
+}
+
+.printing-area-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

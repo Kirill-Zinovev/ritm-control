@@ -4,6 +4,7 @@ export type Page =
   | "overview"
   | "assembly"
   | "printing"
+  | "printing-parameters"
   | "production"
   | "machines"
   | "stock"

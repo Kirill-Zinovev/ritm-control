@@ -16,6 +16,11 @@ const printingOrigin = "https://ritm-print-d1.zinovevkirill234.chatgpt.site";
 const assemblyFeed = "/api/assembly-v2/feed";
 const arkadyTickPath = "/api/arkady/local-tick";
 const catalogRouteTickPath = "/api/printing-workspace-route-tick";
+const printingRoutePaths = new Set(["/route-probe", "/route-apply", "/route-receipt", "/route-cancel"]);
+const printingAreaPaths = new Map([
+  ["/area-repair-probe", "inspectPrintingAreaRepair"],
+  ["/area-repair-apply", "applyPrintingAreaRepair"],
+]);
 const bitrixOrigin = "https://kaleidoskop.bitrix24.ru";
 const bitrixMethods = new Set([
   "imbot.chat.user.list", "imbot.message.add", "imbot.v2.File.upload",
@@ -395,14 +400,20 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     const printingState = async request => {
       if (!printingDb) return new Response(null, { status: 503 });
       const url = new URL(request.url);
+      const areaAction = printingAreaPaths.get(url.pathname);
       if (url.origin !== "https://printing.internal" ||
-          !["/route-probe", "/route-apply", "/route-receipt", "/route-cancel"].includes(url.pathname)) return readPrinting(request);
+          (!areaAction && !printingRoutePaths.has(url.pathname))) return readPrinting(request);
       if (!printingRoute || request.method !== "POST" || url.search) return new Response(null, { status: 404 });
       try {
         const content = await request.text();
         if (Buffer.byteLength(content) > 16000) return new Response(null, { status: 413 });
         const value = JSON.parse(content);
         const dbFile = filenames.printing;
+        if (areaAction) {
+          const action = printingRoute[areaAction];
+          if (typeof action !== "function") return new Response(null, { status: 503 });
+          return Response.json(await action({ dbFile, target: value.target, dimensions: value.dimensions }));
+        }
         if (url.pathname === "/route-probe") {
           return Response.json({ ok: true, source: printingRoute.inspectPrintingRouteSource({ dbFile, source: value.source }) });
         }
@@ -414,7 +425,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         }
         return Response.json({ ok: true, result: printingRoute.applyPrintingRoute({ dbFile, intent: value.intent }) });
       } catch {
-        return Response.json({ ok: false, code: "printing-route-unavailable" }, { status: 409 });
+        const code = areaAction ? "printing-area-unavailable" : "printing-route-unavailable";
+        return Response.json({ ok: false, code }, { status: 409 });
       }
     };
     const mainScript = path.join(mainFolder, "server", "index.js");
