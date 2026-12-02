@@ -5,6 +5,10 @@ import { warehouseCartonFingerprint } from "../../src/warehouseFingerprint.js";
 import { warehouseVisualNumberKey } from "../../src/warehouseNumber.js";
 import { readWarehouseForDispatch } from "./warehouse.js";
 import { listWarehouseCartonDispatch } from "./warehouseDispatch.js";
+import { readLocalSupplyReceipts } from "./localProduction.js";
+
+const shipmentIdPattern = /^RITM-(?:ROLL-\d+|BOX-\d+|SUPPLY-[a-f0-9-]{36})$/i;
+const cacheKind = (local) => local ? "local-warehouse-v2" : "warehouse-v2";
 
 export function legacyCartonComparison(box) {
   const contents = box.contents
@@ -52,10 +56,11 @@ function validBox(box, kind) {
 export async function readAssemblyV2Warehouse(
   bindings,
   store,
-  { fetcher = fetch, force = false } = {},
+  { fetcher = fetch, force = false, local = false } = {},
 ) {
   if (!assemblyV2Configured(bindings)) return null;
-  const cached = await store.snapshot("warehouse-v2");
+  const kindKey = cacheKind(local);
+  const cached = await store.snapshot(kindKey);
   if (!force && cached && store.now() - cached.at < 15000)
     return { ...cached.value, stale: false };
   try {
@@ -144,8 +149,8 @@ export async function readAssemblyV2Warehouse(
       };
       let lease;
       try {
-        lease = await store.acquire("refresh:warehouse-v2", 15000);
-        await store.saveSnapshot("warehouse-v2", value, lease);
+        lease = await store.acquire("refresh:" + kindKey, 15000);
+        await store.saveSnapshot(kindKey, value, lease);
       } finally {
         if (lease) await store.release(lease);
       }
@@ -170,6 +175,61 @@ export async function readAssemblyV2Warehouse(
     };
   }
 }
+
+function blockDuplicateNumbers(boxes, message) {
+  const groups = new Map();
+  for (const box of boxes) {
+    const key = warehouseVisualNumberKey(box.number);
+    const group = groups.get(key) || [];
+    group.push(box);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    if (group.length > 1) {
+      for (const box of group) {
+        box.ready = false;
+        box.dispatchBlocked = true;
+        box.issues = [...box.issues, message];
+      }
+    }
+  }
+  return boxes;
+}
+
+export async function readLocalAssemblyWarehouse(bindings, store, { fetcher, force } = {}) {
+  const modern = await readAssemblyV2Warehouse(bindings, store, { fetcher, force, local: true });
+  if (!modern?.checkedAt) {
+    throw new CloudError("local_warehouse_unavailable", "Не удалось получить короба из местной «RITM Сборка». Повторите обновление.", 503);
+  }
+  const { retiredIds } = await readLocalSupplyReceipts(store);
+  const project = (box) => {
+    const retired = retiredIds.has(box.shipmentId) || box.contents.some(item => retiredIds.has(item.shipmentId));
+    const dispatchBlocked = box.sourceKind === "direction" && (retired || box.dispatchBlocked || box.archivedSourceUnavailable ||
+      box.reserved || box.historicalSnapshotMissing || !shipmentIdPattern.test(box.shipmentId));
+    return {
+      ...box,
+      sourceStale: modern.stale,
+      dispatchBlocked: Boolean(dispatchBlocked),
+      ready: box.ready && !dispatchBlocked,
+      ...(retired && { issues: [...box.issues, "Исходная поставка снята с работы."] }),
+    };
+  };
+  const duplicates = "Номер короба повторяется в «RITM Сборка». Требуется сверка.";
+  return {
+    ok: true,
+    schemaVersion: 1,
+    checkedAt: modern.checkedAt,
+    stale: modern.stale,
+    ...(modern.staleReason && { staleReason: modern.staleReason }),
+    cartons: blockDuplicateNumbers(modern.cartons.map(project), duplicates),
+    stockCartons: blockDuplicateNumbers(modern.stockCartons.map(project), duplicates),
+    cancelledCount: 0,
+    issues: [],
+    catalogAvailable: true,
+    assemblyV2: { checkedAt: modern.checkedAt, revision: modern.revision, stale: modern.stale },
+  };
+}
+
 export function mergeAssemblyWarehouses(legacy, modern) {
   if (!modern) return legacy;
   const merge = (oldBoxes, newBoxes) => {
@@ -182,9 +242,7 @@ export function mergeAssemblyWarehouses(legacy, modern) {
     for (const box of newBoxes) {
       if (
         box.sourceKind === "direction" &&
-        !/^RITM-(?:ROLL-\d+|BOX-\d+|SUPPLY-[a-f0-9-]{36})$/i.test(
-          box.shipmentId,
-        )
+        !shipmentIdPattern.test(box.shipmentId)
       )
         continue;
       const current = byId.get(box.id),
@@ -223,23 +281,7 @@ export function mergeAssemblyWarehouses(legacy, modern) {
           });
       }
     }
-    const boxes = [...byId.values()],
-      numbers = new Map();
-    for (const box of boxes) {
-      const key = warehouseVisualNumberKey(box.number);
-      numbers.set(key, [...(numbers.get(key) || []), box]);
-    }
-    for (const same of numbers.values())
-      if (same.length > 1)
-        for (const box of same) {
-          box.ready = false;
-          box.dispatchBlocked = true;
-          box.issues = [
-            ...box.issues,
-            "Номер короба повторяется в обеих версиях сборки. Требуется сверка.",
-          ];
-        }
-    return boxes;
+    return blockDuplicateNumbers([...byId.values()], "Номер короба повторяется в обеих версиях сборки. Требуется сверка.");
   };
   return {
     ...legacy,
@@ -273,7 +315,7 @@ export function reconcileArchivedWarehouse(legacy, modern, dispatch = new Map())
     const badLegacy = (old.issues || []).some((issue) => !safeCatalogIssues.has(issue));
     const storeInNumber = String(old.number || "").match(/^(\d+)/)?.[1] || "";
     const sameBox = copy && copy.sourceSystem === "assembly-v2" && copy.sourceKind === "direction" &&
-      /^RITM-(?:ROLL-\d+|BOX-\d+|SUPPLY-[a-f0-9-]{36})$/i.test(old.shipmentId || "") &&
+      shipmentIdPattern.test(old.shipmentId || "") &&
       copy.shipmentId === old.shipmentId && copy.number === old.number && copy.directionId === old.directionId && copy.market === old.market &&
       copy.createdAt === old.createdAt && copy.closedAt === old.closedAt &&
       copy.legacyBaseline === legacyCartonComparison(old) &&
@@ -297,8 +339,13 @@ export async function warehouseForSelection(
   ids,
   bindings,
   store,
-  { fetcher = fetch, reader } = {},
+  { fetcher = fetch, reader, local = false } = {},
 ) {
+  if (local) {
+    const warehouse = await readLocalAssemblyWarehouse(bindings, store, { fetcher, force: true });
+    validateWarehouseSelection(ids, warehouse.cartons);
+    return warehouse;
+  }
   const [modern, legacy] = await Promise.all([
     readAssemblyV2Warehouse(bindings, store, { fetcher, force: true }),
     ids.every((id) => id.startsWith("av2:"))
@@ -311,6 +358,11 @@ export async function warehouseForSelection(
   const known = new Set(merged.cartons.map((box) => box.id));
   const archived = hasArchived ? reconcileArchivedWarehouse(legacy, modern, dispatch).filter((box) => !known.has(box.id)) : [];
   const cartons = [...merged.cartons, ...archived];
+  validateWarehouseSelection(ids, cartons);
+  return { ...merged, cartons };
+}
+
+function validateWarehouseSelection(ids, cartons) {
   const numbers = new Map();
   for (const box of cartons) {
     const key = warehouseVisualNumberKey(box.number);
@@ -325,13 +377,12 @@ export async function warehouseForSelection(
         409,
       );
   }
-  return { ...merged, cartons };
 }
 export async function dispatchAssemblyV2(
   box,
   input,
   bindings,
-  { fetcher = fetch } = {},
+  { fetcher = fetch, local = false } = {},
 ) {
   if (box.sourceSystem !== "assembly-v2" || !box.assemblyV2Id)
     throw new CloudError(
@@ -367,7 +418,7 @@ export async function dispatchAssemblyV2(
         "Отправка в «RITM Сборка» не подтверждена. Обновите склад перед повтором.",
       response.status === 409 ? 409 : 503,
     );
-  await bindings.DB?.prepare("update cloud_snapshots set updated_at=0 where kind='warehouse-v2'").run();
+  await bindings.DB?.prepare("update cloud_snapshots set updated_at=0 where kind=?").bind(cacheKind(local)).run();
   return {
     ...body.dispatch,
     shipmentId: box.shipmentId,

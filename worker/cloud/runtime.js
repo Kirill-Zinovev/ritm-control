@@ -5,7 +5,7 @@ import {receiveAssemblyV2Events,readAssemblyV2Events,overlayPrintingV2} from './
 import {readAssemblyV2Report} from './assemblyV2Report.js';
 import { readAssemblyDispatchReport } from './assemblyDispatchReport.js';
 import {drainAssemblyV2,queueSnapshotDelivery,supplyDeliveryStatus} from './assemblyV2Delivery.js';
-import {readAssemblyV2Warehouse,mergeAssemblyWarehouses,reconcileArchivedWarehouse,warehouseForSelection,dispatchAssemblyV2} from './assemblyV2Warehouse.js';
+import {readAssemblyV2Warehouse,readLocalAssemblyWarehouse,mergeAssemblyWarehouses,reconcileArchivedWarehouse,warehouseForSelection,dispatchAssemblyV2} from './assemblyV2Warehouse.js';
 import {prepareWarehouseExport,readWarehouseExports} from './warehouseExports.js';
 import { forecastStocks, readAssemblyStocks } from './assemblyStock.js';
 import {executeProductionMove,cancelProductionMove,lookupProductionMove,productionMoveSummary,finalizeConfirmedProductionMove} from './productionMove.js';
@@ -41,7 +41,7 @@ import { cancelProductionControl, cancelProductionControlBatch, completeAssembly
 import { externalLease } from "./externalLease.js";
 import { recordCutover } from "./cutover.js";
 import { exportCloud } from "./export.js";
-import { activeWarehouseShipmentIds, activeWarehouseShipmentInfo, readWarehouseSnapshot, readWarehouseForDispatch } from "./warehouse.js";
+import { activeWarehouseShipmentIds, activeWarehouseShipmentInfo, readWarehouseSnapshot } from "./warehouse.js";
 import { warehouseCartonFingerprint } from '../../src/warehouseFingerprint.js';
 import { listWarehouseCartonDispatch, listWarehouseDispatchSnapshots, setWarehouseCartonDispatch } from "./warehouseDispatch.js";
 import { activeShipmentIds as activePrintingShipmentIds, listShipmentLocks, normalizeShipmentIds, setShipmentLocks } from "./shipmentLocks.js";
@@ -523,6 +523,123 @@ function scheduleStockSnapshotRefresh(ctx, bindings, store, fetcher) {
   })().catch(failure => console.warn("zzz_stock_refresh", failure?.code || "refresh_failed")));
 }
 
+const warehouseRoutes = new Set([
+  "/api/warehouse", "/api/warehouse/dispatch", "/api/warehouse/dispatch/batch",
+  "/api/warehouse/export", "/api/warehouse/exports",
+]);
+
+async function warehouseApi(request, url, bindings, store, principal, { fetcher, local }) {
+  const path = url.pathname;
+  if (local && !["owner", "manager"].includes(principal?.role)) {
+    throw new CloudError("manager_required", "Войдите в РИТМ, чтобы открыть склад.", 401);
+  }
+  if(path==='/api/warehouse/export'||path==='/api/warehouse/exports'){
+    if(principal?.role!=='owner'&&principal?.role!=='manager')throw new CloudError('manager_required','Выгрузки доступны владельцу и менеджеру.',401);
+    if(path.endsWith('/exports')){methods(request,['GET']);return json({ok:true,...(url.searchParams.get('id')?{snapshot:await readWarehouseExports(bindings.DB,url.searchParams.get('id'))}:{exports:await readWarehouseExports(bindings.DB)})});}
+    methods(request,['POST']);
+    return json({ok:true,snapshot:await prepareWarehouseExport(await readJson(request,2_000_000),bindings,store,{actor:principal.id||principal.username||'owner',fetcher,local})});
+  }
+  if (path === "/api/warehouse") {
+    methods(request, ["GET"]);
+    if (local) return json(await readLocalAssemblyWarehouse(bindings, store, {
+      fetcher, force: url.searchParams.get("refresh") === "1",
+    }));
+    const modernPromise=readAssemblyV2Warehouse(bindings,store,{fetcher,force:url.searchParams.get('refresh')==='1'});
+    let snapshot;
+    try {
+      const printing = await readSnapshot("printing", url, bindings, store, { fetcher });
+      snapshot = await readWarehouseSnapshot(url, bindings, store, {
+        fetcher, activeShipmentIds: activeWarehouseShipmentIds(printing),
+        shipmentInfo: activeWarehouseShipmentInfo(printing),
+        rosterStale: printing.stale === true || printing.refreshFailed === true,
+      });
+    }catch(error){
+      const cached=await store.snapshot('warehouse');
+      snapshot={...(cached?.value||{ok:true,schemaVersion:1,checkedAt:new Date(store.now()).toISOString(),cartons:[],stockCartons:[],cancelledCount:0,issues:[],catalogAvailable:true}),stale:true,staleReason:'Архив сборки временно недоступен. Состав архивных коробов нужно проверить.'};
+      delete snapshot.activeShipmentIds;delete snapshot.activeShipmentFingerprint;
+    }
+    const [dispatch, savedCartons] = await Promise.all([listWarehouseCartonDispatch(bindings.DB), listWarehouseDispatchSnapshots(bindings.DB)]);
+    const cartons = snapshot.cartons.map((carton) => {
+      const state = dispatch.get(carton.id);
+      return {
+        ...(state?.status === "sent" && state.shipmentId === carton.shipmentId ? savedCartons.get(carton.id) || carton : carton),
+        dispatchStatus: state?.shipmentId === carton.shipmentId ? state.status : "pending",
+        sentAt: state?.shipmentId === carton.shipmentId ? state.sentAt : null,
+        dispatchChangedAt: state?.shipmentId === carton.shipmentId ? state.changedAt : null,
+        dispatchChangedBy: state?.shipmentId === carton.shipmentId ? state.changedBy : null,
+      };
+    });
+    const known = new Set(cartons.map(box => box.id));
+    for (const [id, saved] of savedCartons) {
+      const state = dispatch.get(id);
+      if (!known.has(id) && state?.status === "sent" && state.shipmentId === saved.shipmentId)
+        cartons.push({ ...saved, dispatchStatus: "sent", sentAt: state.sentAt, dispatchChangedAt: state.changedAt, dispatchChangedBy: state.changedBy, archivedSourceUnavailable: true });
+    }
+    const modern = await modernPromise;
+    const legacy = { ...snapshot, cartons };
+    const merged = mergeAssemblyWarehouses(legacy, modern);
+    const visible = new Set(merged.cartons.map(box => box.id));
+    const archivedCartons = reconcileArchivedWarehouse(legacy, modern, dispatch).filter(box => !visible.has(box.id));
+    return json({ ...merged, archivedCartons });
+  }
+  if (path === "/api/warehouse/dispatch") {
+    methods(request, ["POST"]);
+    if (principal?.role !== "owner" && principal?.role !== "manager")
+      throw new CloudError("manager_required", "Войдите в RITM как владелец или менеджер, чтобы изменить статус короба.", 401);
+    const input = await readJson(request, 204800);
+    const cartonId = typeof input?.cartonId === "string" ? input.cartonId.trim() : "";
+    const shipmentId = typeof input?.shipmentId === "string" ? input.shipmentId.trim() : "";
+    const status = input?.status;
+    if (!cartonId || !shipmentId || !["sent", "pending"].includes(status))
+      throw new CloudError("warehouse_dispatch_invalid", "Укажите короб, поставку и нужный статус.", 400);
+
+    const snapshot = await warehouseForSelection([cartonId],bindings,store,{fetcher,local});
+    const carton = snapshot.cartons.find((row) => row.id === cartonId && row.shipmentId === shipmentId);
+    if (!carton) throw new CloudError("warehouse_carton_not_found", "Короб или поставка уже изменились. Обновите склад.", 404);
+    if ((local || input.fingerprint !== undefined) && (typeof input.fingerprint !== 'string' || input.fingerprint.length > 200000 || warehouseCartonFingerprint(carton) !== input.fingerprint))
+      throw new CloudError('warehouse_carton_changed', 'Состав короба изменился. Обновите его перед отправкой.', 409);
+    if (status === "sent" && carton.status !== "closed")
+      throw new CloudError("warehouse_carton_not_closed", "Отправить можно только закрытый короб.", 409);
+    if(carton.sourceSystem==='assembly-v2')return json({ok:true,dispatch:await dispatchAssemblyV2(carton,{key:input.commandKey,status,changedBy:principal.displayName||principal.username||principal.id||'Менеджер'},bindings,{fetcher,local})});
+    const updated = await setWarehouseCartonDispatch(bindings.DB, {
+      cartonId,
+      shipmentId,
+      status,
+      changedBy: principal.displayName || principal.username || principal.id || "Менеджер",
+      cartonSnapshot: status === "sent" ? carton : null,
+    });
+    return json({ ok: true, dispatch: updated });
+  }
+  if (path === "/api/warehouse/dispatch/batch") {
+    methods(request, ["POST"]);
+    if (principal?.role !== "owner" && principal?.role !== "manager")
+      throw new CloudError("manager_required", "Войдите как владелец или менеджер.", 401);
+    const input = await readJson(request, 2000000);
+    const requested = Array.isArray(input?.cartons) ? input.cartons : [];
+    if (!requested.length || requested.length > 500 || requested.some(row => typeof row?.cartonId !== "string" || !row.cartonId.trim() || row.cartonId.length > 160 || typeof row?.shipmentId !== "string" || !row.shipmentId.trim() || row.shipmentId.length > 200 || typeof row?.fingerprint !== "string" || row.fingerprint.length > 200000))
+      throw new CloudError("warehouse_dispatch_invalid", "Укажите от 1 до 500 подтверждённых коробов.", 400);
+    if (new Set(requested.map(row => row.cartonId)).size !== requested.length)
+      throw new CloudError("warehouse_dispatch_duplicate", "Один короб указан несколько раз. Проверьте список.", 400);
+    const snapshot = await warehouseForSelection(requested.map(row=>row.cartonId),bindings,store,{fetcher,local});
+    const current = validateWarehouseBatch(requested, snapshot.cartons);
+    const saved = local ? new Map() : await listWarehouseCartonDispatch(bindings.DB);
+    const results = [];
+    for (const item of requested) {
+      const previous = saved.get(item.cartonId);
+      const box=current.get(item.cartonId);
+      if (box.dispatchStatus==='sent'||(box.sourceSystem!=='assembly-v2'&&previous?.status === "sent" && previous.shipmentId === item.shipmentId)) { results.push({ cartonId: item.cartonId, status: "already_sent" }); continue; }
+      try {
+        if(box.sourceSystem==='assembly-v2')await dispatchAssemblyV2(box,{key:item.commandKey,status:'sent',changedBy:principal.displayName||principal.username||principal.id||'Менеджер'},bindings,{fetcher,local});
+        else await setWarehouseCartonDispatch(bindings.DB, { cartonId:item.cartonId, shipmentId:item.shipmentId, status:"sent", changedBy:principal.displayName || principal.username || principal.id || "Менеджер", cartonSnapshot:box });
+        results.push({ cartonId:item.cartonId, status:"sent" });
+      } catch (error) {
+        results.push({ cartonId:item.cartonId, status:"unconfirmed", message:"Не удалось подтвердить сохранение. Обновите склад перед повтором." });
+      }
+    }
+    return json({ ok:true, results });
+  }
+}
+
 export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {}) {
   const url = new URL(request.url), path = url.pathname;
   const localProduction = localProductionEnabled(bindings);
@@ -746,6 +863,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     }
     if (localProduction) {
       const store = new CloudStore(bindings.DB);
+      if (warehouseRoutes.has(path)) return await warehouseApi(request, url, bindings, store, principal, { fetcher, local: true });
       if (path === "/api/production-planning") {
         methods(request, ["GET", "POST"]);
         if (!principal || !["owner", "manager"].includes(principal.role))
@@ -880,6 +998,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     const config = cloudConfig(bindings);
     if (!config.configured) throw new CloudError("cloud_not_configured", "Облачное подключение источников и хранилища ещё не настроено.");
     const store = new CloudStore(bindings.DB);
+    if (warehouseRoutes.has(path)) return await warehouseApi(request, url, bindings, store, principal, { fetcher, local: false });
     if(path==='/api/printing/revision') {
       methods(request,['GET']);
       const [source, savedRevision] = await Promise.all([store.snapshotInfo('printing'), store.readMeta('productionSupplyRevision')]);
@@ -1383,108 +1502,6 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (input.explicitWriteApproval !== true || !Array.isArray(input.rows) || input.rows.length > 500)
         throw new CloudError("production_extensions_invalid", "Подтвердите пакет импорта расширений.", 400);
       return json(await importAssemblyProductionExtensions(bindings, input.rows, fetcher));
-    }
-    if(path==='/api/warehouse/export'||path==='/api/warehouse/exports'){
-      if(principal?.role!=='owner'&&principal?.role!=='manager')throw new CloudError('manager_required','Выгрузки доступны владельцу и менеджеру.',401);
-      if(path.endsWith('/exports')){methods(request,['GET']);return json({ok:true,...(url.searchParams.get('id')?{snapshot:await readWarehouseExports(bindings.DB,url.searchParams.get('id'))}:{exports:await readWarehouseExports(bindings.DB)})});}
-      methods(request,['POST']);
-      return json({ok:true,snapshot:await prepareWarehouseExport(await readJson(request,2_000_000),bindings,store,{actor:principal.id||principal.username||'owner',fetcher})});
-    }
-    if (path === "/api/warehouse") {
-      methods(request, ["GET"]);
-      const modernPromise=readAssemblyV2Warehouse(bindings,store,{fetcher,force:url.searchParams.get('refresh')==='1'});
-      let snapshot;
-      try {
-        const printing = await readSnapshot("printing", url, bindings, store, { fetcher });
-        snapshot = await readWarehouseSnapshot(url, bindings, store, {
-          fetcher, activeShipmentIds: activeWarehouseShipmentIds(printing),
-          shipmentInfo: activeWarehouseShipmentInfo(printing),
-          rosterStale: printing.stale === true || printing.refreshFailed === true,
-        });
-      }catch(error){
-        const cached=await store.snapshot('warehouse');
-        snapshot={...(cached?.value||{ok:true,schemaVersion:1,checkedAt:new Date(store.now()).toISOString(),cartons:[],stockCartons:[],cancelledCount:0,issues:[],catalogAvailable:true}),stale:true,staleReason:'Архив сборки временно недоступен. Состав архивных коробов нужно проверить.'};
-        delete snapshot.activeShipmentIds;delete snapshot.activeShipmentFingerprint;
-      }
-      const [dispatch, savedCartons] = await Promise.all([listWarehouseCartonDispatch(bindings.DB), listWarehouseDispatchSnapshots(bindings.DB)]);
-      const cartons = snapshot.cartons.map((carton) => {
-        const state = dispatch.get(carton.id);
-        return {
-          ...(state?.status === "sent" && state.shipmentId === carton.shipmentId ? savedCartons.get(carton.id) || carton : carton),
-          dispatchStatus: state?.shipmentId === carton.shipmentId ? state.status : "pending",
-          sentAt: state?.shipmentId === carton.shipmentId ? state.sentAt : null,
-          dispatchChangedAt: state?.shipmentId === carton.shipmentId ? state.changedAt : null,
-          dispatchChangedBy: state?.shipmentId === carton.shipmentId ? state.changedBy : null,
-        };
-      });
-      const known = new Set(cartons.map(box => box.id));
-      for (const [id, saved] of savedCartons) {
-        const state = dispatch.get(id);
-        if (!known.has(id) && state?.status === "sent" && state.shipmentId === saved.shipmentId)
-          cartons.push({ ...saved, dispatchStatus: "sent", sentAt: state.sentAt, dispatchChangedAt: state.changedAt, dispatchChangedBy: state.changedBy, archivedSourceUnavailable: true });
-      }
-      const modern = await modernPromise;
-      const legacy = { ...snapshot, cartons };
-      const merged = mergeAssemblyWarehouses(legacy, modern);
-      const visible = new Set(merged.cartons.map(box => box.id));
-      const archivedCartons = reconcileArchivedWarehouse(legacy, modern, dispatch).filter(box => !visible.has(box.id));
-      return json({ ...merged, archivedCartons });
-    }
-    if (path === "/api/warehouse/dispatch") {
-      methods(request, ["POST"]);
-      if (principal?.role !== "owner" && principal?.role !== "manager")
-        throw new CloudError("manager_required", "Войдите в RITM как владелец или менеджер, чтобы изменить статус короба.", 401);
-      const input = await readJson(request, 204800);
-      const cartonId = typeof input?.cartonId === "string" ? input.cartonId.trim() : "";
-      const shipmentId = typeof input?.shipmentId === "string" ? input.shipmentId.trim() : "";
-      const status = input?.status;
-      if (!cartonId || !shipmentId || !["sent", "pending"].includes(status))
-        throw new CloudError("warehouse_dispatch_invalid", "Укажите короб, поставку и нужный статус.", 400);
-
-      const snapshot = await warehouseForSelection([cartonId],bindings,store,{fetcher});
-      const carton = snapshot.cartons.find((row) => row.id === cartonId && row.shipmentId === shipmentId);
-      if (!carton) throw new CloudError("warehouse_carton_not_found", "Короб или поставка уже изменились. Обновите склад.", 404);
-      if (input.fingerprint !== undefined && (typeof input.fingerprint !== 'string' || input.fingerprint.length > 200000 || warehouseCartonFingerprint(carton) !== input.fingerprint))
-        throw new CloudError('warehouse_carton_changed', 'Состав короба изменился. Обновите его перед отправкой.', 409);
-      if (status === "sent" && carton.status !== "closed")
-        throw new CloudError("warehouse_carton_not_closed", "Отправить можно только закрытый короб.", 409);
-      if(carton.sourceSystem==='assembly-v2')return json({ok:true,dispatch:await dispatchAssemblyV2(carton,{key:input.commandKey,status,changedBy:principal.displayName||principal.username||principal.id||'Менеджер'},bindings,{fetcher})});
-      const updated = await setWarehouseCartonDispatch(bindings.DB, {
-        cartonId,
-        shipmentId,
-        status,
-        changedBy: principal.displayName || principal.username || principal.id || "Менеджер",
-        cartonSnapshot: status === "sent" ? carton : null,
-      });
-      return json({ ok: true, dispatch: updated });
-    }
-    if (path === "/api/warehouse/dispatch/batch") {
-      methods(request, ["POST"]);
-      if (principal?.role !== "owner" && principal?.role !== "manager")
-        throw new CloudError("manager_required", "Войдите как владелец или менеджер.", 401);
-      const input = await readJson(request, 2000000);
-      const requested = Array.isArray(input?.cartons) ? input.cartons : [];
-      if (!requested.length || requested.length > 500 || requested.some(row => typeof row?.cartonId !== "string" || !row.cartonId.trim() || row.cartonId.length > 160 || typeof row?.shipmentId !== "string" || !row.shipmentId.trim() || row.shipmentId.length > 200 || typeof row?.fingerprint !== "string" || row.fingerprint.length > 200000))
-        throw new CloudError("warehouse_dispatch_invalid", "Укажите от 1 до 500 подтверждённых коробов.", 400);
-      if (new Set(requested.map(row => row.cartonId)).size !== requested.length)
-        throw new CloudError("warehouse_dispatch_duplicate", "Один короб указан несколько раз. Проверьте список.", 400);
-      const snapshot = await warehouseForSelection(requested.map(row=>row.cartonId),bindings,store,{fetcher});
-      const current = validateWarehouseBatch(requested, snapshot.cartons);
-      const saved = await listWarehouseCartonDispatch(bindings.DB);
-      const results = [];
-      for (const item of requested) {
-        const previous = saved.get(item.cartonId);
-        const box=current.get(item.cartonId);
-        if (box.dispatchStatus==='sent'||(box.sourceSystem!=='assembly-v2'&&previous?.status === "sent" && previous.shipmentId === item.shipmentId)) { results.push({ cartonId: item.cartonId, status: "already_sent" }); continue; }
-        try {
-          if(box.sourceSystem==='assembly-v2')await dispatchAssemblyV2(box,{key:item.commandKey,status:'sent',changedBy:principal.displayName||principal.username||principal.id||'Менеджер'},bindings,{fetcher});
-          else await setWarehouseCartonDispatch(bindings.DB, { cartonId:item.cartonId, shipmentId:item.shipmentId, status:"sent", changedBy:principal.displayName || principal.username || principal.id || "Менеджер", cartonSnapshot:box });
-          results.push({ cartonId:item.cartonId, status:"sent" });
-        } catch (error) {
-          results.push({ cartonId:item.cartonId, status:"unconfirmed", message:"Не удалось подтвердить сохранение. Обновите склад перед повтором." });
-        }
-      }
-      return json({ ok:true, results });
     }
     const getPaths = ["/api/roll-supplies/status", "/api/roll-supplies/operations", "/api/assembly-transfers/sources", "/api/assembly-transfers/links", "/api/assembly-transfers/source", "/api/assembly-transfers/operation"];
     if (getPaths.includes(path)) {

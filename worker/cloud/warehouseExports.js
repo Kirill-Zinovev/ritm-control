@@ -60,7 +60,7 @@ export async function prepareWarehouseExport(
   input,
   bindings,
   store,
-  { actor, fetcher = fetch } = {},
+  { actor, fetcher = fetch, local = false } = {},
 ) {
   const requested = input?.cartons,
     key = input?.key;
@@ -102,7 +102,7 @@ export async function prepareWarehouseExport(
       );
     return JSON.parse(previous.payload);
   }
-  const [dispatch, saved] = await Promise.all([
+  const [dispatch, saved] = local ? [new Map(), new Map()] : await Promise.all([
     listWarehouseCartonDispatch(bindings.DB),
     listWarehouseDispatchSnapshots(bindings.DB),
   ]);
@@ -128,7 +128,7 @@ export async function prepareWarehouseExport(
         live.map((r) => r.cartonId),
         bindings,
         store,
-        { fetcher },
+        { fetcher, local },
       )
     : { cartons: [] };
   const boxes = requested.map(

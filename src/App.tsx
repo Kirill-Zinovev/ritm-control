@@ -1359,9 +1359,6 @@ function AppShell() {
             {!cloudAuth.localProduction && d1PrintingWork?.checkedAt && !!live.value && live.value.boxPrinting?.status !== "available" && (
               <Notice tone="warning">Журнал Google Sheets по боксу недоступен. Показаны записи бокса из «RITM Печать».</Notice>
             )}
-            {!!d1PrintingWork?.corrections && (
-              <Notice tone="warning">В журнале «RITM Печать» есть исправления прогресса без подтверждённого исполнителя.</Notice>
-            )}
             {mode === "imported" && live.value?.stale && (
               <Notice tone="warning">
                 {live.value.staleReason || "Данные печати устарели. Показан проверенный снимок."}{" "}
