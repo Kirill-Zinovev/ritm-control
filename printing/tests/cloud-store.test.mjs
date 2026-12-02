@@ -90,8 +90,8 @@ function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:'}=
   const env={DB:binding(sql),PRINTING_IMPORT_KEY:'b'.repeat(64),PRINTING_PINS:JSON.stringify({version:1,pins})};
   if (kpiConfigured) env.PRINTING_KPI_READ_KEY='e'.repeat(64);
   if (cutterConfigured) env.PRINTING_CUTTER_PIN=JSON.stringify({...pins.cutter,employee:'Резчик теста'});
-  async function call(route, body, headers={}) {
-    const init=body?{method:'POST',headers:{Origin:url,'Content-Type':'application/json',...headers},body:JSON.stringify(body)}:{headers};
+  async function call(route, body, headers={}, method=body ? 'POST' : 'GET') {
+    const init=body?{method,headers:{Origin:url,'Content-Type':'application/json',...headers},body:JSON.stringify(body)}:{method,headers};
     const result=await worker.fetch(new Request(url+route,init),env,{});
     return {status:result.status,value:await result.json(),cookie:result.headers.get('set-cookie')?.split(';',1)[0]};
   }
@@ -126,7 +126,7 @@ test('daily FBS/FBO sheets are limited to authenticated Box on the local deploym
   assert.equal((await h.call(route)).status,401);
   assert.equal((await h.call(route,null,roll)).status,403);
   assert.equal((await h.call(route,null,cutter)).status,403);
-  assert.deepEqual((await h.call(route,null,box)).value,{date,employees:[{id:'e1',name:'Печатник'}],entries:[]});
+  assert.deepEqual((await h.call(route,null,box)).value,{date,employees:[{id:'e1',name:'Печатник'}],entries:[],deletedEntries:[]});
   assert.equal((await h.call(list+'box',null,box)).value.fbsFboSheets,true);
   assert.equal((await h.call(list+'roll',null,roll)).value.fbsFboSheets,undefined);
   assert.equal((await h.call(sheetRoute,{}, {...box,Origin:'https://other.example'})).status,403);
@@ -188,6 +188,65 @@ test('FBS/FBO replaces one employee day atomically, supports retries and reports
   assert.equal((await h.call(sheetReport('2026-12-01','2026-12-31'),null,reportAccess)).status,200);
   assert.equal((await h.call(sheetReport('2026-12-01','2027-01-01'),null,reportAccess)).status,400);
   assert.equal((await h.call(sheetReport(nextDate,date),null,reportAccess)).status,400);
+});
+
+test('FBS/FBO deletion removes the amounts from both views, preserves history and rejects stale writes after recreation', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  h.sql.prepare('INSERT INTO printing_employees(id,name,sort_order) VALUES (?,?,?)').run('e2','Роман',1);
+  const box=use((await h.login('box')).cookie);
+  const roll=use((await h.login('roll')).cookie);
+  const date='2026-11-30', employeeId='e1';
+  const input={date,employeeId,acrylicFbs:120,acrylicFbo:80,petFbs:45,petFbo:30,expectedRevision:0};
+  const deleteInput={date,employeeId,expectedRevision:1};
+  const save=(change={})=>h.call(sheetRoute,{...input,...change},box);
+  const remove=(change={},headers=box)=>h.call(sheetRoute,{...deleteInput,...change},headers,'DELETE');
+  const daily=async()=> (await h.call(sheetRoute+'?date='+date,null,box)).value;
+  const report=async()=> (await h.call(sheetReport(date,date),null,reportAccess)).value.entries;
+  assert.equal((await remove({},{})).status,401);
+  assert.equal((await remove({},roll)).status,403);
+  assert.equal((await remove({}, {...box, Origin:'https://other.example'})).status,403);
+  assert.equal((await remove({expectedRevision:0})).status,400);
+  assert.equal((await remove()).status,409);
+  const first=(await save()).value.entry;
+  const other=(await save({employeeId:'e2'})).value.entry;
+  assert.deepEqual((await report()).map(entry=>entry.employeeId),[employeeId,'e2']);
+  const stale=await remove({expectedRevision:2});
+  assert.equal(stale.status,409);
+  assert.deepEqual(stale.value.entry,first);
+
+  const deleted={date,employeeId,revision:2};
+  assert.deepEqual((await remove()).value,{deleted});
+  assert.deepEqual((await remove()).value,{deleted});
+  assert.equal((await remove({expectedRevision:2})).status,409);
+  const stored=h.sql.prepare('SELECT * FROM printing_fbs_fbo_sheets WHERE work_date=? AND employee_id=?').get(date,employeeId);
+  assert.deepEqual([stored.acrylic_fbs,stored.acrylic_fbo,stored.pet_fbs,stored.pet_fbo], [120,80,45,30]);
+  assert.equal(stored.updated_at,first.updatedAt);
+  assert.ok(Number.isFinite(Date.parse(stored.deleted_at)));
+  assert.deepEqual((await daily()).entries,[other]);
+  assert.deepEqual((await daily()).deletedEntries,[{employeeId,revision:2}]);
+  assert.deepEqual(await report(),[other]);
+  const staleSave=await save({expectedRevision:1});
+  assert.equal(staleSave.status,409);
+  assert.deepEqual(staleSave.value.deleted,deleted);
+  assert.equal(staleSave.value.entry,undefined);
+  assert.equal((await save()).status,409);
+  assert.equal((await save({expectedRevision:2,acrylicFbs:0,acrylicFbo:0,petFbs:0,petFbo:0})).status,400);
+
+  const recreated=(await save({expectedRevision:2,acrylicFbs:121})).value.entry;
+  assert.equal(recreated.acrylicFbs,121);
+  assert.equal(recreated.revision,3);
+  assert.deepEqual((await save({expectedRevision:2,acrylicFbs:121})).value.entry,recreated);
+  assert.equal((await save({expectedRevision:2,acrylicFbs:122})).status,409);
+  assert.equal((await remove()).status,409);
+  assert.equal((await remove({expectedRevision:2})).status,409);
+  assert.deepEqual((await daily()).deletedEntries,[]);
+  assert.deepEqual(await report(),[recreated,other]);
+
+  h.sql.prepare("DELETE FROM printing_employees WHERE id='e2'").run();
+  assert.equal((await remove({employeeId:'e2'})).status,200);
+  assert.deepEqual(await report(),[recreated]);
+  assert.equal((await save({employeeId:'e2',expectedRevision:2})).status,400);
 });
 
 test('roll operation selection includes unprinted articles awaiting rolls and keeps cutting separate', ()=>{

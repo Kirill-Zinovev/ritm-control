@@ -51,7 +51,26 @@
   border-top: 1px solid var(--line);
 }
 .fbs-sheet-footer output { font-weight: 650; }
-.fbs-sheet-footer .primary { margin-inline-start: auto; }
+.fbs-sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.fbs-workspace .fbs-delete-action { color: var(--error-ink); }
+.fbs-workspace .fbs-delete-action:hover:not(:disabled) { background: var(--error-bg); }
+.fbs-delete-dialog {
+  width: min(calc(100% - 32px), 480px);
+  padding: clamp(16px, 2.8vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  background: var(--paper);
+  color: var(--ink);
+}
+.fbs-delete-dialog::backdrop { background: #10161c70; }
+.fbs-delete-dialog p { margin: 12px 0; line-height: 1.5; }
+.fbs-delete-dialog .fbs-sheet-actions { margin-top: 20px; }
 .fbs-sheet-journal { margin-top: 20px; }
 .fbs-sheet-journal h2 { margin-bottom: 10px; }
 .fbs-sheet-entries tbody tr { background: var(--paper); }

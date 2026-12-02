@@ -7,6 +7,7 @@ const migrationTag = '0003_printing_stocks';
 const retirementTag = '0004_printing_retirements';
 const creationTag = '0005_printing_stock_creation';
 const sheetTotalsTag = '0006_printing_fbs_fbo_sheets';
+const sheetDeletionTag = '0007_printing_fbs_fbo_deleted_at';
 const sheetTotalsTable = 'printing_fbs_fbo_sheets';
 const sheetTotalsColumns = {
   work_date: 'TEXT', employee_id: 'TEXT', employee_name: 'TEXT',
@@ -46,6 +47,15 @@ function sheetTotalsSchema(db) {
   return true;
 }
 
+function sheetDeletionSchema(db) {
+  const deletedAt = db.prepare(`PRAGMA table_info(${sheetTotalsTable})`).all().find(column => column.name === 'deleted_at');
+  if (!deletedAt) return false;
+  if (deletedAt.type !== 'TEXT' || deletedAt.notnull !== 0 || deletedAt.pk !== 0) {
+    throw new Error('Схема удаления записей FBS/FBO не подтверждена.');
+  }
+  return true;
+}
+
 export async function ensureOfficeStockSchema(dbFile, migrations) {
   if (!path.isAbsolute(dbFile) || !(await stat(dbFile)).isFile()) {
     throw new Error('Не найден файл действующей базы Печати.');
@@ -78,6 +88,13 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
         .test(createSheetTotals))) {
     throw new Error('Миграция учёта листов FBS/FBO не подтверждена.');
   }
+  const deletionMigrations = migrations.filter(step => step.tag === sheetDeletionTag);
+  const deletion = deletionMigrations[0]?.statements;
+  if (deletionMigrations.length && (deletionMigrations.length !== 1 || !Array.isArray(deletion) ||
+      deletion.length !== 1 || typeof deletion[0] !== 'string' ||
+      deletion[0].trim().replace(/;$/, '') !== `ALTER TABLE ${sheetTotalsTable} ADD COLUMN deleted_at TEXT`)) {
+    throw new Error('Миграция удаления записей FBS/FBO не подтверждена.');
+  }
 
   const db = new DatabaseSync(dbFile, { timeout:5000, allowExtension:false });
   try {
@@ -88,7 +105,8 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       const needsRetirement = !!retirement && !supplyColumns.has('retired');
       const needsCreationDate = !!creation && !supplyColumns.has('stock_created_at');
       const needsSheetTotals = !!createSheetTotals && !sheetTotalsSchema(db);
-      if (!needsStocks && !needsRetirement && !needsCreationDate && !needsSheetTotals) {
+      const needsSheetDeletion = !!deletion && !sheetDeletionSchema(db);
+      if (!needsStocks && !needsRetirement && !needsCreationDate && !needsSheetTotals && !needsSheetDeletion) {
         db.exec('COMMIT');
         return { migrated:false, backupPath:null };
       }
@@ -113,6 +131,7 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       if (needsRetirement) db.exec(retirement[0]);
       if (needsCreationDate) db.exec(creation[0]);
       if (needsSheetTotals) db.exec(createSheetTotals);
+      if (needsSheetDeletion) db.exec(deletion[0]);
       if (!stockSchema(db)) throw new Error('База не подтвердила схему запасов Печати.');
       const migratedColumns = columns(db, 'printing_supplies');
       if (retirement && !migratedColumns.has('retired')) {
@@ -123,6 +142,9 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       }
       if (createSheetTotals && !sheetTotalsSchema(db)) {
         throw new Error('База не подтвердила учёт листов FBS/FBO.');
+      }
+      if (deletion && !sheetDeletionSchema(db)) {
+        throw new Error('База не подтвердила удаление записей FBS/FBO.');
       }
       db.exec('COMMIT');
       return { migrated:true, backupPath };

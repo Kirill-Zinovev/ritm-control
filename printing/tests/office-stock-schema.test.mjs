@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { ensureOfficeStockSchema } from '../scripts/office-stock-schema.mjs';
 
-test('the existing office version is backed up and migrated once with committed WAL data', async t=>{
+test('office upgrades back up committed WAL and preserve sheet entries in both schema versions', async t=>{
   const root = mkdtempSync(path.join(tmpdir(),'ritm-stock-schema-'));
   t.after(()=>{
     for (const name of readdirSync(root)) unlinkSync(path.join(root,name));
@@ -26,7 +26,8 @@ test('the existing office version is backed up and migrated once with committed 
     }
     db.prepare(`INSERT INTO printing_supplies (id,name,department,status,sort_order,market)
       VALUES ('existing','Существующая поставка','box','open',0,'OZON')`).run();
-    const migration = await ensureOfficeStockSchema(dbFile,migrations);
+    const beforeDeletion = migrations.filter(migration=>migration.tag!=='0007_printing_fbs_fbo_deleted_at');
+    const migration = await ensureOfficeStockSchema(dbFile,beforeDeletion);
     assert.ok(migration.migrated);
     const fallback = new DatabaseSync(migration.backupPath,{readOnly:true});
     try {
@@ -44,8 +45,21 @@ test('the existing office version is backed up and migrated once with committed 
     db.prepare(`INSERT INTO printing_fbs_fbo_sheets
       (work_date, employee_id, employee_name, acrylic_fbs, acrylic_fbo, pet_fbs, pet_fbo, updated_at, revision)
       VALUES ('2026-12-02', 'e1', 'Артём', 120, 80, 45, 30, '2026-12-02T09:00:00.000Z', 1)`).run();
+    assert.deepEqual(await ensureOfficeStockSchema(dbFile,beforeDeletion),{migrated:false,backupPath:null});
+    const deletionUpgrade = await ensureOfficeStockSchema(dbFile,migrations);
+    assert.equal(deletionUpgrade.migrated,true);
+    const deletionBackup = new DatabaseSync(deletionUpgrade.backupPath,{readOnly:true});
+    try {
+      assert.equal(deletionBackup.prepare('SELECT acrylic_fbs FROM printing_fbs_fbo_sheets').get().acrylic_fbs,120);
+      assert.equal(deletionBackup.prepare('PRAGMA table_info(printing_fbs_fbo_sheets)').all()
+        .some(column=>column.name==='deleted_at'),false);
+    } finally {
+      deletionBackup.close();
+    }
     assert.deepEqual(await ensureOfficeStockSchema(dbFile,migrations),{migrated:false,backupPath:null});
-    assert.equal(db.prepare('SELECT acrylic_fbs FROM printing_fbs_fbo_sheets').get().acrylic_fbs,120);
+    const entry = db.prepare('SELECT acrylic_fbs, deleted_at FROM printing_fbs_fbo_sheets').get();
+    assert.equal(entry.acrylic_fbs,120);
+    assert.equal(entry.deleted_at,null);
   } finally {
     db.close();
   }

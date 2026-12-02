@@ -97,6 +97,8 @@ export default {
       console.error('Printing request failed',url.pathname,error.name);
       if (fbsFboRoute && request.method==='POST')
         return json({uncertain:true,message:'Сохранение не подтверждено. Повторите запись с теми же значениями.'},503);
+      if (fbsFboRoute && request.method==='DELETE')
+        return json({uncertain:true,message:'Удаление не подтверждено. Повторите удаление той же записи.'},503);
       if (url.pathname==='/api/printing-write' || (cutterRoute && request.method==='POST')) {
         return json({uncertain:true,message:'Журнал не подтвердил запись. Повторите тот же запрос.'},503);
       }

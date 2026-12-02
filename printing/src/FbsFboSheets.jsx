@@ -14,6 +14,10 @@ const materials = [
 ];
 const modes = ['FBS','FBO'];
 const quantityFields = materials.flatMap(material => material.fields);
+const retryText = {
+  POST:'Сохранение не подтверждено. Повторите запись с теми же значениями.',
+  DELETE:'Удаление не подтверждено. Повторите удаление той же записи.',
+};
 
 function parseQuantity(text) {
   if (!/^\d*$/.test(text)) return null;
@@ -33,8 +37,7 @@ async function requestSheets(path, {signal,...options}) {
     return data;
   } catch (error) {
     if (timeout.aborted || error instanceof TypeError) {
-      throw new Error(options.method === 'POST' ? 'Сохранение не подтверждено. Повторите запись с теми же значениями.'
-        : 'Не удалось прочитать записи за день. Повторите попытку.');
+      throw new Error(retryText[options.method] || 'Не удалось прочитать записи за день. Повторите попытку.');
     }
     throw error;
   }
@@ -65,8 +68,12 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
   const [loadError,setLoadError] = useState('');
   const [feedback,setFeedback] = useState(null);
   const [draft,setDraft] = useState(null);
+  const [deleteError,setDeleteError] = useState('');
+  const [deleting,setDeleting] = useState(false);
   const writing = useRef(false);
   const heading = useRef(null);
+  const deleteDialog = useRef(null);
+  const cancelDeleteButton = useRef(null);
 
   useEffect(() => { heading.current?.focus(); },[]);
 
@@ -75,10 +82,11 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
     const controller = new AbortController();
     requestSheets('?'+new URLSearchParams({date}),{signal:controller.signal,cache:'no-store'}).then(data => {
       if (controller.signal.aborted) return;
-      if (data.date !== date || !Array.isArray(data.employees) || !Array.isArray(data.entries)) {
+      const deletedEntries = data.deletedEntries ?? [];
+      if (data.date !== date || !Array.isArray(data.employees) || !Array.isArray(data.entries) || !Array.isArray(deletedEntries)) {
         throw new Error('Сервер не подтвердил данные за выбранный день.');
       }
-      setDaily(data);
+      setDaily({...data,deletedEntries});
       setDraft(null);
       setFeedback(null);
     }).catch(error => {
@@ -91,6 +99,7 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
 
   const employee = daily?.employees.find(person => person.id === employeeId);
   const saved = daily?.entries.find(entry => entry.employeeId === employee?.id);
+  const deletedRevision = daily?.deletedEntries.find(entry => entry.employeeId === employee?.id)?.revision;
   const fields = draft || Object.fromEntries(quantityFields.map(key => [key, saved ? String(saved[key]) : '']));
   const quantities = Object.fromEntries(quantityFields.map(key => [key,parseQuantity(fields[key])]));
   const valid = Object.values(quantities).every(value => value !== null);
@@ -130,7 +139,7 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
     try {
       const {entry} = await requestSheets('',{
         method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({date,employeeId,...quantities,expectedRevision:saved?.revision ?? 0}),
+        body:JSON.stringify({date,employeeId,...quantities,expectedRevision:saved?.revision ?? deletedRevision ?? 0}),
       });
       if (entry?.date !== date || entry.employeeId !== employeeId) {
         throw new Error('Запись не подтверждена. Повторите сохранение тех же чисел.');
@@ -139,7 +148,7 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
         const entries = current.entries.some(item => item.employeeId === entry.employeeId)
           ? current.entries.map(item => item.employeeId === entry.employeeId ? entry : item)
           : [...current.entries,entry];
-        return {...current,entries};
+        return {...current,entries,deletedEntries:current.deletedEntries.filter(item => item.employeeId !== entry.employeeId)};
       });
       setDraft(null);
       setFeedback({kind:'success',text:'Запись сохранена.'});
@@ -150,6 +159,56 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
       } else setFeedback({kind:'error',text:error.message});
     } finally {
       writing.current = false;
+      onSavingChange(false);
+    }
+  }
+
+  function openDelete() {
+    setDeleteError('');
+    deleteDialog.current?.showModal();
+    cancelDeleteButton.current?.focus();
+  }
+
+  function closeDelete() {
+    if (writing.current) return;
+    deleteDialog.current?.close();
+    if (deleteError) setFeedback({kind:'error',text:deleteError});
+  }
+
+  async function removeEntry() {
+    if (writing.current || !saved || !canEdit || conflict) return;
+    writing.current = true;
+    onSavingChange(true);
+    setDeleting(true);
+    setDeleteError('');
+    setFeedback(null);
+    try {
+      const {deleted} = await requestSheets('',{
+        method:'DELETE', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({date,employeeId,expectedRevision:saved.revision}),
+      });
+      if (deleted?.date !== date || deleted.employeeId !== employeeId || deleted.revision !== saved.revision + 1) {
+        throw new Error(retryText.DELETE);
+      }
+      deleteDialog.current?.close();
+      heading.current?.focus();
+      setDaily(current => ({...current,
+        entries:current.entries.filter(entry => entry.employeeId !== employeeId),
+        deletedEntries:[...current.deletedEntries.filter(entry => entry.employeeId !== employeeId),
+          {employeeId,revision:deleted.revision}],
+      }));
+      setDraft(null);
+      setFeedback({kind:'success',text:'Запись удалена.'});
+    } catch (error) {
+      if (error.status === 401) onSessionExpired();
+      else if (error.status === 409) {
+        deleteDialog.current?.close();
+        heading.current?.focus();
+        setFeedback({kind:'conflict',text:'Запись уже изменилась. Загрузите актуальную запись перед удалением.'});
+      } else setDeleteError(error.message);
+    } finally {
+      writing.current = false;
+      setDeleting(false);
       onSavingChange(false);
     }
   }
@@ -190,11 +249,32 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
       </p>}
       <div className="fbs-sheet-footer">
         <output>Итого <strong>{showAmount(total)}</strong> лист.</output>
-        <button className="primary" type="submit" disabled={!canSave}>
-          {saving ? 'Сохраняем…' : saved ? 'Сохранить изменения' : 'Сохранить'}
-        </button>
+        <div className="fbs-sheet-actions">
+          {saved && <button className="outline fbs-delete-action" type="button" disabled={!canEdit || conflict}
+            onClick={openDelete}>Удалить запись</button>}
+          <button className="primary" type="submit" disabled={!canSave}>
+            {saving && !deleting ? 'Сохраняем…' : saved ? 'Сохранить изменения' : 'Сохранить'}
+          </button>
+        </div>
       </div>
     </form>
+    {saved && <dialog className="fbs-delete-dialog" ref={deleteDialog} aria-labelledby="fbs-delete-title"
+      aria-describedby="fbs-delete-description" aria-busy={deleting}
+      onCancel={event => { event.preventDefault();closeDelete(); }}>
+      <h2 id="fbs-delete-title">Удалить запись?</h2>
+      <p id="fbs-delete-description"><strong>{saved.employee} · {date.split('-').reverse().join('.')}</strong>
+        <br/>Эти листы исчезнут из записей за день и итогов печати в главном РИТМе.</p>
+      {changed && <p>Несохранённые изменения этой записи будут сброшены.</p>}
+      {deleteError && <p className="notice error" role="alert">{deleteError}</p>}
+      <div className="fbs-sheet-actions">
+        <button className="outline" type="button" ref={cancelDeleteButton} disabled={deleting} onClick={closeDelete}>
+          {deleteError ? 'Закрыть' : 'Отмена'}
+        </button>
+        <button className="outline fbs-delete-action" type="button" disabled={deleting} onClick={removeEntry}>
+          {deleting ? 'Удаляем…' : 'Удалить запись'}
+        </button>
+      </div>
+    </dialog>}
     {loadError ? <p className="notice error" role="alert">{loadError}{' '}
       <button className="outline" type="button" onClick={reloadDay}>Повторить</button>
     </p> : date && !daily && <p className="notice" role="status">Загружаем записи за день…</p>}
