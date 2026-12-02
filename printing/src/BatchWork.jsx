@@ -135,44 +135,46 @@ export function RollAllocation({rows, drafts, changeDraft, mode, setMode, shared
   const count = valid.reduce((sum, {result}) => sum + result.count, 0);
   const pieces = valid.reduce((sum, {result}) => sum + result.count * result.quantity, 0);
   return <form className="allocation" onSubmit={event => { event.preventDefault(); onSave(); }}>
-    <div className="allocation-head">
-      <h2>Создать рулоны</h2>
-      <div className="segments" aria-label="Настройка названий">
-        {[['shared','Одно название'],['individual','Каждому своё']].map(([key,label]) => (
-          <button className={mode === key ? 'primary' : ''} aria-pressed={mode === key}
-            type="button" key={key} onClick={() => setMode(key)}>{label}</button>
-        ))}
-      </div>
-      <button className="link" type="button" onClick={onBack}>К списку заданий</button>
-    </div>
-    {shared && <label className="shared-name">Название для выбранных артикулов
-      <input required placeholder="Например, д17" maxLength={60} value={sharedName}
-        onChange={event => setSharedName(event.target.value)}/>
-    </label>}
-    <ul className="allocation-list">{validated.map(({row,result}) => {
-      const value = drafts[row.id] || {};
-      const showError = result.error && (shared ? sharedName.trim() : value.name?.trim());
-      const field = (key,label,attrs) => <label>{label}<input aria-label={label+' '+row.article}
-        value={value[key] ?? ''} onChange={event => changeDraft(row.id,{[key]:event.target.value})} {...attrs}/></label>;
-      return <li key={row.id}>
-        <div className="allocation-product"><ProductPhoto url={row.photo}/><span className="product-copy"><span className="product-heading"><strong>{row.article}</strong><PrintExtension value={row.extension}/></span>
-          {row.name && <small className="product-name" title={row.name}>{row.name}</small>}
-          <small>В рулонах {showAmount(row.rolls?.reduce((sum,roll) => sum + roll.quantity,0))} из {showAmount(row.plan)} шт.</small>
-        </span></div>
-        <div className="allocation-fields">
-          {!shared && field('name','Название рулона',{required:true,maxLength:60,placeholder:'д17'})}
-          {field('quantity','Штук на рулон',{type:'number',min:1,step:1,placeholder:row.plan})}
-          {field('count','Рулонов',{type:'number',min:1,max:500,step:1,placeholder:'1'})}
+    <div className="allocation-scroll">
+      <div className="allocation-head">
+        <h2>Создать рулоны</h2>
+        <div className="segments" aria-label="Настройка названий">
+          {[['shared','Одно название'],['individual','Каждому своё']].map(([key,label]) => (
+            <button type="button" key={key} aria-pressed={mode === key}
+              onClick={() => setMode(key)}>{label}</button>
+          ))}
         </div>
-        {showError && <p className="error">{result.error}</p>}
-      </li>;
-    })}</ul>
+        <button className="link" type="button" onClick={onBack}>К списку заданий</button>
+      </div>
+      {shared && <label className="shared-name">Название для выбранных артикулов
+        <input required placeholder="Например, д17" maxLength={60} value={sharedName}
+          onChange={event => setSharedName(event.target.value)}/>
+      </label>}
+      <p className="quiet">Без количества берётся план артикула.</p>
+      <ul className="allocation-list">{validated.map(({row,result}) => {
+        const value = drafts[row.id] || {};
+        const showError = result.error && (shared ? sharedName.trim() : value.name?.trim());
+        const field = (key,label,attrs) => <label>{label}<input aria-label={label+' '+row.article}
+          value={value[key] ?? ''} onChange={event => changeDraft(row.id,{[key]:event.target.value})} {...attrs}/></label>;
+        return <li key={row.id}>
+          <div className="allocation-product"><ProductPhoto url={row.photo}/><span className="product-copy"><span className="product-heading"><strong>{row.article}</strong><PrintExtension value={row.extension}/></span>
+            {row.name && <small className="product-name" title={row.name}>{row.name}</small>}
+            <small>В рулонах {showAmount(row.rolls?.reduce((sum,roll) => sum + roll.quantity,0))} из {showAmount(row.plan)} шт.</small>
+          </span></div>
+          <div className="allocation-fields">
+            {!shared && field('name','Название рулона',{required:true,maxLength:60,placeholder:'д17'})}
+            {field('quantity','Штук на рулон',{type:'number',min:1,step:1,placeholder:row.plan})}
+            {field('count','Рулонов',{type:'number',min:1,max:500,step:1,placeholder:'1'})}
+          </div>
+          {showError && <p className="error">{result.error}</p>}
+        </li>;
+      })}</ul>
+    </div>
     <div className="batch-dock">
-      <strong>Артикулов: {rows.length} · Рулонов: {count} · {showAmount(pieces)} шт.</strong>
-      <span className="quiet">Без количества берётся план артикула.</span>
+      {count > 500 ? <p className="error" role="alert">За один раз можно создать до 500 рулонов.</p> :
+        <strong>Артикулов: {rows.length} · Рулонов: {count} · {showAmount(pieces)} шт.</strong>}
       <button className="primary" disabled={blocked || !rows.length || valid.length !== rows.length || count > 500}
         type="submit">Создать рулоны{count ? ' · '+count : ''}</button>
     </div>
-    {count > 500 && <p className="error" role="alert">За один раз можно создать до 500 рулонов.</p>}
   </form>;
 }

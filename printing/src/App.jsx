@@ -850,7 +850,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                     showTake={showTake} isBox={!isRoll} showRemaining={stock || !!keyword}/>
                 </>}
           </section>
-          <section className={'detail-pane'+(boxBatch || rollBatch ? ' box-batch-open' : activeRow && !allocationOpen ? ' article-open' : '')}
+          <section className={'detail-pane'+(allocationOpen ? ' allocation-open' : boxBatch || rollBatch ? ' box-batch-open' : activeRow ? ' article-open' : '')}
             id="article-details" aria-label="Рабочая панель" ref={articlePane} hidden={!detailVisible}>
             <button className="link detail-close" type="button" disabled={busy} onClick={closeDetail}>Свернуть панель</button>
             {feedback && <p className={'notice '+(feedback.error ? 'error' : 'success')}

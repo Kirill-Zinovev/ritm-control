@@ -751,6 +751,18 @@ small { font-size: .85em; }
   border-top: 1px solid var(--line);
 }
 .batch-dock .primary { min-height: 48px; }
+.detail-pane.allocation-open { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+.allocation-open > :not(.allocation) { flex: none; }
+.allocation { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.allocation-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+.allocation .batch-dock { flex: none; margin-top: 0; }
 .allocation-head {
   display: flex;
   align-items: center;
@@ -796,6 +808,7 @@ small { font-size: .85em; }
   }
   .shipment-sidebar { max-height: min(38dvh, 320px); border-inline-end: 0; border-bottom: 1px solid var(--line); }
   .detail-pane { border-inline-start: 0; border-top: 1px solid var(--line); }
+  .detail-pane.allocation-open { max-height: 85dvh; }
   .header { padding-block: 6px; min-height: 56px; }
   .queue-pane { max-height: 75dvh; overflow: auto; scrollbar-width: thin; }
 }
