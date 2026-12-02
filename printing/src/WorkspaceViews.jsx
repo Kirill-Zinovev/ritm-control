@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { PrintExtension, ProductPhoto, showAmount } from './BatchWork.jsx';
 import { Meter } from './InlineWork.jsx';
 import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
-import { boxStockScope, boxWorkRemaining, localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
+import { boxPrintUsesIntake, boxStockScope, boxWorkRemaining, localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет', missing:'Нет макета', unknown:'Не проверено'};
 const stockDate = new Intl.DateTimeFormat('ru-RU', {
@@ -215,8 +215,8 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock}) {
         <ul className="article-matches">
           {result.hits.map(hit => {
             const boxScope = stock && !isRoll && boxStockScope({kind:hit.kind,id:hit.supplyId});
-            const needsIntake = boxScope && !hit.stockArchived && hit.taken === 0 && hit.printed === 0;
-            const remaining = boxScope ? boxWorkRemaining(hit,[],'print',boxScope) : workRemaining('print',hit.plan,hit.printed);
+            const needsIntake = !isRoll && boxPrintUsesIntake(hit,boxScope) && !hit.stockArchived && hit.taken === 0 && hit.printed === 0;
+            const remaining = isRoll ? workRemaining('print',hit.plan,hit.printed) : boxWorkRemaining(hit,[],'print',boxScope);
             return <li key={JSON.stringify([hit.supplyId,hit.rowId])}>
               <button className="article-match" type="button" disabled={busy} onClick={() => onOpen(hit)}>
                 <span className="match-product">
@@ -262,8 +262,8 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
         const printed = fact(row.printed,'print');
         const cut = isBox ? fact(row.cut,'cut') : null;
         const taken = isBox ? fact(row.taken,'take') : null;
-        const showTakeRemaining = boxScope && showTake;
-        const remaining = showTakeRemaining ? takeRemaining(row,records) : boxScope
+        const showTakeRemaining = isBox && showTake;
+        const remaining = showTakeRemaining ? takeRemaining(row,records) : isBox
           ? boxWorkRemaining(row,records,'print',boxScope) : workRemaining('print',row.plan,printed);
         const rollStage = rollStages?.get(row.id);
         const ready = isBox ? row.plan > 0 && printed >= row.plan && cut >= row.plan : rollStage === 'completed';

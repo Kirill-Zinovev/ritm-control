@@ -69,10 +69,16 @@ export function boxStockScope(supply) {
   return /^ritm-stock-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}:2$/i.test(supply.id) ? 'strict' : 'legacy';
 }
 
+export function boxPrintUsesIntake(row, stock = false) {
+  if (stock) return stock !== 'legacy' || row.taken != null;
+  // Ordinary Xerox work can be printed directly. Old rows may lack intake data.
+  return row.taken != null && !!row.machine && !isXerox(row);
+}
+
 export function boxWorkRemaining(row, records, operation, stock = false) {
   const printed = row.printed == null ? null : row.printed + localTotal(records,'print');
   const cut = row.cut == null ? null : row.cut + localTotal(records,'cut');
-  if (operation !== 'print' || !stock || (stock === 'legacy' && row.taken == null)) {
+  if (operation !== 'print' || !boxPrintUsesIntake(row,stock)) {
     return workRemaining(operation,row.plan,printed,cut);
   }
   const taken = Number.isFinite(row.taken) && row.taken >= 0 ? row.taken + localTotal(records,'take') : null;
@@ -85,7 +91,7 @@ export function boxWorkEntry(row, records, operation, working, stock = false) {
   const remaining = boxWorkRemaining(row,records,operation,stock);
   if (remaining == null) return {error:'Остаток не подтверждён'};
   if (remaining <= EPSILON) return {error:operation === 'cut' ? 'Нет напечатанного остатка для порезки' :
-    stock && !printPlanComplete(row,records) ? 'Нет взятого в работу остатка для печати' : 'Весь тираж напечатан'};
+    boxPrintUsesIntake(row,stock) && !printPlanComplete(row,records) ? 'Нет взятого в работу остатка для печати' : 'Весь тираж напечатан'};
   const sheetFactor = isXerox(row) ? unitFactor(row,'sheets') : 1;
   if (sheetFactor == null) return {error:'Количество листов не подтверждено'};
   const useSheets = isXerox(row) && (remaining + EPSILON >= sheetFactor || remaining + EPSILON < 1);

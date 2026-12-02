@@ -10,7 +10,7 @@ import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxPrintCount, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено'};
 const unknown = 'Не указано';
@@ -365,11 +365,12 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     .map(row => row.id)),[selectable,queueRows,isRoll,rollStages,rollChoices,boxChoices]);
   const queueOperation = showBoxWork ? boxOperation : isRoll && rollStage === 'printing' ? 'print' : '';
   const visible = boxChoices ? queueRows.filter(row => eligible.has(row.id)) : queueRows;
-  const needsStockIntake = boxScope && showBoxWork && boxOperation === 'print' && !visible.length &&
-    matchingRows.some(row => !row.stockArchived && !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
+  const needsBoxIntake = showBoxWork && boxOperation === 'print' && !visible.length &&
+    matchingRows.some(row => boxPrintUsesIntake(row,boxScope) && !row.stockArchived &&
+      !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
   const emptyQueue = showTake ? 'Нет доступных артикулов для взятия в работу.' : showBoxWork
     ? (boxOperation === 'cut' ? 'Нет доступного остатка для порезки.' :
-      needsStockIntake ? 'Сначала возьмите артикулы во вкладке «В работу».' : 'Нет доступного остатка для печати.')
+      needsBoxIntake ? 'Сначала возьмите артикулы во вкладке «В работу».' : 'Нет доступного остатка для печати.')
     : isRoll ? rollQueueEmpty[rollStage] : undefined;
   const selected = selectedJobRows(visible,checked,eligible);
   const activeRow = rows.find(row => row.id === articleId);

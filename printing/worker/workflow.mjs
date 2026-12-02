@@ -1,4 +1,4 @@
-import { boxPrintCount, boxStockScope, boxTakeCount, boxWorkRemaining, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
+import { boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeCount, boxWorkRemaining, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
 import { rollCutAvailable, summarizeShipment } from '../src/shipment-progress.mjs';
 import { rollBatchQuantity } from '../src/roll-batch-work.mjs';
 
@@ -66,7 +66,7 @@ export function recordBox(position, item, employee, stock = false) {
   const remaining=item.action==='take' ? takeRemaining(row,[]) : boxWorkRemaining(row,[],item.action,stock);
   const pieces=item.quantity*factor;
   if (!factor || (isXerox(row) && !sheets) || number(remaining)==null || pieces-remaining>epsilon) {
-    if (item.action==='print' && stock && row.printed<row.plan &&
+    if (item.action==='print' && boxPrintUsesIntake(row,stock) && row.printed<row.plan &&
         (remaining===null || remaining<workRemaining('print',row.plan,row.printed))) {
       throw workError('Сначала возьмите нужное количество в работу.');
     }

@@ -24,7 +24,8 @@ export async function searchPrintingPositions(db, department, excludedId, input)
       json_extract(p.payload,'$.article') AS article,json_extract(p.payload,'$.name') AS name,
       json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
-      CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken
+      CASE WHEN s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
+      CASE WHEN s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine
     FROM printing_supplies s JOIN printing_positions p ON p.supply_id=s.id
     WHERE s.department=? AND s.retired=0 AND s.id<>coalesce(?,'')
       AND (s.kind<>'stock' OR p.stock_archived=0)
@@ -49,9 +50,9 @@ export async function searchPrintingPositions(db, department, excludedId, input)
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,extension,kind,stock_destination,stock_created_at,stock_archived,taken,...position} = hit;
+      const {market,catalogStore,extension,kind,stock_destination,stock_created_at,stock_archived,taken,machine,...position} = hit;
       return {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
-        ...(kind==='stock' && department==='box' ? {taken} : {}),
+        ...(department==='box' ? {taken,machine} : {}),
         extension:extension || extensions.get(hit) || ''};
     }),
     total:exact.length+similar.length,

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { BoxEmployee, showAmount } from './BatchWork.jsx';
 import { PrintingCorrection } from './PrintingCorrection.jsx';
-import { boxWorkRemaining, isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { boxPrintUsesIntake, boxWorkRemaining, isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 export function Meter({label, value, plan, cut = false}) {
   return <span className={'meter'+(cut?' cut':'')} title={label}>
@@ -37,7 +37,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
     (!working || (isRoll ? !current?.legacyOnly : !!row.fingerprint && !!employees?.length));
   const maximum = limit == null || factor == null ? null : Math.floor(limit / factor + 1e-8);
   const noWorkMessage = !isRoll && limit === 0 && (operation === 'print' ?
-    (boxScope && printed < row.plan ? 'Сначала возьмите остальное количество в работу.' : 'Весь тираж напечатан.') :
+    (boxPrintUsesIntake(row,boxScope) && printed < row.plan ? 'Сначала возьмите остальное количество в работу.' : 'Весь тираж напечатан.') :
     printed === 0 ? 'Порезка доступна после печати.' : 'Всё напечатанное уже порезано.');
   const assigned = row.rolls?.reduce((sum, roll) => sum + roll.quantity, 0);
   const unassigned = assigned == null ? null : Math.max(0, row.plan - assigned);

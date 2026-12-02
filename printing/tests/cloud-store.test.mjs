@@ -373,6 +373,57 @@ test('imports position state and existing receipts, preserves shop scope, and bl
   assert.equal((await h.call(list+'box&journal=1',null,use(login.cookie))).value.work.length,1);
 });
 
+test('ordinary Box non-Xerox items need intake before printing, without blocking imported cutting or Xerox', async t=>{
+  const h=host(t);
+  const data=snapshot();
+  await transferPrinting(data,h.admin);
+  const insert=h.sql.prepare(`INSERT INTO printing_positions
+    (supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available) VALUES (?,?,0,?,?,?,?,?)`);
+  const original=JSON.parse(data.parts.positions[0][0][3]);
+  for (const [id,article,plan,taken,printed,cut] of [
+    ['uv20','WI0009.A0143',20,0,0,0],
+    ['uv10','NI0027.A6873',10,0,0,0],
+    ['imported','SKU-IMPORTED-CUT',20,0,7,1],
+    ['legacy','SKU-LEGACY',20,null,7,7],
+    ['complete','SKU-FINISHED',20,0,20,20],
+  ]) {
+    const row={...original,id,article,machine:'УФ планшет',extension:'MU',plan,taken,printed,cut};
+    insert.run(boxSupply,id,JSON.stringify(row),plan,printed,cut,printed-cut);
+  }
+  h.sql.prepare("UPDATE printing_positions SET payload=json_set(payload,'$.taken',0) WHERE supply_id=? AND row_id='a'").run(boxSupply);
+  const {cookie}=await h.login('box');
+  const readRows=async()=> (await h.call(list+'box&supply='+encodeURIComponent(boxSupply),null,use(cookie))).value.rows;
+  const entry=(rows,id)=>rows.find(row=>row.id===id);
+  const canPrint=row=>!boxWorkEntry(row,[],'print',true).error;
+  const selected=async()=> (await readRows()).filter(canPrint).map(row=>row.id).sort();
+  const send=async (rowId,action,quantity,unit='pieces')=>(await h.call(write,
+    {department:'box',supplyId:boxSupply,command:'work',items:[{rowId,requestId:randomUUID(),action,quantity,
+      unit,employeeId:'e1',fingerprint:hash}]},use(cookie))).value.results[0];
+
+  const initial=await readRows();
+  assert.equal(boxTakeBlockReason(entry(initial,'uv20'),[],true),'');
+  assert.equal(boxTakeBlockReason(entry(initial,'uv10'),[],true),'');
+  assert.deepEqual(await selected(),['a','legacy']);
+  assert.equal(boxWorkRemaining(entry(initial,'uv20'),[],'cut'),0);
+  assert.equal(boxWorkRemaining(entry(initial,'imported'),[],'cut'),6);
+  assert.equal(boxTakeBlockReason(entry(initial,'complete'),[],true),'План печати выполнен');
+  assert.equal((await send('uv20','print',1)).error,'Сначала возьмите нужное количество в работу.');
+  assert.equal((await send('uv10','cut',1)).notSaved,true);
+
+  assert.equal((await send('uv20','take',7)).ok,true);
+  assert.deepEqual(await selected(),['a','legacy','uv20']);
+  assert.equal(boxWorkEntry(entry(await readRows(),'uv20'),[],'print',true).pieces,7);
+  assert.equal(boxTakeBlockReason(entry(await readRows(),'uv20'),[],true),'');
+  assert.equal((await send('uv20','print',8)).notSaved,true);
+  assert.equal((await send('uv20','print',7)).ok,true);
+  assert.equal((await send('uv20','print',1)).notSaved,true);
+  assert.equal((await send('uv20','cut',7)).ok,true);
+  assert.equal((await send('imported','cut',6)).ok,true);
+  assert.equal((await send('legacy','print',1)).ok,true);
+  assert.equal((await send('a','print',1,'sheets')).ok,true);
+  assert.deepEqual(await selected(),['legacy']);
+});
+
 test('Box stocks expose and record printing only for the quantity already taken into work', async t=>{
   const h=host(t);
   const data=snapshot();
@@ -825,7 +876,7 @@ test('article search shows current progress from other supplies in the signed-in
   assert.equal(initial.status,200);
   assert.deepEqual(initial.value,{
     hits:[{supplyId:otherBox,supplyName:'OZON Другая поставка',rowId:boxRow.id,article:'SKU-A',
-      name:boxRow.name,plan:12,printed:8,cut:4,cutAvailable:4,extension:'DTF'}],total:1,
+      name:boxRow.name,plan:12,printed:8,cut:4,cutAvailable:4,taken:12,machine:'XEROX',extension:'DTF'}],total:1,
   });
   assert.equal((await h.call(search+encodeURIComponent('БЛОКНОТА'),null,use(cookie))).value.hits[0].supplyId,otherBox);
   const cut=await h.call(write,{department:'box',supplyId:otherBox,command:'work',
