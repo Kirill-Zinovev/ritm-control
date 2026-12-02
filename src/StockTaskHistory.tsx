@@ -4,19 +4,22 @@ import { Button, Modal, Notice } from './ui';
 import { runStockRequest } from './stockRecovery';
 import { stockCloseBatchSize } from '../shared/stockCloseBatch.js';
 
-type Source = { department: 'roll' | 'box'; destination: 'warehouse' | 'urgent' };
+type Source = { department: 'roll' | 'box'; destination: 'warehouse' | 'urgent'; batchName?: string };
 type Task = Source & { id: string; article: string; quantity: number };
 type CloseTask = Task & { operationId: string };
 type Stage = 'done' | 'partial' | 'not_started' | 'unknown';
 type WorkTask = Task & { print: Stage; cut: Stage };
 type History = WorkTask & { date: string; manager: string | null; event?: 'close'; closedAt?: string; readyId?: string };
 type StockTasks = { entries: History[]; active?: WorkTask[]; ready: Task[]; checking: CloseTask[]; unavailable: Source[] };
-type CloseBatch = { tasks: CloseTask[]; next: number; issues: { id: string; article: string; message: string }[] };
+type CloseBatch = { tasks: CloseTask[]; next: number; issues: { id: string; article: string; batchName?: string; message: string }[] };
 type CloseReceipt = { id: string; status: 'verified' | 'not_saved' | 'uncertain' | 'writing'; message?: string };
 
 const labels: Record<Stage, string> = {done:'Готово',partial:'Частично',not_started:'Не начато',unknown:'Нет данных'};
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Moscow'});
-const sourceLabel = ({department,destination}: Source) => `${destination==='warehouse'?'Запасы склад':'Срочные 2 этаж'} · ${department==='roll'?'Рулонная печать':'Бокс'}`;
+const sourceLabel = ({department,destination,batchName}: Source) => {
+  const name = batchName || (destination === 'warehouse' ? 'Запасы склад' : 'Срочные 2 этаж');
+  return `${name} · ${department === 'roll' ? 'Рулонная печать' : 'Бокс'}`;
+};
 const pieces = (number: number) => `${number.toLocaleString('ru-RU')} шт.`;
 const pendingKey = 'ritm:stock-close-batch';
 
@@ -59,7 +62,9 @@ async function closeTasks(tasks: CloseTask[]) {
   return {operation:pending||{status:'verified'},results:data.results};
 }
 
-export default function StockTaskHistory({ blocked, setBusy, revision }: { blocked:boolean; setBusy:(busy:boolean)=>void; revision:number }) {
+export default function StockTaskHistory({ blocked, setBusy, revision, localProduction }: {
+  blocked:boolean; setBusy:(busy:boolean)=>void; revision:number; localProduction:boolean;
+}) {
   const [tasks,setTasks] = useState<StockTasks>({entries:[],ready:[],checking:[],unavailable:[]});
   const [loading,setLoading] = useState(true);
   const [loadError,setLoadError] = useState('');
@@ -90,7 +95,8 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
     try {
       const response=await fetch('/api/stocks/history',{credentials:'same-origin',signal:AbortSignal.timeout(35_000)});
       const data=await response.json() as StockTasks & {ok:boolean;message?:string};
-      if(!response.ok || !data.ok || !Array.isArray(data.ready)) throw new Error(data.message || 'Не удалось проверить рабочие листы.');
+      if(!response.ok || !data.ok || !Array.isArray(data.ready))
+        throw new Error(data.message || (localProduction ? 'Не удалось проверить задания запасов.' : 'Не удалось проверить рабочие листы.'));
       if(requestNumber===reloadRef.current) setTasks(data);
     } catch(error) {
       if(requestNumber===reloadRef.current) setLoadError(error instanceof Error ? error.message : 'Не удалось обновить список.');
@@ -119,8 +125,8 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
             response.results.filter(item=>item.status==='verified'||item.status==='not_saved').length),
         });
         const issues=receipts.results.flatMap((receipt:CloseReceipt,index:number)=>{
-          const {id,article}=group[index];
-          return receipt.status==='not_saved'?[{id,article,message:receipt.message||'Готовность больше не подтверждается.'}]:[];
+          const {id,article,batchName}=group[index];
+          return receipt.status==='not_saved'?[{id,article,batchName,message:receipt.message||'Готовность больше не подтверждается.'}]:[];
         });
         current={...current,next:current.next+group.length,issues:[...current.issues,...issues]};
         setBatch(current);
@@ -159,6 +165,7 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
 
   const disabled=blocked || loading || !!loadError;
   const readyById=new Map(tasks.ready.map(task=>[task.id,task]));
+  const sourceHeading = localProduction ? 'Заявка / участок' : 'Назначение / участок';
   return <>
     <section className="stock-history" aria-labelledby="stock-ready-title">
       <div className="stock-history-heading">
@@ -174,7 +181,7 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
         </div>
       </div>
       {loadError && <Notice tone="warning">{loadError}</Notice>}
-      {!!tasks.unavailable.length && !loadError && <Notice tone="warning">Не удалось проверить {tasks.unavailable.map(sourceLabel).join(', ')}. Здесь показаны позиции из проверенных листов.</Notice>}
+      {!!tasks.unavailable.length && !loadError && <Notice tone="warning">Не удалось проверить {tasks.unavailable.map(sourceLabel).join(', ')}. {!localProduction && 'Здесь показаны позиции из проверенных листов.'}</Notice>}
       {batch && <div className="stock-completion-feedback" aria-live="polite">
         <div><strong>{running?'Завершаем позиции':'Завершение приостановлено'}</strong>
           <p>Проверено {batch.next+confirmedInBatch} из {batch.tasks.length}</p></div>
@@ -186,10 +193,10 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
       {closeError && <Notice tone="warning">{closeError}</Notice>}
       {result && <div className="stock-completion-feedback" role="status"><div>
         <strong>Завершено {result.tasks.length-result.issues.length} из {result.tasks.length}</strong>
-        {!!result.issues.length && <ul>{result.issues.map(item=><li key={item.id}><strong>{item.article}</strong> · {item.message}</li>)}</ul>}
+        {!!result.issues.length && <ul>{result.issues.map(item=><li key={item.id}><strong>{item.article}</strong>{item.batchName && ` · ${item.batchName}`} · {item.message}</li>)}</ul>}
       </div></div>}
       {tasks.ready.length || tasks.checking.length ? <div className="stock-table-wrap"><table>
-        <thead><tr><th>Артикул</th><th>Назначение / участок</th><th>План</th><th>Действие</th></tr></thead>
+        <thead><tr><th>Артикул</th><th>{sourceHeading}</th><th>План</th><th>Действие</th></tr></thead>
         <tbody>
           {tasks.ready.map(task=><tr key={task.id}>
             <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
@@ -200,12 +207,14 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
             <td><Button disabled={disabled || !!batch} onClick={()=>void finish({tasks:[task],next:0,issues:[]})}>Проверить завершение</Button></td>
           </tr>)}
         </tbody>
-      </table></div> : !loadError && <p className="stock-history-note">{loading?'Проверяем рабочие листы…':'В проверенных листах нет позиций, готовых к завершению.'}</p>}
+      </table></div> : !loadError && <p className="stock-history-note">{localProduction
+        ? loading ? 'Проверяем задания…' : 'Нет позиций, готовых к завершению.'
+        : loading ? 'Проверяем рабочие листы…' : 'В проверенных листах нет позиций, готовых к завершению.'}</p>}
     </section>
     {!!tasks.active?.length && <section className="stock-history" aria-labelledby="stock-active-title">
       <div className="stock-history-heading"><h3 id="stock-active-title">Запасы в работе</h3></div>
       <div className="stock-table-wrap"><table>
-        <thead><tr><th>Артикул</th><th>Назначение / участок</th><th>План</th><th>Печать</th><th>Порезка</th></tr></thead>
+        <thead><tr><th>Артикул</th><th>{sourceHeading}</th><th>План</th><th>Печать</th><th>Порезка</th></tr></thead>
         <tbody>{tasks.active.map(task => <tr key={task.id}>
           <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
           <td><span className={`stock-history-status stock-history-status--${task.print}`}>{labels[task.print]}</span></td>
@@ -216,7 +225,7 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
     <section className="stock-history" aria-labelledby="stock-history-title">
       <div className="stock-history-heading"><div><h3 id="stock-history-title">История заданий</h3><p>Добавления и завершения за последние 7 дней</p></div></div>
       {tasks.entries.length ? <div className="stock-table-wrap"><table>
-        <thead><tr><th>Дата</th><th>Менеджер</th><th>Артикул</th><th>Назначение / участок</th><th>Количество</th><th>Печать</th><th>Порезка</th><th>Задание</th></tr></thead>
+        <thead><tr><th>Дата</th><th>Менеджер</th><th>Артикул</th><th>{sourceHeading}</th><th>Количество</th><th>Печать</th><th>Порезка</th><th>Задание</th></tr></thead>
         <tbody>{tasks.entries.map(item=>{
           const task=item.readyId ? readyById.get(item.readyId) : undefined;
           return <tr key={item.id}>
@@ -232,7 +241,7 @@ export default function StockTaskHistory({ blocked, setBusy, revision }: { block
     </section>
     {confirmation && <Modal open onClose={()=>setConfirmation(null)}
       title={confirmation.all?'Завершить все готовые позиции?':`Завершить ${confirmation.tasks[0].article}?`}
-      description="Позиции уйдут из рабочих листов запасов. Записи печати и порезки сохранятся в журналах.">
+      description={localProduction ? 'Позиции уйдут из списка заданий. Записи печати и порезки сохранятся в журналах.' : 'Позиции уйдут из рабочих листов запасов. Записи печати и порезки сохранятся в журналах.'}>
       <div className="stock-close-review">
         <p><strong>{confirmation.tasks.length} поз. · {pieces(confirmation.tasks.reduce((sum,task)=>sum+task.quantity,0))}</strong></p>
         <ul>{confirmation.tasks.map(task=><li key={task.id}>

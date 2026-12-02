@@ -118,7 +118,7 @@ test("local Arkady reports delivery availability without using the imported Bitr
   assert.deepEqual(outbound, []);
 });
 
-test("local stocks keep both lists per department and sync plans, existing work and completion by stable UID", async t => {
+test("local stock requests keep their own plans and progress even when their articles are identical", async t => {
   const { db, api, ownerRequest, open, signed } = setup(t);
   let positions = [];
   const RITM_LOCAL_PRINTING_STATE = {
@@ -145,26 +145,42 @@ test("local stocks keep both lists per department and sync plans, existing work 
   assert.equal((await body(await open("/api/stocks", { ...create, expectedFingerprint: "different" }))).notSaved, true);
   const first = await body(await open("/api/stocks", create));
   assert.equal(first.operation.status, "verified");
+  assert.equal(first.operation.batchName, "Запасы склад · Заявка №1");
   assert.deepEqual(await body(await open("/api/stocks", create)), first);
-  const readFirst = async department => {
+  const readBatch = async (department, opId = create.operationId) => {
     const list = await body(await stockFeed(department));
-    const [warehouse] = list.supplies;
-    const query = "&supply=" + warehouse.id;
+    assert.equal(list.stockMode, "local");
+    const supplyId = `ritm-stock-${opId}:${department === "roll" ? 1 : 2}`;
+    assert.ok(list.supplies.some(supply => supply.id === supplyId));
+    const query = "&supply=" + supplyId;
     await body(await stockFeed(department, query + "&revision=" + (list.sourceRevision - 1)), 409);
     const detail = await body(await stockFeed(department, query + "&revision=" + list.sourceRevision));
-    return { supplyId: warehouse.id, ...detail };
+    assert.equal(detail.stockMode, "local");
+    return { supplyId, ...detail };
   };
-  const roll = await readFirst("roll");
-  const box = await readFirst("box");
+  const roll = await readBatch("roll");
+  const box = await readBatch("box");
   assert.deepEqual(roll.rows.map(row => [row.article, row.plan, row.rolls]), [[base.lines[0].article, 20, []]]);
   assert.deepEqual(box.rows.map(row => [row.article, row.plan, row.printed, row.cut]), [[base.lines[1].article, 20, 0, 0]]);
   positions = [roll, box].map(({ supplyId, rows: [row] }, index) => ({
     department: index ? "box" : "roll", supplyId, rawUid: row.rawUid, article: row.article, plan: 20,
     printed: 20, cut: index ? 20 : 19,
   }));
-  const { ready, entries } = await body(await stockApi("/api/stocks/history"));
+  const repeat = { ...create, operationId: randomUUID() };
+  assert.equal((await body(await open("/api/stocks", repeat))).operation.batchName, "Запасы склад · Заявка №2");
+  const nextRoll = await readBatch("roll", repeat.operationId);
+  const nextBox = await readBatch("box", repeat.operationId);
+  for (const [next, old] of [[nextRoll, roll], [nextBox, box]]) {
+    assert.notEqual(next.rows[0].rawUid, old.rows[0].rawUid);
+    assert.equal(next.rows[0].plan, 20);
+    assert.equal(next.rows[0].printed, 0);
+    assert.equal(next.rows[0].cut, 0);
+  }
+  const { ready, entries, active } = await body(await stockApi("/api/stocks/history"));
   assert.deepEqual(ready.map(row => row.department), ["box"]);
-  assert.deepEqual(entries.map(row => [row.department, row.print, row.cut]), [["box", "done", "done"], ["roll", "done", "partial"]]);
+  assert.deepEqual(entries.filter(row => row.batchName === first.operation.batchName)
+    .map(row => [row.department, row.print, row.cut]), [["box", "done", "done"], ["roll", "done", "partial"]]);
+  assert.equal(active.filter(row => row.batchName === "Запасы склад · Заявка №2" && row.cut === "not_started").length, 2);
   positions[0].cut = 20;
   const completed = await body(await stockApi("/api/stocks/history"));
   assert.equal(completed.ready.length, 2);
@@ -177,11 +193,13 @@ test("local stocks keep both lists per department and sync plans, existing work 
   assert.equal(operation.status, "verified");
   assert.deepEqual(await body(await stockApi("/api/stocks/close", items[1])), { ok: true, operation });
   for (const [department, { rows: [row] }] of [["roll", roll], ["box", box]]) {
-    const detail = await readFirst(department);
+    const detail = await readBatch(department);
     assert.deepEqual(detail.rows, []);
     assert.deepEqual(detail.archivedUids, [row.rawUid]);
   }
-  assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-stock'").get().count, 1);
+  assert.deepEqual((await readBatch("roll", repeat.operationId)).rows, nextRoll.rows);
+  assert.deepEqual((await readBatch("box", repeat.operationId)).rows, nextBox.rows);
+  assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-stock'").get().count, 2);
 });
 
 test("local stock bootstrap accepts verified sources only and never replaces plans after the first local write", async t => {
@@ -224,7 +242,7 @@ test("local stock bootstrap accepts verified sources only and never replaces pla
   assert.equal(await new CloudStore(db).readMeta("localStockState"), null);
   const input = { destination: "warehouse", lines: base.lines };
   const { preview } = await body(await stockApi("/api/stocks/preview", input));
-  assert.deepEqual(preview.changes.map(row => row.action), ["increase", "increase"]);
+  assert.deepEqual(preview.changes.map(row => row.action), ["insert", "insert"]);
   const write = await body(await stockApi("/api/stocks", {
     operationId: randomUUID(), expectedFingerprint: preview.fingerprint,
     input: { ...input, rounding: [{ article: base.lines[0].article, direction: "up" }] },
@@ -233,7 +251,7 @@ test("local stock bootstrap accepts verified sources only and never replaces pla
   const replacement = structuredClone(seed);
   replacement.value.stockRoll.orders[0].quantity = 3;
   const after = await body(await signedApi(detail, replacement));
-  assert.deepEqual(after.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut]), [["legacy-active-roll", 40, 15, 5]]);
+  assert.deepEqual(after.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut]), [["legacy-active-roll", 20, 15, 5]]);
   replacement.at = Date.now();
   replacement.addedStockUids = ["imported-later", "import-row-collision"];
   const oldOrder = replacement.value.stockRoll.orders[0];
@@ -243,10 +261,13 @@ test("local stock bootstrap accepts verified sources only and never replaces pla
     planningPrinted: 0, planningCut: 0 });
   const added = await body(await signedApi(detail, replacement));
   assert.deepEqual(added.rows.map(row => [row.rawUid, row.plan, row.printed, row.cut, row.rolls]),
-    [["legacy-active-roll", 40, 15, 5, null], ["imported-later", 25, 0, 0, []]]);
+    [["legacy-active-roll", 20, 15, 5, null], ["imported-later", 25, 0, 0, []]]);
   assert.ok(added.sourceRevision > after.sourceRevision);
   const noSeed = await body(await signed(detail));
-  assert.equal(noSeed.rows[0].plan, 40);
+  assert.equal(noSeed.rows[0].plan, 20);
+  const batch = await body(await signedApi(list + "&supply=ritm-stock-" + write.operation.id + ":1", replacement));
+  assert.deepEqual(batch.rows.map(row => [row.article, row.plan, row.printed, row.cut]),
+    [[base.lines[0].article, 20, 0, 0]]);
 });
 
 test("Main local archive exposes verified imported sheets and keeps local plans and journals", async t => {

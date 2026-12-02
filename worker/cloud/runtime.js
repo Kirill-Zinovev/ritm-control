@@ -818,7 +818,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         const input = await readJson(request, path === "/api/stocks/close/batch" ? 8192 : undefined);
         const manager = principal.displayName || principal.username || "РИТМ";
         if (path === "/api/stocks/preview")
-          return json({ ok: true, preview: await previewLocalStocks(input, bindings, store, fetcher) });
+          return json({ ok: true, preview: await previewLocalStocks(input, bindings, fetcher) });
         if (path === "/api/stocks")
           return json({ ok: true, ...await createLocalStocks(input, bindings, store, fetcher, manager) });
         return json({ ok: true, ...await closeLocalStocks(input, store, service, manager,

@@ -24,7 +24,7 @@ const suppliesCaption = (url, title = suppliesLinkTitle) => '[URL=' + url + ']' 
 const bannerBlocks = local => local ? [] : [{IMAGE: [{NAME: 'Аркадий · RITM', LINK: banner, PREVIEW: banner, WIDTH: 642, HEIGHT: 214}]}];
 
 function localAssignmentLinks(card) {
-  if (card.type !== 'assignment' || card.kind !== 'production') return [];
+  if (card.type !== 'assignment') return [];
   return Object.entries(localDepartmentUrls)
     .filter(([department]) => card.sections.some(section => section.department === department && validQuantity(section.quantity)))
     .map(([department, url]) => ({url, label: labels[department]}));
@@ -51,7 +51,7 @@ export function stockCompletionPresentation(event, {documentId, documentIds = {}
   });
   return {
     version: 1, type: 'completion', kind: 'stock',
-    title: event.destination === 'urgent' ? 'Срочные 2 этаж' : 'Запасы склад',
+    title: text(event.batchName, 180) || (event.destination === 'urgent' ? 'Срочные 2 этаж' : 'Запасы склад'),
     department: sections.length === 1 ? sections[0].department : null, quantity: event.quantity,
     entries: sections.flatMap(section => section.entries), sections,
     url: sections.length === 1 ? sections[0].url : '', manager:text(event.manager,180), joke: text(joke),

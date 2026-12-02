@@ -89,6 +89,7 @@ export type AssemblyStockSnapshot = {
     article: string;
     quantity: number;
     archivedAt: string;
+    batchName?: string;
     positionId: string;
   }>;
 };
@@ -187,8 +188,9 @@ export function forecastInput(
       packed: typeof o.packed === "number" ? o.packed : null,
       packingEventIds: o.packingEventIds,
       packingExcluded:
-        stock &&
-        o.sheetName.trim().toLocaleLowerCase("ru-RU") !== "запасы склад",
+        stock && (o.stockDestination
+          ? o.stockDestination !== "warehouse"
+          : o.sheetName.trim().toLocaleLowerCase("ru-RU") !== "запасы склад"),
       stockPositionId:
         stock && o.rawUid && o.spreadsheetId
           ? `RITM-STOCK-WAREHOUSE|uid:${department}:${o.spreadsheetId}:${o.sheetId}:${o.rawUid}|${o.article}`
@@ -269,7 +271,7 @@ export function forecastInput(
     for (const o of source.orders.filter((o) => !o.archived)) {
       const key = `stock:${o.spreadsheetId}:${o.sheetId}`,
         name = `Запасы · ${o.sheetName} · ${department === "roll" ? "рулонная печать" : "бокс"}`,
-        urgent = /срочн/i.test(o.sheetName);
+        urgent = o.stockDestination ? o.stockDestination === "urgent" : /срочн/i.test(o.sheetName);
       const catalogMachine = resolveMachine(o.planningMachine || o.machine);
       const sourceMachine = resolveMachine(o.sourceMachine || o.machine);
       const machine =
@@ -500,7 +502,7 @@ export function forecastInput(
       if (!supply) {
         supply = {
           key,
-          name: `Запасы · Запасы склад · ${item.department === "roll" ? "рулонная печать" : "бокс"}`,
+          name: `Запасы · ${item.batchName || "Запасы склад"} · ${item.department === "roll" ? "рулонная печать" : "бокс"}`,
           plan: 0,
           printed: 0,
           cut: 0,

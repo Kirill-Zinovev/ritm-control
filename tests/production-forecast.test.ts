@@ -834,6 +834,50 @@ test("adapter keeps stock out of supply registry, excludes archived work, and us
   assert.equal(live.supplies.length, 1);
   assert.equal(result.issues.length, 0);
 });
+test("warehouse and urgent stock requests keep their own forecast and packing identities", () => {
+  const updatedAt = new Date(now).toISOString();
+  const warehouse: LiveOrder = {
+    uid: "row-1",
+    rawUid: "row-1",
+    spreadsheetId: "ritm-stock-00000000-0000-4000-8000-000000000001",
+    sheetId: 1,
+    sheetName: "Запасы склад · Заявка №1",
+    stockDestination: "warehouse",
+    row: 5,
+    article: "SKU",
+    sourceId: "roll-printing",
+    machine: "2-GO",
+    quantity: 30,
+    plannedArea: 3,
+    planningPrinted: 0,
+    planningCut: 0,
+  };
+  const second: LiveOrder = { ...warehouse, uid: "row-2", rawUid: "row-2", quantity: 60,
+    spreadsheetId: "ritm-stock-00000000-0000-4000-8000-000000000002", sheetName: "Запасы склад · Заявка №2" };
+  const urgent: LiveOrder = { ...warehouse, uid: "row-3", rawUid: "row-3", stockDestination: "urgent",
+    spreadsheetId: "ritm-stock-00000000-0000-4000-8000-000000000003", sheetName: "Срочные 2 этаж · Заявка №3" };
+  const closed: LiveOrder = { ...warehouse, uid: "row-4", rawUid: "row-4", archived: true,
+    spreadsheetId: "ritm-stock-00000000-0000-4000-8000-000000000004", sheetName: "Запасы склад · Заявка №4" };
+  const live = {
+    ok: true, schemaVersion: 2, updatedAt, supplies: [], events: [], issues: [], sheets: [],
+    stockRoll: { status: "available", orders: [warehouse, second, urgent, closed] },
+    stockBox: { status: "available", orders: [] },
+  } as LivePrinting;
+  const items = [warehouse, second, closed].map(order => ({
+    department: "roll" as const, documentId: order.spreadsheetId!, sheetId: order.sheetId, uid: order.rawUid!,
+    article: order.article, quantity: order.quantity, archivedAt: order.archived ? updatedAt : "",
+    positionId: `RITM-STOCK-WAREHOUSE|uid:roll:${order.spreadsheetId}:${order.sheetId}:${order.rawUid}|${order.article}`,
+    batchName: order.sheetName,
+  }));
+  const result = forecastInput(live, now, [], null, { updatedAt, items });
+  assert.deepEqual(result.packingIssues, []);
+  assert.deepEqual(result.tasks.slice(0, 3).map(task => [task.plan, task.packingExcluded, task.urgent]),
+    [[30, false, false], [60, false, false], [30, true, true]]);
+  assert.equal(new Set(result.tasks.map(task => task.supplyKey)).size, 4);
+  assert.equal(result.tasks[0].stockPositionId, items[0].positionId);
+  assert.equal(result.tasks[1].stockPositionId, items[1].positionId);
+  assert.match(result.supplies[3].name, /Заявка №4/);
+});
 test("completed Xerox work uses the same-sheet active journal when its historical conversion differs", () => {
   const order = { uid: "uid", rawUid: "uid", spreadsheetId: "doc", sheetId: 5, sheetName: "OZON Test", row: 5,
     article: "SKU", sourceId: "box-printing", machine: "XEROX", quantity: 48, plannedArea: 10,

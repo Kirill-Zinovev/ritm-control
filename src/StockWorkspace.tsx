@@ -26,7 +26,7 @@ type Change = SupplyImportLine & {
 type Preview = { fingerprint: string; changes: Change[] };
 type Pending = { operationId:string; input:{destination:Destination;lines:SupplyImportLine[]; rounding?:{article:string;direction:RoundingDirection}[]}; expectedFingerprint:string };
 type RecoveryStep = {department:'roll'|'box';status:string;plan?:{entries?:SupplyImportLine[]}};
-type RecoveryOperation = {status:string;message?:string;steps?:RecoveryStep[]};
+type RecoveryOperation = {status:string;message?:string;steps?:RecoveryStep[];batchName?:string};
 type RecoveryResult = {operation?:RecoveryOperation;notSaved?:boolean;message?:string};
 
 const CATALOG_NAME = '«RITM СБОРКА»';
@@ -81,7 +81,7 @@ export default function StockWorkspace(){
     setBusy(true);setMessage('');
     try{
       const result=await runStockRequest((data:Pending)=>request<RecoveryResult>('/api/stocks',data),payload,{
-        onRetry:()=>setMessage('Сверяем сохранение с таблицей…'),
+        onRetry:()=>setMessage(localProduction ? 'Проверяем, создана ли заявка…' : 'Сверяем сохранение с таблицей…'),
         onResult:(response:RecoveryResult)=>setRecovery(response.operation||null),
       });
       if(result.notSaved||result.operation?.status==='not_saved'){
@@ -89,7 +89,10 @@ export default function StockWorkspace(){
         setMessage(result.message||result.operation?.message||'Запись не отправлена. Проверьте список заново.');
       }else if(result.operation?.status==='verified'){
         setPending(null);setRecovery(null);sessionStorage.removeItem('ritm:stock-pending');setPreview(null);setText('');
-        setMessage('Запасы добавлены и проверены.');setHistoryRevision(value=>value+1);
+        setMessage(result.operation.batchName
+          ? `«${result.operation.batchName}» создана.`
+          : 'Запасы добавлены и проверены.');
+        setHistoryRevision(value=>value+1);
       }
     }catch(error){setMessage((error instanceof Error?error.message:'Ответ не получен.')+' Сохранённый запрос требует проверки; не создавайте новый.');}
     finally{setBusy(false);}
@@ -102,7 +105,9 @@ export default function StockWorkspace(){
     <p className="stock-input-hint">Каждый артикул — с новой строки. Количество укажите через точку с запятой.</p>
     <div className="stock-file"><span className="stock-file-icon"><FileSpreadsheet size={20}/></span><Field label="Или загрузите Excel"><input type="file" accept=".xlsx" disabled={busy||!!pending||pendingState.invalid} onChange={e=>void importFile(e.target.files?.[0])} /></Field></div>
     <div className="stock-form-actions"><span>Перед добавлением проверьте распределение.</span><Button kind="primary" disabled={busy||!!pending||pendingState.invalid} onClick={()=>void check()}>{busy?'Проверяем…':'Проверить и распределить'} <ArrowRight size={16}/></Button></div></div>
-    <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.</p>
+    <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">{localProduction
+      ? 'Каждая заявка появится отдельным списком на участках, где есть задания по ней.'
+      : 'Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.'}</p>
       <div className="stock-workspace-links">
         <a href={localProduction ? localPrintingDepartmentUrls.box : "https://docs.google.com/spreadsheets/d/1VWIy6t3cIJzTMHgtwkiZKUbzjHf1TBSDNV1TJSrUMaI/edit"} target="_blank" rel="noreferrer">
           {localProduction ? "Открыть Бокс" : "Таблица бокса"} <ExternalLink size={15}/>
@@ -114,14 +119,14 @@ export default function StockWorkspace(){
     </aside></div>
     {preview&&<div className="stock-preview">
       <div className="stock-preview-heading">
-        <div><h3>Проверка перед добавлением</h3>
+        <div><h3>{localProduction ? 'Проверка заявки' : 'Проверка перед добавлением'}</h3>
           <p>{needsRounding.length
             ? `Выберите, как округлить итоговый план по кратности из справочника ${CATALOG_NAME}.`
             : 'Проверьте товары и участки. Удалить из этого списка можно до сохранения.'}</p>
         </div><span>{preview.changes.length} поз.</span>
       </div>
       <div className="stock-table-wrap"><table>
-        <thead><tr><th>Товар</th><th>Участок</th><th>Добавить</th><th>Новый план</th><th>Результат</th><th><span className="stock-sr-only">Действие</span></th></tr></thead>
+        <thead><tr><th>Товар</th><th>Участок</th><th>{localProduction ? 'Запрошено' : 'Добавить'}</th><th>{localProduction ? 'План заявки' : 'Новый план'}</th><th>Результат</th><th><span className="stock-sr-only">Действие</span></th></tr></thead>
         <tbody>{preview.changes.map((row,index) => {
           const chosen = choiceFor(row);
           const planned = chosen?.newQuantity ?? row.newQuantity;
@@ -134,7 +139,7 @@ export default function StockWorkspace(){
               {row.machine&&<small className="stock-catalog-detail">{row.machine}</small>}
             </td>
             <td>
-              {chosen && chosen.quantity !== row.quantity
+              {!localProduction && chosen && chosen.quantity !== row.quantity
                 ? <><s>{row.quantity.toLocaleString('ru-RU')}</s> <strong>{chosen.quantity.toLocaleString('ru-RU')} шт.</strong></>
                 : `${row.quantity.toLocaleString('ru-RU')} шт.`}
             </td>
@@ -168,7 +173,7 @@ export default function StockWorkspace(){
                   ))}
                 </div>
               ) : <small className="stock-plan-warning">Укажите другое количество</small>) : <>
-                {displayStockMessage(row.issue || (row.action==='increase'?'Прибавить к плану':'Новый артикул'))}
+                {displayStockMessage(row.issue || (localProduction ? 'В заявку' : row.action==='increase'?'Прибавить к плану':'Новый артикул'))}
                 {rule&&<small className="stock-plan-aligned">
                   План по кратности{rule.sheets!=null&&` · ${rule.sheets.toLocaleString('ru-RU')} лист.`}
                 </small>}
@@ -180,7 +185,7 @@ export default function StockWorkspace(){
       </table></div>
       <div className="stock-preview-actions">
         <Button kind="primary" disabled={busy||(!pending&&(roundingPending||!additions))} onClick={()=>void save()}>
-          {busy?'Сохраняем…':pending?'Проверить сохранение':needsRounding.length?'Подтвердить и добавить':'Добавить в запасы'}
+          {busy?'Сохраняем…':pending?'Проверить сохранение':localProduction?'Создать заявку':needsRounding.length?'Подтвердить и добавить':'Добавить в запасы'}
         </Button>
         {needsRounding.length > 0 && !pending && <span className="stock-rounding-summary" aria-live="polite">
           {roundingPending?'Выберите округление для всех отмеченных строк.':additions?`Добавится ${additions.toLocaleString('ru-RU')} шт.`:'По выбранным значениям добавлять нечего.'}
@@ -194,6 +199,6 @@ export default function StockWorkspace(){
       {!busy&&!preview&&<Button onClick={()=>void save()}>Проверить сохранение</Button>}
     </div>}
     {message&&<Notice tone="warning">{displayStockMessage(message)}</Notice>}
-    <StockTaskHistory blocked={busy} setBusy={setBusy} revision={historyRevision} />
+    <StockTaskHistory blocked={busy} setBusy={setBusy} revision={historyRevision} localProduction={localProduction} />
   </section>;
 }

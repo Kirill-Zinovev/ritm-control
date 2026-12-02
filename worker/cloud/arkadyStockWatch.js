@@ -7,7 +7,7 @@ export function stockCompletionSections(event) {
 
 export function formatStockCompletion(event, {documentId, documentIds = {}, joke = ''} = {}) {
   const sections = stockCompletionSections(event);
-  const destination = event.destination === 'urgent' ? 'Срочные 2 этаж' : 'Запасы склад';
+  const destination = clean(event.batchName) || (event.destination === 'urgent' ? 'Срочные 2 этаж' : 'Запасы склад');
   const lines = sections.map(section => {
     const doc = documentIds[section.department] || documentId;
     const link = /^[A-Za-z0-9_-]+$/.test(doc || '') && Number.isSafeInteger(section.sheetId) && section.sheetId >= 0

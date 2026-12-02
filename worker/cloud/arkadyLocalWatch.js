@@ -102,6 +102,7 @@ async function stockCompletions(store, service, seed, receipts) {
       (!row.closedAt || Date.parse(row.closedAt) >= Date.parse(receipt.date));
   })).map(receipt => ({
     id: stockCompletionId(receipt.id), manager: receipt.manager, destination: receipt.added[0].destination,
+    batchName: receipt.operation.batchName,
     quantity: receipt.added.reduce((sum, entry) => sum + entry.quantity, 0),
     sections: departments.map(department => ({
       department, entries: receipt.added.filter(entry => entry.department === department),
@@ -160,7 +161,7 @@ export async function runLocalArkady(bindings, store, {
 
   const queued = await outbox.withScope(async scope => {
     if (activationTime(scope) !== since) return null;
-    if (await store.readMeta("localProductionRevision") !== productionReceipts.revision) return null;
+    if ((await store.readMeta("localProductionRevision") ?? null) !== (productionReceipts.revision ?? null)) return null;
     for (const { value } of scope.operations.values()) {
       if (value.status === "pending" && productionReceipts.retiredIds.has(noticeShipmentId(value.id)))
         scope.putOperation("bitrix-notification", { ...value, status: "superseded" });

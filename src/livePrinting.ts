@@ -35,6 +35,7 @@ export type LiveOrder = {
   sheetsInProduct?: number | null;
   multiplicity?: number | null;
   archived?: boolean;
+  stockDestination?: "warehouse" | "urgent";
   boxPositionId?: string | null;
   planningMachine?: string|null;
   planningPrinted?: number|null;

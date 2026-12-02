@@ -10,6 +10,7 @@ const stateKey = "localStockState";
 const additionKind = "local-stock";
 const closeKind = "local-stock-close";
 const operationId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const stockBatchDocument = /^ritm-stock-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const emptyRevision = 1735689600000;
 const dayMs = 86400000;
 const epsilon = 1e-8;
@@ -35,7 +36,8 @@ const activeOrders = list => list.orders.filter(order => !order.archived);
 const at = revision => new Date(revision).toISOString();
 
 export function isLocalRollStockSupply(supplyId) {
-  return stockLists.some(list => list.department === "roll" && list.id === supplyId);
+  return stockLists.some(list => list.department === "roll" && list.id === supplyId) ||
+    (typeof supplyId === "string" && supplyId.endsWith(":1") && stockBatchDocument.test(supplyId.slice(0, -2)));
 }
 
 function baselineOrders(snapshot, department) {
@@ -81,6 +83,7 @@ async function loadLocalStockState(store, saved, seed) {
     const imported = new Set(Array.isArray(snapshot.addedStockUids) ? snapshot.addedStockUids : []);
     let changed = false;
     const lists = saved.lists.map(list => {
+      if (list.batchId) return list;
       const source = confirmed[list.department]?.get(list.sheetId) ?? [];
       const added = source.filter(order => !order.archived && imported.has(order.rawUid) && !list.orders.some(savedOrder =>
         savedOrder.rawUid === order.rawUid || !savedOrder.archived &&
@@ -107,6 +110,7 @@ export async function readLocalStockLists(store, department, seed) {
     sourceRevision: state.revision,
     lists: state.lists.filter(list => list.department === department).map(list => ({
       id: list.id, name: list.name, department, destination: list.destination, kind: "stock", market: "OZON",
+      ...(list.batchId && { stockRevision: list.stockRevision }),
       orders: activeOrders(list),
       archivedUids: list.orders.filter(order => order.archived).map(order => order.rawUid),
     })),
@@ -118,7 +122,8 @@ export async function readLocalStockPlans(store, seed) {
   const report = {};
   for (const department of departments) {
     const lists = state.lists.filter(list => list.department === department);
-    if (lists.length === 2 && lists.every(list => list.baselineConfirmed)) {
+    const baseline = lists.filter(list => !list.batchId);
+    if (baseline.length === 2 && baseline.every(list => list.baselineConfirmed)) {
       report[department === "box" ? "stockBox" : "stockRoll"] = {
         status: "available", workspaceReady: true,
         sheets: lists.map(list => ({ gid: list.sheetId, name: list.name })),
@@ -136,26 +141,18 @@ function stockInput(input) {
   return { destination: input.destination, lines: input.lines.map(({ article, quantity }) => ({ article: articleKey(article), quantity })) };
 }
 
-async function stockPlan(input, state, bindings, fetcher) {
+async function stockPlan(input, bindings, fetcher) {
   const articles = [...new Set(input.lines.map(line => articleKey(line.article)))];
   const catalog = await readAssemblyProductionCatalog(bindings, "OZON", articles, fetcher, { includePhotos: true, includeProductDetails: true });
-  const existing = Object.fromEntries(state.lists.filter(list => list.destination === input.destination).map(list => [
-    list.department,
-    activeOrders(list).map(({ article, quantity, row, machine, sheetsInProduct, multiplicity }) => ({
-      article, quantity, row,
-      ...(/^XEROX$/i.test(machine || "") && { xerox: { factor: sheetsInProduct, multiplicity } }),
-    })),
-  ]));
   try {
-    return planStockAddition({ ...input, existing, catalog });
+    return planStockAddition({ ...input, existing: { roll: [], box: [] }, catalog });
   } catch (error) {
     throw new CloudError("local_stock_plan_invalid", error.message, 409);
   }
 }
 
-export async function previewLocalStocks(input, bindings, store, fetcher) {
-  const state = await loadLocalStockState(store, await store.readMeta(stateKey), bindings.RITM_LOCAL_STOCK_SEED);
-  return stockPlan(stockInput(input), state, bindings, fetcher);
+export function previewLocalStocks(input, bindings, fetcher) {
+  return stockPlan(stockInput(input), bindings, fetcher);
 }
 
 function newOrder(list, change, row, uid) {
@@ -164,6 +161,7 @@ function newOrder(list, change, row, uid) {
   const areaKnown = width > 0 && height > 0 && isQty(change.sheetsPerUnit);
   return {
     rawUid: uid, row, article: change.article, quantity: change.newQuantity,
+    stockDestination: list.destination,
     spreadsheetId: list.documentId, sheetId: list.sheetId, sheetName: list.name, sourceId: `${list.department}-printing`,
     productName: details.name || "", photoUrl: change.photoUrl || "", machine: change.machine,
     extension: change.extension, shop: change.store || "", shopCatalogStatus: change.store ? "matched" : "missing",
@@ -174,12 +172,6 @@ function newOrder(list, change, row, uid) {
     printProgress: 0, cutProgress: 0, workspaceTaken: 0,
     ...(list.department === "roll" && { workspaceRolls: [], workspaceCutEmployee: "" }),
   };
-}
-
-function updateQuantity(order, quantity) {
-  const plannedArea = order.areaKnown === true && isFact(order.plannedArea)
-    ? order.plannedArea / order.quantity * quantity : order.plannedArea;
-  return { ...order, quantity, plannedArea };
 }
 
 export async function createLocalStocks(body, bindings, store, fetcher, manager) {
@@ -195,9 +187,9 @@ export async function createLocalStocks(body, bindings, store, fetcher, manager)
       return { operation: prior.operation };
     }
     const state = await loadLocalStockState(store, scope.meta(stateKey), bindings.RITM_LOCAL_STOCK_SEED);
-    const preview = await stockPlan(input, state, bindings, fetcher);
+    const preview = await stockPlan(input, bindings, fetcher);
     if (preview.fingerprint !== body.expectedFingerprint)
-      return { notSaved: true, message: "Состав запасов или справочник изменился. Проверьте список заново." };
+      return { notSaved: true, message: "Распределение изменилось. Проверьте список заново." };
     let changes;
     try {
       changes = applyStockRounding(preview.changes, choices).filter(change => change.action !== "skip");
@@ -205,24 +197,30 @@ export async function createLocalStocks(body, bindings, store, fetcher, manager)
       return { notSaved: true, message: error.message };
     }
     if (!changes.length) return { notSaved: true, message: "В списке нет подтверждённых позиций для добавления." };
+    const batchNumber = (state.batchNumber ?? 0) + 1;
+    const batchId = body.operationId.toLowerCase();
+    if (state.lists.some(list => list.batchId === batchId))
+      throw new CloudError("local_stock_conflict", "Этот номер уже использован для другого списка.", 409);
+    const batchName = `${listsByDestination[input.destination]} · Заявка №${batchNumber}`;
+    const documentId = `ritm-stock-${batchId}`;
+    const revision = Math.max(state.revision + 1, store.now());
     const added = [];
-    for (const list of state.lists.filter(list => list.destination === input.destination)) {
-      const byArticle = new Map(activeOrders(list).map(order => [articleKey(order.article), order]));
-      let row = list.orders.reduce((value, order) => Math.max(value, Number.isSafeInteger(order.row) ? order.row : 4), 4);
-      for (const change of changes.filter(change => change.department === list.department)) {
-        const current = byArticle.get(articleKey(change.article));
-        const uid = current?.rawUid || crypto.randomUUID();
-        if (current) {
-          list.orders[list.orders.indexOf(current)] = updateQuantity(current, change.newQuantity);
-        } else {
-          if (row === 9999) throw new CloudError("local_stock_list_full", "В списке запасов закончились доступные строки.", 409);
-          list.orders.push(newOrder(list, change, ++row, uid));
-        }
-        added.push({ uid, quantity: change.quantity, article: change.article, department: list.department, destination: list.destination });
-      }
+    for (const department of departments) {
+      const plan = changes.filter(change => change.department === department);
+      if (!plan.length) continue;
+      const sheetId = department === "roll" ? 1 : 2;
+      const list = { id: `${documentId}:${sheetId}`, department, destination: input.destination,
+        name: batchName, documentId, sheetId, batchId, stockRevision: revision, baselineConfirmed: true, orders: [] };
+      list.orders = plan.map((change, index) => {
+        const uid = crypto.randomUUID();
+        added.push({ uid, quantity: change.quantity, article: change.article, department, destination: list.destination });
+        return newOrder(list, change, index + 5, uid);
+      });
+      state.lists.push(list);
     }
-    state.revision = Math.max(state.revision + 1, store.now());
-    const operation = { id: body.operationId, status: "verified", updatedAt: at(state.revision) };
+    state.batchNumber = batchNumber;
+    state.revision = revision;
+    const operation = { id: body.operationId, status: "verified", updatedAt: at(state.revision), batchName };
     scope.meta(stateKey, state);
     scope.putOperation(additionKind, { id: body.operationId, hash, operation, manager, added, date: operation.updatedAt });
     scope.log("stock", `Локальные запасы. Добавлено позиций: ${added.length}.`, body.operationId);
@@ -249,7 +247,8 @@ async function printingFacts(service) {
 
 function stockTask(list, order, positions) {
   const { rawUid: uid, article, quantity } = order;
-  const id = `sheet:${list.department}:${list.destination}:${order.row}:${fingerprint([list.sheetId, uid, article, quantity])}`;
+  const prefix = list.batchId ? `local-stock:${list.batchId}` : "sheet";
+  const id = `${prefix}:${list.department}:${list.destination}:${order.row}:${fingerprint([list.sheetId, uid, article, quantity])}`;
   const position = positions?.get(`${list.id}:${uid}`);
   const matches = position?.department === list.department && position.article === article && position.plan === quantity;
   const facts = list.baselineConfirmed && !position ? shipmentOrderFacts(order) : { printed: null, cut: null };
@@ -257,6 +256,7 @@ function stockTask(list, order, positions) {
   const print = phase(matches ? position.printed : facts.printed);
   const cut = phase(matches ? position.cut : facts.cut);
   return { id, uid, article, quantity, department: list.department, destination: list.destination, print, cut,
+    ...(list.batchId && { batchName: list.name }),
     ...(matches && { confirmed: print === "done" && cut === "done" }) };
 }
 
@@ -266,7 +266,8 @@ export async function readLocalForecastStocks(store, service, seed) {
     printingFacts(service),
   ]);
   const warehouse = state.lists.filter(list => list.destination === "warehouse");
-  if (!positions || warehouse.length !== departments.length || warehouse.some(list => !list.baselineConfirmed))
+  const baseline = warehouse.filter(list => !list.batchId);
+  if (!positions || baseline.length !== departments.length || baseline.some(list => !list.baselineConfirmed))
     throw new CloudError("assembly_stock_unavailable", "Запасы для сборки: состав или журнал местной Печати пока не подтверждён.", 503);
   const items = [];
   const seen = new Set();
@@ -282,6 +283,7 @@ export async function readLocalForecastStocks(store, service, seed) {
       seen.add(positionId);
       const facts = order.closedAt ? { print: "done", cut: "done" } : stockTask(list, order, positions);
       items.push({ department, documentId, sheetId, row, uid, article, quantity, positionId,
+        ...(list.batchId && { batchName: list.name }),
         print: facts.print, cut: facts.cut, archivedAt: order.closedAt || "" });
     }
   }
@@ -315,22 +317,24 @@ export async function readLocalStockHistory(store, service, seed) {
   const entries = [...receipts.operations.values()].flatMap(({ value }) => value.added.map((row, index) => {
     const task = byKey.get(`${row.department}:${row.destination}:${row.uid}`);
     return { ...row, id: `${value.id}:${index}`, date: value.date, manager: value.manager,
+      ...(value.operation?.batchName && { batchName: value.operation.batchName }),
       print: task?.print || "unknown", cut: task?.cut || "unknown", readyId: task?.confirmed ? task.id : undefined };
   }));
   const cutoff = store.now() - 7 * dayMs;
   return {
     entries: [...entries, ...closed].filter(row => Date.parse(row.date) >= cutoff).sort((a, b) => b.date.localeCompare(a.date)),
     active, ready, checking: [],
-    unavailable: positions ? [] : state.lists.map(({ department, destination }) => ({ department, destination })),
+    unavailable: positions ? [] : stockLists.map(({ department, destination }) => ({ department, destination })),
   };
 }
 
 export function closeLocalStocks(body, store, service, manager, batch, seed) {
-  const items = stockCloseBatchInput(batch ? body : { items: [body] });
+  const items = stockCloseBatchInput(batch ? body : { items: [body] }, { local: true });
   return store.withScope(async scope => {
     const state = await loadLocalStockState(store, scope.meta(stateKey), seed);
     const positions = await printingFacts(service);
     const results = [];
+    const changedLists = new Set();
     let closed = 0;
     for (const { entryId, operationId, source } of items) {
       const prior = scope.operations.get(`${closeKind}:${operationId}`)?.value;
@@ -339,8 +343,9 @@ export function closeLocalStocks(body, store, service, manager, batch, seed) {
         results.push(prior);
         continue;
       }
-      const list = state.lists.find(item => item.department === source.department && item.destination === source.destination);
-      const order = activeOrders(list).find(item => item.row === source.row);
+      const list = state.lists.find(item => item.department === source.department &&
+        item.destination === source.destination && item.batchId === source.batchId);
+      const order = list && activeOrders(list).find(item => item.row === source.row);
       const task = order && stockTask(list, order, positions);
       if (task?.id !== entryId || !task.confirmed) {
         results.push({ id: operationId, status: "not_saved", message: "Печать и порезка ещё не подтверждены по текущему плану." });
@@ -353,10 +358,12 @@ export function closeLocalStocks(body, store, service, manager, batch, seed) {
       const operation = { id: operationId, entryId, status: "verified", closedAt };
       scope.putOperation(closeKind, operation);
       results.push(operation);
+      changedLists.add(list);
       closed++;
     }
     if (closed) {
       state.revision = Math.max(state.revision + 1, store.now());
+      for (const list of changedLists) if (list.batchId) list.stockRevision = state.revision;
       scope.meta(stateKey, state);
       scope.log("stock-close", `Локальные запасы. Завершено позиций: ${closed}.`);
     }

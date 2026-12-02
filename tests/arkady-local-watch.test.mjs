@@ -35,7 +35,7 @@ function supply(id, sheetId, createdAt) {
   };
 }
 
-async function fixture(t) {
+async function fixture(t, { stockOnly = false } = {}) {
   const db = new LocalD1();
   t.after(() => db.close());
   db.db.exec(cloudSchemaStatements().join(";\n"));
@@ -71,9 +71,11 @@ async function fixture(t) {
   await store.withScope(scope => {
     scope.meta("bitrixNotificationConfig", config);
     scope.putOperation("bitrix-notification", hosted);
-    scope.putOperation("local-production-supply", supply(earlierId, 1, at(since - 100)));
-    scope.putOperation("local-production-supply", supply(currentId, 2, at(since + 100)));
-    scope.meta("localProductionRevision", now - 100);
+    if (!stockOnly) {
+      scope.putOperation("local-production-supply", supply(earlierId, 1, at(since - 100)));
+      scope.putOperation("local-production-supply", supply(currentId, 2, at(since + 100)));
+      scope.meta("localProductionRevision", now - 100);
+    }
     scope.meta("localStockState", { revision: now - 100, lists });
     scope.putOperation("local-stock", {
       id: stockReceiptId, operation: { id: stockReceiptId, status: "verified" },
@@ -126,6 +128,38 @@ test("local assignments and whole-plan completion use current facts and never re
   assert.equal((await run()).queued, 0);
   assert.equal(delivered.length, 6);
   assert.deepEqual((await store.readOperationsByKind("bitrix-notification"))[0], hosted);
+});
+
+test("stock-only installations send each new confirmed request even without a production revision", async t => {
+  const { store, local, activate, delivered, run } = await fixture(t, { stockOnly: true });
+  const operations = [
+    { id: randomUUID(), destination: "warehouse", batchName: "Запасы склад · Заявка №1", date: at(since + 500) },
+    { id: randomUUID(), destination: "urgent", batchName: "Срочные 2 этаж · Заявка №2", date: at(since + 600) },
+    { id: randomUUID(), destination: "warehouse", batchName: "Запасы склад · Заявка №3", date: at(since - 1) },
+  ];
+  await store.withScope(scope => {
+    for (const { id, batchName, destination, date } of operations) {
+      scope.putOperation("local-stock", {
+        id, operation: { id, status: "verified", batchName }, date,
+        added: [{ ...rows[1], uid: randomUUID(), destination }],
+      });
+    }
+  });
+  await activate();
+  assert.equal((await run()).queued, 3);
+  const staged = (await local.scope()).operations;
+  for (const [index, { id, batchName }] of operations.entries()) {
+    const notice = staged.get(`bitrix-notification:stock:${id}:shared`)?.value;
+    if (index === 2) {
+      assert.equal(notice, undefined);
+      continue;
+    }
+    assert.equal(notice.status, "sent");
+    assert.equal(notice.presentation.title, batchName);
+    assert.equal(notice.presentation.urgent, index === 1);
+  }
+  assert.equal((await run()).queued, 0);
+  assert.deepEqual(delivered, ["chat44", "chat44", "chat44"]);
 });
 
 test("a confirmed local supply delivers its saved priority and actual department links", async t => {

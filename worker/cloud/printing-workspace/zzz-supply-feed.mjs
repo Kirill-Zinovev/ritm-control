@@ -172,12 +172,14 @@ async function stockFeed(bindings, store, department, id, revision) {
   return projectStockFeed([...groups.values()], snapshot.at, id);
 }
 
-function projectStockFeed(groups, sourceRevision, id) {
-  const metadata = { sourceRevision, at:new Date(sourceRevision).toISOString(), stale:false };
+function projectStockFeed(groups, sourceRevision, id, local = false) {
+  const metadata = { sourceRevision, at:new Date(sourceRevision).toISOString(), stale:false,
+    ...(local && { stockMode: "local" }) };
   if (id) {
     const selected = groups.find(group => group.id === id);
     if (!selected) throw new CloudError("unknown_printing_stock", "РИТМ не подтвердил этот список запасов.", 404);
-    return { id, ...metadata, detailsAvailable:true, rows:stockRows(selected), archivedUids:selected.archivedUids };
+    return { id, ...metadata, ...(selected.stockRevision && { stockRevision: selected.stockRevision }),
+      detailsAvailable:true, rows:stockRows(selected), archivedUids:selected.archivedUids };
   }
   const supplies = groups.map(group => {
     const { orders, archivedUids, ...item } = group;
@@ -211,7 +213,7 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
     const { sourceRevision, lists } = await readLocalStockLists(store, department, bindings.RITM_LOCAL_STOCK_SEED);
     if (revision !== null && Number(revision) !== sourceRevision)
       throw new CloudError("zzz_stock_revision_changed", "РИТМ обновил запасы. Повторите чтение списка.", 409);
-    return json(projectStockFeed(lists, sourceRevision, id));
+    return json(projectStockFeed(lists, sourceRevision, id, true));
   }
   const result = await readConfirmedSupplySource(bindings, store, (feed, snapshot, retirements) => {
     if (revision !== null && Number(revision) !== feed.sourceRevision) {

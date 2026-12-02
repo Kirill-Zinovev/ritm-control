@@ -20,16 +20,19 @@ export function stockCloseRecords(scope) {
   };
 }
 
-export function stockCloseBatchInput(input) {
+export function stockCloseBatchInput(input, { local = false } = {}) {
   const invalid=()=>new CloudError('stock_close_invalid','Не подтверждён список для завершения.',400);
   if(!Array.isArray(input?.items)||!input.items.length||input.items.length>stockCloseBatchSize)throw invalid();
   const items=input.items.map(item=>{
-    const source=parseReadyStockId(item?.entryId);
+    const batch = local && typeof item?.entryId === 'string' &&
+      /^local-stock:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}):(.*)$/.exec(item.entryId);
+    const source=parseReadyStockId(batch ? 'sheet:'+batch[2] : item?.entryId);
     if(!source||typeof item.operationId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(item.operationId))throw invalid();
+    if(batch) source.batchId=batch[1];
     return {entryId:item.entryId,operationId:item.operationId,source};
   });
   if(new Set(items.map(x=>x.operationId)).size!==items.length ||
-     new Set(items.map(x=>stockSourceKey(x.source)+':'+x.source.row)).size!==items.length)throw invalid();
+     new Set(items.map(({source})=>JSON.stringify([source.batchId,stockSourceKey(source),source.row]))).size!==items.length)throw invalid();
   return items;
 }
 

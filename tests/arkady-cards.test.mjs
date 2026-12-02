@@ -12,13 +12,14 @@ const link=id=>`https://docs.google.com/spreadsheets/d/test-${id}/edit#gid=7`;
 const assignment=overrides=>assignmentPresentation({kind:'production',title:'OZON МОСКВА · Магазин 1',urgent:false,manager:'Кирилл',joke:'План разложен, станки предупреждены.',sections:[{department:'roll',articles:147,quantity:5020,url:link('roll')},{department:'box',articles:127,quantity:5325,url:link('box')}],...overrides});
 const contents=fields=>JSON.stringify(fields.ATTACH);
 
-test('local production assignments link only to their printing departments', () => {
+test('local assignments link only to their printing departments', () => {
   const roll = {department: 'roll', articles: 35, quantity: 2700, url: link('roll')};
   const box = {department: 'box', articles: 9, quantity: 668, url: link('box')};
   const cases = [
     {sections: [roll, box], departments: [['roll', 'Рулонная печать'], ['box', 'Бокс']]},
     {urgent: true, sections: [roll, {...box, quantity: 0}], departments: [['roll', 'Рулонная печать']]},
     {action: 'append', sections: [box], departments: [['box', 'Бокс']]},
+    {kind: 'stock', title: 'Запасы склад · Заявка №1', sections: [box], departments: [['box', 'Бокс']]},
   ];
   for (const {departments, ...overrides} of cases) {
     const event = {local: true, presentation: assignment(overrides)};
@@ -30,7 +31,7 @@ test('local production assignments link only to their printing departments', () 
     if (overrides.urgent) assert.equal(fields.ATTACH.BLOCKS[0].GRID[0].NAME, 'СРОЧНАЯ ПОСТАВКА');
     const model = arkadyCardContent(event);
     assert.equal(model.local, true);
-    assert.equal(model.kind, 'production');
+    assert.equal(model.kind, overrides.kind || 'production');
     assert.equal(arkadyCardCaption(model), departments.map(([department, label]) =>
       '[URL=https://zzz:8673/' + department + ']' + label + ' ↗[/URL]').join('   ·   '));
   }
@@ -39,8 +40,6 @@ test('local production assignments link only to their printing departments', () 
 test('other local cards and image captions still open the ZZZ supplies page', () => {
   const entries = Array.from({length: 41}, (_, index) => ({article: 'STOCK' + index, quantity: 1}));
   const presentations = [
-    assignment({kind: 'stock', sections: [{department: 'box', articles: 1, quantity: 5, url: link('stock'),
-      entries: [{article: 'STOCK0', quantity: 5}]}]}),
     supplyWatchPresentation({kind: 'completion', department: 'roll', name: 'OZON', quantity: 20, url: link('roll')}),
     stockCompletionPresentation({destination: 'warehouse', quantity: 41, sections: [{department: 'box', sheetId: 7, entries}]},
       {documentId: 'stock-box'}),

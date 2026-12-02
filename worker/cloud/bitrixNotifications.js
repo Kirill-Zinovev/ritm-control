@@ -197,7 +197,9 @@ export function queueBitrixNotifications(scope, operation, { kind, manager = 'RI
     }
   }
   if (!totals.roll.articles && !totals.box.articles) return 0;
-    const title = kind === 'stock' ? (operation.destination === 'urgent' ? 'Срочные 2 этаж' : 'Запасы склад') : clean(operation.name);
+    const title = kind === 'stock'
+      ? clean(operation.batchName) || (operation.destination === 'urgent' ? 'Срочные 2 этаж' : 'Запасы склад')
+      : clean(operation.name);
     const urgent = kind === 'stock' ? operation.destination === 'urgent' : operation.priority ? operation.priority === 'urgent' : /🔥\s*$/u.test(operation.name || '');
     const category = urgent ? 'urgent' : 'normal';
     const history = scope.meta('bitrixJokeHistory') || {};
