@@ -119,6 +119,8 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
   const currentTab = current?.status === 'completed' ? 'completed' : 'open';
   const [status, setStatus] = useState(currentTab);
   const [query, setQuery] = useState('');
+  const [copied, setCopied] = useState(null);
+  const [copyError, setCopyError] = useState(null);
   useEffect(() => { setStatus(currentTab); }, [current?.id,currentTab]);
   const words = normalize(query).split(/\s+/).filter(Boolean);
   const matches = supply => {
@@ -131,16 +133,32 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
   const visible = (status === 'open' ? open : completed).filter(matches);
   const unconfirmed = !isRoll && status === 'open' ? supplies.filter(item => item.status === 'unknown' && matches(item)) : [];
 
+  async function copyTitle(supply, label) {
+    setCopied(null);
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(label);
+      setCopied(supply.id);
+    } catch {
+      setCopyError(supply.id);
+    }
+  }
+
   function item(supply) {
     const selected = supply.id === current?.id;
+    const label = supplyLabel(supply);
     const progress = supply.progress;
     const complete = progress?.total > 0 && progress.printed === progress.total && (isRoll || progress.cut === progress.total);
     const incompleteData = progress?.total > 0 && (progress.printKnown < progress.total ||
       (!isRoll && (progress.cutKnown < progress.total || progress.cutAvailabilityUnknown > 0)));
-    return <li key={supply.id}>
+    return <li key={supply.id} className={stock ? undefined : 'shipment-copyable'}>
       <button className="shipment-row" type="button" aria-current={selected ? 'true' : undefined} disabled={busy}
-        onClick={() => onPick(supply)}>
-        <span className="shipment-name">{supplyLabel(supply)}</span>
+        onClick={event => {
+          const selection = window.getSelection();
+          if (event.detail && selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
+          onPick(supply);
+        }}>
+        <span className="shipment-name">{label}</span>
         <span className="shipment-caret" aria-hidden="true"/>
         <span className="shipment-count">{showAmount(supply.count)} поз.</span>
         <ShipmentMeter label="Печать" total={supply.count} done={progress?.printed} known={progress?.printKnown}/>
@@ -156,6 +174,12 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
           </>}
         </span>
       </button>
+      {!stock && <button className="shipment-copy" type="button" data-copied={copied === supply.id}
+        aria-label={'Скопировать название поставки '+label}
+        title={copied === supply.id ? 'Название скопировано' : 'Скопировать название'}
+        onClick={() => copyTitle(supply,label)}>{copied === supply.id && <span aria-hidden="true">✓</span>}</button>}
+      {copied === supply.id && <span className="sr-only" role="status">Название скопировано</span>}
+      {copyError === supply.id && <small className="error" role="alert">Выделите название и нажмите Ctrl+C.</small>}
     </li>;
   }
 
