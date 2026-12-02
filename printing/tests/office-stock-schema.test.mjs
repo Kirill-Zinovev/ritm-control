@@ -33,6 +33,7 @@ test('the existing office version is backed up and migrated once with committed 
       assert.equal(fallback.prepare('SELECT name FROM printing_supplies').get().name,'Существующая поставка');
       assert.equal(fallback.prepare('PRAGMA table_info(printing_supplies)').all()
         .some(column=>column.name==='kind' || column.name==='stock_created_at'),false);
+      assert.equal(fallback.prepare('PRAGMA table_info(printing_fbs_fbo_sheets)').all().length,0);
     } finally {
       fallback.close();
     }
@@ -40,7 +41,11 @@ test('the existing office version is backed up and migrated once with committed 
     assert.equal(existing.kind,'supply');
     assert.equal(existing.retired,0);
     assert.equal(existing.stock_created_at,null);
+    db.prepare(`INSERT INTO printing_fbs_fbo_sheets
+      (work_date, employee_id, employee_name, acrylic_fbs, acrylic_fbo, pet_fbs, pet_fbo, updated_at, revision)
+      VALUES ('2026-12-02', 'e1', 'Артём', 120, 80, 45, 30, '2026-12-02T09:00:00.000Z', 1)`).run();
     assert.deepEqual(await ensureOfficeStockSchema(dbFile,migrations),{migrated:false,backupPath:null});
+    assert.equal(db.prepare('SELECT acrylic_fbs FROM printing_fbs_fbo_sheets').get().acrylic_fbs,120);
   } finally {
     db.close();
   }

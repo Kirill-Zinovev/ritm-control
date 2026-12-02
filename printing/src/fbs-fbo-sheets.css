@@ -1,0 +1,58 @@
+.fbs-workspace {
+  width: min(100%, 820px);
+  padding: clamp(18px, 2.4vw, 36px) var(--gutter) 40px;
+}
+.fbs-workspace .job-source-tabs { margin-bottom: 24px; }
+.fbs-sheet-title { margin-bottom: 18px; font-size: var(--workspace-queue-title); }
+.fbs-sheet-form {
+  padding: clamp(14px, 2.2vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  background: var(--surface);
+}
+.fbs-workspace h2 { font-size: clamp(20px, 1.8vw, 26px); }
+.fbs-sheet-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px 18px;
+  margin: 14px 0 18px;
+}
+.fbs-sheet-fields label { display: grid; min-width: 0; gap: 5px; }
+.fbs-sheet-fields select, .fbs-sheet-fields input { width: 100%; }
+.fbs-sheet-table-frame {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.fbs-sheet-table {
+  width: 100%;
+  table-layout: fixed;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+.fbs-sheet-table th, .fbs-sheet-table td {
+  padding: 9px clamp(6px, 1.3vw, 14px);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.fbs-sheet-table thead th { background: var(--selected); color: var(--selected-ink); }
+.fbs-sheet-table :is(th,td) + :is(th,td) { border-inline-start: 1px solid var(--line); }
+.fbs-sheet-table tbody :is(th,td) { border-top: 1px solid var(--line); }
+.fbs-sheet-table input { width: 100%; }
+.fbs-sheet-table input[aria-invalid="true"] { border-color: var(--error-ink); }
+.fbs-sheet-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 14px;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.fbs-sheet-footer output { font-weight: 650; }
+.fbs-sheet-footer .primary { margin-inline-start: auto; }
+.fbs-sheet-journal { margin-top: 20px; }
+.fbs-sheet-journal h2 { margin-bottom: 10px; }
+.fbs-sheet-entries tbody tr { background: var(--paper); }
+.fbs-sheet-entries tbody tr[data-selected="true"] { background: var(--hover-row); }

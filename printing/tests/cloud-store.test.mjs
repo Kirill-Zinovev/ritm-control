@@ -75,7 +75,7 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t, {cutterConfigured=true, dbFile=':memory:'}={}) {
+function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:'}={}) {
   const sql=new DatabaseSync(dbFile);
   t.after(()=>sql.close());
   const migrations = JSON.parse(readFileSync(new URL('../drizzle/meta/_journal.json',import.meta.url),'utf8'));
@@ -87,7 +87,8 @@ function host(t, {cutterConfigured=true, dbFile=':memory:'}={}) {
     const salt='d'.repeat(32);
     return [key,{salt,hash:scryptSync(pin,salt,32).toString('hex')}];
   }));
-  const env={DB:binding(sql),PRINTING_IMPORT_KEY:'b'.repeat(64),PRINTING_KPI_READ_KEY:'e'.repeat(64),PRINTING_PINS:JSON.stringify({version:1,pins})};
+  const env={DB:binding(sql),PRINTING_IMPORT_KEY:'b'.repeat(64),PRINTING_PINS:JSON.stringify({version:1,pins})};
+  if (kpiConfigured) env.PRINTING_KPI_READ_KEY='e'.repeat(64);
   if (cutterConfigured) env.PRINTING_CUTTER_PIN=JSON.stringify({...pins.cutter,employee:'Резчик теста'});
   async function call(route, body, headers={}) {
     const init=body?{method:'POST',headers:{Origin:url,'Content-Type':'application/json',...headers},body:JSON.stringify(body)}:{headers};
@@ -111,6 +112,83 @@ const cutter='/api/printing-cutter';
 const cutterWork=cutter+'/work';
 const use = cookie => ({Cookie:cookie});
 const rollSelection = rolls => rolls.map(({id,revision})=>({id,revision}));
+
+const sheetRoute='/api/printing-fbs-fbo';
+const sheetReport=(from,to)=>`/api/reporting/printing-work?report=fbs-fbo&from=${from}&to=${to}`;
+
+test('daily FBS/FBO sheets are limited to authenticated Box on the local deployment', async t=>{
+  const date='2026-11-30', route=sheetRoute+'?date='+date;
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const box=use((await h.login('box')).cookie);
+  const roll=use((await h.login('roll')).cookie);
+  const cutter=use((await h.login('cutter')).cookie);
+  assert.equal((await h.call(route)).status,401);
+  assert.equal((await h.call(route,null,roll)).status,403);
+  assert.equal((await h.call(route,null,cutter)).status,403);
+  assert.deepEqual((await h.call(route,null,box)).value,{date,employees:[{id:'e1',name:'Печатник'}],entries:[]});
+  assert.equal((await h.call(list+'box',null,box)).value.fbsFboSheets,true);
+  assert.equal((await h.call(list+'roll',null,roll)).value.fbsFboSheets,undefined);
+  assert.equal((await h.call(sheetRoute,{}, {...box,Origin:'https://other.example'})).status,403);
+  assert.equal((await h.call(sheetRoute,{},box)).status,400);
+  assert.equal((await h.call(sheetRoute+'?date=2026-02-29',null,box)).status,400);
+  assert.equal((await h.call(sheetRoute+'?date=9999-12-31',null,box)).status,400);
+  assert.equal((await h.call(sheetReport(date,date),null,box)).status,404);
+  assert.deepEqual((await h.call(sheetReport(date,date),null,reportAccess)).value,{entries:[]});
+
+  const cloud=host(t,{kpiConfigured:false});
+  await transferPrinting(snapshot(),cloud.admin);
+  const cloudBox=use((await cloud.login('box')).cookie);
+  assert.equal((await cloud.call(list+'box',null,cloudBox)).value.fbsFboSheets,undefined);
+  assert.equal((await cloud.call(route,null,cloudBox)).status,404);
+  assert.equal((await cloud.call(sheetReport(date,date),null,reportAccess)).status,404);
+});
+
+test('FBS/FBO replaces one employee day atomically, supports retries and reports inclusive date bounds', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  h.sql.prepare('INSERT INTO printing_employees(id,name,sort_order) VALUES (?,?,?)').run('e2','Роман',1);
+  const box=use((await h.login('box')).cookie);
+  const date='2026-11-30', nextDate='2026-12-01';
+  const zero={acrylicFbs:0,acrylicFbo:0,petFbs:0,petFbo:0};
+  const input={date,employeeId:'e1',acrylicFbs:120,acrylicFbo:80,petFbs:45,petFbo:30,expectedRevision:0};
+  const save=(change={})=>h.call(sheetRoute,{...input,...change},box);
+  for (const change of [zero,{acrylicFbs:1_000_001},{petFbo:-1},{petFbo:'10'},{petFbs:1.5},
+    {employeeId:'missing'},{expectedRevision:-1},{date:'2030-04-31'}]) {
+    assert.equal((await save(change)).status,400);
+  }
+  const first=await save();
+  assert.equal(first.status,200);
+  assert.deepEqual(first.value.entry,{date,employeeId:'e1',employee:'Печатник',acrylicFbs:120,acrylicFbo:80,
+    petFbs:45,petFbo:30,updatedAt:first.value.entry.updatedAt,revision:1});
+  assert.deepEqual((await save()).value,first.value);
+  const competing=await Promise.all([save({petFbs:41,expectedRevision:1}),save({petFbs:42,expectedRevision:1})]);
+  const accepted=competing.find(result=>result.status===200)?.value.entry;
+  const rejected=competing.find(result=>result.status===409)?.value.entry;
+  assert.equal(accepted?.revision,2);
+  assert.deepEqual(rejected,accepted);
+  assert.deepEqual((await save({petFbs:accepted.petFbs,expectedRevision:1})).value,{entry:accepted});
+  assert.equal((await save({acrylicFbo:59,expectedRevision:0})).status,409);
+  assert.equal(h.sql.prepare('SELECT COUNT(*) AS count FROM printing_fbs_fbo_sheets').get().count,1);
+
+  assert.equal((await save({employeeId:'e2',petFbo:31})).value.entry.employee,'Роман');
+  h.sql.prepare("UPDATE printing_employees SET name='Новое имя' WHERE id='e1'").run();
+  const corrected=(await save({...zero,expectedRevision:2})).value.entry;
+  assert.equal(corrected.revision,3);
+  assert.equal(corrected.employee,'Печатник');
+  assert.deepEqual(Object.fromEntries(Object.keys(zero).map(key=>[key,corrected[key]])),zero);
+  assert.equal((await save({date:nextDate})).value.entry.employee,'Новое имя');
+  const reading=await h.call(sheetRoute+'?date='+date,null,box);
+  assert.equal(reading.value.entries.length,2);
+  assert.equal(reading.value.employees[0].name,'Новое имя');
+  const days=await h.call(sheetReport(date,nextDate),null,reportAccess);
+  assert.equal(days.status,200);
+  assert.deepEqual(days.value.entries.map(entry=>entry.date),[nextDate,date,date]);
+  assert.equal((await h.call(sheetReport(nextDate,nextDate),null,reportAccess)).value.entries.length,1);
+  assert.equal((await h.call(sheetReport('2026-12-01','2026-12-31'),null,reportAccess)).status,200);
+  assert.equal((await h.call(sheetReport('2026-12-01','2027-01-01'),null,reportAccess)).status,400);
+  assert.equal((await h.call(sheetReport(nextDate,date),null,reportAccess)).status,400);
+});
 
 test('roll operation selection includes unprinted articles awaiting rolls and keeps cutting separate', ()=>{
   const base={plan:50,areaPerPiece:0.063,cutEmployeeCode:'лукман'};

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BoxBatchDock, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
+import { FbsFboSheets } from './FbsFboSheets.jsx';
 import { InlineWork } from './InlineWork.jsx';
-import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
+import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows } from './job-filters.mjs';
 import { printingDepartments } from './printing-departments.mjs';
@@ -129,6 +130,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const [work, setWork] = useState(() => initialLocal(workKey));
   const [localRolls, setLocalRolls] = useState(() => initialLocal(rollKey));
   const [page, setPage] = useState('jobs');
+  const [savingSheets, setSavingSheets] = useState(false);
   const [checked, setChecked] = useState(() => new Set());
   const [drafts, setDrafts] = useState({});
   const [employee, setEmployee] = useState('');
@@ -435,7 +437,9 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   }
 
   function chooseJobSource(nextStock) {
-    if (blocked || nextStock === stock) return;
+    if (blocked || savingSheets) return;
+    if (page === 'sheets') setPage('jobs');
+    if (nextStock === stock) return;
     resetScope(false);
     setEmployee('');
     if (nextStock) {
@@ -757,19 +761,27 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     return 'Работа записана в локальный журнал.';
   }
 
+  const openSheets = department === 'box' && metadata?.fbsFboSheets === true ? () => setPage('sheets') : undefined;
+
   return <>
     <PrintingHeader title={printingDepartments[department]}>
       {themeControl}
-      {!readOnly && <button className="link" type="button" aria-pressed={page === 'journal'} onClick={() => setPage(page === 'journal' ? 'jobs' : 'journal')}>
+      {!readOnly && <button className="link" type="button" aria-pressed={page === 'journal'} disabled={savingSheets}
+        onClick={() => setPage(page === 'journal' ? 'jobs' : 'journal')}>
         {page === 'journal' ? 'К заданиям' : 'Журнал печати'}
       </button>}
-      <button className="link" type="button" disabled={busy || loggingOut} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
+      <button className="link" type="button" disabled={busy || savingSheets || loggingOut} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
     </PrintingHeader>
     <main className="print-main" data-department={department}>
       {accessError && <p className="notice error" role="alert">{accessError}</p>}
       {pendingWork && <p className="notice" role="status">{busy ? 'Ждём подтверждение из журнала.' : 'Нужно проверить результат предыдущей записи.'}{' '}
         <button className="outline" disabled={busy || !working} onClick={retryWork}>Повторить тот же запрос</button></p>}
-      {page === 'journal' ? <WorkJournal journalError={serverJournal.error} work={serverJournal.work}/> : <>
+      {page === 'journal' ? <WorkJournal journalError={serverJournal.error} work={serverJournal.work}/> : page === 'sheets' ?
+        <div className="fbs-workspace">
+          <JobSourceTabs stock={stock} sheets stockTakeCount={stockTakeCount} onChange={chooseJobSource}
+            onOpenSheets={openSheets} disabled={blocked || savingSheets}/>
+          <FbsFboSheets onSessionExpired={onSessionExpired} saving={savingSheets} onSavingChange={setSavingSheets}/>
+        </div> : <>
         {(metadata?.stale || !loadedDetails && preview?.stale) && <p className="notice">РИТМ отдаёт предыдущий снимок. Часть данных может быть устаревшей.</p>}
         <div className="workspace-toolbar">
           <button className="outline supply-current" type="button" ref={shipmentButton} aria-expanded={shipmentsOpen}
@@ -794,7 +806,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
             {metadata && <ShipmentPicker key={department+':'+stock} supplies={pickerSupplies} current={supply}
               loading={summaryLoading} stale={metadata.stale || !!error} busy={busy} onPick={chooseSupply}
               isRoll={isRoll} stock={stock} stockTakeCount={stockTakeCount}
-              onChangeSource={chooseJobSource} sourceDisabled={blocked}/>}
+              onChangeSource={chooseJobSource} sourceDisabled={blocked} onOpenSheets={openSheets}/>}
           </aside>
           <section className="queue-pane" id="article-queue" aria-labelledby="queue-title" ref={queuePane} hidden={!queueOpen}>
               <div className="queue-toolbar">

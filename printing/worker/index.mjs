@@ -3,7 +3,8 @@ import { activeSession, cutterPinRecord, printingAccess } from './access.mjs';
 import { refreshCatalog } from './catalog.mjs';
 import { printingFeed, printingWrite, searchPrintingPositions } from './database.mjs';
 import { importPrinting } from './import-data.mjs';
-import { printingWorkReport } from './work-report.mjs';
+import { printingWorkReport, validPrintingReportKey } from './work-report.mjs';
+import { printingFbsFboReport, printingFbsFboSheets } from './fbs-fbo-sheets.mjs';
 import { json, readJson, sameOriginJson } from './http.mjs';
 import { databaseBackup, databaseBackupPath } from './database-backup.mjs';
 import { printingCutter } from './cutter.mjs';
@@ -31,6 +32,7 @@ export default {
     const url=new URL(request.url);
     const cutterWork=url.pathname==='/api/printing-cutter/work';
     const cutterRoute=cutterWork || url.pathname==='/api/printing-cutter';
+    const fbsFboRoute=url.pathname==='/api/printing-fbs-fbo';
     if (url.pathname === databaseBackupPath) {
       const owner = await printingOwnerAccount(request, env.PRINTING_DB_BACKUP_OWNER_EMAIL_SHA256);
       return databaseBackup(request, env.DB, 'printing', owner);
@@ -41,10 +43,21 @@ export default {
     try {
       if (url.pathname==='/api/printing-access') return await printingAccess(db,request,env);
       if (url.pathname==='/api/printing-import') return await importPrinting(db,request,env);
-      if (url.pathname==='/api/reporting/printing-work') return await printingWorkReport(db,request,env.PRINTING_KPI_READ_KEY);
-      if (!cutterRoute && !['/api/printing-workspace','/api/printing-write'].includes(url.pathname)) return json({message:'Маршрут недоступен.'},404);
+      if (url.pathname==='/api/reporting/printing-work') {
+        return url.searchParams.get('report')==='fbs-fbo'
+          ? await printingFbsFboReport(db,request,url,env.PRINTING_KPI_READ_KEY)
+          : await printingWorkReport(db,request,env.PRINTING_KPI_READ_KEY);
+      }
+      if (!cutterRoute && !fbsFboRoute && !['/api/printing-workspace','/api/printing-write'].includes(url.pathname))
+        return json({message:'Маршрут недоступен.'},404);
+      const localSheetAccounting=validPrintingReportKey(env.PRINTING_KPI_READ_KEY);
+      if (fbsFboRoute && !localSheetAccounting) return json({message:'Маршрут недоступен.'},404);
       const session=await activeSession(db,request);
       if (!session) return json({message:'Войдите в свой участок по PIN.'},401);
+      if (fbsFboRoute) {
+        if (session.department!=='box') return json({message:'Откройте рабочее место Бокса.'},403);
+        return await printingFbsFboSheets(db,request,url);
+      }
       if (cutterRoute) {
         if (session.department!=='cutter') return json({rejected:true,message:'Войдите в рабочее место резчика по PIN.'},403);
         const cutter=cutterPinRecord(env);
@@ -65,6 +78,8 @@ export default {
         }
         const preview=url.searchParams.get('preview')==='1';
         const result=await printingFeed(db,session.department,{id,preview,journal:!id&&url.searchParams.get('journal')==='1'});
+        if (result.status===200 && result.value.supplies && session.department==='box' && localSheetAccounting)
+          result.value.fbsFboSheets=true;
         if (id && !preview && result.status===200) {
           result.value.catalog=await refreshCatalog(db,env.PRINTING_CATALOG_READ_TOKEN,url.searchParams.get('fresh')==='1',ctx)
             .catch(()=>({refreshing:false}));
@@ -80,6 +95,8 @@ export default {
       return json(result.value,result.status);
     } catch (error) {
       console.error('Printing request failed',url.pathname,error.name);
+      if (fbsFboRoute && request.method==='POST')
+        return json({uncertain:true,message:'Сохранение не подтверждено. Повторите запись с теми же значениями.'},503);
       if (url.pathname==='/api/printing-write' || (cutterRoute && request.method==='POST')) {
         return json({uncertain:true,message:'Журнал не подтвердил запись. Повторите тот же запрос.'},503);
       }

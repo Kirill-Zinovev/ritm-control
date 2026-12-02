@@ -6,6 +6,13 @@ import { backup, DatabaseSync } from 'node:sqlite';
 const migrationTag = '0003_printing_stocks';
 const retirementTag = '0004_printing_retirements';
 const creationTag = '0005_printing_stock_creation';
+const sheetTotalsTag = '0006_printing_fbs_fbo_sheets';
+const sheetTotalsTable = 'printing_fbs_fbo_sheets';
+const sheetTotalsColumns = {
+  work_date: 'TEXT', employee_id: 'TEXT', employee_name: 'TEXT',
+  acrylic_fbs: 'INTEGER', acrylic_fbo: 'INTEGER', pet_fbs: 'INTEGER', pet_fbo: 'INTEGER',
+  updated_at: 'TEXT', revision: 'INTEGER',
+};
 
 function columns(db, table) {
   return new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name));
@@ -25,6 +32,18 @@ function stockSchema(db) {
     throw new Error('Миграция запасов установлена частично.');
   }
   return present.every(Boolean);
+}
+
+function sheetTotalsSchema(db) {
+  const found = db.prepare(`PRAGMA table_info(${sheetTotalsTable})`).all();
+  if (!found.length) return false;
+  const byName = new Map(found.map(column => [column.name,column]));
+  if (Object.entries(sheetTotalsColumns).some(([name,type]) => byName.get(name)?.type !== type ||
+      byName.get(name)?.notnull !== 1) || byName.get('work_date')?.pk !== 1 || byName.get('employee_id')?.pk !== 2 ||
+      found.filter(column => column.pk > 0).length !== 2) {
+    throw new Error('Схема учёта листов FBS/FBO не подтверждена.');
+  }
+  return true;
 }
 
 export async function ensureOfficeStockSchema(dbFile, migrations) {
@@ -50,6 +69,15 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       creation[0].trim().replace(/;$/, '') !== 'ALTER TABLE printing_supplies ADD COLUMN stock_created_at TEXT')) {
     throw new Error('Миграция даты создания запасов Печати не подтверждена.');
   }
+  const sheetMigrations = migrations.filter(step => step.tag === sheetTotalsTag);
+  const sheetStatements = sheetMigrations[0]?.statements;
+  const createSheetTotals = typeof sheetStatements?.[0] === 'string'
+    ? sheetStatements[0].trim().replace(/;$/, '') : '';
+  if (sheetMigrations.length && (sheetMigrations.length !== 1 || !Array.isArray(sheetStatements) ||
+      sheetStatements.length !== 1 || !/^CREATE TABLE (?:IF NOT EXISTS )?printing_fbs_fbo_sheets\s*\([^;]+\) STRICT$/i
+        .test(createSheetTotals))) {
+    throw new Error('Миграция учёта листов FBS/FBO не подтверждена.');
+  }
 
   const db = new DatabaseSync(dbFile, { timeout:5000, allowExtension:false });
   try {
@@ -59,7 +87,8 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       const supplyColumns = columns(db, 'printing_supplies');
       const needsRetirement = !!retirement && !supplyColumns.has('retired');
       const needsCreationDate = !!creation && !supplyColumns.has('stock_created_at');
-      if (!needsStocks && !needsRetirement && !needsCreationDate) {
+      const needsSheetTotals = !!createSheetTotals && !sheetTotalsSchema(db);
+      if (!needsStocks && !needsRetirement && !needsCreationDate && !needsSheetTotals) {
         db.exec('COMMIT');
         return { migrated:false, backupPath:null };
       }
@@ -83,6 +112,7 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       if (needsStocks) for (const sql of statements) db.exec(sql);
       if (needsRetirement) db.exec(retirement[0]);
       if (needsCreationDate) db.exec(creation[0]);
+      if (needsSheetTotals) db.exec(createSheetTotals);
       if (!stockSchema(db)) throw new Error('База не подтвердила схему запасов Печати.');
       const migratedColumns = columns(db, 'printing_supplies');
       if (retirement && !migratedColumns.has('retired')) {
@@ -90,6 +120,9 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       }
       if (creation && !migratedColumns.has('stock_created_at')) {
         throw new Error('База не подтвердила дату создания запасов Печати.');
+      }
+      if (createSheetTotals && !sheetTotalsSchema(db)) {
+        throw new Error('База не подтвердила учёт листов FBS/FBO.');
       }
       db.exec('COMMIT');
       return { migrated:true, backupPath };

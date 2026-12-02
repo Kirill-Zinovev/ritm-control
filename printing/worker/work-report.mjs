@@ -4,8 +4,12 @@ import { json } from './http.mjs';
 const pageSize = 250;
 const finishedOrdinal = Number.MAX_SAFE_INTEGER;
 
-function authorized(request, key) {
-  if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) return false;
+export function validPrintingReportKey(key) {
+  return typeof key === 'string' && /^[a-f0-9]{64}$/.test(key);
+}
+
+export function authorizedPrintingReport(request, key) {
+  if (!validPrintingReportKey(key)) return false;
   const supplied = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
   return !!supplied && timingSafeEqual(Buffer.from(supplied), Buffer.from(key));
 }
@@ -52,7 +56,7 @@ function monthBounds(month) {
 // Reporting reads the committed journal. Imported SQLite rehearsal receipts and
 // the quantities seeded into printing_positions are not new production work.
 export async function printingWorkReport(db, request, key) {
-  if (request.method !== 'GET' || !authorized(request, key)) return json({ message: 'Маршрут недоступен.' }, 404);
+  if (request.method !== 'GET' || !authorizedPrintingReport(request, key)) return json({ message: 'Маршрут недоступен.' }, 404);
   const url = new URL(request.url);
   const bounds = monthBounds(url.searchParams.get('month'));
   if (!bounds) return json({ message: 'Укажите месяц журнала.' }, 400);
