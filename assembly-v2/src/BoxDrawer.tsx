@@ -23,7 +23,7 @@ const boxTabs = [
 
 export function BoxDrawer({
   initialPositionId,
-  supply: directionSupply,
+  supply,
   workspace: w,
   onClose,
   onWork,
@@ -35,6 +35,7 @@ export function BoxDrawer({
   onWork?(positionId: string): void;
 }) {
   const state = w.state!;
+  const positions = state.positions.filter(p => p.supplyId === supply.id);
   const [stockBox,setStockBox]=useState("");
   const [tab, setTab] = useState<(typeof boxTabs)[number]["id"]>("direction");
   const tabsId = useId();
@@ -47,11 +48,9 @@ export function BoxDrawer({
     }
   });
   const [positionId, setPositionId] = useState(
-    initialPositionId ?? state.positions.find((p) => p.ready)?.id ?? "",
+    initialPositionId ?? positions.find((p) => p.ready)?.id ?? "",
   );
-  const p = state.positions.find((p) => p.id === positionId);
-  const supply =
-    state.sourceSupplies?.find((s) => s.id === p?.supplyId) || directionSupply;
+  const p = positions.find((p) => p.id === positionId);
   useEffect(()=>setStockBox(""),[supply.market,supply.store]);
   const scopeBoxes = state.cartons.filter((c) => sameCartonScope(c, supply));
   const [boxId, setBoxId] = useState(
@@ -259,7 +258,7 @@ export function BoxDrawer({
                 })
               }
             >
-              {state.positions.map((p) => (
+              {positions.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.sku} · {p.name}
                 </option>

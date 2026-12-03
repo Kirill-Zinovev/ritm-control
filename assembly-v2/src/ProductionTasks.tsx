@@ -50,7 +50,8 @@ export function ProductionTasks({ supply, selectedId, departments, disabled, onS
           {sources.map(source => {
             const selected = source.id === selectedId;
             const state = source.sourceLocked ? "locked" : source.sourceActive === false ? "archived" : "active";
-            const label = state === "locked" ? "Закрыта в РИТМ" : state === "archived" ? "Архив" : "В работе";
+            const label = state === "locked" ? "Закрыта в РИТМ" : state === "archived" ? "Архив"
+              : source.packingComplete ? "Упаковано" : "В работе";
             const canSelect = !selected && source.sourceActive !== false;
             const content = <>
               <span className="direction-jobs-name">{source.title}</span>

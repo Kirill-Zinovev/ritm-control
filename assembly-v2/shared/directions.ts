@@ -37,15 +37,13 @@ export function groupDirections(supplies: Supply[], selectedId: string | null) {
   return [...groups.values()].map((sources) => {
     const selected = sources.find((s) => s.id === selectedId) || sources[0],
       direction = directionCity(selected.title, selected.market);
-    const active = sources.filter((s) => s.sourceActive !== false);
     return {
       ...selected,
       title:
         direction && /^[1-9]\d*$/.test(selected.store)
           ? `${selected.market} ${direction.label} · Магазин ${selected.store}`
           : selected.title,
-      sourceActive: active.length > 0,
-      packingComplete: active.length > 0 && active.every((s) => s.packingComplete === true),
+      sourceActive: sources.some((s) => s.sourceActive !== false),
       sourceLocked: directionLockState(sources) === "locked",
       sources,
     };
