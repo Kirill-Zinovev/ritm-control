@@ -75,7 +75,7 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true, layoutRegistry}={}) {
+function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true, layoutRegistry, boxRecovery}={}) {
   const sql=new DatabaseSync(dbFile);
   t.after(()=>sql.close());
   if (initialize) {
@@ -91,6 +91,7 @@ function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', 
   }));
   const env={DB:binding(sql),PRINTING_IMPORT_KEY:'b'.repeat(64),PRINTING_PINS:JSON.stringify({version:1,pins})};
   if (layoutRegistry !== undefined) env.PRINTING_LAYOUT_REGISTRY=layoutRegistry;
+  if (boxRecovery !== undefined) env.PRINTING_BOX_RECOVERY=JSON.stringify(boxRecovery);
   if (kpiConfigured) env.PRINTING_KPI_READ_KEY='e'.repeat(64);
   if (cutterConfigured) env.PRINTING_CUTTER_PIN=JSON.stringify({...pins.cutter,employee:'Резчик теста'});
   async function call(route, body, headers={}, method=body ? 'POST' : 'GET') {
@@ -888,6 +889,60 @@ test('confirmed local retirement hides Box and Roll tasks and blocks stale work 
 
 test('confirmed imported retirement hides the exact Box and Roll tasks including completed cutter rolls', t=>
   verifyPrintingSupplyRetirement(t,'imported'));
+
+test('approved Box rows resume on the original retired supply without reopening other rows or departments', async t=>{
+  const completed='fixture-archived-box-0004:4';
+  const untouched='fixture-archived-box-0005:5';
+  const boxRecovery={version:1,capturedAt:at,rows:[
+    {supplyId:boxSupply,rowId:'1::recover-article',article:'SKU-RESUME'},
+    {supplyId:boxSupply,rowId:'1::different-article',article:'SKU-EXPECTED'},
+    {supplyId:completed,rowId:'4::finished-article',article:'SKU-FINISHED'},
+    {supplyId:rollSupply,rowId:'2::still-hidden',article:'SKU-NOT-BOX'},
+  ]};
+  const h=host(t,{boxRecovery});
+  const data=snapshot();
+  await transferPrinting(data,h.admin);
+  const addSupply=h.sql.prepare(`INSERT INTO printing_supplies(id,name,department,status,sort_order,market,retired)
+    VALUES(?,?,'box',?,3,'OZON',1)`);
+  addSupply.run(completed,'Завершённый Бокс','completed');
+  addSupply.run(untouched,'Скрытый Бокс','open');
+  h.sql.prepare('UPDATE printing_supplies SET retired=1 WHERE id IN (?,?)').run(boxSupply,rollSupply);
+  const insert=h.sql.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
+    VALUES (?,?,4,?,4,?,?,?)`);
+  const sample=JSON.parse(data.parts.positions[0][0][3]);
+  function add(id,rowId,article,printed=1,cut=0) {
+    const row={...sample,id:rowId,article,extension:'U3',plan:4,multiplicity:1,taken:4,printed,cut};
+    insert.run(id,rowId,JSON.stringify(row),printed,cut,printed-cut);
+  }
+  add(boxSupply,'1::recover-article','SKU-RESUME');
+  add(boxSupply,'1::different-article','SKU-SIBLING');
+  add(completed,'4::finished-article','SKU-FINISHED',4,4);
+  add(untouched,'5::retired-article','SKU-RETIRED');
+  add(rollSupply,'2::still-hidden','SKU-NOT-BOX');
+
+  const box=use((await h.login('box')).cookie);
+  const roll=use((await h.login('roll')).cookie);
+  const boxRoute=list+'box&supply='+encodeURIComponent(boxSupply);
+  const summary=await h.call(list+'box',null,box);
+  assert.deepEqual(summary.value.supplies.map(group=>[group.id,group.status,group.count]),[[boxSupply,'open',1],[completed,'completed',1]]);
+  assert.deepEqual((await h.call(boxRoute,null,box)).value.rows.map(row=>[row.id,row.printed,row.cut]),[['1::recover-article',1,0]]);
+  assert.deepEqual((await h.call(list+'box&search=SKU-RESUME',null,box)).value.hits.map(row=>row.rowId),['1::recover-article']);
+  assert.equal((await h.call(list+'box&search=SKU-SIBLING',null,box)).value.total,0);
+  assert.equal((await h.call(list+'roll&supply='+encodeURIComponent(rollSupply),null,roll)).status,404);
+
+  const send=(supplyId,rowId)=>h.call(write,{department:'box',supplyId,command:'work',items:[{
+    rowId,requestId:randomUUID(),action:'print',quantity:1,unit:'sheets',employeeId:'e1',fingerprint:hash,
+  }]},box);
+  const blocked=await send(boxSupply,'1::different-article');
+  assert.notEqual(blocked.value.results?.[0]?.ok,true);
+  const saved=await send(boxSupply,'1::recover-article');
+  assert.equal(saved.value.results?.[0]?.ok,true,JSON.stringify(saved.value));
+  assert.notEqual((await send(completed,'4::finished-article')).value.results?.[0]?.ok,true);
+  assert.equal((await h.call(boxRoute,null,box)).value.rows[0].printed,2);
+  assert.equal(h.sql.prepare('SELECT printed FROM printing_positions WHERE supply_id=? AND row_id=?').get(boxSupply,'1::different-article').printed,1);
+  assert.equal(h.sql.prepare('SELECT retired FROM printing_supplies WHERE id=?').get(boxSupply).retired,1);
+  assert.equal(h.sql.prepare('SELECT count(*) AS n FROM printing_receipts').get().n,2);
+});
 
 test('fully printed imported roll supplies appear as completed even with an unconfirmed source status', async t=>{
   const h=host(t);

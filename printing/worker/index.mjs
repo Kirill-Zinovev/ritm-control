@@ -9,6 +9,7 @@ import { json, readJson, sameOriginJson } from './http.mjs';
 import { databaseBackup, databaseBackupPath } from './database-backup.mjs';
 import { printingCutter } from './cutter.mjs';
 import { printingLayoutRegistry } from './layout-registry.mjs';
+import { printingBoxRecovery } from './box-recovery.mjs';
 
 async function printingOwnerAccount(request, expectedHash) {
   const email = request.headers.get('oai-authenticated-user-email')?.trim().toLowerCase();
@@ -67,6 +68,7 @@ export default {
         return await printingCutter(db,request,cutter.employee,cutterWork);
       }
       if (session.department==='cutter') return json({rejected:true,message:'Откройте рабочее место резчика.'},403);
+      const boxRecovery=session.department==='box' ? printingBoxRecovery(env.PRINTING_BOX_RECOVERY) : undefined;
       if (url.pathname==='/api/printing-workspace') {
         if (request.method!=='GET') return json({message:'Метод недоступен.'},405);
         if (session.department!==url.searchParams.get('department')) return json({message:'Войдите в свой участок по PIN.'},401);
@@ -76,11 +78,13 @@ export default {
         const search=url.searchParams.get('search');
         if (search!=null) {
           const completedOnly=session.department==='box' && url.searchParams.get('completed')==='1';
-          const result=await searchPrintingPositions(db,session.department,id,search,completedOnly,layoutRegistry);
+          const result=await searchPrintingPositions(db,session.department,id,search,completedOnly,layoutRegistry,boxRecovery);
           return json(result.value,result.status);
         }
         const preview=url.searchParams.get('preview')==='1';
-        const result=await printingFeed(db,session.department,{id,preview,layoutRegistry,journal:!id&&url.searchParams.get('journal')==='1'});
+        const result=await printingFeed(db,session.department,{
+          id,preview,layoutRegistry,boxRecovery,journal:!id&&url.searchParams.get('journal')==='1',
+        });
         if (result.status===200 && result.value.supplies && session.department==='box' && localSheetAccounting) {
           result.value.fbsFboSheets=true;
           result.value.fboSupplySheets=true;
@@ -96,7 +100,7 @@ export default {
       const input=await readJson(request,260_000);
       if (!input) return json({rejected:true,message:'Проверьте параметры записи.'},400);
       if (session.department!==input.department) return json({rejected:true,message:'Войдите в свой участок по PIN.'},401);
-      const result=await printingWrite(db,input);
+      const result=await printingWrite(db,input,boxRecovery);
       return json(result.value,result.status);
     } catch (error) {
       console.error('Printing request failed',url.pathname,error.name);

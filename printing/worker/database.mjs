@@ -5,9 +5,7 @@ import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPl
 import { decorateRows } from './catalog.mjs';
 import { withRegisteredLayout } from './layout-registry.mjs';
 
-const selectSupply='SELECT id,name,department,status,market,kind,stock_destination,stock_created_at FROM printing_supplies WHERE id=? AND retired=0';
 const selectEmployees='SELECT id,name FROM printing_employees ORDER BY sort_order';
-const selectPositions='SELECT row_id,payload,revision,stock_archived FROM printing_positions WHERE supply_id=?';
 const idsSql='SELECT value FROM json_each(?)';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const one = value => value.results[0];
@@ -15,10 +13,36 @@ const response = (value,status=200) => ({value,status});
 const reject = message => response({rejected:true,message},409);
 const knownSupply = group => group && ['open','completed'].includes(group.status);
 
-export async function searchPrintingPositions(db, department, excludedId, input, completedOnly = false, layoutRegistry) {
+const recoveryBindings = boxRecovery => boxRecovery ? [boxRecovery] : [];
+const recoveredBoxPosition = `s.department='box' AND s.kind='supply'
+  AND s.status IN ('open','completed') AND p.stock_archived=0
+  AND EXISTS (SELECT 1 FROM json_each(?) restored
+    WHERE json_extract(restored.value,'$.supplyId')=s.id
+      AND json_extract(restored.value,'$.rowId')=p.row_id
+      AND json_extract(restored.value,'$.article')=trim(json_extract(p.payload,'$.article')) COLLATE BINARY)`;
+
+const supplyVisibility = boxRecovery => boxRecovery
+  ? `(s.retired=0 OR EXISTS (SELECT 1 FROM printing_positions p WHERE p.supply_id=s.id AND ${recoveredBoxPosition}))`
+  : 's.retired=0';
+const positionVisibility = boxRecovery => boxRecovery ? `(s.retired=0 OR (${recoveredBoxPosition}))` : 's.retired=0';
+
+function selectSupply(db, id, boxRecovery) {
+  return db.prepare(`SELECT s.id,s.name,s.department,s.status,s.market,s.kind,s.stock_destination,s.stock_created_at,s.retired
+    FROM printing_supplies s WHERE s.id=? AND ${supplyVisibility(boxRecovery)}`).bind(id,...recoveryBindings(boxRecovery));
+}
+
+function positionSelection(boxRecovery) {
+  const fields='SELECT p.row_id,p.payload,p.revision,p.stock_archived FROM printing_positions p';
+  return boxRecovery
+    ? `${fields} JOIN printing_supplies s ON s.id=p.supply_id WHERE p.supply_id=? AND ${positionVisibility(boxRecovery)}`
+    : `${fields} WHERE p.supply_id=?`;
+}
+
+export async function searchPrintingPositions(db, department, excludedId, input, completedOnly = false, layoutRegistry, configuredRecovery) {
   const query = normalize(input);
   if (query.length > 160) return response({message:'Введите артикул или часть названия.'},400);
   if (!query) return response({hits:[],total:0});
+  const boxRecovery = department==='box' ? configuredRecovery : undefined;
   const layoutFields = layoutRegistry ? `
       json_extract(p.payload,'$.layout') AS layout, json_extract(p.payload,'$.layoutUrl') AS layoutUrl,` : '';
   const {results} = await db.prepare(`
@@ -30,10 +54,10 @@ export async function searchPrintingPositions(db, department, excludedId, input,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine
     FROM printing_supplies s JOIN printing_positions p ON p.supply_id=s.id
-    WHERE s.department=? AND s.retired=0 AND s.id<>coalesce(?,'')
+    WHERE s.department=? AND ${positionVisibility(boxRecovery)} AND s.id<>coalesce(?,'')
       AND (s.kind<>'stock' OR p.stock_archived=0)
       AND s.kind=coalesce((SELECT kind FROM printing_supplies WHERE id=? AND department=s.department AND retired=0),'supply')
-    ORDER BY s.sort_order,p.sort_order`).bind(department,excludedId,excludedId).all();
+    ORDER BY s.sort_order,p.sort_order`).bind(department,...recoveryBindings(boxRecovery),excludedId,excludedId).all();
   const exact = [], similar = [];
   for (const row of results) {
     if (completedOnly && !boxWorkComplete(row)) continue;
@@ -65,7 +89,7 @@ export async function searchPrintingPositions(db, department, excludedId, input,
   });
 }
 
-export async function printingFeed(db, department, {id, journal=false, preview=false, layoutRegistry}={}) {
+export async function printingFeed(db, department, {id, journal=false, preview=false, layoutRegistry, boxRecovery:configuredRecovery}={}) {
   if (journal) {
     const {results}=await db.prepare(`
       SELECT r.id,r.recorded_at,r.facts,s.name AS supplyName FROM printing_receipts r
@@ -75,15 +99,18 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
       id:row.id+':'+i,at:row.recorded_at,supplyName:row.supplyName,...fact,
     })))});
   }
+  const boxRecovery = department==='box' ? configuredRecovery : undefined;
   if (!id) {
     const [supplies, facts, meta, version] = await db.batch([
-      db.prepare('SELECT id,name,department,status,kind,stock_destination,stock_created_at FROM printing_supplies WHERE department=? AND retired=0 ORDER BY sort_order').bind(department),
+      db.prepare(`SELECT s.id,s.name,s.department,s.status,s.kind,s.stock_destination,s.stock_created_at FROM printing_supplies s
+        WHERE s.department=? AND ${supplyVisibility(boxRecovery)} ORDER BY s.sort_order`).bind(department,...recoveryBindings(boxRecovery)),
       db.prepare(`SELECT p.supply_id,p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
         p.stock_archived AS stockArchived,
         CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
         CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine,
         CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.fingerprint') END AS fingerprint
-        FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id WHERE s.department=? AND s.retired=0`).bind(department),
+        FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id WHERE s.department=? AND ${positionVisibility(boxRecovery)}`)
+        .bind(department,...recoveryBindings(boxRecovery)),
       db.prepare('SELECT captured_at,ready FROM printing_import WHERE singleton=1'),
       db.prepare('SELECT count(*) AS revision FROM printing_receipts'),
     ]);
@@ -104,8 +131,8 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
     });
   }
   const statements=[
-    db.prepare(selectSupply).bind(id),
-    db.prepare(selectPositions+' ORDER BY sort_order').bind(id),
+    selectSupply(db,id,boxRecovery),
+    db.prepare(positionSelection(boxRecovery)+' ORDER BY p.sort_order').bind(id,...recoveryBindings(boxRecovery)),
   ];
   if (department==='box') statements.push(db.prepare(selectEmployees));
   const [selection, positions, employees] = await db.batch(statements);
@@ -125,13 +152,14 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   });
 }
 
-async function currentState(db, request, receiptIds) {
+async function currentState(db, request, receiptIds, boxRecovery) {
   const {supplyId,items,department}=request;
+  const positions=positionSelection(boxRecovery);
   const queries=[
-    db.prepare(selectSupply).bind(supplyId),
-    request.command==='delete-roll' ? db.prepare(selectPositions).bind(supplyId) :
-      db.prepare(selectPositions+' AND row_id IN ('+idsSql+')')
-        .bind(supplyId,JSON.stringify(items.map(item=>item.rowId))),
+    selectSupply(db,supplyId,boxRecovery),
+    request.command==='delete-roll' ? db.prepare(positions).bind(supplyId,...recoveryBindings(boxRecovery)) :
+      db.prepare(positions+' AND p.row_id IN ('+idsSql+')')
+        .bind(supplyId,...recoveryBindings(boxRecovery),JSON.stringify(items.map(item=>item.rowId))),
     db.prepare('SELECT id,fingerprint,outcome FROM printing_receipts WHERE id IN ('+idsSql+')')
       .bind(JSON.stringify(receiptIds)),
   ];
@@ -149,7 +177,7 @@ async function currentState(db, request, receiptIds) {
 
 // D1 batches are transactions. The receipt is inserted only if every row is
 // still at its read revision. Its token enables exactly this batch's updates.
-async function commit(db, group, plans, at=new Date().toISOString()) {
+async function commit(db, group, plans, {at=new Date().toISOString(), boxRecovery}={}) {
   const token=randomUUID();
   const sql=[];
   for (const plan of plans) {
@@ -175,19 +203,18 @@ async function commit(db, group, plans, at=new Date().toISOString()) {
     sql.push(db.prepare(`
       INSERT INTO printing_receipts(id,supply_id,fingerprint,recorded_at,payload,outcome,facts,commit_token)
       SELECT ?,?,?,?,?,?,?,?
-      WHERE EXISTS (SELECT 1 FROM printing_supplies WHERE id=? AND status=? AND retired=0)
+      WHERE EXISTS (SELECT 1 FROM printing_supplies s WHERE s.id=? AND s.status=? AND s.department=?
+        AND ${supplyVisibility(boxRecovery)}
         AND NOT EXISTS (
-          SELECT 1 FROM json_each(?) c
-          WHERE NOT EXISTS (
-            SELECT 1 FROM printing_positions p
-            WHERE p.supply_id=? AND p.row_id=json_extract(c.value,'$.id')
-              AND p.revision=json_extract(c.value,'$.revision') AND p.stock_archived=0
+          SELECT 1 FROM json_each(?) c WHERE NOT EXISTS (
+            SELECT 1 FROM printing_positions p WHERE p.supply_id=s.id AND p.row_id=json_extract(c.value,'$.id')
+              AND p.revision=json_extract(c.value,'$.revision') AND p.stock_archived=0 AND ${positionVisibility(boxRecovery)}
           )
-        )
+        ))
         ${membershipGuard}
       ON CONFLICT(id) DO NOTHING`).bind(plan.id,group.id,plan.signature,at,
       JSON.stringify(plan.payload),JSON.stringify(plan.result),JSON.stringify(plan.facts),token,
-      group.id,group.status,changes,group.id,...membershipBindings));
+      group.id,group.status,group.department,...recoveryBindings(boxRecovery),changes,...recoveryBindings(boxRecovery),...membershipBindings));
     sql.push(db.prepare(`
       UPDATE printing_positions AS p SET
         payload=json_extract(c.value,'$.payload'), plan=json_extract(c.value,'$.plan'),
@@ -212,13 +239,13 @@ function workGroup(group,request) {
     (group.status==='open' || group.kind==='stock' && group.status==='completed');
 }
 
-async function writeBox(db, request) {
+async function writeBox(db, request, boxRecovery) {
   const ids=request.items.map(item=>item.requestId);
   if (ids.length>BOX_GATEWAY_BATCH || new Set(ids).size!==ids.length) {
     return reject('Проверьте идентификаторы выбранных записей.');
   }
   for (let attempt=0; attempt<3; attempt++) {
-    const {group,positions,receipts,people}=await currentState(db,request,ids);
+    const {group,positions,receipts,people}=await currentState(db,request,ids,boxRecovery);
     if (!workGroup(group,request)) return reject('Проверьте участок и открытую поставку.');
     const plans=[];
     const results=request.items.map(item=>{
@@ -226,6 +253,7 @@ async function writeBox(db, request) {
       const id=item.requestId;
       const payload=[group.id,item], signature=digest(payload);
       try {
+        if (group.retired && !position) throw workError('Артикул отсутствует в этой поставке.');
         const prior=receipts.get(id);
         if (prior) {
           const result=priorResult(prior,signature);
@@ -243,7 +271,7 @@ async function writeBox(db, request) {
       }
     });
     if (!plans.length) return response({results});
-    const applied=await commit(db,group,plans);
+    const applied=await commit(db,group,plans,{boxRecovery});
     if (applied.size===plans.length) return response({results});
   }
   return reject('Остаток изменился. Обновите поставку.');
@@ -274,7 +302,7 @@ async function writeRoll(db, request) {
       if (attempt===2) break;
       const at=new Date().toISOString();
       const plan=rollPlan(group,request,positions,at);
-      const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}],at);
+      const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}],{at});
       if (applied.size) return confirmedRoll(plan.changes.map(({row,revision})=>workPatch(row,revision+1)));
     }
     return reject('Остаток изменился. Обновите поставку.');
@@ -284,7 +312,7 @@ async function writeRoll(db, request) {
   }
 }
 
-async function writeCorrection(db, request) {
+async function writeCorrection(db, request, boxRecovery) {
   const {requestId,items,supplyId,department}=request;
   const [item]=items;
   const payload=[supplyId,'correct',items], signature=digest(payload);
@@ -294,7 +322,7 @@ async function writeCorrection(db, request) {
   });
   try {
     for (let attempt=0;attempt<3;attempt++) {
-      const {group,positions,receipts}=await currentState(db,request,[requestId]);
+      const {group,positions,receipts}=await currentState(db,request,[requestId],boxRecovery);
       if (group?.department!==department || !knownSupply(group)) return reject('Проверьте участок и статус поставки.');
       const position=positions.get(item.rowId);
       if (!position) return reject('Артикул отсутствует в этой поставке.');
@@ -305,7 +333,7 @@ async function writeCorrection(db, request) {
       }
       if (position.archived) return reject('Задание запасов уже в архиве.');
       const plan=correctionPlan(position,request);
-      const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}]);
+      const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}],{boxRecovery});
       if (applied.size) return confirmed(plan.changes[0].row,position.revision+1);
     }
     return reject('Артикул изменился. Обновите поставку и проверьте количество.');
@@ -397,14 +425,15 @@ async function writeRollDeletion(db, request) {
   }
 }
 
-export async function printingWrite(db, input) {
+export async function printingWrite(db, input, configuredRecovery) {
   const request=prepareCloudWrite(input);
   if (!request) return reject('Проверьте параметры записи.');
   if (request.department==='roll' && (request.operation==='cut' ||
       request.items.some(item=>item.reset==='cut' || item.cut!==undefined))) {
     return response({rejected:true,message:'Записать порезку рулонов можно в рабочем месте резчика.'},403);
   }
-  if (request.command==='correct') return writeCorrection(db,request);
+  const boxRecovery = request.department==='box' ? configuredRecovery : undefined;
+  if (request.command==='correct') return writeCorrection(db,request,boxRecovery);
   if (request.command==='delete-roll') return writeRollDeletion(db,request);
-  return request.department==='box' ? writeBox(db,request) : writeRoll(db,request);
+  return request.department==='box' ? writeBox(db,request,boxRecovery) : writeRoll(db,request);
 }
