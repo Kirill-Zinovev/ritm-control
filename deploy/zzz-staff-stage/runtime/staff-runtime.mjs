@@ -154,7 +154,7 @@ export function stageFeed(feed, active, activatedAt, retired = new Set(),
   return appendCurrentAssemblySupply(updated, supplemental, knownShipmentIds);
 }
 
-export async function printingLayoutBindings(printingReleaseRoot) {
+export async function printingReleaseBindings(printingReleaseRoot) {
   if (!printingReleaseRoot) return {};
   const file = path.join(printingReleaseRoot, "printing-app", "release.json");
   const sizeLimit = 8 * 1024 * 1024;
@@ -162,7 +162,14 @@ export async function printingLayoutBindings(printingReleaseRoot) {
   required(stat.isFile() && stat.size > 0 && stat.size <= sizeLimit, "Некорректный файл выпуска Печати.");
   const bytes = await readFile(file);
   required(bytes.length === stat.size, "Размер файла выпуска Печати изменился.");
-  const {layoutRegistry} = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+  const {layoutRegistry, boxRecovery} = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+  return {...layoutRegistryBindings(layoutRegistry), ...boxRecoveryBindings(boxRecovery)};
+}
+
+// Older package checks import this name directly.
+export { printingReleaseBindings as printingLayoutBindings };
+
+function layoutRegistryBindings(layoutRegistry) {
   if (layoutRegistry === undefined) return {};
   const error = "Некорректный реестр макетов рулонной печати.";
   required(layoutRegistry?.version === 1 && typeof layoutRegistry.capturedAt === "string" &&
@@ -181,6 +188,33 @@ export async function printingLayoutBindings(printingReleaseRoot) {
   const serialized = JSON.stringify({version, capturedAt, articles});
   required(serialized.length <= 2_000_000, error);
   return { PRINTING_LAYOUT_REGISTRY: serialized };
+}
+
+function boxRecoveryBindings(recovery) {
+  if (recovery === undefined) return {};
+  const error = "Некорректный список возвращённых позиций Бокса.";
+  required(recovery?.version === 1 && Object.keys(recovery).sort().join(",") === "capturedAt,rows,version" &&
+    typeof recovery.capturedAt === "string" && Number.isFinite(Date.parse(recovery.capturedAt)) &&
+    new Date(recovery.capturedAt).toISOString() === recovery.capturedAt &&
+    Array.isArray(recovery.rows) && recovery.rows.length > 0 && recovery.rows.length <= 1000, error);
+  const seen = new Set();
+  for (const row of recovery.rows) {
+    required(row && Object.keys(row).sort().join(",") === "article,rowId,supplyId", error);
+    const {supplyId, rowId, article} = row;
+    required(typeof supplyId === "string" && /^[\w-]{20,100}:\d{1,16}$/.test(supplyId) &&
+      typeof rowId === "string" && rowId.length <= 240 && rowId === rowId.trim().normalize("NFC") &&
+      !/[\u0000-\u001f\u007f-\u009f]/u.test(rowId), error);
+    const prefix = supplyId.split(":")[1] + "::";
+    required(rowId.startsWith(prefix) && rowId.length > prefix.length &&
+      typeof article === "string" && article.length > 0 && article.length <= 240 &&
+      article === article.trim().normalize("NFC") && !/[#\u0000-\u001f\u007f-\u009f]/u.test(article), error);
+    const key = JSON.stringify([supplyId, rowId]);
+    required(!seen.has(key), error);
+    seen.add(key);
+  }
+  const serialized = JSON.stringify(recovery);
+  required(Buffer.byteLength(serialized, "utf8") <= 500000, error);
+  return { PRINTING_BOX_RECOVERY: serialized };
 }
 
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
@@ -209,7 +243,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const filenames = {};
   for (const [name, config] of Object.entries(settings)) filenames[name] = await seededDatabase(config.d1Persist, stageRoot);
   const printFolder = printingReleaseRoot ? path.join(printingReleaseRoot, "printing-app") : path.join(programRoot, "printing");
-  const layoutBindings = await printingLayoutBindings(printingReleaseRoot);
+  const printingBindings = await printingReleaseBindings(printingReleaseRoot);
   const printSyncFolder = printingReleaseRoot ?? path.join(programRoot, "office");
   const { createPrintingSync } = await import(pathToFileURL(path.join(printSyncFolder, "office-printing-sync.mjs")));
   const printingRoutePath = path.join(printSyncFolder, "office-print-route.mjs");
@@ -470,7 +504,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     const entry = folder => ({ modulesRoot: path.join(folder, "server"), scriptPath: path.join(folder, "server", "index.mjs") });
     start("printing", printFolder, entry(printFolder), settings.printing, { bindings: {
       PRINTING_PINS: JSON.stringify({ version: 1, pins: { box: stageAccess.box, roll: stageAccess.roll } }),
-      ...layoutBindings,
+      ...printingBindings,
       ...(stageAccess.cutter && { PRINTING_CUTTER_PIN: JSON.stringify(stageAccess.cutter) }),
       PRINTING_CATALOG_READ_TOKEN: officeConfig.collectorToken, PRINTING_KPI_READ_KEY: keys.kpi,
     } });
