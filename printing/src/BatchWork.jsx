@@ -1,5 +1,5 @@
 import React from 'react';
-import { MAX_ROLLS, boxSelectionText, isXerox, rollDraft, takeRemaining, unitFactor } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxSelectionText, isXerox, rollDraft, rollDraftDefaults, takeRemaining, unitFactor } from './printing-workflow.mjs';
 
 export const quantityText = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:3});
 export const showAmount = value => value == null ? '—' : quantityText.format(value);
@@ -150,9 +150,10 @@ export function RollAllocation({rows, drafts, changeDraft, mode, setMode, shared
         <input required placeholder="Например, д17" maxLength={60} value={sharedName}
           onChange={event => setSharedName(event.target.value)}/>
       </label>}
-      <p className="quiet">Без количества берётся план артикула.</p>
+      <p className="quiet">Без количества свободный остаток делится между рулонами с округлением вниз.</p>
       <ul className="allocation-list">{validated.map(({row,result}) => {
         const value = drafts[row.id] || {};
+        const {quantity} = rollDraftDefaults(row,value);
         const showError = result.error && (shared ? sharedName.trim() : value.name?.trim());
         const field = (key,label,attrs) => <label>{label}<input aria-label={label+' '+row.article}
           value={value[key] ?? ''} onChange={event => changeDraft(row.id,{[key]:event.target.value})} {...attrs}/></label>;
@@ -163,7 +164,7 @@ export function RollAllocation({rows, drafts, changeDraft, mode, setMode, shared
           </span></div>
           <div className="allocation-fields">
             {!shared && field('name','Название рулона',{required:true,maxLength:60,placeholder:'д17'})}
-            {field('quantity','Штук на рулон',{type:'number',min:1,step:1,placeholder:row.plan})}
+            {field('quantity','Штук на рулон',{type:'number',min:1,step:1,placeholder:quantity || undefined})}
             {field('count','Рулонов',{type:'number',min:1,max:500,step:1,placeholder:'1'})}
           </div>
           {showError && <p className="error">{result.error}</p>}

@@ -1,4 +1,4 @@
-import { matchesRoll, rollEmployee, rollTitle, workRemaining } from './printing-workflow.mjs';
+import { matchesRoll, rollEmployee, rollTitle, rollUnassigned, workRemaining } from './printing-workflow.mjs';
 
 const count = value => Number.isSafeInteger(value) && value >= 0;
 
@@ -17,11 +17,6 @@ export function rollQueueStage(row, records = []) {
   const assigned = Array.isArray(row.rolls) && row.rolls.some(roll => !roll.legacyOnly && count(roll.quantity) && roll.quantity > 0 &&
     (!count(roll.printed) || roll.printed + (printedByRoll.get(roll.id) ?? 0) < roll.quantity));
   return assigned ? 'printing' : 'to-print';
-}
-
-export function rollUnassigned(row) {
-  if (!Array.isArray(row.rolls) || !count(row.plan)) return 0;
-  return Math.max(0, row.plan - row.rolls.reduce((sum, roll) => sum + roll.quantity, 0));
 }
 
 export function rollWorkChoice(row, query, working, {includeCut = true} = {}) {

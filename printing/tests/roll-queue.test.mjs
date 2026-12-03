@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { rollQueueStage } from '../src/roll-batch-work.mjs';
+import { rollDraft, rollDraftDefaults } from '../src/printing-workflow.mjs';
 
 const roll = (quantity, printed, other={}) => ({quantity,printed,...other});
 const article = (printed, rolls=[], plan=80) => ({plan,printed,rolls});
@@ -24,6 +25,16 @@ test('печатать остаток можно после назначения
   assert.equal(rollQueueStage(partial),'to-print');
   assert.equal(rollQueueStage({...partial,rolls:[...partial.rolls,roll(30,0)]}),'printing');
   assert.equal(rollQueueStage(article(80,[roll(50,50),roll(30,30)])),'completed');
+});
+
+test('пустое количество в назначении использует только свободный остаток', () => {
+  const partial = article(0,[roll(360,0)],495);
+  assert.deepEqual(rollDraft(partial,{name:'д17'}),{name:'д17',quantity:135,count:1});
+  assert.deepEqual(rollDraftDefaults(partial,{count:'2'}),{quantity:67,count:2,remaining:135});
+  assert.deepEqual(rollDraft(partial,{count:'2'},'д17'),{name:'д17',quantity:67,count:2});
+  assert.deepEqual(rollDraft(partial,{name:'д17',quantity:'45',count:'3'}),{name:'д17',quantity:45,count:3});
+  assert.match(rollDraft(partial,{name:'д17',quantity:'68',count:'2'}).error,/Доступно 135 шт/);
+  assert.match(rollDraft(partial,{name:'д17',count:'136'}).error,/целое количество/);
 });
 
 test('исправление завершённой печати возвращает реальный остаток в рабочую очередь', () => {

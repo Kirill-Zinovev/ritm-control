@@ -201,19 +201,32 @@ export function takeEntry(row, records, draft = {}) {
   return valid(quantity, unit, pieces);
 }
 
-export function rollDraft(row, draft = {}, sharedName) {
-  const assigned = row.rolls?.reduce((sum, roll) => sum + roll.quantity, 0);
-  const name = String(sharedName ?? draft.name ?? '').trim();
-  const quantity = String(draft.quantity ?? '').trim() ? Number(draft.quantity) : row.plan;
+export function rollUnassigned(row) {
+  if (!Array.isArray(row.rolls) || !Number.isSafeInteger(row.plan) || row.plan < 0) return 0;
+  return Math.max(0, row.plan - row.rolls.reduce((sum, roll) => sum + roll.quantity, 0));
+}
+
+const validRollCount = count => Number.isSafeInteger(count) && count >= 1 && count <= MAX_ROLLS;
+
+export function rollDraftDefaults(row, draft = {}) {
   const count = String(draft.count ?? '').trim() ? Number(draft.count) : 1;
+  const remaining = rollUnassigned(row);
+  return {count, remaining, quantity:validRollCount(count) ? Math.floor(remaining / count) : 0};
+}
+
+export function rollDraft(row, draft = {}, sharedName) {
+  const name = String(sharedName ?? draft.name ?? '').trim();
+  const defaults = rollDraftDefaults(row,draft);
+  const {count,remaining} = defaults;
+  const quantity = String(draft.quantity ?? '').trim() ? Number(draft.quantity) : defaults.quantity;
   if (!Array.isArray(row.rolls)) return {error:'Список рулонов недоступен.'};
   if (!name || name.length > 60 || !printEmployee(name)) return {error:'Название должно начинаться с д, а или п.'};
-  if (!Number.isSafeInteger(count) || count < 1 || count > MAX_ROLLS ||
+  if (!validRollCount(count) ||
       !Number.isSafeInteger(quantity) || quantity < 1 || !Number.isSafeInteger(quantity * count)) {
     return {error:'Укажите целое количество штук и рулонов.'};
   }
-  if (assigned + quantity * count > row.plan + EPSILON) {
-    return {error:'Превышен остаток. Доступно ' + Math.max(0, row.plan - assigned) + ' шт.'};
+  if (quantity * count > remaining + EPSILON) {
+    return {error:'Превышен остаток. Доступно ' + remaining + ' шт.'};
   }
   return {name, quantity, count};
 }
