@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { BoxEmployee, showAmount } from './BatchWork.jsx';
 import { PrintingCorrection } from './PrintingCorrection.jsx';
 import { boxPrintUsesIntake, boxWorkRemaining, isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
@@ -10,7 +10,54 @@ export function Meter({label, value, plan, cut = false}) {
   </span>;
 }
 
-export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCorrect, correctionsOnly, rollQuery, working, employees, blocked, readOnly, defaultOperation, boxScope}) {
+function RollDeleteControl({roll, deletion, blocked, onDelete}) {
+  const dialog = useRef(null);
+  const headingId = useId();
+  const descriptionId = useId();
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState('');
+  const title = rollTitle(roll);
+
+  function open() {
+    setError('');
+    dialog.current.showModal();
+  }
+
+  async function remove() {
+    if (blocked || deleting) return;
+    setDeleting(true);
+    setError('');
+    try {
+      await onDelete(deletion.items);
+      dialog.current?.close();
+    } catch (failure) {
+      setError(failure.message || 'Не удалось удалить рулон.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  if (deletion.error) return <p className="quiet">{deletion.error}</p>;
+  return <div className="roll-delete-control">
+    <button className="outline roll-delete-action" type="button" disabled={blocked}
+      onClick={open} aria-label={'Удалить рулон ' + title}>Удалить рулон</button>
+    <dialog className="roll-delete-dialog" ref={dialog} aria-labelledby={headingId} aria-describedby={descriptionId}
+      aria-busy={deleting} onCancel={event => { if (deleting) event.preventDefault(); }}>
+      <h2 id={headingId}>Удалить рулон «{title}»?</h2>
+      <p id={descriptionId}>Позиции в этой поставке — <strong>{deletion.count}</strong>.
+        После удаления можно заново назначить <strong>{showAmount(deletion.quantity)} шт.</strong></p>
+      {error && <p className="notice error" role="alert">{error}</p>}
+      <div className="roll-delete-actions">
+        <button className="outline" type="button" disabled={deleting} onClick={() => dialog.current.close()}>Отмена</button>
+        <button className="outline roll-delete-action" type="button" disabled={blocked || deleting}
+          onClick={remove}>{deleting ? 'Удаляем…' : 'Удалить рулон'}</button>
+      </div>
+    </dialog>
+  </div>;
+}
+
+export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCorrect, getRollDeletion, onDeleteRoll,
+  correctionsOnly, rollQuery, working, employees, blocked, readOnly, defaultOperation, boxScope}) {
   const xerox = !isRoll && isXerox(row);
   const [rollId, setRollId] = useState('');
   const [chosenOperation, setOperation] = useState('');
@@ -44,6 +91,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
   const editable = Number(quantity) > 0 && Number.isSafeInteger(Number(quantity));
   const canSave = !blocked && available && employee && maximum != null && maximum > 0 && editable && Number(quantity) <= maximum;
   const correctingWork = !!onCorrect && (correcting || correctionsOnly);
+  const deletion = current && !adding && !correctingWork ? getRollDeletion?.(current) : null;
 
   function selectOperation(value) {
     setOperation(value);
@@ -97,6 +145,14 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
     setError(null);
   }
 
+  async function deleteRoll(items) {
+    const message = await onDeleteRoll(items);
+    setRollId('');
+    setDraft({});
+    selectOperation('print');
+    setInfo(message);
+  }
+
   return <section className="inline" aria-label={'Работа по артикулу '+row.article}>
     {isRoll && <>
       <div className="inline-head">
@@ -129,6 +185,8 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
           </div>;
         })}
       </div> : <p>{row.rolls ? 'Рулоны ещё не назначены.' : 'Список рулонов недоступен в текущем чтении.'}</p>}
+      {deletion && <RollDeleteControl key={JSON.stringify([current.id,deletion.items,deletion.error])}
+        roll={current} deletion={deletion} blocked={blocked} onDelete={deleteRoll}/>}
     </>}
     {working && current?.legacyOnly && <p className="quiet">Рулон из истории.</p>}
     {working && !isRoll && !readOnly && supply.status === 'open' && !available &&

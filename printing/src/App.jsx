@@ -10,7 +10,7 @@ import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollDraft, rollEmployee, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const layouts = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено'};
 const unknown = 'Не указано';
@@ -49,6 +49,7 @@ const rollQueueEmpty = {
   printing:'Нет назначенных рулонов с остатком печати.',
   completed:'Нет артикулов с завершённой печатью.',
 };
+const journalRollOperations = {'roll-edit':'Изменение рулона','roll-delete':'Удаление рулона'};
 
 function pendingOperation(key) {
   try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; }
@@ -91,10 +92,11 @@ function WorkJournal({work,journalError}) {
       <thead><tr><th>Дата</th><th>Поставка</th><th>Артикул</th><th>Рулон</th><th>Сотрудник</th><th>Операция</th><th>Количество</th><th>Площадь, м²</th></tr></thead>
       <tbody>{work.map(entry => <tr key={entry.id}>
         <td>{new Date(entry.at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})}</td><td>{entry.supplyName || '—'}</td><td>{entry.article}</td>
-        <td>{entry.beforeName !== entry.afterName ? entry.beforeName+' → '+entry.afterName : entry.rollName || '—'}</td>
+        <td>{entry.beforeName && entry.afterName && entry.beforeName !== entry.afterName ?
+          entry.beforeName+' → '+entry.afterName : entry.rollName || '—'}</td>
         <td>{entry.employee || '—'}</td>
-        <td>{entry.operation === 'roll-edit' ? 'Изменение рулона' : entry.correction
-          ? (entry.operation === 'print' ? 'Исправление печати' : 'Исправление порезки') : operationNames[entry.operation] || entry.operation}</td>
+        <td>{journalRollOperations[entry.operation] || (entry.correction
+          ? (entry.operation === 'print' ? 'Исправление печати' : 'Исправление порезки') : operationNames[entry.operation] || entry.operation)}</td>
         <td>{entry.correction ? showAmount(entry.before)+' → '+showAmount(entry.after) : showAmount(entry.quantity)}
           {' '}{entry.unit === 'sheets' ? 'л.' : 'шт.'}</td>
         <td>{entry.area == null ? '—' : entry.area.toLocaleString('ru-RU',{maximumFractionDigits:6})}</td>
@@ -316,6 +318,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     .reduce((count, item) => item.kind === 'stock' ? count + (item.progress?.toTake || 0) : count, 0);
   const editable = supply?.status === 'open' && !readOnly && !!loadedDetails && loadedDetails.writeReady !== false;
   const canCorrect = working && !readOnly && loadedDetails?.correctionReady === true;
+  const canDeleteRoll = isRoll && editable && canCorrect;
   const canBrowseBoxWork = !isRoll && (editable || (canCorrect && rows.some(row => !boxWorkComplete(row))));
   const activeBoxMode = canBrowseBoxWork ? (boxMode === 'work' && !editable ? 'take' : boxMode) : 'correct';
   const showTake = editable && activeBoxMode === 'take';
@@ -640,7 +643,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
         return {...current,confirmedWrite:patches.size > 0,rows:current.rows.map(row => ({...row,...patches.get(row.id)}))};
       });
       setSummaryReload(value => value+1);
-      if (retry || request.command === 'correct') setReload(value => value+1);
+      if (retry || request.command === 'correct' || request.command === 'delete-roll') setReload(value => value+1);
       return reply;
     } finally {
       writing.current = false;
@@ -658,6 +661,34 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       setFeedback({value:reply.message || 'Исправление сохранено.'});
     }
     return reply.message;
+  }
+
+  function getRollDeletion(roll) {
+    const warehouseStock = supply.kind === 'stock' && supply.stockDestination === 'warehouse';
+    const key = rollGroupKey(roll,warehouseStock);
+    if (!key) return null;
+    const parts = rows.filter(row => !row.stockArchived).flatMap(row => (row.rolls ?? [])
+      .filter(part => rollGroupKey(part,warehouseStock) === key)
+      .map(part => ({row,part})));
+    if (!parts.length) return null;
+    if (parts.some(({part}) => part.legacyOnly)) return {error:'В составе рулона есть архивная запись.'};
+    if (parts.some(({part}) => part.printed > 0 || part.cut > 0 || part.cutterStart)) {
+      return {error:'Удаление доступно до начала печати или порезки по всему рулону.'};
+    }
+    if (parts.length > MAX_ROLLS || parts.some(({row,part}) => !Number.isSafeInteger(row.workRevision) || !rollCanDelete(part))) {
+      return {error:'РИТМ не подтвердил, что рулон можно удалить. Обновите поставку.'};
+    }
+    return {
+      items:parts.map(({row,part}) => ({rowId:row.id,revision:row.workRevision,rollId:part.id})),
+      count:new Set(parts.map(({row}) => row.id)).size,
+      quantity:parts.reduce((sum,{part}) => sum+part.quantity,0),
+    };
+  }
+
+  async function saveRollDeletion(items) {
+    if (blocked || !canDeleteRoll || !id) throw new Error('Откройте актуальную поставку перед удалением рулона.');
+    const reply = await sendWork({supplyId:id,command:'delete-roll',requestId:crypto.randomUUID(),items});
+    return reply.message || 'Рулон удалён.';
   }
 
   const batchSummary = results => {
@@ -982,6 +1013,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                     rollQuery={rollQuery} working={working} employees={employees} blocked={blocked} boxScope={boxScope}
                     readOnly={!editable || boxCorrections || activeRow.stockArchived || Boolean(boxScope && !showBoxWork)}
                     onCorrect={canCorrect && !activeRow.stockArchived ? saveCorrection : undefined} correctionsOnly={boxCorrections}
+                    getRollDeletion={canDeleteRoll && !activeRow.stockArchived ? getRollDeletion : undefined} onDeleteRoll={saveRollDeletion}
                     defaultOperation={queueOperation || undefined}/>
                 </div>
               </> : articleId && !feedback && <p className="notice" role="status">

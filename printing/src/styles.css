@@ -714,6 +714,20 @@ small { font-size: .85em; }
 [data-department="roll"] .roll-row { grid-template-columns: minmax(62px, .85fr) minmax(0, 1.2fr); }
 .roll-row label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 700; overflow-wrap: anywhere; }
 .roll-row label small { color: var(--muted); }
+.roll-delete-control { margin-top: 12px; }
+.roll-delete-action { color: var(--error-ink); }
+.roll-delete-action:hover:not(:disabled) { background: var(--error-bg); }
+.roll-delete-dialog {
+  width: min(calc(100% - 32px), 480px);
+  padding: clamp(16px, 2.8vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--ink);
+  background: var(--paper);
+}
+.roll-delete-dialog::backdrop { background: #10161c70; }
+.roll-delete-dialog p { margin: 12px 0; line-height: 1.5; }
+.roll-delete-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .inline > p:not(.roll-balance) { margin-top: 12px; line-height: 1.45; }
 .work-record { padding-top: 19px; margin-top: 20px; border-top: 1px solid var(--line); }
 .operation-tabs button { min-width: 105px; }

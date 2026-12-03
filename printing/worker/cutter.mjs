@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { MAX_ROLLS, normalize } from '../src/printing-workflow.mjs';
+import { MAX_ROLLS, rollGroupKey } from '../src/printing-workflow.mjs';
 import { validSupplyId } from '../src/workspace-write.mjs';
 import { decorateRows } from './catalog.mjs';
 import { json, readJson, sameOriginJson } from './http.mjs';
@@ -49,22 +49,14 @@ async function loadSupplies(db, ids) {
 
 function supplyRolls(supply) {
   const rolls=new Map();
+  const warehouseStock=supply.kind==='stock' && supply.stock_destination==='warehouse';
   for (const position of supply.rows) {
     const {row,archived}=position;
     for (const roll of row.rolls??[]) {
-      const name=normalize(roll.name);
-      if (!name || !roll.id) continue;
       if (archived && (!count(roll.cut) || roll.cut<roll.quantity)) continue;
-      const number=Math.max(1,Number(roll.number)||1);
-      // A reused name in an open stock order must remain separate from its historical roll.
-      const identity=archived ? [name,number,'archived'] : [name,number];
-      // Imported warehouse rolls can have the same name and number on separate physical rolls.
-      if (supply.kind==='stock' && supply.stock_destination==='warehouse' &&
-          typeof roll.sourceGroupId==='string' && hex.test(roll.sourceGroupId)) {
-        identity.push('source',roll.sourceGroupId);
-      }
-      const key=JSON.stringify(identity);
-      if (!rolls.has(key)) rolls.set(key,{name:String(roll.name).trim(),number,positions:[]});
+      const key=rollGroupKey(roll,warehouseStock,archived);
+      if (!key) continue;
+      if (!rolls.has(key)) rolls.set(key,{name:String(roll.name).trim(),number:Math.max(1,Number(roll.number)||1),positions:[]});
       const group=rolls.get(key);
       // The same imported legacy entry can be mapped into more than one order row.
       if (roll.legacyOnly && group.positions.some(item=>item.roll.id===roll.id)) continue;

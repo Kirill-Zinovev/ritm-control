@@ -1,6 +1,24 @@
 const EPSILON = 1e-8;
 export const MAX_ROLLS = 500;
 export const normalize = value => String(value ?? '').trim().toLocaleLowerCase('ru');
+
+export function rollGroupKey(roll, warehouseStock = false, archived = false) {
+  const name = normalize(roll?.name);
+  if (!name || !roll.id) return null;
+  const identity = [name, Math.max(1, Number(roll.number) || 1)];
+  // An archived assignment and a newly assigned roll can reuse the same name.
+  if (archived) identity.push('archived');
+  if (warehouseStock && typeof roll.sourceGroupId === 'string' && /^[a-f0-9]{64}$/.test(roll.sourceGroupId)) {
+    identity.push('source', roll.sourceGroupId);
+  }
+  return JSON.stringify(identity);
+}
+
+export function rollCanDelete(roll) {
+  return !!roll?.id && Number.isSafeInteger(roll.quantity) && roll.quantity > 0 && !roll.legacyOnly &&
+    roll.printed === 0 && roll.cut === 0 && !roll.cutterStart;
+}
+
 export function rollSizeLabel(value) {
   return typeof value === 'string' ? value.trim().replace(/\s+/gu,' ')
     .replace(/(\d)\s*[xх×]\s*(?=\d)/giu,'$1 × ') : '';

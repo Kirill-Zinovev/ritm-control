@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { boxStockScope, boxWorkComplete, matchesArticle, normalize } from '../src/printing-workflow.mjs';
+import { boxStockScope, boxWorkComplete, matchesArticle, normalize, rollCanDelete, rollGroupKey } from '../src/printing-workflow.mjs';
 import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs';
 import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
@@ -122,8 +122,9 @@ async function currentState(db, request, receiptIds) {
   const {supplyId,items,department}=request;
   const queries=[
     db.prepare(selectSupply).bind(supplyId),
-    db.prepare(selectPositions+' AND row_id IN ('+idsSql+')')
-      .bind(supplyId,JSON.stringify(items.map(item=>item.rowId))),
+    request.command==='delete-roll' ? db.prepare(selectPositions).bind(supplyId) :
+      db.prepare(selectPositions+' AND row_id IN ('+idsSql+')')
+        .bind(supplyId,JSON.stringify(items.map(item=>item.rowId))),
     db.prepare('SELECT id,fingerprint,outcome FROM printing_receipts WHERE id IN ('+idsSql+')')
       .bind(JSON.stringify(receiptIds)),
   ];
@@ -148,6 +149,22 @@ async function commit(db, group, plans, at=new Date().toISOString()) {
     const changes=JSON.stringify(plan.changes.map(({row,revision})=>({
       id:row.id,revision,payload:JSON.stringify(row),...progressFacts(row,group.department),
     })));
+    // Nothing may change the physical roll's composition between matching the
+    // whole supply and writing its deletion receipt, including a new row.
+    const snapshot=plan.supplyPositions ? JSON.stringify(plan.supplyPositions) : null;
+    const membershipGuard=snapshot ? `
+      AND EXISTS (SELECT 1 FROM printing_supplies WHERE id=? AND kind=? AND stock_destination IS ?)
+      AND (SELECT count(*) FROM printing_positions WHERE supply_id=?)=json_array_length(?)
+      AND NOT EXISTS (
+        SELECT 1 FROM json_each(?) p WHERE NOT EXISTS (
+          SELECT 1 FROM printing_positions
+          WHERE supply_id=? AND row_id=json_extract(p.value,'$.id')
+            AND revision=json_extract(p.value,'$.revision')
+            AND stock_archived=json_extract(p.value,'$.archived')
+        )
+      )` : '';
+    const membershipBindings=snapshot
+      ? [group.id,group.kind,group.stock_destination,group.id,snapshot,snapshot,group.id] : [];
     sql.push(db.prepare(`
       INSERT INTO printing_receipts(id,supply_id,fingerprint,recorded_at,payload,outcome,facts,commit_token)
       SELECT ?,?,?,?,?,?,?,?
@@ -160,9 +177,10 @@ async function commit(db, group, plans, at=new Date().toISOString()) {
               AND p.revision=json_extract(c.value,'$.revision') AND p.stock_archived=0
           )
         )
+        ${membershipGuard}
       ON CONFLICT(id) DO NOTHING`).bind(plan.id,group.id,plan.signature,at,
       JSON.stringify(plan.payload),JSON.stringify(plan.result),JSON.stringify(plan.facts),token,
-      group.id,group.status,changes,group.id));
+      group.id,group.status,changes,group.id,...membershipBindings));
     sql.push(db.prepare(`
       UPDATE printing_positions AS p SET
         payload=json_extract(c.value,'$.payload'), plan=json_extract(c.value,'$.plan'),
@@ -290,6 +308,76 @@ async function writeCorrection(db, request) {
   }
 }
 
+const rollMemberKey = ({rowId,rollId}) => JSON.stringify([rowId,rollId]);
+const changedRoll = 'Состав рулона изменился. Обновите поставку и проверьте его снова.';
+
+function rollDeletionPlan(group, positions, items) {
+  const [first]=items;
+  const warehouse=group.kind==='stock' && group.stock_destination==='warehouse';
+  const anchor=positions.get(first.rowId);
+  const key=anchor && !anchor.archived
+    ? rollGroupKey(anchor.row.rolls?.find(roll=>roll.id===first.rollId),warehouse) : null;
+  if (!key) throw workError(changedRoll);
+
+  const selected=new Map(items.map(item=>[rollMemberKey(item),item]));
+  const changes=[], facts=[];
+  for (const [rowId,{row,revision,archived}] of positions) {
+    if (archived || !Array.isArray(row.rolls)) continue;
+    const groupRolls=row.rolls.filter(roll=>rollGroupKey(roll,warehouse)===key);
+    if (!groupRolls.length) continue;
+    if (row.id!==rowId) throw workError(changedRoll);
+    const ids=new Set();
+    for (const roll of groupRolls) {
+      const item=selected.get(rollMemberKey({rowId,rollId:roll.id}));
+      if (!item || item.revision!==revision || ids.has(roll.id)) throw workError(changedRoll);
+      if (!rollCanDelete(roll)) throw workError('Удаление доступно для рулонов без отметок печати и порезки.');
+      ids.add(roll.id);
+      facts.push({
+        operation:'roll-delete',correction:true,article:row.article,employee:'',
+        rollId:roll.id,rollName:roll.name,unit:'pieces',quantity:roll.quantity,
+        before:roll.quantity,after:0,area:null,
+      });
+    }
+    if (row.rolls.some(roll=>ids.has(roll.id) && rollGroupKey(roll,warehouse)!==key)) throw workError(changedRoll);
+    changes.push({row:{...row,rolls:row.rolls.filter(roll=>!ids.has(roll.id))},revision});
+  }
+  if (facts.length!==items.length) throw workError(changedRoll);
+  return {
+    changes,facts,result:{rowIds:changes.map(({row})=>row.id)},
+    supplyPositions:[...positions].map(([id,{revision,archived}])=>({id,revision,archived:Number(archived)})),
+  };
+}
+
+async function writeRollDeletion(db, request) {
+  const {requestId,items,supplyId}=request;
+  const payload=[supplyId,'delete-roll',items], signature=digest(payload);
+  const confirmed=patches=>response({
+    message:'Рулон удалён. Количество снова доступно для распределения.',
+    patches,
+  });
+  try {
+    for (let attempt=0;attempt<3;attempt++) {
+      const {group,positions,receipts}=await currentState(db,request,[requestId]);
+      const prior=receipts.get(requestId);
+      if (prior) {
+        const {rowIds}=priorResult(prior,signature);
+        return confirmed(rowIds.flatMap(id=>{
+          const current=positions.get(id);
+          return current ? [workPatch(current.row,current.revision)] : [];
+        }));
+      }
+      if (group?.department!=='roll' || group.status!=='open') return reject('Откройте активную поставку Рулонной печати.');
+      const plan=rollDeletionPlan(group,positions,items);
+      const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}]);
+      if (applied.size) return confirmed(plan.changes.map(({row,revision})=>workPatch(row,revision+1)));
+    }
+    return reject(changedRoll);
+  } catch (error) {
+    if (!error.workRejected) throw error;
+    return reject(error.message);
+  }
+}
+
 export async function printingWrite(db, input) {
   const request=prepareCloudWrite(input);
   if (!request) return reject('Проверьте параметры записи.');
@@ -298,5 +386,6 @@ export async function printingWrite(db, input) {
     return response({rejected:true,message:'Записать порезку рулонов можно в рабочем месте резчика.'},403);
   }
   if (request.command==='correct') return writeCorrection(db,request);
+  if (request.command==='delete-roll') return writeRollDeletion(db,request);
   return request.department==='box' ? writeBox(db,request) : writeRoll(db,request);
 }

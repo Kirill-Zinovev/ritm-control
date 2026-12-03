@@ -1106,6 +1106,75 @@ test('roll corrections rename and resize a roll and reset article progress indep
   assert.equal(work.find(entry=>entry.correction && entry.operation==='print' && !entry.rollId).rolls.length,2);
 });
 
+test('delete-roll removes the entire selected group, releases its allocation and records one retryable receipt', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(true),h.admin);
+  const {cookie}=await h.login('roll');
+  const send=(command,items,requestId=randomUUID())=>h.call(write,{
+    department:'roll',supplyId:rollSupply,command,requestId,items,
+  },use(cookie));
+  const created=await send('create',[
+    {rowId:'b',name:'д13',quantity:1,count:2,expectedPlan:2,expectedAllocated:0},
+    {rowId:'c',name:'д13',quantity:3,count:1,expectedPlan:3,expectedAllocated:0},
+  ]);
+  assert.equal(created.status,200);
+  const [b,c]=created.value.patches;
+  const items=[b,c].map(row=>({rowId:row.id,rollId:row.rolls[0].id,revision:row.workRevision}));
+  const readRows=async()=> (await h.call(list+'roll&supply='+rollSupply,null,use(cookie))).value.rows;
+  assert.equal((await send('delete-roll',[items[0]])).status,409);
+  assert.equal((await send('delete-roll',[items[0],items[0]])).status,409);
+  assert.equal((await send('delete-roll',[items[0],{...items[1],revision:0}])).status,409);
+  assert.deepEqual((await readRows()).map(row=>row.rolls.length),[2,1]);
+
+  const requestId=randomUUID();
+  const deleted=await send('delete-roll',items,requestId);
+  assert.equal(deleted.status,200);
+  assert.deepEqual(deleted.value.patches.map(row=>[row.id,row.workRevision,row.printed,row.cut]),[
+    ['b',2,0,0],['c',2,0,0],
+  ]);
+  assert.deepEqual((await readRows()).map(row=>[row.plan,row.rolls.map(roll=>roll.id)]),[
+    [2,[b.rolls[1].id]],[3,[]],
+  ]);
+  assert.deepEqual((await send('delete-roll',items,requestId)).value,deleted.value);
+  assert.equal((await send('delete-roll',[items[1]],requestId)).status,409);
+  assert.equal(h.sql.prepare('SELECT count(*) AS total FROM printing_receipts WHERE id=?').get(requestId).total,1);
+  const work=(await h.call(list+'roll&journal=1',null,use(cookie))).value.work;
+  assert.deepEqual(work.filter(entry=>entry.operation==='roll-delete')
+    .map(entry=>[entry.rollId,entry.before,entry.after]),[[b.rolls[0].id,1,0],[c.rolls[0].id,3,0]]);
+  const allocated=await send('create',[
+    {rowId:'c',name:'п20',quantity:3,count:1,expectedPlan:3,expectedAllocated:0},
+  ]);
+  assert.equal(allocated.status,200);
+  assert.equal(allocated.value.patches[0].rolls[0].quantity,3);
+});
+
+test('delete-roll rejects a group containing recorded work and keeps the unprinted members attached', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(true),h.admin);
+  const {cookie}=await h.login('roll');
+  const send=(command,items,operation)=>h.call(write,{
+    department:'roll',supplyId:rollSupply,command,requestId:randomUUID(),operation,items,
+  },use(cookie));
+  const created=await send('create',[
+    {rowId:'b',name:'д13',quantity:2,count:1,expectedPlan:2,expectedAllocated:0},
+    {rowId:'c',name:'д13',quantity:3,count:1,expectedPlan:3,expectedAllocated:0},
+  ]);
+  assert.equal(created.status,200);
+  const [b,c]=created.value.patches;
+  const printed=await send('work',[
+    {rowId:'b',rollId:b.rolls[0].id,quantity:1,expectedQuantity:2,expectedActual:0},
+  ],'print');
+  assert.equal(printed.status,200);
+  const rejected=await send('delete-roll',[printed.value.patches[0],c].map(row=>({
+    rowId:row.id,rollId:row.rolls[0].id,revision:row.workRevision,
+  })));
+  assert.equal(rejected.status,409);
+  const {rows}=(await h.call(list+'roll&supply='+rollSupply,null,use(cookie))).value;
+  assert.deepEqual(rows.map(row=>[row.rolls.length,row.printed]),[[1,1],[1,0]]);
+  const {work}=(await h.call(list+'roll&journal=1',null,use(cookie))).value;
+  assert.deepEqual(work.map(entry=>entry.operation),['print']);
+});
+
 test('corrections preserve historical rolls and the planned cap for imported overages', ()=>{
   const row={id:'r',article:'SKU-OLD',plan:10,printed:10,cut:10,rolls:[
     {id:'live',name:'д1',quantity:15,printed:15,cut:15},
