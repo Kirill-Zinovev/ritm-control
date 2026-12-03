@@ -1,9 +1,9 @@
 import { createHash, createHmac, randomUUID, scryptSync } from "node:crypto";
-import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, readdir, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { backup, DatabaseSync } from "node:sqlite";
 import { staffMedia } from "./staff-media.mjs";
 import { appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed } from "./current-supply.mjs";
 import { pathToFileURL } from "node:url";
@@ -330,13 +330,17 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       .finally(() => { arkadyRunning = undefined; });
   }
 
-  function scheduleCatalogRouting() {
-    if (closed || catalogRouteRunning || !printingRoute) return;
-    catalogRouteRunning = fetchWorker("main", new Request(mainOrigin + catalogRouteTickPath, {
+  function requestCatalogRouting(body = {}) {
+    return fetchWorker("main", new Request(mainOrigin + catalogRouteTickPath, {
       method: "POST",
       headers: { authorization: "Bearer " + catalogRouteKey, "content-type": "application/json" },
-      body: "{}",
-    })).then(async response => {
+      body: JSON.stringify(body),
+    }));
+  }
+
+  function scheduleCatalogRouting() {
+    if (closed || catalogRouteRunning || !printingRoute) return;
+    const work = requestCatalogRouting().then(async response => {
       await response.arrayBuffer();
       if (response.status === 409) return;
       if (!response.ok) throw new Error("HTTP " + response.status);
@@ -348,7 +352,59 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         console.warn("Автоперенос заданий Печати: " + failure + ". Проверка повторится автоматически.");
       }
     })
-      .finally(() => { catalogRouteRunning = undefined; });
+      .finally(() => { if (catalogRouteRunning === work) catalogRouteRunning = undefined; });
+    catalogRouteRunning = work;
+  }
+
+  async function replayCatalogRoute(replay) {
+    if (closed || !printingRoute) return { status: "unavailable" };
+    const previous = catalogRouteRunning;
+    const request = async dryRun => {
+      const response = await requestCatalogRouting({ replay, dryRun });
+      if (!response.ok) return { status: "request-failed", httpStatus: response.status };
+      return response.json();
+    };
+    const verify = async result => {
+      if (!["applied", "already-applied"].includes(result.status)) return result;
+      await sync(true);
+      const source = await printingDb.prepare("SELECT 1 AS present FROM printing_positions WHERE supply_id=? AND row_id=?")
+        .bind(replay.sourceSupplyId, replay.sourceRowId).first();
+      const target = await printingDb.prepare(`SELECT p.plan, s.department,
+          json_extract(p.payload,'$.article') AS article, json_extract(p.payload,'$.rawUid') AS rawUid
+        FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
+        WHERE p.supply_id=? AND p.row_id=? AND s.retired=0`)
+        .bind(result.targetSupplyId, result.targetRowId).first();
+      const assembly = target && await assemblyDb.prepare(`SELECT p.external_id AS externalId,p.plan
+        FROM av2_positions p JOIN av2_supplies s ON s.id=p.supply_id
+        WHERE s.origin_shipment_id=? AND s.source_active=1 AND p.source_active=1 AND p.sku=?`)
+        .bind(replay.shipmentId, target.article).all();
+      const external = target && `${replay.shipmentId}|${target.department === "box" ? `box:${result.targetSupplyId.split(":").at(-1)}|` : ""}uid:${target.rawUid}|${target.article}`;
+      return { ...result, verification: {
+        sourceRemoved: !source,
+        targetPlan: target?.plan ?? null,
+        assemblyUpdated: assembly?.results.length === 1 && assembly.results[0].externalId === external &&
+          assembly.results[0].plan === replay.expectedPlan,
+      } };
+    };
+    const work = (async () => {
+      await previous;
+      const check = await request(true);
+      if (check.status !== "ready") return verify(check);
+      const folder = await mkdtemp(path.join(stageRoot, "catalog-route-backup-"));
+      for (const [name, filename] of Object.entries(filenames)) {
+        const destination = path.join(folder, name + ".sqlite");
+        const source = new DatabaseSync(filename, { readOnly: true, timeout: 5000 });
+        try { await backup(source, destination); }
+        finally { source.close(); }
+        const saved = new DatabaseSync(destination, { readOnly: true });
+        try { required(saved.prepare("PRAGMA quick_check").get()?.quick_check === "ok", "Не подтверждена копия базы."); }
+        finally { saved.close(); }
+      }
+      return { ...await verify(await request(false)), backup: path.basename(folder) };
+    })();
+    catalogRouteRunning = work;
+    try { return await work; }
+    finally { if (catalogRouteRunning === work) catalogRouteRunning = undefined; }
   }
 
   function sync(forceAssembly = false) {
@@ -494,7 +550,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const stillActive=results.filter(row => row.active === 1 || row.visiblePositions === 1).length;
       return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
     }
-    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
+    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
     await close();

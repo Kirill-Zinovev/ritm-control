@@ -60,13 +60,15 @@ function confirmedPrinting(fact, source, before) {
     machineKey(fact.machine) === machineKey(before.machine) && normalized(fact.extension) === normalized(before.printExtension);
 }
 
-function targetFields({ order, source, after, shipment, catalogEntries }) {
+function targetFields({ order, source, after, shipment, catalogEntries, preservePlan }) {
   const article = normalized(source.article);
   const lines = [{ article, quantity: source.plan }];
   const entries = catalogEntries.filter(entry => exactStore(entry?.store) === after.store &&
     articleKey(entry.article, after.market) === articleKey(article, after.market)).map(entry => ({ ...entry, article }));
   const [route] = routeAssemblyCatalogLines(lines, entries, shipment.name);
-  if (!route.department || route.issue || route.rollIssue || route.rounding || route.store !== after.store ||
+  if (!route.department || route.issue || route.rollIssue ||
+      (route.rounding && !(preservePlan && route.department === "roll" && number(route.rollMultiplicity))) ||
+      route.store !== after.store ||
       machineKey(route.machine) !== machineKey(after.machine) || normalized(route.extension) !== normalized(after.printExtension)) return null;
   const [details] = routeAssemblyCatalogLines(lines, entries, shipment.name, { stock: true });
   const size = details.stockDetails?.size || "";
@@ -107,7 +109,7 @@ function targetProjection(order, shipment, part, target, row) {
 
 // Every input is resolved by the caller from the current local source and its probes.
 // Reusing the operation requires retaining the prepared target allocation with the intent.
-export function planLocalCatalogRoute({ change, order, shipment, orders, catalogEntries, printingFact, assemblyFact, allowReady = false }) {
+export function planLocalCatalogRoute({ change, order, shipment, orders, catalogEntries, printingFact, assemblyFact, allowReady = false, preservePlan = false }) {
   const source = catalogRouteSource(order, shipment);
   const { before, after } = change ?? {};
   if (!source || !before || !after || !uuid.test(text(change.id)) || !Array.isArray(orders) || !Array.isArray(catalogEntries))
@@ -128,7 +130,7 @@ export function planLocalCatalogRoute({ change, order, shipment, orders, catalog
   if (!confirmedPrinting(printingFact, source, before)) return blocked("printing_unconfirmed_or_started");
   if (!confirmedAssembly(assemblyFact, source, shipment, market, store, allowReady)) return blocked("assembly_unconfirmed_or_started");
 
-  const target = targetFields({ order, source, after, shipment, catalogEntries });
+  const target = targetFields({ order, source, after, shipment, catalogEntries, preservePlan });
   if (!target || target.department === source.department) return blocked("target_route_unconfirmed");
   const part = partIdentity(shipment, target.department);
   if (!part) return blocked("target_part_unconfirmed");

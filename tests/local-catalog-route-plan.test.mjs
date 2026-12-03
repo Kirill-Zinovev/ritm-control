@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { catalogRouteSource, planLocalCatalogRoute } from "../worker/cloud/localCatalogRoutePlan.mjs";
 import { localCatalogRouteKind, projectLocalCatalogRoutes } from "../worker/cloud/localCatalogRouteProjection.mjs";
-import { runLocalCatalogRouteTick } from "../worker/cloud/localCatalogRouteTick.mjs";
+import { runLocalCatalogRouteTick, validLocalCatalogRouteReplay } from "../worker/cloud/localCatalogRouteTick.mjs";
 
 const shipmentId = "RITM-SUPPLY-759ada54-0f38-47f0-b13e-945a09dab172";
 const article = "PT0001.A8480";
@@ -71,11 +71,14 @@ test("precise local movement holds a changed, started or unconfirmed source", ()
   assert.equal(plan({ orders: [source, { ...existingBox, article }] }).reason, "target_position_conflict");
 });
 
-function tickFixture() {
+function tickFixture(input = fixture) {
+  const { change, order: source, shipment, orders: [, existingTarget], catalogEntries, printingFact, assemblyFact } = input;
   const now = Date.parse("2026-12-01T14:00:00Z");
   const values = new Map(), operations = new Map();
   const catalogEdit = { ...change, createdAt: new Date(now + 1000).toISOString() };
-  const neighbour = { ...existingBox, quantity: 50, printingSupplyId: boxDoc + ":32", printingPositionId: "32::box:8" };
+  const neighbour = { ...existingTarget, quantity: 50,
+    printingSupplyId: `${existingTarget.spreadsheetId}:${existingTarget.sheetId}`,
+    printingPositionId: `${existingTarget.sheetId}::other:${existingTarget.row}` };
   let durable = new Map();
   const scope = {
     operations,
@@ -97,7 +100,7 @@ function tickFixture() {
     readPage: async (_bindings, cursor) => cursor
       ? {changes:[],nextCursor:cursor,hasMore:false}
       : {changes: state.hideEvent ? [] : [catalogEdit],nextCursor:"cursor-1",hasMore:false},
-    readCatalog: async () => [catalogEntry],
+    readCatalog: async () => catalogEntries,
     readProof: async (_bindings, _source, _fetcher, settings) => {
       assert.equal(settings.allowReady, true);
       return { ...assemblyFact, ready: state.ready };
@@ -152,6 +155,7 @@ function tickFixture() {
       if (state.refuseNative) return { result: { operationId: intent.operationId, status: "source-changed" } };
       if (!state.failBeforeNative) state.printed = true;
       state.hideEvent = true;
+      if (state.succeedNative) return { result: { operationId: intent.operationId, status: "applied", targetRowId: intent.target.row.id } };
       throw new Error("reply lost");
     },
   };
@@ -200,6 +204,47 @@ test("the scheduled move processes a department change with the same extension",
   assert.equal(intent.target.department, "box");
   assert.equal(intent.target.row.extension, before.printExtension);
   assert.equal(intent.target.row.plan, source.quantity);
+});
+
+test("the exact replay keeps 80 pieces with roll multiplicity 15 and leaves the regular cursor alone", async () => {
+  const oldCard = { ...before, machine: "XEROX" };
+  const newCard = { ...before };
+  const audit = { ...change, before: oldCard, after: newCard };
+  const order = { ...source, sourceId: "box-printing", spreadsheetId: boxDoc, sheetId: 32, quantity: 80,
+    machine: "XEROX", uid: "32::original-key", printingSupplyId: boxDoc + ":32", printingPositionId: "32::original-key:5" };
+  const assembly = { ...assemblyFact, positionId: `${shipmentId}|box:32|uid:original-key|${article}`, plan: 80 };
+  const input = { ...fixture, change: audit, order, orders: [order, { ...source, article: "OTHER", row: 8 }],
+    catalogEntries: [{ ...newCard, rollMultiplicity: "15", size: "22×16", sheetsPerUnit: "2" }],
+    printingFact: { ...printingFact, machine: "XEROX", plan: 80 }, assemblyFact: assembly };
+  assert.equal(planLocalCatalogRoute(input).reason, "target_route_unconfirmed");
+  const { store, options, state, values, operations } = tickFixture(input);
+  const replay = { auditId: audit.id, previousCursor: "v1:907:179b9d54-6d77-4297-843c-9d6159ca0e94",
+    shipmentId, sourceSupplyId: order.printingSupplyId, sourceRowId: order.printingPositionId, expectedPlan: 80 };
+  assert.equal(validLocalCatalogRouteReplay(replay), true);
+  assert.equal(validLocalCatalogRouteReplay({ ...replay, expectedPlan: 0 }), false);
+  options.readPage = async (_bindings, cursor) => {
+    assert.equal(cursor, replay.previousCursor);
+    const createdAt = new Date(store.now() + 1000).toISOString();
+    return { changes: [{ ...audit, id: "4930c193-759d-4c0a-a460-76c0925bbbf5", createdAt }, { ...audit, createdAt }],
+      nextCursor: "replay-page-end", hasMore: false };
+  };
+  await runLocalCatalogRouteTick({}, store, options);
+  values.set("localCatalogRouteCursor", "live-cursor");
+  assert.equal((await runLocalCatalogRouteTick({}, store, { ...options, replay: { ...replay, expectedPlan: 75 }, dryRun: true })).reason,
+    "position_unconfirmed");
+  const check = await runLocalCatalogRouteTick({}, store, { ...options, replay, dryRun: true });
+  assert.equal(check.status, "ready");
+  assert.equal(operations.size, 0);
+  assert.equal(state.writes, 0);
+  state.succeedNative = true;
+  assert.deepEqual(await runLocalCatalogRouteTick({}, store, { ...options, replay }), { ...check, status: "applied" });
+  assert.deepEqual(await runLocalCatalogRouteTick({}, store, { ...options, replay }), { ...check, status: "already-applied" });
+  assert.equal(values.get("localCatalogRouteCursor"), "live-cursor");
+  assert.equal(state.writes, 1);
+  const [{ value: { intent } }] = operations.values();
+  assert.equal(intent.target.row.plan, 80);
+  assert.equal(intent.target.row.multiplicity, 15);
+  assert.equal(intent.target.row.extension, "CBI");
 });
 
 test("a native refusal cancels the intent before restoring Assembly readiness", async () => {

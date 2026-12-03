@@ -28,7 +28,7 @@ import { printingAreaRepair, printingAreaRepairPath } from "./printingAreaRepair
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
-import { runLocalCatalogRouteTick } from "./localCatalogRouteTick.mjs";
+import { runLocalCatalogRouteTick, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
 import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
 import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory } from "./localStocks.js";
 import { localPrintingRevision } from "./local-printing-state.mjs";
@@ -657,7 +657,16 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (!localProduction) throw localRouteUnavailable();
       methods(request, ["POST"]);
       requireMaintenance(request, bindings, "RITM_LOCAL_PRINTING_ROUTE_KEY");
-      return json(await runLocalCatalogRouteTick(bindings, new CloudStore(bindings.DB), { fetcher }));
+      const requestInput = await readJson(request, 4096);
+      const options = { fetcher };
+      if (requestInput && Object.keys(requestInput).length === 2 &&
+          typeof requestInput.dryRun === "boolean" && validLocalCatalogRouteReplay(requestInput.replay)) {
+        options.replay = requestInput.replay;
+        options.dryRun = requestInput.dryRun;
+      } else if (!requestInput || Array.isArray(requestInput) || typeof requestInput !== "object" || Object.keys(requestInput).length) {
+        throw new CloudError("invalid_catalog_route_replay", "Укажите одну правку и точную строку поставки.", 400);
+      }
+      return json(await runLocalCatalogRouteTick(bindings, new CloudStore(bindings.DB), options));
     }
     if (path === '/api/printing-workspace-feed') {
       methods(request,['GET']);

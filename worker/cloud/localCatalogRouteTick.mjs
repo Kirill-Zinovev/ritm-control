@@ -10,6 +10,28 @@ const startKey = "localCatalogRouteStartedAt";
 const cursorKey = "localCatalogRouteCursor";
 const key = value => String(value ?? "").trim().normalize("NFC").toUpperCase();
 const articleKey = value => key(value).replace(/\(OZ\)$/iu, "").trim();
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export function validLocalCatalogRouteReplay(input) {
+  if (!input || Object.keys(input).length !== 6) return false;
+  const { auditId, previousCursor, shipmentId, sourceSupplyId, sourceRowId, expectedPlan } = input;
+  return typeof auditId === "string" && uuid.test(auditId) &&
+    typeof previousCursor === "string" && /^v1:[1-9]\d{0,15}:[a-f0-9-]{36}$/i.test(previousCursor) &&
+    typeof shipmentId === "string" && shipmentId.startsWith("RITM-SUPPLY-") && uuid.test(shipmentId.slice(12)) &&
+    typeof sourceSupplyId === "string" && /^RITM_LOCAL_D1_(?:BOX|ROLL)_PRINTING:[1-9]\d{0,15}$/.test(sourceSupplyId) &&
+    typeof sourceRowId === "string" && /^[a-z0-9_:.()-]{1,250}$/i.test(sourceRowId) &&
+    Number.isSafeInteger(expectedPlan) && expectedPlan > 0;
+}
+
+const replayBlocked = reason => ({ status: "blocked", reason });
+const replayReceipt = (status, { id, intent }) => ({ status, operationId: id,
+  targetSupplyId: intent.target.supplyId, targetRowId: intent.target.row.id });
+
+function exactReplayTarget(replay, operation) {
+  return operation?.changeId === replay.auditId && operation.assembly?.shipmentId === replay.shipmentId &&
+    operation.intent?.source.supplyId === replay.sourceSupplyId && operation.intent.source.rowId === replay.sourceRowId &&
+    operation.intent.source.plan === replay.expectedPlan;
+}
 
 async function printingRequest(bindings, action, input) {
   const response = await bindings.RITM_LOCAL_PRINTING_STATE.fetch("https://printing.internal/" + action, {
@@ -77,11 +99,12 @@ function heldForMove(hold, operation) {
 export async function runLocalCatalogRouteTick(bindings, store, {
   fetcher = fetch, readPage = readAssemblyCatalogRoutePage, readProof = readAssemblyCatalogRouteProof,
   readCatalog = readAssemblyProductionCatalog, readSupplies = localProductionSource, sendPrinting = printingRequest,
-  setHold = setAssemblyCatalogRouteHold,
+  setHold = setAssemblyCatalogRouteHold, replay, dryRun = false,
 } = {}) {
   return store.withScope(async scope => {
     const started = scope.meta(startKey);
     if (!started) {
+      if (replay) return replayBlocked("route_not_initialized");
       scope.meta(startKey, store.now());
       await scope.checkpoint();
       return { ok: true, initialized: true, applied: 0 };
@@ -115,6 +138,12 @@ export async function runLocalCatalogRouteTick(bindings, store, {
     const unresolved = new Map();
     for (const { kind, value } of scope.operations.values()) {
       if (kind !== localCatalogRouteKind) continue;
+      if (replay) {
+        if (!exactReplayTarget(replay, value)) continue;
+        if (value.status === "applied") return replayReceipt("already-applied", value);
+        if (value.status === "blocked") return replayBlocked(value.reason);
+        if (value.status === "pending" && dryRun) return replayReceipt("ready", value);
+      }
       if (value.status === "applied" && value.retireHold && value.assembly) {
         try {
           await setHold(bindings, holdInput(value, "release", { requireInactive: true }), fetcher);
@@ -126,15 +155,20 @@ export async function runLocalCatalogRouteTick(bindings, store, {
       }
       if (value.status !== "pending") continue;
       const { result } = await sendPrinting(bindings, "route-receipt", { intent: value.intent });
-      if (result) await settle(value, result, "cancelled");
+      if (result) {
+        const confirmed = await settle(value, result, "cancelled");
+        if (replay) return confirmed ? replayReceipt("already-applied", confirmed) : replayBlocked("cancelled");
+      }
       else unresolved.set(value.id, value);
     }
 
-    const cursor = scope.meta(cursorKey) ?? null;
+    const cursor = replay?.previousCursor ?? scope.meta(cursorKey) ?? null;
     const page = await readPage(bindings, cursor, fetcher);
-    const changes = page.changes.filter(change => Date.parse(change.createdAt) >= started && departmentChanged(change));
+    const changes = page.changes.filter(change => Date.parse(change.createdAt) >= started && departmentChanged(change) &&
+      (!replay || change.id === replay.auditId));
     if (!changes.length) {
       for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
+      if (replay) return replayBlocked("catalog_route_changed");
       if (page.nextCursor && page.nextCursor !== cursor) scope.meta(cursorKey, page.nextCursor);
       return { ok: true, applied, blocked, pending: page.hasMore };
     }
@@ -144,7 +178,9 @@ export async function runLocalCatalogRouteTick(bindings, store, {
     for (const change of changes) {
       const { market, article } = change.after;
       const matching = orders.filter(order => articleKey(order.article) === articleKey(article) &&
-        order.sourceId === machineDepartment(change.before.machine) + "-printing");
+        order.sourceId === machineDepartment(change.before.machine) + "-printing" &&
+        (!replay || (order.assemblyShipmentId === replay.shipmentId && order.printingSupplyId === replay.sourceSupplyId &&
+          order.printingPositionId === replay.sourceRowId && order.quantity === replay.expectedPlan)));
       if (!matching.length) continue;
       const catalogEntries = await readCatalog(bindings, market, [...new Set(matching.map(row => key(row.article)))], fetcher,
         { includePhotos: true, includeProductDetails: true });
@@ -158,15 +194,24 @@ export async function runLocalCatalogRouteTick(bindings, store, {
           sendPrinting(bindings, "route-probe", { source: { supplyId: from.supplyId, rowId: from.rowId } }),
           readProof(bindings, { shipmentId: shipment.id, externalId: from.assemblyPositionId }, fetcher, { allowReady: true }),
         ]);
-        if (!assemblyFact) { blocked++; continue; }
+        if (!assemblyFact) {
+          if (replay) return replayBlocked("assembly_unconfirmed_or_started");
+          blocked++;
+          continue;
+        }
         const plan = planLocalCatalogRoute({change,order,shipment,orders,catalogEntries,
-          printingFact:printing.source,assemblyFact,allowReady:true});
-        if (plan.status !== "ready") { blocked++; continue; }
+          printingFact:printing.source,assemblyFact,allowReady:true,preservePlan: Boolean(replay)});
+        if (plan.status !== "ready") {
+          if (replay) return replayBlocked(plan.reason);
+          blocked++;
+          continue;
+        }
         const { intent, projection } = plan;
         const assembly = { shipmentId: shipment.id, externalId: from.assemblyPositionId, store: assemblyFact.store };
         if (previous && JSON.stringify(previous.intent) !== JSON.stringify(intent)) continue;
         const operation = previous ?? { id: intent.operationId, changeId: change.id, intent, projection, assembly,
           status: "pending", createdAt: new Date(store.now()).toISOString() };
+        if (replay && dryRun) return replayReceipt("ready", operation);
         unresolved.delete(operation.id);
         scope.putOperation(localCatalogRouteKind, operation);
         await scope.checkpoint();
@@ -186,9 +231,11 @@ export async function runLocalCatalogRouteTick(bindings, store, {
           confirmed = await cancel(operation, "assembly_hold_unconfirmed");
         }
         if (confirmed) orders = projectLocalCatalogRoutes(orders, new Map([[confirmed.id,{kind:localCatalogRouteKind,value:confirmed}]]));
+        if (replay) return confirmed ? replayReceipt("applied", confirmed) : replayBlocked(previousReceipt(scope, change, from)?.reason ?? "move_unconfirmed");
       }
     }
     for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
+    if (replay) return replayBlocked("position_unconfirmed");
     if (page.nextCursor && page.nextCursor !== cursor) scope.meta(cursorKey, page.nextCursor);
     return { ok: true, applied, blocked, pending: page.hasMore };
   }, { waitMs: 1000 });
