@@ -50,12 +50,12 @@ export async function confirmFboArticleMaterial(db, request, url) {
   return json({message:'Материал уже изменился. Обновите записи.', current:confirmed ?? null},409);
 }
 
-export async function readFboSupplyArticles(db, from, to) {
-  const start = new Date(from + 'T00:00:00+03:00').toISOString();
-  const end = new Date(Date.parse(to + 'T00:00:00+03:00') + 86_400_000).toISOString();
-  const {results} = await db.prepare(`
-    WITH events AS (
-      SELECT r.rowid AS seq, r.supply_id AS supplyId,
+const dayStart = day => Date.parse(day + 'T00:00:00+03:00');
+export const afterMoscowDay = day => new Date(dayStart(day) + 86_400_000).toISOString();
+
+const printEvents = `
+      SELECT r.rowid AS seq, r.supply_id AS supplyId, date(r.recorded_at, '+3 hours') AS day,
+        json_extract(r.payload, '$[1].employeeId') AS employeeId,
         COALESCE(NULLIF(json_extract(f.value, '$.rowId'), ''),
           CASE WHEN json_extract(r.payload, '$[1]')='correct' THEN json_extract(r.payload, '$[2][0].rowId')
             ELSE json_extract(r.payload, '$[1].rowId') END) AS rowId,
@@ -68,10 +68,10 @@ export async function readFboSupplyArticles(db, from, to) {
       FROM printing_receipts r JOIN printing_supplies s ON s.id=r.supply_id
       JOIN json_each(r.facts) f
       WHERE s.department='box' AND s.kind='supply'
-        AND r.recorded_at>=? AND r.recorded_at<? AND r.commit_token<>'sqlite-import'
-        AND json_extract(f.value, '$.operation')='print'
-    ), grouped AS (
-      SELECT supplyId,rowId,
+        AND r.commit_token<>'sqlite-import' AND json_extract(f.value, '$.operation')='print'`;
+
+const groupedEvents = byDay => `
+      SELECT ${byDay ? 'day,' : ''} supplyId,rowId,
         MAX(CASE WHEN NOT correction AND pieces>0 THEN article END) AS article,
         COUNT(DISTINCT CASE WHEN NOT correction AND pieces>0 THEN material END) AS materialCount,
         MAX(CASE WHEN NOT correction AND pieces>0 THEN material END) AS material,
@@ -79,25 +79,73 @@ export async function readFboSupplyArticles(db, from, to) {
         MAX(CASE WHEN NOT correction AND completed THEN seq ELSE 0 END) AS lastCompletion,
         MAX(CASE WHEN correction AND reopened THEN seq ELSE 0 END) AS lastReopen
       FROM events WHERE rowId IS NOT NULL AND rowId<>''
-      GROUP BY supplyId,rowId HAVING quantity>0 AND article IS NOT NULL
-    )
+      GROUP BY ${byDay ? 'day,' : ''} supplyId,rowId HAVING quantity>0 AND article IS NOT NULL`;
+
+const positionMaterials = `
+    LEFT JOIN printing_positions p ON p.supply_id=g.supplyId AND p.row_id=g.rowId
+    LEFT JOIN printing_fbo_article_materials t ON t.supply_id=g.supplyId AND t.row_id=g.rowId`;
+
+function sourceMaterial(row) {
+  return fboPrintMaterial(row.material ?? row.currentMaterial);
+}
+
+export function resolvedFboArticleMaterial(row) {
+  return row.materialCount > 1 ? null : sourceMaterial(row) ?? fboPrintMaterial(row.taggedMaterial);
+}
+
+export function fboSupplyArticlesStatement(db, from, to) {
+  return db.prepare(`
+    WITH events AS (${printEvents} AND r.recorded_at>=? AND r.recorded_at<?),
+    grouped AS (${groupedEvents(false)})
     SELECT g.*,json_extract(p.payload,'$.material') AS currentMaterial,
       t.material AS taggedMaterial, t.revision AS taggedRevision, p.row_id AS activeRow, p.stock_archived, s.retired
     FROM grouped g JOIN printing_supplies s ON s.id=g.supplyId
-    LEFT JOIN printing_positions p ON p.supply_id=g.supplyId AND p.row_id=g.rowId
-    LEFT JOIN printing_fbo_article_materials t ON t.supply_id=g.supplyId AND t.row_id=g.rowId
-    ORDER BY g.supplyId,g.article,g.rowId`).bind(start,end).all();
+    ${positionMaterials}
+    ORDER BY g.supplyId,g.article,g.rowId`).bind(new Date(dayStart(from)).toISOString(),afterMoscowDay(to));
+}
+
+export function formatFboSupplyArticles(results) {
   const supplies = new Map();
   for (const row of results) {
     if (!supplies.has(row.supplyId)) supplies.set(row.supplyId, []);
-    const knownMaterial = fboPrintMaterial(row.material ?? row.currentMaterial);
-    const canTag = row.materialCount === 0 && !knownMaterial && row.activeRow && row.stock_archived === 0 && row.retired === 0;
+    const canTag = row.materialCount === 0 && !sourceMaterial(row) && row.activeRow && row.stock_archived === 0 && row.retired === 0;
     supplies.get(row.supplyId).push({
       rowId: row.rowId, article: row.article, quantity: row.quantity,
-      material: row.materialCount > 1 ? null : knownMaterial ?? fboPrintMaterial(row.taggedMaterial),
+      material: resolvedFboArticleMaterial(row),
       ...(canTag && {materialRevision:row.taggedRevision ?? 0}),
       completed: row.lastCompletion > row.lastReopen,
     });
   }
   return supplies;
+}
+
+export async function readFboSupplyArticles(db, from, to) {
+  const {results} = await fboSupplyArticlesStatement(db,from,to).all();
+  return formatFboSupplyArticles(results);
+}
+
+export function automaticFboWeightsStatement(db, to, {from='0001-01-01',employeeId=null}={}) {
+  return db.prepare(`
+    WITH automatic_entries AS (
+      SELECT work_date,employee_id,acrylic_fbo,pet_fbo FROM printing_fbs_fbo_sheets
+      WHERE deleted_at IS NULL AND fbo_allocation_mode='auto' AND work_date BETWEEN ? AND ?
+        AND (? IS NULL OR employee_id=?) AND (acrylic_fbo>0 OR pet_fbo>0)
+    ), entry_days AS (SELECT DISTINCT work_date FROM automatic_entries),
+    events AS (${printEvents}
+      AND r.recorded_at >= (SELECT strftime('%Y-%m-%dT%H:%M:%fZ',min(work_date),'-3 hours') FROM entry_days)
+      AND r.recorded_at < ?
+      AND date(r.recorded_at,'+3 hours') IN (SELECT work_date FROM entry_days)
+    ), grouped AS (${groupedEvents(true)}), employee_print AS (
+      SELECT day,supplyId,rowId,employeeId,SUM(pieces) AS pieces FROM events
+      WHERE NOT correction AND typeof(pieces) IN ('integer','real') AND pieces>0 AND typeof(employeeId)='text'
+      GROUP BY day,supplyId,rowId,employeeId
+    )
+    SELECT d.work_date AS date,d.employee_id AS employeeId,d.acrylic_fbo AS acrylicFbo,d.pet_fbo AS petFbo,
+      e.supplyId,e.pieces,g.materialCount,g.material,json_extract(p.payload,'$.material') AS currentMaterial,
+      t.material AS taggedMaterial
+    FROM employee_print e JOIN grouped g USING(day,supplyId,rowId)
+    JOIN automatic_entries d ON d.work_date=e.day AND d.employee_id=e.employeeId
+    ${positionMaterials}
+    WHERE g.lastCompletion>g.lastReopen
+    ORDER BY e.day,e.employeeId,e.supplyId,e.rowId`).bind(from,to,employeeId,employeeId,afterMoscowDay(to));
 }

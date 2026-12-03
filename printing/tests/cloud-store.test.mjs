@@ -282,6 +282,82 @@ test('FBO allocations stay within per-material day totals and follow edits, dele
   assert.equal((await save({expectedRevision:4})).value.entry.allocations,undefined);
 });
 
+test('FBO apportions confirmed Box print by employee, Moscow day and material in all three views', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const box=use((await h.login('box')).cookie);
+  const date='2026-11-30', nextDate='2026-12-01';
+  const other='fixture-workspace-box-0001:2';
+  const stock='fixture-workspace-box-0001:3';
+  h.sql.prepare("INSERT INTO printing_employees(id,name,sort_order) VALUES ('e2','Печатник',1)").run();
+  const insertSupply=h.sql.prepare("INSERT INTO printing_supplies(id,name,department,status,sort_order,market,kind) VALUES (?,?,'box','open',2,'WB',?)");
+  insertSupply.run(other,'Другая поставка','supply');
+  insertSupply.run(stock,'Запасы','stock');
+  h.sql.prepare("INSERT INTO printing_positions(supply_id,row_id,sort_order,payload) VALUES (?,'unknown',0,'{}')").run(other);
+  const save=(employeeId, workDate=date,expectedRevision=0)=>h.call(sheetRoute,{
+    date:workDate,employeeId,expectedRevision,acrylicFbs:8,acrylicFbo:5,petFbs:12,petFbo:3,
+  },box);
+  const daily=async (day=date)=>(await h.call(sheetRoute+'?date='+day,undefined,box)).value;
+  const report=async (day=date)=>(await h.call(sheetReport(day,day),undefined,reportAccess)).value;
+  const detail=async id=>(await h.call(sheetRoute+'?view=supply&supply='+id,undefined,box)).value.actual;
+  const allocation=(supplyId,acrylic,pet)=>({supplyId,acrylic,pet});
+  const receipt=h.sql.prepare(`INSERT INTO printing_receipts(id,supply_id,fingerprint,recorded_at,payload,outcome,facts,commit_token)
+    VALUES (?,?,?,?,?,'{}',?,?)`);
+  function write(supplyId,rowId,employeeId,pieces,material,options={}) {
+    const {at='2026-11-30T12:00:00.000Z',completed=true,reopened=false,correction=false,token='native'}=options;
+    const payload=correction ? [supplyId,'correct',[{rowId}]] : [supplyId,{rowId,employeeId}];
+    receipt.run(randomUUID(),supplyId,hash,at,JSON.stringify(payload),JSON.stringify([
+      {rowId,article:rowId,employee:'Печатник',operation:'print',pieces,material,completed,reopened,correction},
+    ]),token);
+  }
+  assert.equal((await save('e1')).value.entry.allocationMode,'auto');
+  assert.deepEqual((await daily()).supplyReport.unallocated,{acrylic:5,pet:3});
+  write(boxSupply,'acrylic-one','e1',6,'acrylic',{at:'2026-11-29T21:00:00.000Z',completed:false});
+  write(boxSupply,'acrylic-one','e2',30,'acrylic');
+  write(other,'acrylic-two','e1',4,'acrylic');
+  write(boxSupply,'pet-one','e1',3,'pet');
+  write(other,'unknown','e1',3,null);
+  write(other,'older','e1',100,'acrylic',{at:'2026-11-29T20:59:59.999Z'});
+  write(other,'unfinished','e1',100,'acrylic',{completed:false});
+  write(other,'imported','e1',100,'acrylic',{token:'sqlite-import'});
+  write(other,'without-id',undefined,100,'acrylic');
+  write(other,'corrected','e1',100,'acrylic',{correction:true});
+  write(stock,'stock-print','e1',100,'acrylic');
+  write(rollSupply,'roll-print','e1',100,'acrylic');
+  write(other,'next-day','e1',100,'acrylic',{at:'2026-11-30T21:00:00.000Z'});
+  h.sql.prepare(`INSERT INTO printing_fbs_fbo_sheets
+    (work_date,employee_id,employee_name,acrylic_fbs,acrylic_fbo,pet_fbs,pet_fbo,updated_at,revision)
+    VALUES (?,'e2','Печатник',8,5,12,3,?,1)`).run(date,at);
+  assert.equal((await daily()).entries[1].allocationMode,undefined);
+  assert.equal((await save('e2')).status,409);
+  assert.deepEqual((await save('e2',date,1)).value.entry.allocations,[allocation(boxSupply,5,0)]);
+  assert.deepEqual((await daily()).entries[0].allocations,[allocation(boxSupply,3,3),allocation(other,2,0)]);
+  assert.deepEqual((await report()).supplyReport.unallocated,{acrylic:0,pet:3});
+
+  const tag=sheetRoute+'?view=article-material&supply='+other;
+  assert.equal((await h.call(tag,{rowId:'unknown',material:'pet',expectedRevision:0},box)).status,200);
+  assert.deepEqual((await daily()).entries[0].allocations,[allocation(boxSupply,3,2),allocation(other,2,1)]);
+  assert.deepEqual((await daily()).supplyReport.unallocated,{acrylic:0,pet:3});
+  assert.deepEqual((await report()).supplyReport.supplies.map(row=>[row.id,row.actual,row.periodActual]),[
+    [boxSupply,{acrylic:8,pet:2},{acrylic:8,pet:2}],
+    [other,{acrylic:2,pet:1},{acrylic:2,pet:1}],
+  ]);
+  assert.equal((await report()).entries[0].allocationMode,undefined);
+
+  write(other,'acrylic-two',undefined,-2,'acrylic',{completed:false,reopened:true,correction:true});
+  assert.deepEqual((await daily()).entries[0].allocations,[allocation(boxSupply,5,2),allocation(other,0,1)]);
+  write(other,'acrylic-two','e1',2,'acrylic');
+  assert.deepEqual((await daily()).entries[0].allocations,[allocation(boxSupply,3,2),allocation(other,2,1)]);
+  assert.deepEqual((await save('e1',nextDate)).value.entry.allocations,[allocation(other,5,0)]);
+  assert.deepEqual(await detail(boxSupply),{acrylic:8,pet:2});
+  assert.deepEqual(await detail(other),{acrylic:7,pet:1});
+  assert.deepEqual((await report(nextDate)).supplyReport.supplies[0].periodActual,{acrylic:5,pet:0});
+  assert.deepEqual((await report()).supplyReport.supplies[1].actual,{acrylic:2,pet:1});
+  assert.equal((await h.call(sheetRoute,{date,employeeId:'e1',expectedRevision:1},box,'DELETE')).status,200);
+  assert.deepEqual(await detail(other),{acrylic:5,pet:0});
+  assert.deepEqual((await daily()).entries.map(row=>row.employeeId),['e2']);
+});
+
 test('FBS/FBO replaces one employee day atomically, supports retries and reports inclusive date bounds', async t=>{
   const h=host(t);
   await transferPrinting(snapshot(),h.admin);
@@ -298,7 +374,7 @@ test('FBS/FBO replaces one employee day atomically, supports retries and reports
   const first=await save();
   assert.equal(first.status,200);
   assert.deepEqual(first.value.entry,{date,employeeId:'e1',employee:'Печатник',acrylicFbs:120,acrylicFbo:80,
-    petFbs:45,petFbo:30,updatedAt:first.value.entry.updatedAt,revision:1});
+    petFbs:45,petFbo:30,updatedAt:first.value.entry.updatedAt,revision:1,allocationMode:'auto'});
   assert.deepEqual((await save()).value,first.value);
   const competing=await Promise.all([save({petFbs:41,expectedRevision:1}),save({petFbs:42,expectedRevision:1})]);
   const accepted=competing.find(result=>result.status===200)?.value.entry;
@@ -363,7 +439,8 @@ test('FBS/FBO deletion removes the amounts from both views, preserves history an
   assert.ok(Number.isFinite(Date.parse(stored.deleted_at)));
   assert.deepEqual((await daily()).entries,[other]);
   assert.deepEqual((await daily()).deletedEntries,[{employeeId,revision:2}]);
-  assert.deepEqual(await report(),[other]);
+  const {allocationMode,...otherReportEntry}=other;
+  assert.deepEqual(await report(),[otherReportEntry]);
   const staleSave=await save({expectedRevision:1});
   assert.equal(staleSave.status,409);
   assert.deepEqual(staleSave.value.deleted,deleted);
@@ -379,11 +456,13 @@ test('FBS/FBO deletion removes the amounts from both views, preserves history an
   assert.equal((await remove()).status,409);
   assert.equal((await remove({expectedRevision:2})).status,409);
   assert.deepEqual((await daily()).deletedEntries,[]);
-  assert.deepEqual(await report(),[recreated,other]);
+  const {allocationMode:recreatedMode,...recreatedReportEntry}=recreated;
+  assert.equal(recreatedMode,'auto');
+  assert.deepEqual(await report(),[recreatedReportEntry,otherReportEntry]);
 
   h.sql.prepare("DELETE FROM printing_employees WHERE id='e2'").run();
   assert.equal((await remove({employeeId:'e2'})).status,200);
-  assert.deepEqual(await report(),[recreated]);
+  assert.deepEqual(await report(),[recreatedReportEntry]);
   assert.equal((await save({employeeId:'e2',expectedRevision:2})).status,400);
 });
 

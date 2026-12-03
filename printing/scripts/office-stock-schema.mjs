@@ -9,7 +9,9 @@ const creationTag = '0005_printing_stock_creation';
 const sheetTotalsTag = '0006_printing_fbs_fbo_sheets';
 const sheetDeletionTag = '0007_printing_fbs_fbo_deleted_at';
 const supplySheetsTag = '0008_printing_fbo_supply_sheets';
+const autoAllocationTag = '0009_printing_fbo_auto_allocation';
 const sheetTotalsTable = 'printing_fbs_fbo_sheets';
+const autoAllocationSql = `ALTER TABLE ${sheetTotalsTable} ADD COLUMN fbo_allocation_mode TEXT NOT NULL DEFAULT 'manual' CHECK (fbo_allocation_mode IN ('manual', 'auto'))`;
 const supplyPlansTable = 'printing_fbo_supply_plans';
 const articleMaterialsTable = 'printing_fbo_article_materials';
 const sheetTotalsColumns = {
@@ -79,6 +81,15 @@ function supplySheetsSchema(db) {
   return true;
 }
 
+function autoAllocationSchema(db) {
+  const mode = db.prepare(`PRAGMA table_info(${sheetTotalsTable})`).all().find(column=>column.name==='fbo_allocation_mode');
+  if (!mode) return false;
+  if (mode.type!=='TEXT' || mode.notnull!==1 || mode.dflt_value!=="'manual'" || mode.pk!==0) {
+    throw new Error('Схема автоматического распределения листов FBO не подтверждена.');
+  }
+  return true;
+}
+
 export async function ensureOfficeStockSchema(dbFile, migrations) {
   if (!path.isAbsolute(dbFile) || !(await stat(dbFile)).isFile()) {
     throw new Error('Не найден файл действующей базы Печати.');
@@ -128,6 +139,13 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       !/^CREATE TABLE printing_fbo_article_materials\s*\([^;]+\) STRICT$/i.test(supplySheets[2].trim().replace(/;$/, '')))) {
     throw new Error('Миграция учёта листов FBO по поставкам не подтверждена.');
   }
+  const autoAllocationMigrations = migrations.filter(step=>step.tag===autoAllocationTag);
+  const autoAllocation = autoAllocationMigrations[0]?.statements;
+  if (autoAllocationMigrations.length && (autoAllocationMigrations.length!==1 || !Array.isArray(autoAllocation) ||
+      autoAllocation.length!==1 || typeof autoAllocation[0]!=='string' ||
+      autoAllocation[0].trim().replace(/;$/, '')!==autoAllocationSql)) {
+    throw new Error('Миграция автоматического распределения листов FBO не подтверждена.');
+  }
 
   const db = new DatabaseSync(dbFile, { timeout:5000, allowExtension:false });
   try {
@@ -140,7 +158,9 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       const needsSheetTotals = !!createSheetTotals && !sheetTotalsSchema(db);
       const needsSheetDeletion = !!deletion && !sheetDeletionSchema(db);
       const needsSupplySheets = !!supplySheets && !supplySheetsSchema(db);
-      if (!needsStocks && !needsRetirement && !needsCreationDate && !needsSheetTotals && !needsSheetDeletion && !needsSupplySheets) {
+      const needsAutoAllocation = !!autoAllocation && !autoAllocationSchema(db);
+      if (!needsStocks && !needsRetirement && !needsCreationDate && !needsSheetTotals && !needsSheetDeletion &&
+          !needsSupplySheets && !needsAutoAllocation) {
         db.exec('COMMIT');
         return { migrated:false, backupPath:null };
       }
@@ -167,6 +187,7 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       if (needsSheetTotals) db.exec(createSheetTotals);
       if (needsSheetDeletion) db.exec(deletion[0]);
       if (needsSupplySheets) for (const sql of supplySheets) db.exec(sql);
+      if (needsAutoAllocation) db.exec(autoAllocationSql);
       if (!stockSchema(db)) throw new Error('База не подтвердила схему запасов Печати.');
       const migratedColumns = columns(db, 'printing_supplies');
       if (retirement && !migratedColumns.has('retired')) {
@@ -183,6 +204,9 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       }
       if (supplySheets && !supplySheetsSchema(db)) {
         throw new Error('База не подтвердила учёт листов FBO по поставкам.');
+      }
+      if (autoAllocation && !autoAllocationSchema(db)) {
+        throw new Error('База не подтвердила автоматическое распределение листов FBO.');
       }
       db.exec('COMMIT');
       return { migrated:true, backupPath };

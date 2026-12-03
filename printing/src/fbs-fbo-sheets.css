@@ -132,6 +132,7 @@
 }
 .fbo-allocation-row input[aria-invalid="true"] { border-color: var(--error-ink); }
 .fbo-allocation .notice { margin: 0; }
+.fbo-auto-note { margin-top: 12px; }
 .fbo-day-report {
   margin-top: 20px;
   padding: clamp(14px, 2.2vw, 24px);
@@ -139,6 +140,9 @@
   border-radius: var(--workspace-radius);
   background: var(--surface);
 }
+.fbo-entry-allocation { max-width: 820px; }
+.fbo-entry-allocation .fbs-sheet-table-frame { margin: 12px 0; }
+.fbo-entry-allocation .quiet { margin-top: 12px; }
 .fbo-day-totals {
   display: grid;
   grid-template-columns: repeat(auto-fit,minmax(min(100%,225px),1fr));

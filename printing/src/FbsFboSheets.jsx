@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { showAmount } from './BatchWork.jsx';
-import { FboAllocationFields, FboDailyReconciliation, allocationTotals } from './FboDailyAllocation.jsx';
+import { FboAllocationFields, FboDailyReconciliation, FboSavedAllocation, allocationTotals } from './FboDailyAllocation.jsx';
 import { maxSheets, parseSheetQuantity, requestSheets, sheetRetryText } from './fbs-fbo-api.mjs';
 import './fbs-fbo-sheets.css';
 
@@ -13,6 +13,15 @@ const materials = [
 ];
 const modes = ['FBS','FBO'];
 const quantityFields = materials.flatMap(material => material.fields);
+
+async function readDay(date, signal) {
+  const data = await requestSheets('?'+new URLSearchParams({date}),{signal,cache:'no-store'});
+  const deletedEntries = data.deletedEntries ?? [];
+  if (data.date !== date || !Array.isArray(data.employees) || !Array.isArray(data.entries) || !Array.isArray(deletedEntries)) {
+    throw new Error('Сервер не подтвердил данные за выбранный день.');
+  }
+  return {...data,deletedEntries};
+}
 
 function DailySheetEntries({entries, employee}) {
   return <section className="fbs-sheet-journal" aria-labelledby="fbs-entries-title">
@@ -52,13 +61,9 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
   useEffect(() => {
     if (!date) return;
     const controller = new AbortController();
-    requestSheets('?'+new URLSearchParams({date}),{signal:controller.signal,cache:'no-store'}).then(data => {
+    readDay(date,controller.signal).then(data => {
       if (controller.signal.aborted) return;
-      const deletedEntries = data.deletedEntries ?? [];
-      if (data.date !== date || !Array.isArray(data.employees) || !Array.isArray(data.entries) || !Array.isArray(deletedEntries)) {
-        throw new Error('Сервер не подтвердил данные за выбранный день.');
-      }
-      setDaily({...data,deletedEntries});
+      setDaily(data);
       setDraft(null);
       setAllocationDraft(null);
       setFeedback(null);
@@ -77,7 +82,9 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
   const quantities = Object.fromEntries(quantityFields.map(key => [key,parseSheetQuantity(fields[key])]));
   const valid = Object.values(quantities).every(value => value !== null);
   const total = valid ? Object.values(quantities).reduce((sum,value) => sum + value,0) : null;
-  const savedAllocations = saved?.allocations || [];
+  const hasAllocations = Array.isArray(daily?.supplies);
+  const manual = hasAllocations && saved?.allocationMode !== 'auto' && !!saved?.allocations?.length;
+  const savedAllocations = manual ? saved.allocations : [];
   const allocations = allocationDraft ?? savedAllocations.map(allocation => ({
     supplyId:allocation.supplyId, acrylic:String(allocation.acrylic), pet:String(allocation.pet),
   }));
@@ -89,12 +96,12 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
   const unallocated = quantities.acrylicFbo !== null && quantities.petFbo !== null && {
     acrylic:quantities.acrylicFbo-allocated.acrylic,pet:quantities.petFbo-allocated.pet,
   };
-  const allocationError = parsed.some(row => row.acrylic === null || row.pet === null)
+  const allocationError = manual && (parsed.some(row => row.acrylic === null || row.pet === null)
     ? `Укажите целое число от 0 до ${showAmount(maxSheets)} листов.`
     : unallocated && (unallocated.acrylic < 0 || unallocated.pet < 0)
-      ? 'Распределённые листы превышают количество FBO в записи. Проверьте акрил и ПЭТ.' : null;
+      ? 'Распределённые листы превышают количество FBO в записи. Проверьте акрил и ПЭТ.' : null);
   const savedBySupply = new Map(savedAllocations.map(row => [row.supplyId,row]));
-  const allocationsChanged = allocationDraft && (nonempty.length !== savedAllocations.length || nonempty.some(row => {
+  const allocationsChanged = manual && allocationDraft && (nonempty.length !== savedAllocations.length || nonempty.some(row => {
     const before = savedBySupply.get(row.supplyId);
     return row.acrylic !== before?.acrylic || row.pet !== before?.pet;
   }));
@@ -102,7 +109,6 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
   const conflict = feedback?.kind === 'conflict';
   const canEdit = !!employee && !saving;
   const canSave = canEdit && !conflict && valid && !allocationError && changed && (total > 0 || !!saved);
-  const hasAllocations = Array.isArray(daily?.supplies);
 
   function chooseDate(nextDate) {
     if (date === nextDate) return;
@@ -135,11 +141,27 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
   }
 
   async function refreshMaterialReport() {
-    const result = await requestSheets('?'+new URLSearchParams({date}),{cache:'no-store'});
-    if (result.date !== date || !Array.isArray(result.supplyReport?.supplies)) {
+    const result = await readDay(date);
+    if (!Array.isArray(result.supplyReport?.supplies)) {
       throw new Error('Сервер не подтвердил материалы артикулов за выбранный день.');
     }
-    setDaily(current => current?.date === date ? {...current,supplyReport:result.supplyReport} : current);
+    const latest = new Map(result.entries.map(entry => [entry.employeeId,entry]));
+    setDaily(current => current?.date === date ? {...current,supplyReport:result.supplyReport,entries:current.entries.map(entry => {
+      const refreshed = latest.get(entry.employeeId);
+      // Keep the edit baseline if someone changed that entry while a material was being saved.
+      return refreshed?.revision === entry.revision ? refreshed : entry;
+    })} : current);
+  }
+
+  async function confirmDayUpdate(text) {
+    try {
+      const result = await readDay(date);
+      setDaily(current => current?.date === date ? result : current);
+      setFeedback({kind:'success',text});
+    } catch (error) {
+      if (error.status === 401) onSessionExpired();
+      else setFeedback({kind:'refresh',text:`${text} Сверка пока не обновилась.`});
+    }
   }
 
   async function save(event) {
@@ -152,7 +174,7 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
       const {entry} = await requestSheets('',{
         method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({date,employeeId,...quantities,expectedRevision:saved?.revision ?? deletedRevision ?? 0,
-          ...(hasAllocations && {allocations:nonempty})}),
+          ...(allocationsChanged && {allocations:nonempty})}),
       });
       if (entry?.date !== date || entry.employeeId !== employeeId) {
         throw new Error('Запись не подтверждена. Повторите сохранение тех же чисел.');
@@ -165,7 +187,7 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
       });
       setDraft(null);
       setAllocationDraft(null);
-      setFeedback({kind:'success',text:'Запись сохранена.'});
+      await confirmDayUpdate('Запись сохранена.');
     } catch (error) {
       if (error.status === 401) onSessionExpired();
       else if (error.status === 409) {
@@ -213,7 +235,7 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
       }));
       setDraft(null);
       setAllocationDraft(null);
-      setFeedback({kind:'success',text:'Запись удалена.'});
+      await confirmDayUpdate('Запись удалена.');
     } catch (error) {
       if (error.status === 401) onSessionExpired();
       else if (error.status === 409) {
@@ -262,11 +284,14 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
       {!valid && <p className="notice error" role="alert" id="fbs-sheet-quantity-error">
         Укажите целое число от 0 до {showAmount(maxSheets)}.
       </p>}
-      {hasAllocations && <FboAllocationFields supplies={daily.supplies} rows={allocations} unallocated={unallocated}
+      {manual ? <FboAllocationFields supplies={daily.supplies} rows={allocations} unallocated={unallocated}
         error={allocationError} disabled={!canEdit || conflict} onChange={rows => {
           setAllocationDraft(rows);
           if (!conflict) setFeedback(null);
-        }}/>}
+        }}/> : hasAllocations && <p className="quiet fbo-auto-note">
+        РИТМ распределяет листы FBO по выработке сотрудника за выбранный день по артикулам с завершённой печатью, отдельно по каждому материалу.
+        Если подходящих записей печати нет, листы останутся без распределения.
+      </p>}
       <div className="fbs-sheet-footer">
         <output>Итого <strong>{showAmount(total)}</strong> лист.</output>
         <div className="fbs-sheet-actions">
@@ -301,10 +326,12 @@ export function FbsFboSheets({onSessionExpired, saving, onSavingChange}) {
     {daily && !daily.employees.length && <p className="notice" role="status">Для Бокса пока нет списка сотрудников.</p>}
     {feedback && <p className={'notice '+(feedback.kind === 'success' ? 'success' : 'error')}
       role={feedback.kind === 'success' ? 'status' : 'alert'}>
-      {feedback.text}{' '}{conflict && daily && <button className="outline" type="button" onClick={reloadDay}>
-        Загрузить запись заново
+      {feedback.text}{' '}{(conflict || feedback.kind === 'refresh') && daily && <button className="outline" type="button" onClick={reloadDay}>
+        {conflict ? 'Загрузить запись заново' : 'Обновить сверку'}
       </button>}
     </p>}
+    {hasAllocations && saved?.allocationMode === 'auto' && <FboSavedAllocation entry={saved} supplies={daily.supplies}
+      reportSupplies={daily.supplyReport?.supplies}/>}
     {hasAllocations && <FboDailyReconciliation key={date} daily={daily} materialControls={{
       disabled:saving,onSessionExpired,onSave:rememberMaterial,onRefresh:refreshMaterialReport,
     }}/>}

@@ -58,7 +58,8 @@ test('office upgrades back up committed WAL and preserve sheet entries through e
       deletionBackup.close();
     }
     assert.deepEqual(await ensureOfficeStockSchema(dbFile,beforeSupplySheets),{migrated:false,backupPath:null});
-    const supplySheetsUpgrade = await ensureOfficeStockSchema(dbFile,migrations);
+    const beforeAutoAllocation = migrations.slice(0,9);
+    const supplySheetsUpgrade = await ensureOfficeStockSchema(dbFile,beforeAutoAllocation);
     assert.equal(supplySheetsUpgrade.migrated,true);
     const supplySheetsBackup = new DatabaseSync(supplySheetsUpgrade.backupPath,{readOnly:true});
     try {
@@ -70,11 +71,26 @@ test('office upgrades back up committed WAL and preserve sheet entries through e
     } finally {
       supplySheetsBackup.close();
     }
-    assert.deepEqual(await ensureOfficeStockSchema(dbFile,migrations),{migrated:false,backupPath:null});
     const entry = db.prepare('SELECT acrylic_fbs, deleted_at, fbo_allocations FROM printing_fbs_fbo_sheets').get();
     assert.deepEqual({...entry},{acrylic_fbs:120,deleted_at:null,fbo_allocations:'[]'});
     assert.equal(db.prepare('SELECT count(*) AS count FROM printing_fbo_supply_plans').get().count,0);
     assert.equal(db.prepare('SELECT count(*) AS count FROM printing_fbo_article_materials').get().count,0);
+
+    const manual = JSON.stringify([{supplyId:'existing',acrylic:25,pet:10}]);
+    db.prepare('UPDATE printing_fbs_fbo_sheets SET fbo_allocations=?').run(manual);
+    const autoAllocationUpgrade = await ensureOfficeStockSchema(dbFile,migrations);
+    assert.equal(autoAllocationUpgrade.migrated,true);
+    const autoAllocationBackup = new DatabaseSync(autoAllocationUpgrade.backupPath,{readOnly:true});
+    try {
+      assert.equal(autoAllocationBackup.prepare('SELECT fbo_allocations FROM printing_fbs_fbo_sheets').get().fbo_allocations,manual);
+      assert.equal(autoAllocationBackup.prepare('PRAGMA table_info(printing_fbs_fbo_sheets)').all()
+        .some(column=>column.name==='fbo_allocation_mode'),false);
+    } finally {
+      autoAllocationBackup.close();
+    }
+    const preserved = db.prepare('SELECT fbo_allocations, fbo_allocation_mode FROM printing_fbs_fbo_sheets').get();
+    assert.deepEqual({...preserved},{fbo_allocations:manual,fbo_allocation_mode:'manual'});
+    assert.deepEqual(await ensureOfficeStockSchema(dbFile,migrations),{migrated:false,backupPath:null});
   } finally {
     db.close();
   }
