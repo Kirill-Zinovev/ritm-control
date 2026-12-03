@@ -32,7 +32,8 @@ function fboSupplyReport(value, entries, unavailable) {
   const seen = new Set();
   const supplies = value.supplies.map(supply => {
     if (!supply || !supplyPattern.test(supply.id || "") || seen.has(supply.id) ||
-        !hasText(supply.name, 250) || !hasText(supply.market, 40) || !Array.isArray(supply.articles)) throw unavailable();
+        !hasText(supply.name, 250) || (supply.market !== "" && !hasText(supply.market, 40)) ||
+        !Array.isArray(supply.articles)) throw unavailable();
     seen.add(supply.id);
     const seenArticles = new Set();
     const articles = supply.articles.map(article => {

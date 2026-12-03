@@ -85,6 +85,25 @@ test("the local FBS/FBO report reads both sides of a month boundary and projects
   assert.equal(result.headers.get("cache-control"), "no-store");
 });
 
+test("FBS/FBO preserves legacy shipments without a marketplace and rejects malformed marketplace values", async () => {
+  const supply = {
+    id: "sample-legacy-box-supply:21", name: "Ручная поставка", market: "",
+    plan: { acrylic: 48, pet: 24 }, actual: { acrylic: 18, pet: 9 },
+    periodActual: { acrylic: 18, pet: 9 }, articles: [],
+  };
+  const unallocated = { acrylic: 62, pet: 21 };
+  const report = market => fbsApi(crossingWeek, async () => Response.json({
+    entries: [{ ...firstDay, employeeId: "employee-one" }],
+    supplyReport: { unallocated, supplies: [{ ...supply, market }] },
+  }));
+  const result = await report("");
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { entries: [firstDay], supplyReport: { unallocated, supplies: [supply] } });
+  for (const invalid of [undefined, null, 123, " ", "X".repeat(41)]) {
+    assert.equal((await report(invalid)).status, 503);
+  }
+});
+
 test("FBS/FBO is scoped to the local workspace, signed-in accounts and real calendar dates", async () => {
   let outbound = 0;
   const fetcher = async () => { outbound++; return Response.json({ entries: [] }); };
