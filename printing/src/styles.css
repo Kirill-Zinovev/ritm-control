@@ -715,6 +715,7 @@ small { font-size: .85em; }
 .roll-row label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 700; overflow-wrap: anywhere; }
 .roll-row label small { color: var(--muted); }
 .roll-delete-control { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.roll-delete-control > small { flex-basis: 100%; }
 .roll-delete-action { color: var(--error-ink); }
 .roll-delete-action:hover:not(:disabled) { background: var(--error-bg); }
 .roll-delete-dialog {

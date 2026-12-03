@@ -322,6 +322,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const editable = supply?.status === 'open' && !readOnly && !!loadedDetails && loadedDetails.writeReady !== false;
   const canCorrect = working && !readOnly && loadedDetails?.correctionReady === true;
   const canDeleteRoll = isRoll && editable && canCorrect;
+  const showRollDeletion = isRoll && canCorrect && (editable || stock);
   const canBrowseBoxWork = !isRoll && (editable || (canCorrect && rows.some(row => !boxWorkComplete(row))));
   const activeBoxMode = canBrowseBoxWork ? (boxMode === 'work' && !editable ? 'take' : boxMode) : 'correct';
   const showTake = editable && activeBoxMode === 'take';
@@ -703,7 +704,9 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   }
 
   async function saveRollDeletion(items, selection) {
-    if (blocked || !canDeleteRoll || !id) throw new Error('Откройте актуальную поставку перед удалением рулона.');
+    if (blocked || !canDeleteRoll || !id) throw new Error(stock
+      ? 'Откройте актуальный список запасов перед удалением рулона.'
+      : 'Откройте актуальную поставку перед удалением рулона.');
     const reply = await sendWork({supplyId:id,command:'delete-roll',requestId:crypto.randomUUID(),items,selection});
     const updatedArticle = reply.patches?.find(row => row.id === articleId);
     if (updatedArticle && rollQuery.trim() && !updatedArticle.rolls?.some(roll => matchesRoll(roll,rollQuery))) {
@@ -1034,7 +1037,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                     rollQuery={rollQuery} working={working} employees={employees} blocked={blocked} boxScope={boxScope}
                     readOnly={!editable || boxCorrections || activeRow.stockArchived || Boolean(boxScope && !showBoxWork)}
                     onCorrect={canCorrect && !activeRow.stockArchived ? saveCorrection : undefined} correctionsOnly={boxCorrections}
-                    getRollDeletion={canDeleteRoll && !activeRow.stockArchived ? getRollDeletion : undefined} onDeleteRoll={saveRollDeletion}
+                    getRollDeletion={showRollDeletion && !activeRow.stockArchived ? getRollDeletion : undefined} onDeleteRoll={saveRollDeletion}
                     defaultOperation={queueOperation || undefined}/>
                 </div>
               </> : articleId && !feedback && <p className="notice" role="status">

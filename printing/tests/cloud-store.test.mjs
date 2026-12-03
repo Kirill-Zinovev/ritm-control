@@ -1148,6 +1148,52 @@ test('delete-roll removes the entire selected group, releases its allocation and
   assert.equal(allocated.value.patches[0].rolls[0].quantity,3);
 });
 
+test('stock roll correction and deletion stay in the selected list and protect recorded work', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const warehouse='fixture-stock-roll-warehouse:3';
+  const urgent='fixture-stock-roll-urgent-001:4';
+  const supply=h.sql.prepare(`INSERT INTO printing_supplies
+    (id,name,department,status,sort_order,market,kind,stock_destination)
+    VALUES (?,?,'roll','open',2,'OZON','stock',?)`);
+  supply.run(warehouse,'Запасы на склад','warehouse');
+  supply.run(urgent,'Срочное на 2 этаж','urgent');
+  const insert=h.sql.prepare(`INSERT INTO printing_positions
+    (supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
+    VALUES (?,?,0,?,?,?,0,?)`);
+  const storedRoll={id:'warehouse-roll',name:'д17',number:1,quantity:8,printed:0,cut:0};
+  const printedRoll={...storedRoll,id:'urgent-roll',printed:8};
+  for (const [supplyId,id,roll] of [[warehouse,'warehouse-item',storedRoll],[urgent,'urgent-item',printedRoll]]) {
+    const row={id,article:'SKU-'+id,plan:10,printed:roll.printed,cut:0,areaPerPiece:0.03,rolls:[roll]};
+    insert.run(supplyId,id,JSON.stringify(row),row.plan,roll.printed,roll.printed);
+  }
+  const {cookie}=await h.login('roll');
+  const read=async supplyId => (await h.call(list+'roll&supply='+encodeURIComponent(supplyId),null,use(cookie))).value;
+  const send=(supplyId,command,item,requestId=randomUUID())=>h.call(write,{
+    department:'roll',supplyId,command,requestId,items:[item],
+  },use(cookie));
+  const initial=await read(warehouse);
+  assert.equal(initial.correctionReady,true);
+  assert.equal(initial.writeReady,true);
+  const item={rowId:'warehouse-item',rollId:storedRoll.id,revision:0};
+  const edited=await send(warehouse,'correct',{...item,name:'п17',quantity:6});
+  assert.equal(edited.status,200,JSON.stringify(edited.value));
+  assert.deepEqual((await read(warehouse)).rows[0].rolls,[{...storedRoll,name:'п17',quantity:6,printedAt:null}]);
+  const printed={rowId:'urgent-item',rollId:printedRoll.id,revision:0};
+  const blocked=await send(urgent,'delete-roll',printed);
+  assert.equal(blocked.status,409);
+  assert.match(blocked.value.message,/без отметок печати и порезки/);
+  const requestId=randomUUID();
+  const confirmed=await send(warehouse,'delete-roll',{...item,revision:1},requestId);
+  assert.equal(confirmed.status,200,JSON.stringify(confirmed.value));
+  assert.deepEqual((await send(warehouse,'delete-roll',{...item,revision:1},requestId)).value,confirmed.value);
+  assert.deepEqual((await read(warehouse)).rows[0].rolls,[]);
+  assert.deepEqual((await read(urgent)).rows[0].rolls,[printedRoll]);
+  const reassigned=await send(warehouse,'create',{rowId:item.rowId,name:'д17',quantity:10,count:1,
+    expectedPlan:10,expectedAllocated:0});
+  assert.equal(reassigned.status,200,JSON.stringify(reassigned.value));
+});
+
 test('delete-roll rejects a group containing recorded work and keeps the unprinted members attached', async t=>{
   const h=host(t);
   await transferPrinting(snapshot(true),h.admin);
