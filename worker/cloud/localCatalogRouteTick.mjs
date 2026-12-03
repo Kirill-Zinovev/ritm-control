@@ -21,9 +21,9 @@ async function printingRequest(bindings, action, input) {
   return value;
 }
 
-function routeChanged(change) {
+function departmentChanged(change) {
   const before = machineDepartment(change.before.machine), after = machineDepartment(change.after.machine);
-  return before && after && before !== after && key(change.before.printExtension) !== key(change.after.printExtension);
+  return before && after && before !== after;
 }
 
 function previousReceipt(scope, change, from) {
@@ -132,7 +132,7 @@ export async function runLocalCatalogRouteTick(bindings, store, {
 
     const cursor = scope.meta(cursorKey) ?? null;
     const page = await readPage(bindings, cursor, fetcher);
-    const changes = page.changes.filter(change => Date.parse(change.createdAt) >= started && routeChanged(change));
+    const changes = page.changes.filter(change => Date.parse(change.createdAt) >= started && departmentChanged(change));
     if (!changes.length) {
       for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
       if (page.nextCursor && page.nextCursor !== cursor) scope.meta(cursorKey, page.nextCursor);

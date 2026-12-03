@@ -183,6 +183,25 @@ test("the scheduled move holds the unlocked Assembly position and recovers a los
   assert.equal(state.holds,1);
 });
 
+test("the scheduled move processes a department change with the same extension", async () => {
+  const { store, options, state, operations } = tickFixture();
+  const unchangedExtension = { ...after, printExtension: before.printExtension };
+  options.readPage = async () => ({
+    changes: state.hideEvent ? [] : [{ ...change, after: unchangedExtension, createdAt: new Date(store.now() + 1000).toISOString() }],
+    nextCursor: "cursor-1", hasMore: false,
+  });
+  options.readCatalog = async () => [{ ...catalogEntry, ...unchangedExtension }];
+
+  await runLocalCatalogRouteTick({}, store, options);
+  await assert.rejects(runLocalCatalogRouteTick({}, store, options), /reply lost/);
+  assert.equal((await runLocalCatalogRouteTick({}, store, options)).applied, 1);
+  assert.equal(state.writes, 1);
+  const [{ value: { intent } }] = operations.values();
+  assert.equal(intent.target.department, "box");
+  assert.equal(intent.target.row.extension, before.printExtension);
+  assert.equal(intent.target.row.plan, source.quantity);
+});
+
 test("a native refusal cancels the intent before restoring Assembly readiness", async () => {
   const { store, options, state, operations } = tickFixture();
   state.refuseNative = true;
