@@ -4,14 +4,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 
-let server, OverviewDashboard, BoxPrintingStats, BoxFbsFboSummary, printingWorkView, periodStart;
+let server, OverviewDashboard, BoxPrintingStats, BoxFbsFboSummary, BoxFboSupplyOverview, printingWorkView, periodStart;
 before(async () => {
   server = await createServer({ configFile: false, appType: "custom",
     optimizeDeps: { noDiscovery: true, include: [] },
     esbuild: { jsx: "automatic" }, server: { middlewareMode: true, hmr: false, watch: null } });
   ({ OverviewDashboard } = await server.ssrLoadModule("/src/OverviewDashboard.tsx"));
   ({ BoxPrintingStats } = await server.ssrLoadModule("/src/BoxPrintingStats.tsx"));
-  ({ BoxFbsFboSummary } = await server.ssrLoadModule("/src/BoxFbsFboStats.tsx"));
+  ({ BoxFbsFboSummary, BoxFboSupplyOverview } = await server.ssrLoadModule("/src/BoxFbsFboStats.tsx"));
   ({ periodStart } = await server.ssrLoadModule("/src/model.ts"));
   ({ printingWorkView } = await server.ssrLoadModule("/src/livePrinting.ts"));
 });
@@ -120,4 +120,21 @@ test("the Box sheets report follows the same work-day, week, and month start bou
   assert.equal(periodStart("2026-12-02", "week"), "2026-11-30");
   assert.equal(periodStart("2026-12-07", "week"), "2026-12-07");
   assert.equal(periodStart("2026-12-02", "month"), "2026-12-01");
+});
+
+test("the supply sheet cards distinguish period FBO, cumulative overage, and completed articles", () => {
+  const entries = [{ acrylicFbs: 14, acrylicFbo: 36, petFbs: 10, petFbo: 20 }];
+  const supplyReport = { unallocated: { acrylic: 8, pet: 5 }, supplies: [{
+    id: "RITM_LOCAL_D1_BOX_PRINTING:8", name: "OZON Москва", market: "OZON",
+    plan: { acrylic: 48, pet: 12 }, actual: { acrylic: 18, pet: 14 }, periodActual: { acrylic: 18, pet: 9 },
+    articles: [{ rowId: "row-1", article: "AK0010.A0042", material: "acrylic", quantity: 80, completed: true },
+      { rowId: "row-2", article: "PE0002.A0014", material: null, quantity: 120, completed: false }],
+  }] };
+  const result = renderToStaticMarkup(createElement(BoxFboSupplyOverview, { entries, supplyReport, period: "week" }));
+  assert.match(result, /FBO за период/);
+  assert.match(result, /Без распределения<\/dt><dd>13 листов/);
+  assert.match(result, /Осталось 30 листов/);
+  assert.match(result, /Перерасход 2 листа/);
+  assert.match(result, /Завершили за период <strong>1 арт/);
+  assert.match(result, /Материал не указан/);
 });

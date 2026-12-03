@@ -22,6 +22,40 @@ function parseCalendarDay(day) {
   return Number.isFinite(+parsed) && parsed.toISOString().slice(0, 10) === day ? +parsed : NaN;
 }
 
+function fboMaterialCount(value, unavailable) {
+  if (!value || [value.acrylic, value.pet].some(count => !Number.isSafeInteger(count) || count < 0)) throw unavailable();
+  return { acrylic: value.acrylic, pet: value.pet };
+}
+
+function fboSupplyReport(value, entries, unavailable) {
+  if (!value || !Array.isArray(value.supplies)) throw unavailable();
+  const seen = new Set();
+  const supplies = value.supplies.map(supply => {
+    if (!supply || !supplyPattern.test(supply.id || "") || seen.has(supply.id) ||
+        !hasText(supply.name, 250) || !hasText(supply.market, 40) || !Array.isArray(supply.articles)) throw unavailable();
+    seen.add(supply.id);
+    const seenArticles = new Set();
+    const articles = supply.articles.map(article => {
+      if (!article || !hasText(article.rowId, 250) || seenArticles.has(article.rowId) || !hasText(article.article, 160) ||
+          ![null, "acrylic", "pet"].includes(article.material) || !isQuantity(article.quantity) ||
+          typeof article.completed !== "boolean") throw unavailable();
+      seenArticles.add(article.rowId);
+      const { rowId, article: sku, material, quantity, completed } = article;
+      return { rowId, article: sku, material, quantity, completed };
+    });
+    const { id, name, market } = supply;
+    return { id, name, market, articles, plan: supply.plan === null ? null : fboMaterialCount(supply.plan, unavailable),
+      actual: fboMaterialCount(supply.actual, unavailable), periodActual: fboMaterialCount(supply.periodActual, unavailable) };
+  });
+  const unallocated = fboMaterialCount(value.unallocated, unavailable);
+  for (const [material, field] of [["acrylic", "acrylicFbo"], ["pet", "petFbo"]]) {
+    const recorded = entries.reduce((sum, entry) => sum + entry[field], 0);
+    const allocated = supplies.reduce((sum, supply) => sum + supply.periodActual[material], unallocated[material]);
+    if (allocated !== recorded) throw unavailable();
+  }
+  return { unallocated, supplies };
+}
+
 export async function readD1FbsFboSheets(bindings, from, to, fetcher) {
   const span = (parseCalendarDay(to) - parseCalendarDay(from)) / 86_400_000;
   if (!Number.isInteger(span) || span < 0 || span >= 31) {
@@ -55,7 +89,8 @@ export async function readD1FbsFboSheets(bindings, from, to, fetcher) {
       if (!Number.isSafeInteger(total)) throw unavailable();
       return { date, acrylicFbs, acrylicFbo, petFbs, petFbo };
     });
-    return { entries };
+    if (value.supplyReport === undefined) return { entries };
+    return { entries, supplyReport: fboSupplyReport(value.supplyReport, entries, unavailable) };
   } catch {
     throw unavailable();
   }

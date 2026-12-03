@@ -1,0 +1,91 @@
+.fbo-supply-overview {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.fbo-supply-strip, .fbo-supply-board {
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: white;
+}
+
+.fbo-supply-strip {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 16px;
+}
+
+.fbo-supply-strip > dl {
+  display: flex;
+  gap: 10px 24px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.fbo-supply-strip > dl div { display: flex; gap: 8px; align-items: baseline; }
+.fbo-supply-strip > dl dt, .fbo-supply-board > p, .fbo-supply-card-heading small,
+.fbo-supply-remaining, .fbo-supply-card-footer > span, .fbo-supply-article-detail > p {
+  color: var(--muted);
+}
+.fbo-supply-strip > dl dd { margin: 0; font-weight: 700; }
+.fbo-supply-summary summary, .fbo-supply-articles summary { color: var(--primary); cursor: pointer; font-weight: 650; }
+.fbo-supply-summary[open] { grid-column: 1 / -1; }
+.fbo-supply-summary > section { margin: 12px 0 0; }
+.fbo-supply-summary > p, .fbo-supply-board > p { margin: 6px 0 0; }
+.fbo-supply-board h3, .fbo-supply-card h4 { margin: 0; }
+.fbo-supply-board h3 { font-size: 20px; }
+.fbo-supply-stale { margin: 0; color: var(--muted); }
+
+.fbo-supply-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 14px;
+  margin-top: 16px;
+  align-items: start;
+}
+
+.fbo-supply-card { padding: 16px; border: 1px solid var(--border); border-radius: 12px; min-width: 0; }
+.fbo-supply-card-heading, .fbo-supply-material-heading { display: flex; gap: 8px; justify-content: space-between; align-items: baseline; }
+.fbo-supply-card-heading h4 { font-size: 17px; overflow-wrap: anywhere; }
+.fbo-supply-card-heading small { white-space: nowrap; }
+.fbo-supply-material { display: grid; gap: 6px; margin-top: 15px; }
+.fbo-supply-material progress {
+  --fbo-progress-color: var(--primary);
+  --fbo-progress-track: #e6effc;
+  display: block;
+  appearance: none;
+  width: 100%;
+  height: 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--fbo-progress-track);
+  accent-color: var(--fbo-progress-color);
+}
+.fbo-supply-material--pet progress { --fbo-progress-color: #16877e; --fbo-progress-track: #e1f3f0; }
+.fbo-supply-material progress::-webkit-progress-bar { border-radius: 6px; background: var(--fbo-progress-track); }
+.fbo-supply-material progress::-webkit-progress-value { border-radius: 6px; background: var(--fbo-progress-color); }
+.fbo-supply-material progress::-moz-progress-bar { border-radius: 6px; background: var(--fbo-progress-color); }
+.fbo-supply-remaining, .fbo-supply-overage { font-size: 13px; }
+.fbo-supply-overage { color: #9c381f; font-weight: 650; }
+.fbo-supply-card-footer { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; align-items: start; border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+.fbo-supply-card-footer > span { grid-column: 2; grid-row: 1; justify-self: end; text-align: right; }
+.fbo-supply-articles[open] { grid-column: 1 / -1; grid-row: 2; }
+.fbo-supply-card-footer:has(.fbo-supply-articles[open]) > span { grid-column: 1 / -1; justify-self: start; }
+.fbo-supply-articles[open] > summary { width: fit-content; }
+.fbo-supply-article-detail > p { margin: 14px 0 8px; }
+.fbo-supply-article-table table { min-width: 340px; }
+.fbo-supply-article-table th, .fbo-supply-article-table td { padding: 9px; }
+
+@media (max-width: 1050px) {
+  .fbo-supply-strip { grid-template-columns: 1fr auto; }
+  .fbo-supply-strip > dl { grid-column: 1 / -1; grid-row: 2; }
+  .fbo-supply-summary[open] { grid-row: 3; }
+}
+
+@media (max-width: 620px) {
+  .fbo-supply-strip, .fbo-supply-board, .fbo-supply-card { padding: 12px; }
+  .fbo-supply-card-footer { font-size: 13px; }
+}
