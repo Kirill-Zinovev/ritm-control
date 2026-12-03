@@ -1,28 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Box, ClipboardCheck, ExternalLink, FileSpreadsheet, ImageOff, Layers3, PackagePlus, Printer, Trash2 } from 'lucide-react';
+import { ArrowRight, Box, ClipboardCheck, ExternalLink, FileSpreadsheet, ImageOff, Layers3, PackagePlus, Printer, Search, Trash2 } from 'lucide-react';
 import { Button, Field, Notice } from './ui';
 import { parseSupplyWorkbook, type SupplyImportLine } from './supplySpreadsheet';
 import { runStockRequest } from './stockRecovery';
 import StockTaskHistory from './StockTaskHistory';
+import StockRoutingPreview, { type RoundingDirection, type StockChange as Change } from './StockRoutingPreview';
 import { useCloudAuth } from './CloudAuth';
 import { localPrintingDepartmentUrls } from './localRitmLinks';
 import './stockWorkspace.css';
 
 type Destination = 'warehouse' | 'urgent';
-type RoundingDirection = 'down' | 'up';
-type RoundingChoice = { direction: RoundingDirection; quantity: number; newQuantity: number; sheets?: number };
-type Change = SupplyImportLine & {
-  department: 'roll' | 'box' | null;
-  action: 'insert' | 'increase' | 'skip';
-  previousQuantity?: number;
-  newQuantity?: number;
-  issue?: string | null;
-  photoUrl?: string;
-  machine?: string;
-  stockDetails?: { name: string; kind: string; size: string; printFolder: string };
-  quantityRule?: {kind:'roll'|'xerox';multiplicity:number;step:number;sheets?:number|null};
-  rounding?: {kind:'roll'|'xerox';multiplicity:number;choices:RoundingChoice[]};
-};
 type Preview = { fingerprint: string; changes: Change[] };
 type Pending = { operationId:string; input:{destination:Destination;lines:SupplyImportLine[]; rounding?:{article:string;direction:RoundingDirection}[]}; expectedFingerprint:string };
 type RecoveryStep = {department:'roll'|'box';status:string;plan?:{entries?:SupplyImportLine[]}};
@@ -31,6 +18,8 @@ type RecoveryResult = {operation?:RecoveryOperation;notSaved?:boolean;message?:s
 
 const CATALOG_NAME = '«RITM СБОРКА»';
 const displayStockMessage = (message: string) => message.replace(/«RITM Сборка»|\bAssembly\b/g, CATALOG_NAME);
+const articleKey = (value: string) => value.trim().normalize('NFC').toUpperCase().replace(/\(OZ\)$/u, '').trim();
+const draftArticle = (line: string) => line.split(/[;\t,]+/, 1)[0].trim();
 
 function parseLines(text:string):SupplyImportLine[] {
   const lines=text.split(/\r?\n/).filter(line=>line.trim());
@@ -57,17 +46,72 @@ export default function StockWorkspace(){
   const [recovery,setRecovery]=useState<RecoveryOperation|null>(null);
   const recoveryStarted=useRef(false);
   const [historyRevision,setHistoryRevision]=useState(0);
+  const [articleSearch, setArticleSearch] = useState('');
   const [checkedInput,setCheckedInput]=useState<{destination:Destination;lines:SupplyImportLine[]}|null>(null);
   const [rounding, setRounding] = useState(() => new Map<string, RoundingDirection>());
-  const needsRounding = preview?.changes.filter(row => row.rounding) || [];
+  const [checkIssue, setCheckIssue] = useState('');
+  const routeStage = useRef<HTMLDivElement>(null);
+  const routeForm = useRef<HTMLDivElement>(null);
+  const articleInput = useRef<HTMLTextAreaElement>(null);
+  const needsRounding = preview?.changes.filter(row => row.action !== 'skip' && row.rounding) || [];
   const choiceFor = (row: Change) => row.rounding?.choices.find(choice => choice.direction === rounding.get(row.article));
+  function chooseRounding(article: string, direction: RoundingDirection) {
+    setRounding(previous => new Map(previous).set(article, direction));
+  }
   const roundingPending = needsRounding.some(row => !choiceFor(row));
   const additions = (preview?.changes || []).reduce((total, row) => total + (row.action === 'skip' ? 0 :
     row.rounding ? choiceFor(row)?.quantity ?? 0 : row.quantity), 0);
-  const changeInput=(value:string)=>{setText(value);setPreview(null);setRounding(new Map());setMessage('');};
+  function clearPreview() {
+    setPreview(null);
+    setCheckedInput(null);
+    setRounding(new Map());
+    setCheckIssue('');
+  }
+  const changeInput=(value:string)=>{setText(value);clearPreview();setMessage('');};
   async function importFile(file:File|undefined){if(!file)return;setBusy(true);try{const lines=await parseSupplyWorkbook(await file.arrayBuffer());changeInput(lines.map(line=>`${line.article}; ${line.quantity}`).join('\n'));}catch(error){setMessage(error instanceof Error?error.message:'Не удалось прочитать файл.');}finally{setBusy(false);}}
-  async function check(){setBusy(true);setMessage('');setPreview(null);setRounding(new Map());try{const input={destination,lines:parseLines(text)};const result=await request<{preview:Preview}>('/api/stocks/preview',input);setCheckedInput(input);setPreview(result.preview);}catch(error){setMessage(error instanceof Error?error.message:'Не удалось проверить список.');}finally{setBusy(false);}}
-  function removeDraft(article:string){if(pending||busy)return;const key=article.trim().toUpperCase();changeInput(text.split(/\r?\n/).filter(line=>line.trim().split(/[;\t,]+/)[0]?.trim().toUpperCase()!==key).join('\n'));setCheckedInput(null);setMessage('Позиция убрана из списка. Проверьте оставшиеся артикулы ещё раз.');}
+  async function check() {
+    setBusy(true);
+    setMessage('');
+    clearPreview();
+    try {
+      const input = { destination, lines: parseLines(text) };
+      const result = await request<{preview:Preview}>('/api/stocks/preview', input);
+      setCheckedInput(input);
+      setPreview(result.preview);
+    } catch (error) {
+      setCheckIssue(error instanceof Error ? error.message : 'Не удалось проверить список. Повторите проверку.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  function editDraft(article: string, field: 'article' | 'quantity' = 'article') {
+    const input = articleInput.current;
+    if (!input || input.disabled) return;
+    const key = articleKey(article);
+    let offset = 0;
+    input.focus();
+    for (const line of input.value.split('\n')) {
+      const draft = draftArticle(line);
+      if (articleKey(draft) === key) {
+        const token = field === 'article' ? draft : line.trim().split(/[;\t,]+/)[1]?.trim();
+        if (token) {
+          const start = field === 'article' ? line.indexOf(token) : line.lastIndexOf(token);
+          input.setSelectionRange(offset + start, offset + start + token.length);
+        }
+        break;
+      }
+      offset += line.length + 1;
+    }
+  }
+  function removeDraft(article:string){
+    if(pending||busy)return;
+    const key = localProduction ? articleKey(article) : article.trim().toUpperCase();
+    changeInput(text.split(/\r?\n/).filter(line => {
+      const draft = draftArticle(line);
+      return (localProduction ? articleKey(draft) : draft.toUpperCase()) !== key;
+    }).join('\n'));
+    setCheckIssue('Позиция убрана из списка. Проверьте оставшиеся артикулы ещё раз.');
+  }
   async function save(){
     if(!pending&&(!preview||!checkedInput||roundingPending||!additions))return;
     const decisions = needsRounding.flatMap(row => {
@@ -98,35 +142,51 @@ export default function StockWorkspace(){
     finally{setBusy(false);}
   }
   useEffect(()=>{if(pending && !pendingState.invalid && !recoveryStarted.current){recoveryStarted.current=true;void save();}},[]);
-  return <section className="panel stock-workspace"><div className="stock-header"><div className="stock-header-icon"><PackagePlus size={24}/></div><div><h2>Запасы для производства</h2><p className="stock-workspace-intro">Добавьте товары на склад или на срочный второй этаж. Артикулы распределятся между боксом и рулонной печатью.</p></div></div>
+  return <section className="panel stock-workspace"><div className="stock-header">
+    <div className="stock-header-icon"><PackagePlus size={24}/></div>
+    <div><h2>Запасы для производства</h2><p className="stock-workspace-intro">Добавьте товары на склад или на срочный второй этаж. Артикулы распределятся между боксом и рулонной печатью.</p></div>
+    {localProduction && <label className="stock-article-search"><Search size={17} aria-hidden="true" />
+      <input type="search" aria-label="Поиск по артикулу в заданиях" placeholder="Поиск по артикулу" value={articleSearch} onChange={event => setArticleSearch(event.target.value)} />
+    </label>}
+  </div>
     {pendingState.invalid&&<Notice tone="warning">Не удалось прочитать состояние предыдущего запроса. Добавление заблокировано до проверки результата.</Notice>}
-    <div className="stock-layout"><div className="stock-form"><div className="stock-form-heading"><div><h3>Подготовка задания</h3><p>Укажите, куда направить товары, и добавьте список.</p></div><span className="stock-heading-icon"><ClipboardCheck size={21}/></span></div><Field label="Назначение"><select value={destination} disabled={busy||!!pending||pendingState.invalid} onChange={e=>{setDestination(e.target.value as Destination);setPreview(null);setRounding(new Map());}}><option value="warehouse">Запасы склад</option><option value="urgent">Срочные 2 этаж</option></select></Field>
-    <Field label="Артикулы и количество"><textarea rows={8} value={text} disabled={busy||!!pending||pendingState.invalid} onChange={e=>changeInput(e.target.value)} placeholder={'Артикул; количество\nНапример: NC0005.A5121; 20'} /></Field>
+    <div ref={routeStage} className={`stock-layout${localProduction ? ' stock-layout--local' : ''}${localProduction && preview ? ' stock-layout--routed' : ''}`}>
+    <div className="stock-form" ref={routeForm}><div className="stock-form-heading"><div><h3>{localProduction ? 'Подготовка заявки' : 'Подготовка задания'}</h3>{!localProduction && <p>Укажите, куда направить товары, и добавьте список.</p>}</div><span className="stock-heading-icon"><ClipboardCheck size={21}/></span></div><Field label="Назначение"><select value={destination} disabled={busy||!!pending||pendingState.invalid} onChange={e=>{setDestination(e.target.value as Destination);clearPreview();}}><option value="warehouse">Запасы склад</option><option value="urgent">Срочные 2 этаж</option></select></Field>
+    <Field label="Артикулы и количество"><textarea ref={articleInput} rows={8} value={text} disabled={busy||!!pending||pendingState.invalid} onChange={e=>changeInput(e.target.value)} placeholder={'Артикул; количество\nНапример: NC0005.A5121; 20'} /></Field>
     <p className="stock-input-hint">Каждый артикул — с новой строки. Количество укажите через точку с запятой.</p>
     <div className="stock-file"><span className="stock-file-icon"><FileSpreadsheet size={20}/></span><Field label="Или загрузите Excel"><input type="file" accept=".xlsx" disabled={busy||!!pending||pendingState.invalid} onChange={e=>void importFile(e.target.files?.[0])} /></Field></div>
-    <div className="stock-form-actions"><span>Перед добавлением проверьте распределение.</span><Button kind="primary" disabled={busy||!!pending||pendingState.invalid} onClick={()=>void check()}>{busy?'Проверяем…':'Проверить и распределить'} <ArrowRight size={16}/></Button></div></div>
-    <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">{localProduction
-      ? 'Каждая заявка появится отдельным списком на участках, где есть задания по ней.'
-      : 'Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.'}</p>
+    <div className="stock-form-actions">{!localProduction && <span>Перед добавлением проверьте распределение.</span>}<Button type="button" kind="primary" disabled={busy||!!pending||pendingState.invalid} onClick={()=>void check()}>{busy?'Проверяем…':'Проверить и распределить'} <ArrowRight size={16}/></Button>
+      {localProduction && preview && <Button type="button" disabled={busy || !!pending} onClick={clearPreview}>Свернуть проверку</Button>}
+    </div>
+    {checkIssue && <div className="stock-check-feedback" role="status"><Notice tone="warning">{displayStockMessage(checkIssue)}</Notice></div>}
+    </div>
+    {localProduction ? preview && <StockRoutingPreview key={preview.fingerprint} changes={preview.changes} stage={routeStage} form={routeForm}
+      choiceFor={choiceFor} onChoose={chooseRounding} onEdit={editDraft} onRemove={removeDraft} onSave={()=>void save()} busy={busy} pending={!!pending} />
+    : <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.</p>
       <div className="stock-workspace-links">
-        <a href={localProduction ? localPrintingDepartmentUrls.box : "https://docs.google.com/spreadsheets/d/1VWIy6t3cIJzTMHgtwkiZKUbzjHf1TBSDNV1TJSrUMaI/edit"} target="_blank" rel="noreferrer">
-          {localProduction ? "Открыть Бокс" : "Таблица бокса"} <ExternalLink size={15}/>
+        <a href="https://docs.google.com/spreadsheets/d/1VWIy6t3cIJzTMHgtwkiZKUbzjHf1TBSDNV1TJSrUMaI/edit" target="_blank" rel="noreferrer">
+          Таблица бокса <ExternalLink size={15}/>
         </a>
-        <a href={localProduction ? localPrintingDepartmentUrls.roll : "https://docs.google.com/spreadsheets/d/1vzLLRe7oi4IlvzIaWZd08dte7byCkqeXVAL4iSFqhOg/edit"} target="_blank" rel="noreferrer">
-          {localProduction ? "Открыть Рулонную печать" : "Таблица рулонной печати"} <ExternalLink size={15}/>
+        <a href="https://docs.google.com/spreadsheets/d/1vzLLRe7oi4IlvzIaWZd08dte7byCkqeXVAL4iSFqhOg/edit" target="_blank" rel="noreferrer">
+          Таблица рулонной печати <ExternalLink size={15}/>
         </a>
       </div>
-    </aside></div>
-    {preview&&<div className="stock-preview">
+    </aside>}
+    </div>
+    {localProduction && <nav className="stock-local-links" aria-label="Участки печати">
+      <a href={localPrintingDepartmentUrls.box} target="_blank" rel="noreferrer">Открыть Бокс <ExternalLink size={14} /></a>
+      <a href={localPrintingDepartmentUrls.roll} target="_blank" rel="noreferrer">Открыть Рулонную печать <ExternalLink size={14} /></a>
+    </nav>}
+    {!localProduction&&preview&&<div className="stock-preview">
       <div className="stock-preview-heading">
-        <div><h3>{localProduction ? 'Проверка заявки' : 'Проверка перед добавлением'}</h3>
+        <div><h3>Проверка перед добавлением</h3>
           <p>{needsRounding.length
             ? `Выберите, как округлить итоговый план по кратности из справочника ${CATALOG_NAME}.`
             : 'Проверьте товары и участки. Удалить из этого списка можно до сохранения.'}</p>
         </div><span>{preview.changes.length} поз.</span>
       </div>
       <div className="stock-table-wrap"><table>
-        <thead><tr><th>Товар</th><th>Участок</th><th>{localProduction ? 'Запрошено' : 'Добавить'}</th><th>{localProduction ? 'План заявки' : 'Новый план'}</th><th>Результат</th><th><span className="stock-sr-only">Действие</span></th></tr></thead>
+        <thead><tr><th>Товар</th><th>Участок</th><th>Добавить</th><th>Новый план</th><th>Результат</th><th><span className="stock-sr-only">Действие</span></th></tr></thead>
         <tbody>{preview.changes.map((row,index) => {
           const chosen = choiceFor(row);
           const planned = chosen?.newQuantity ?? row.newQuantity;
@@ -139,7 +199,7 @@ export default function StockWorkspace(){
               {row.machine&&<small className="stock-catalog-detail">{row.machine}</small>}
             </td>
             <td>
-              {!localProduction && chosen && chosen.quantity !== row.quantity
+              {chosen && chosen.quantity !== row.quantity
                 ? <><s>{row.quantity.toLocaleString('ru-RU')}</s> <strong>{chosen.quantity.toLocaleString('ru-RU')} шт.</strong></>
                 : `${row.quantity.toLocaleString('ru-RU')} шт.`}
             </td>
@@ -173,7 +233,7 @@ export default function StockWorkspace(){
                   ))}
                 </div>
               ) : <small className="stock-plan-warning">Укажите другое количество</small>) : <>
-                {displayStockMessage(row.issue || (localProduction ? 'В заявку' : row.action==='increase'?'Прибавить к плану':'Новый артикул'))}
+                {displayStockMessage(row.issue || (row.action==='increase'?'Прибавить к плану':'Новый артикул'))}
                 {rule&&<small className="stock-plan-aligned">
                   План по кратности{rule.sheets!=null&&` · ${rule.sheets.toLocaleString('ru-RU')} лист.`}
                 </small>}
@@ -185,7 +245,7 @@ export default function StockWorkspace(){
       </table></div>
       <div className="stock-preview-actions">
         <Button kind="primary" disabled={busy||(!pending&&(roundingPending||!additions))} onClick={()=>void save()}>
-          {busy?'Сохраняем…':pending?'Проверить сохранение':localProduction?'Создать заявку':needsRounding.length?'Подтвердить и добавить':'Добавить в запасы'}
+          {busy?'Сохраняем…':pending?'Проверить сохранение':needsRounding.length?'Подтвердить и добавить':'Добавить в запасы'}
         </Button>
         {needsRounding.length > 0 && !pending && <span className="stock-rounding-summary" aria-live="polite">
           {roundingPending?'Выберите округление для всех отмеченных строк.':additions?`Добавится ${additions.toLocaleString('ru-RU')} шт.`:'По выбранным значениям добавлять нечего.'}
@@ -199,6 +259,6 @@ export default function StockWorkspace(){
       {!busy&&!preview&&<Button onClick={()=>void save()}>Проверить сохранение</Button>}
     </div>}
     {message&&<Notice tone="warning">{displayStockMessage(message)}</Notice>}
-    <StockTaskHistory blocked={busy} setBusy={setBusy} revision={historyRevision} localProduction={localProduction} />
+    <StockTaskHistory blocked={busy} setBusy={setBusy} revision={historyRevision} localProduction={localProduction} articleSearch={articleSearch} />
   </section>;
 }
