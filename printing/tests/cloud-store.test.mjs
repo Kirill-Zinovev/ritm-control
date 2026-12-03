@@ -180,7 +180,9 @@ test('daily FBS/FBO sheets are limited to authenticated Box on the local deploym
   assert.equal((await h.call(route)).status,401);
   assert.equal((await h.call(route,null,roll)).status,403);
   assert.equal((await h.call(route,null,cutter)).status,403);
-  assert.deepEqual((await h.call(route,null,box)).value,{date,employees:[{id:'e1',name:'Печатник'}],entries:[],deletedEntries:[]});
+  const emptySupplyReport={unallocated:{acrylic:0,pet:0},supplies:[]};
+  assert.deepEqual((await h.call(route,null,box)).value,{date,employees:[{id:'e1',name:'Печатник'}],entries:[],deletedEntries:[],
+    supplies:[{id:boxSupply,name:'OZON Поставка 2 магазин',market:'OZON'}],supplyReport:emptySupplyReport});
   assert.equal((await h.call(list+'box',null,box)).value.fbsFboSheets,true);
   assert.equal((await h.call(list+'roll',null,roll)).value.fbsFboSheets,undefined);
   assert.equal((await h.call(sheetRoute,{}, {...box,Origin:'https://other.example'})).status,403);
@@ -188,7 +190,7 @@ test('daily FBS/FBO sheets are limited to authenticated Box on the local deploym
   assert.equal((await h.call(sheetRoute+'?date=2026-02-29',null,box)).status,400);
   assert.equal((await h.call(sheetRoute+'?date=9999-12-31',null,box)).status,400);
   assert.equal((await h.call(sheetReport(date,date),null,box)).status,404);
-  assert.deepEqual((await h.call(sheetReport(date,date),null,reportAccess)).value,{entries:[]});
+  assert.deepEqual((await h.call(sheetReport(date,date),null,reportAccess)).value,{entries:[],supplyReport:emptySupplyReport});
 
   const cloud=host(t,{kpiConfigured:false});
   await transferPrinting(snapshot(),cloud.admin);
@@ -196,6 +198,88 @@ test('daily FBS/FBO sheets are limited to authenticated Box on the local deploym
   assert.equal((await cloud.call(list+'box',null,cloudBox)).value.fbsFboSheets,undefined);
   assert.equal((await cloud.call(route,null,cloudBox)).status,404);
   assert.equal((await cloud.call(sheetReport(date,date),null,reportAccess)).status,404);
+});
+
+test('FBO plans retain revisions and report the plan known at the end of the selected Moscow day', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  let now=Date.parse('2026-11-29T21:15:00Z');
+  t.mock.method(Date,'now',()=>now);
+  const box=use((await h.login('box')).cookie);
+  const roll=use((await h.login('roll')).cookie);
+  const route=sheetRoute+'?view=supply&supply='+boxSupply;
+  const plan={acrylic:48,pet:24,expectedRevision:0};
+  const supply={id:boxSupply,name:'OZON Поставка 2 магазин',market:'OZON'};
+  assert.equal((await h.call(route)).status,401);
+  assert.equal((await h.call(route,undefined,roll)).status,403);
+  assert.equal((await h.call(sheetRoute+'?view=supply&supply='+rollSupply,undefined,box)).status,404);
+  assert.equal((await h.call(route,plan,{...box,Origin:'https://other.example'})).status,403);
+  assert.deepEqual((await h.call(route,undefined,box)).value,{supply,plan:null,actual:{acrylic:0,pet:0}});
+  assert.equal((await h.call(route,{...plan,pet:-1},box)).status,400);
+  const first=(await h.call(route,plan,box)).value;
+  assert.deepEqual(first,{supply,plan:{acrylic:48,pet:24,revision:1,updatedAt:new Date(now).toISOString()},actual:{acrylic:0,pet:0}});
+  assert.deepEqual((await h.call(route,plan,box)).value,first);
+  now=Date.parse('2026-11-30T21:15:00Z');
+  const second=await h.call(route,{...plan,pet:28,expectedRevision:1},box);
+  assert.equal(second.value.plan.revision,2);
+  assert.equal((await h.call(route,{...plan,pet:29},box)).status,409);
+  assert.deepEqual(h.sql.prepare('SELECT revision,pet FROM printing_fbo_supply_plans ORDER BY revision').all()
+    .map(row=>[row.revision,row.pet]),[[1,24],[2,28]]);
+  const historical=async day=>(await h.call(sheetReport(day,day),undefined,reportAccess)).value.supplyReport;
+  assert.deepEqual((await historical('2026-11-29')).supplies,[]);
+  assert.deepEqual((await historical('2026-11-30')).supplies[0].plan,{acrylic:48,pet:24});
+  assert.deepEqual((await historical('2026-12-01')).supplies[0].plan,{acrylic:48,pet:28});
+  h.sql.prepare("UPDATE printing_supplies SET status='completed' WHERE id=?").run(boxSupply);
+  assert.equal((await h.call(route,{...plan,pet:29,expectedRevision:2},box)).status,409);
+  assert.equal((await h.call(route,undefined,box)).value.plan.pet,28);
+});
+
+test('FBO allocations stay within per-material day totals and follow edits, deletion and reporting range', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const other='fixture-closed-supply-box:3';
+  h.sql.prepare("INSERT INTO printing_supplies(id,name,department,status,sort_order,market) VALUES (?,?, 'box','completed',2,'WB')")
+    .run(other,'Другая поставка');
+  const box=use((await h.login('box')).cookie);
+  const firstDay='2026-11-30', secondDay='2026-12-01';
+  const input={date:firstDay,employeeId:'e1',acrylicFbs:14,acrylicFbo:36,petFbs:10,petFbo:20,expectedRevision:0};
+  const firstAllocation={supplyId:boxSupply,acrylic:18,pet:9};
+  const secondAllocation={supplyId:other,acrylic:10,pet:6};
+  const daily=async date=>(await h.call(sheetRoute+'?date='+date,undefined,box)).value;
+  const save=(change={})=>h.call(sheetRoute,{...input,...change},box);
+  const report=async (from,to)=>(await h.call(sheetReport(from,to),undefined,reportAccess)).value;
+  for (const allocations of [[{...firstAllocation,acrylic:37}],[{...firstAllocation,pet:21}],
+    [firstAllocation,firstAllocation],[{...firstAllocation,supplyId:rollSupply}],
+    [{...firstAllocation,supplyId:'fixture-missing-regular-box:6'}]]) {
+    assert.equal((await save({allocations})).status,400);
+  }
+  assert.equal(h.sql.prepare('SELECT count(*) AS count FROM printing_fbs_fbo_sheets').get().count,0);
+  const created=await save({allocations:[firstAllocation,secondAllocation]});
+  assert.equal(created.status,200);
+  assert.equal(created.value.entry.allocations.length,2);
+  assert.deepEqual((await save({allocations:[secondAllocation,firstAllocation]})).value,created.value);
+  assert.equal((await save({expectedRevision:1,acrylicFbo:27})).status,400);
+  const compatibility=(await save({expectedRevision:1,acrylicFbo:38})).value.entry;
+  assert.deepEqual(compatibility.allocations,created.value.entry.allocations);
+  assert.deepEqual((await daily(firstDay)).supplyReport.unallocated,{acrylic:10,pet:5});
+  assert.equal((await save({date:secondDay,allocations:[{supplyId:boxSupply,acrylic:4,pet:2}]})).status,200);
+  const second=await report(secondDay,secondDay);
+  assert.equal(second.entries[0].allocations,undefined);
+  assert.deepEqual(second.supplyReport.unallocated,{acrylic:32,pet:18});
+  assert.deepEqual(second.supplyReport.supplies.map(row=>[row.id,row.actual,row.periodActual]),
+    [[boxSupply,{acrylic:22,pet:11},{acrylic:4,pet:2}]]);
+  const details=(await h.call(sheetRoute+'?view=supply&supply='+boxSupply,undefined,box)).value;
+  assert.deepEqual(details.actual,{acrylic:22,pet:11});
+  h.sql.prepare('UPDATE printing_supplies SET retired=1 WHERE id=?').run(other);
+  assert.ok((await daily(firstDay)).supplies.some(row=>row.id===other));
+  assert.ok(!(await daily(secondDay)).supplies.some(row=>row.id===other));
+  assert.equal((await save({date:secondDay,expectedRevision:1,allocations:[secondAllocation]})).status,400);
+  const updated=await save({expectedRevision:2,allocations:[firstAllocation,{...secondAllocation,acrylic:9}]});
+  assert.equal(updated.status,200);
+  assert.equal((await h.call(sheetRoute,{date:firstDay,employeeId:'e1',expectedRevision:3},box,'DELETE')).status,200);
+  assert.deepEqual((await report(secondDay,secondDay)).supplyReport.supplies[0].actual,{acrylic:4,pet:2});
+  assert.deepEqual((await report(firstDay,firstDay)).entries,[]);
+  assert.equal((await save({expectedRevision:4})).value.entry.allocations,undefined);
 });
 
 test('FBS/FBO replaces one employee day atomically, supports retries and reports inclusive date bounds', async t=>{

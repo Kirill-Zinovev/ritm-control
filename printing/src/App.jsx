@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BoxBatchDock, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
 import { FbsFboSheets } from './FbsFboSheets.jsx';
+import { FboSupplyPlan } from './FboSupplyPlan.jsx';
 import { InlineWork } from './InlineWork.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
@@ -912,6 +913,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   <button className="link refresh" type="button" disabled={busy}
                     onClick={() => { clearSelection();setReload(value => value+1); }}>Обновить</button>
                 </div>
+                {openSheets && metadata?.fboSupplySheets === true && !stock && id && <FboSupplyPlan key={id} supplyId={id} canEdit={supply.status === 'open' && !readOnly}
+                  refreshVersion={reload} onSessionExpired={onSessionExpired}/>}
                 {id && <div className="queue-search">
                     {isRoll && <SearchField label="Поиск по рулонам"
                       value={rollQuery} onChange={event => { clearSelection();setRollQuery(event.target.value); }}/>}

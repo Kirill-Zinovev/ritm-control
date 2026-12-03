@@ -8,7 +8,10 @@ const retirementTag = '0004_printing_retirements';
 const creationTag = '0005_printing_stock_creation';
 const sheetTotalsTag = '0006_printing_fbs_fbo_sheets';
 const sheetDeletionTag = '0007_printing_fbs_fbo_deleted_at';
+const supplySheetsTag = '0008_printing_fbo_supply_sheets';
 const sheetTotalsTable = 'printing_fbs_fbo_sheets';
+const supplyPlansTable = 'printing_fbo_supply_plans';
+const articleMaterialsTable = 'printing_fbo_article_materials';
 const sheetTotalsColumns = {
   work_date: 'TEXT', employee_id: 'TEXT', employee_name: 'TEXT',
   acrylic_fbs: 'INTEGER', acrylic_fbo: 'INTEGER', pet_fbs: 'INTEGER', pet_fbo: 'INTEGER',
@@ -56,6 +59,26 @@ function sheetDeletionSchema(db) {
   return true;
 }
 
+function supplySheetsSchema(db) {
+  const allocations = db.prepare(`PRAGMA table_info(${sheetTotalsTable})`).all().find(column=>column.name==='fbo_allocations');
+  const plans = db.prepare(`PRAGMA table_info(${supplyPlansTable})`).all();
+  const materials = db.prepare(`PRAGMA table_info(${articleMaterialsTable})`).all();
+  if (!allocations && !plans.length && !materials.length) return false;
+  const byName = new Map(plans.map(column=>[column.name,column]));
+  const materialByName = new Map(materials.map(column=>[column.name,column]));
+  const expected = {supply_id:'TEXT',revision:'INTEGER',acrylic:'INTEGER',pet:'INTEGER',updated_at:'TEXT'};
+  const materialColumns = {supply_id:'TEXT',row_id:'TEXT',material:'TEXT',revision:'INTEGER'};
+  const sameColumns = (map,shape) => Object.entries(shape).every(([name,type])=>map.get(name)?.type===type && map.get(name)?.notnull===1);
+  const identity = (rows,map,second) => map.get('supply_id')?.pk===1 && map.get(second)?.pk===2 &&
+    rows.filter(column=>column.pk>0).length===2;
+  if (allocations?.type!=='TEXT' || allocations.notnull!==1 || allocations.dflt_value!=="'[]'" ||
+      !sameColumns(byName,expected) || !identity(plans,byName,'revision') ||
+      !sameColumns(materialByName,materialColumns) || !identity(materials,materialByName,'row_id')) {
+    throw new Error('Схема учёта листов FBO по поставкам не подтверждена.');
+  }
+  return true;
+}
+
 export async function ensureOfficeStockSchema(dbFile, migrations) {
   if (!path.isAbsolute(dbFile) || !(await stat(dbFile)).isFile()) {
     throw new Error('Не найден файл действующей базы Печати.');
@@ -95,6 +118,16 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       deletion[0].trim().replace(/;$/, '') !== `ALTER TABLE ${sheetTotalsTable} ADD COLUMN deleted_at TEXT`)) {
     throw new Error('Миграция удаления записей FBS/FBO не подтверждена.');
   }
+  const supplySheetsMigrations = migrations.filter(step=>step.tag===supplySheetsTag);
+  const supplySheets = supplySheetsMigrations[0]?.statements;
+  if (supplySheetsMigrations.length && (supplySheetsMigrations.length!==1 || !Array.isArray(supplySheets) || supplySheets.length!==3 ||
+      supplySheets.some(sql=>typeof sql!=='string') ||
+      supplySheets[0].trim().replace(/;$/, '')!==
+        `ALTER TABLE ${sheetTotalsTable} ADD COLUMN fbo_allocations TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(fbo_allocations) AND json_type(fbo_allocations) = 'array')` ||
+      !/^CREATE TABLE printing_fbo_supply_plans\s*\([^;]+\) STRICT$/i.test(supplySheets[1].trim().replace(/;$/, '')) ||
+      !/^CREATE TABLE printing_fbo_article_materials\s*\([^;]+\) STRICT$/i.test(supplySheets[2].trim().replace(/;$/, '')))) {
+    throw new Error('Миграция учёта листов FBO по поставкам не подтверждена.');
+  }
 
   const db = new DatabaseSync(dbFile, { timeout:5000, allowExtension:false });
   try {
@@ -106,7 +139,8 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       const needsCreationDate = !!creation && !supplyColumns.has('stock_created_at');
       const needsSheetTotals = !!createSheetTotals && !sheetTotalsSchema(db);
       const needsSheetDeletion = !!deletion && !sheetDeletionSchema(db);
-      if (!needsStocks && !needsRetirement && !needsCreationDate && !needsSheetTotals && !needsSheetDeletion) {
+      const needsSupplySheets = !!supplySheets && !supplySheetsSchema(db);
+      if (!needsStocks && !needsRetirement && !needsCreationDate && !needsSheetTotals && !needsSheetDeletion && !needsSupplySheets) {
         db.exec('COMMIT');
         return { migrated:false, backupPath:null };
       }
@@ -132,6 +166,7 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       if (needsCreationDate) db.exec(creation[0]);
       if (needsSheetTotals) db.exec(createSheetTotals);
       if (needsSheetDeletion) db.exec(deletion[0]);
+      if (needsSupplySheets) for (const sql of supplySheets) db.exec(sql);
       if (!stockSchema(db)) throw new Error('База не подтвердила схему запасов Печати.');
       const migratedColumns = columns(db, 'printing_supplies');
       if (retirement && !migratedColumns.has('retired')) {
@@ -145,6 +180,9 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       }
       if (deletion && !sheetDeletionSchema(db)) {
         throw new Error('База не подтвердила удаление записей FBS/FBO.');
+      }
+      if (supplySheets && !supplySheetsSchema(db)) {
+        throw new Error('База не подтвердила учёт листов FBO по поставкам.');
       }
       db.exec('COMMIT');
       return { migrated:true, backupPath };

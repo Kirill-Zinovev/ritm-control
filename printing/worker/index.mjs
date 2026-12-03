@@ -79,8 +79,10 @@ export default {
         }
         const preview=url.searchParams.get('preview')==='1';
         const result=await printingFeed(db,session.department,{id,preview,journal:!id&&url.searchParams.get('journal')==='1'});
-        if (result.status===200 && result.value.supplies && session.department==='box' && localSheetAccounting)
+        if (result.status===200 && result.value.supplies && session.department==='box' && localSheetAccounting) {
           result.value.fbsFboSheets=true;
+          result.value.fboSupplySheets=true;
+        }
         if (id && !preview && result.status===200) {
           result.value.catalog=await refreshCatalog(db,env.PRINTING_CATALOG_READ_TOKEN,url.searchParams.get('fresh')==='1',ctx)
             .catch(()=>({refreshing:false}));

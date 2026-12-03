@@ -1,6 +1,7 @@
 import { boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeCount, boxWorkRemaining, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
 import { rollCutAvailable, summarizeShipment } from '../src/shipment-progress.mjs';
 import { rollBatchQuantity } from '../src/roll-batch-work.mjs';
+import { boxPrintReporting } from './fbo-supply-articles.mjs';
 
 const epsilon = 1e-8;
 const fields = {take:'taken',print:'printed',cut:'cut'};
@@ -74,10 +75,12 @@ export function recordBox(position, item, employee, stock = false) {
   }
   const key=fields[item.action];
   const next={...row,[key]:row[key]+pieces};
+  const journal=fact(row,item.action,employee,pieces,sheets?pieces/sheets:null,item);
+  if (item.action==='print') Object.assign(journal,boxPrintReporting(row,next));
   return {
     changes:[{row:next,revision:position.revision}],
     result:{ok:true,rowId:row.id,article:row.article,totals:boxTotals(next),workRevision:position.revision+1},
-    facts:[fact(row,item.action,employee,pieces,sheets?pieces/sheets:null,item)],
+    facts:[journal],
   };
 }
 
@@ -252,7 +255,11 @@ export function correctionPlan(position, request) {
   let change;
   if (request.department==='box') {
     const next={...row,...editedProgress(row,item,row.plan)};
-    change={row:next,facts:correctionFacts(row,row,next)};
+    const facts=correctionFacts(row,row,next);
+    for (const entry of facts) {
+      if (entry.operation==='print') Object.assign(entry,boxPrintReporting(row,next));
+    }
+    change={row:next,facts};
   } else {
     if (item.reset==='print' && (row.cut>0 || row.rolls?.some(roll=>!roll.legacyOnly && roll.cut>0))) {
       throw workError('Печать нельзя отменить, когда порезка уже записана.');
