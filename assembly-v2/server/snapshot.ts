@@ -61,11 +61,15 @@ const usable =
 const rosterSql = `select s.id,s.external_id,s.origin_shipment_id,s.source_active,s.title,s.market,s.store,s.destination,s.source_version,
   coalesce(json_extract(l.payload,'$.locked'),0) source_locked,
   json_extract(l.payload,'$.schedule') schedule,
-  case when json_extract(l.payload,'$.schedule.packingAt') is not null and s.source_active=1
-    and exists(select 1 from av2_positions p where p.supply_id=s.id and p.source_active=1) then not exists(
-    select 1 from av2_positions p left join av2_position_totals t on t.position_id=p.id
-    where p.supply_id=s.id and p.source_active=1 and coalesce(t.packing,0)<p.plan
-  ) else 0 end packing_complete
+  case when s.source_active=1
+    and exists(select 1 from av2_positions p where p.supply_id=s.id and p.source_active=1 and p.plan>0)
+    and not exists(
+      select 1 from av2_positions p left join av2_position_totals t on t.position_id=p.id
+      where p.supply_id=s.id and p.source_active=1 and coalesce(t.packing,0)<p.plan
+    )
+    and not exists(
+      select 1 from av2_positions p where p.supply_id=s.id and p.plan>0 and ${positionNeedsStoreReviewSql}
+    ) then 1 else 0 end packing_complete
   from av2_supplies s left join av2_ritm_links l on l.shipment_id=s.origin_shipment_id
   where ${usable} order by s.source_active desc,s.created_at desc,s.id desc limit 300`;
 function readRoster(rows: RosterRow[]): Supply[] {

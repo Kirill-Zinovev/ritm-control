@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowDownUp, Box, Printer, RefreshCw } from "lucide-react";
+import { ArrowDownUp, Box, Check, Printer, RefreshCw } from "lucide-react";
 import { number, type Position } from "../shared/model";
 import { isFinished, positionStatus, readiness } from "../shared/assembly";
 import { Button, Empty, Status } from "./ui";
@@ -25,6 +25,11 @@ const tabs = [
   ["ready", "Готовые"],
   ["all", "Все"],
 ] as const;
+const directionTabs = [
+  ["active", "В работе"],
+  ["completed", "Завершённые"],
+] as const;
+type DirectionTab = (typeof directionTabs)[number][0];
 const noActivePositions: Position[] = [];
 type CollectorShellProps = { workspace: Workspace; sidebarNavigation: ReactNode };
 
@@ -65,15 +70,17 @@ export function Collector({
 }) {
   const role = useAccess();
   const state = w.state!;
+  const supply = state.supplies.find((s) => s.id === state.selectedSupplyId);
   const safely = useDraftNavigation();
   const params = new URLSearchParams(location.search);
   const [query, setQuery] = useState(params.get("q") ?? "");
-  const [filter, setFilter] = useState(params.get("filter") ?? "active");
+  const [filter, setFilter] = useState(params.get("filter") ?? (supply?.packingComplete ? "all" : "active"));
   const [status, setStatus] = useState(params.get("status") ?? "");
   const [department, setDepartment] = useState(params.get("department") ?? "");
   const [kind, setKind] = useState(params.get("kind") ?? "");
   const [limit, setLimit] = useState(60);
   const [supplyQuery, setSupplyQuery] = useState("");
+  const [directionTab, setDirectionTab] = useState<DirectionTab | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [workId, setWorkId] = useState<string | null>(null);
   const [boxesFor, setBoxesFor] = useState<string | null | false>(false);
@@ -96,7 +103,7 @@ export function Collector({
     const available = new Set(state.positions.map(p => p.id));
     setLabelSelection(old => [...old].every(id => available.has(id)) ? old : new Set([...old].filter(id => available.has(id))));
   }, [state.positions]);
-  const supply = state.supplies.find((s) => s.id === state.selectedSupplyId);
+  useEffect(() => setDirectionTab(null), [state.selectedSupplyId, supply?.packingComplete]);
   const supplyLock = supply ? directionLockState(supply.sources ?? [supply]) : "open";
   const selectedSource = supply?.sources?.find(source => source.id === state.selectedSupplyId) ?? supply;
   const directions = useMemo(() => state.supplies.filter(s => s.sourceActive !== false).map(direction => {
@@ -105,10 +112,11 @@ export function Collector({
       .map(supply => ({ supply, deadlines: supplyDeadlines(supply, now), title: direction.title }));
     sources.sort((first, second) => compareDeadlines(first.deadlines, second.deadlines));
     return { direction, sources, lock: directionLockState(direction.sources ?? [direction]),
-      priority: sources[0] ?? { supply: direction, deadlines: supplyDeadlines(direction, now), title: direction.title } };
+      priority: sources.find(({supply}) => !supply.packingComplete) ?? sources[0] ??
+        { supply: direction, deadlines: supplyDeadlines(direction, now), title: direction.title } };
   }).sort((first, second) => compareDeadlines(first.priority.deadlines, second.priority.deadlines)), [state.supplies, now]);
   const upcoming = useMemo(() => directions.flatMap(d => d.sources)
-    .filter(({deadlines}) => deadlines.next || deadlines.urgent)
+    .filter(({supply, deadlines}) => !supply.packingComplete && (deadlines.next || deadlines.urgent))
     .sort((first, second) => compareShippingDates(first.deadlines, second.deadlines))
     .slice(0, 3), [directions]);
   const completed = state.positions.filter(isFinished).length;
@@ -144,8 +152,12 @@ export function Collector({
     row.scrollIntoView({ block: "center", inline: "nearest" });
     row.querySelector<HTMLButtonElement>(".article-main")?.focus({ preventScroll: true });
   }, [searchTarget, supply?.sourceActive, targetIndex, w.loading, w.selectionPending]);
-  const directionQuery = supplyQuery.toLocaleLowerCase("ru");
+  const directionQuery = supplyQuery.trim().toLocaleLowerCase("ru");
+  const visibleDirectionTab = directionTab ?? (supply?.packingComplete ? "completed" : "active");
+  const completedDirections = directions.filter(({direction}) => direction.packingComplete).length;
+  const directionCounts = { active: directions.length - completedDirections, completed: completedDirections };
   const supplies = directions.filter(({ direction, sources }) =>
+    Boolean(direction.packingComplete) === (visibleDirectionTab === "completed") &&
     [direction, ...sources.map(({ supply }) => supply)].some(supply =>
       `${supply.title} ${supply.destination} ${supply.store}`.toLocaleLowerCase("ru").includes(directionQuery),
     ),
@@ -187,11 +199,15 @@ export function Collector({
     setLabelSelection(new Set());
     setExpanded(new Set());
   }
-  function selectSupply(id: string) {
-    if (w.busy || w.selectionPending || id === state.selectedSupplyId) return;
+  function selectSupply(id: string, packed = false) {
+    if (w.busy || w.selectionPending) return;
+    if (id === state.selectedSupplyId) {
+      setDirectionTab(null);
+      return;
+    }
     safely(() => {
       resetPositionActions();
-      changeFilters("", "active", "", "", "");
+      changeFilters("", packed ? "all" : "active", "", "", "");
       w.selectSupply(id);
     });
   }
@@ -201,6 +217,7 @@ export function Collector({
       resetPositionActions();
       changeFilters(hit.sku, "all", "", "", "");
       setSearchTarget(hit);
+      setDirectionTab(null);
       if (hit.supplyId !== state.selectedSupplyId) {
         setSupplyQuery("");
         w.selectSupply(hit.supplyId);
@@ -218,6 +235,13 @@ export function Collector({
           : (index + (e.key === "ArrowRight" ? 1 : 2)) % 3;
     changeFilters(query, tabs[next][0]);
     document.getElementById(`completion-${tabs[next][0]}`)?.focus();
+  }
+  function directionTabKey(e: KeyboardEvent<HTMLButtonElement>, current: DirectionTab) {
+    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const next = e.key === "Home" ? "active" : e.key === "End" ? "completed" : current === "active" ? "completed" : "active";
+    setDirectionTab(next);
+    document.getElementById(`direction-tab-${next}`)?.focus();
   }
   return (
     <div className="legacy-assembly">
@@ -244,6 +268,16 @@ export function Collector({
                 {directions.length}
               </span>
             </div>
+            <div className="direction-tabs" role="tablist" aria-label="Статус поставок">
+              {directionTabs.map(([id, label]) => (
+                <button key={id} id={`direction-tab-${id}`} type="button" role="tab"
+                  aria-selected={visibleDirectionTab === id} aria-controls="assembly-direction-list"
+                  tabIndex={visibleDirectionTab === id ? 0 : -1}
+                  onKeyDown={(e) => directionTabKey(e, id)} onClick={() => setDirectionTab(id)}>
+                  <span>{label}</span><small>{directionCounts[id]}</small>
+                </button>
+              ))}
+            </div>
             <input
               className="shipment-search"
               type="search"
@@ -252,19 +286,19 @@ export function Collector({
               placeholder="Найти город или магазин"
               aria-label="Поиск направления"
             />
-            <div className="assembly-deadline-order"><ArrowDownUp size={13} aria-hidden="true" />Сначала срочные</div>
-            <div className="shipment-list">
+            {visibleDirectionTab === "active" && <div className="assembly-deadline-order"><ArrowDownUp size={13} aria-hidden="true" />Сначала срочные</div>}
+            <div className="shipment-list" id="assembly-direction-list" role="tabpanel" aria-labelledby={`direction-tab-${visibleDirectionTab}`}>
               {supplies.map(({direction: s, lock, priority}) => (
                 <button
                   className="shipment-button direction-button assembly-deadline-direction"
-                  data-tone={deadlineTone(priority.deadlines)}
+                  data-tone={s.packingComplete ? "planned" : deadlineTone(priority.deadlines)}
                   type="button"
                   key={s.id}
                   aria-current={
                     s.id === state.selectedSupplyId ? "true" : undefined
                   }
                   disabled={w.busy || w.loading || w.selectionPending}
-                  onClick={() => selectSupply(priority.supply.id)}
+                  onClick={() => selectSupply(priority.supply.id, s.packingComplete)}
                 >
                   <span
                     className={`shipment-icon supplier-logo supplier-logo-${s.market.toLowerCase()}`}
@@ -283,12 +317,15 @@ export function Collector({
                         Источник РИТМ приостановлен
                       </span>
                     ) : null}
-                    {priority.deadlines.rank < 2 && <span className="assembly-deadline-badge" data-tone={deadlineTone(priority.deadlines)}>
+                    {s.packingComplete ? <span className="shipment-packed-label"><Check size={12} aria-hidden="true" />Упаковано</span>
+                      : priority.deadlines.rank < 2 && <span className="assembly-deadline-badge" data-tone={deadlineTone(priority.deadlines)}>
                       {deadlineCaption(priority.deadlines)}
                     </span>}
                     <span className="shipment-meta">{shipmentDate(priority.deadlines)}</span>
                     {s.id === state.selectedSupplyId ? (
-                      <><span className="shipment-meta">{counts.active} в работе · {counts.ready} готово</span><span className="shipment-readiness-track">
+                      <><span className="shipment-meta">{s.packingComplete
+                        ? counts.active ? `Осталось в короба · ${counts.active} поз.` : `В коробах · ${counts.ready} поз.`
+                        : `${counts.active} в работе · ${counts.ready} готово`}</span><span className="shipment-readiness-track">
                         <span
                           className="shipment-readiness-fill"
                           style={{ width: `${Math.min(100, percent)}%` }}
@@ -299,7 +336,8 @@ export function Collector({
                 </button>
               ))}
               {!supplies.length ? (
-                <p className="shipment-search-empty">Направления не найдены</p>
+                <p className="shipment-search-empty">{directionQuery ? "Направления не найдены"
+                  : visibleDirectionTab === "completed" ? "Завершённых поставок пока нет" : "Поставок в работе нет"}</p>
               ) : null}
             </div>
           </nav>
@@ -313,7 +351,7 @@ export function Collector({
         </aside>
         <main className="legacy-main" aria-busy={w.loading}>
           <UpcomingDeadlines now={now} items={upcoming} selected={state.selectedSupplyId}
-            disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} />
+            disabled={w.busy || w.loading || w.selectionPending} onSelect={(id) => selectSupply(id)} />
           <div className="page-head">
             <div className="shipment-title-block">
               <div className="eyebrow">Сборка по направлениям</div>

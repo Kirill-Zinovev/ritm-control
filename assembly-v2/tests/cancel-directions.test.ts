@@ -44,6 +44,52 @@ test("direction lock status reflects all active shipments without counting archi
   }
 });
 
+test("direction follows net packing for each current position, across sources within one store", async (t) => {
+  const db = await openDatabase();
+  t.after(() => db.sqlite.close());
+  const f = await bootstrap(db);
+  const addSource = async (externalId: string, store: string) => {
+    const result = await f.cmd("supply.import", {
+      ...fixture, externalId, title: `OZON Ярославль · магазин ${store}`, store,
+      positions: [{ ...fixture.positions[0], externalId: externalId + "-position", plan: 5 }],
+    });
+    const id = String(result.supplyId);
+    const snapshot = await db.snapshot(id) as Snapshot;
+    return { id, position: snapshot.positions[0].id };
+  };
+  const first = await addSource("packing-first", "1");
+  const second = await addSource("packing-second", "1");
+  const otherStore = await addSource("packing-other-store", "2");
+  const snapshot = async () => await db.snapshot(first.id, true, true) as Snapshot;
+  const direction = (state: Snapshot, id = first.id) => state.supplies.find(s => s.id === id);
+  const pack = (positionId: string, qty: number) => f.cmd("work.save", {
+    positionId, employeeId: f.employee.id, operation: "packing", qty,
+  });
+
+  await pack(first.position, 7);
+  await pack(second.position, 3);
+  const partial = await snapshot();
+  assert.equal(partial.progress.packed, partial.progress.plan);
+  assert.equal(direction(partial)?.packingComplete, false);
+
+  await pack(second.position, 2);
+  const complete = await snapshot();
+  assert.equal(direction(complete)?.packingComplete, true);
+  assert.equal(direction(complete, otherStore.id)?.packingComplete, false);
+  assert.ok(complete.positions.every(position => position.boxed === 0));
+  assert.ok(direction(complete)?.sources?.every(source => source.packingComplete && !source.schedule));
+
+  const work = complete.works.find(w => w.positionId === second.position && w.qty === 2);
+  assert.ok(work);
+  await f.cmd("work.cancel", { workId: work.id, reason: "Ошибка упаковки" });
+  assert.equal(direction(await snapshot())?.packingComplete, false);
+
+  db.sqlite.prepare("update av2_supplies set source_active=0 where id=?").run(second.id);
+  const archived = await snapshot();
+  assert.equal(direction(archived)?.packingComplete, true);
+  assert.deepEqual(direction(archived)?.sources?.map(s => s.id), [first.id]);
+});
+
 async function setup(t: { after(fn: () => void): void }) {
   const db = await openDatabase();
   t.after(() => db.sqlite.close());
