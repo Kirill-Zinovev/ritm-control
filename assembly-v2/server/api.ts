@@ -184,6 +184,11 @@ export async function api(
       if (role === "collector" && !collectorActions.has(command.action))
         return json({ error: "Эта операция доступна руководителю." }, 403);
       if(role==='manager'&&!managerActions.has(command.action))return json({error:'Эта операция доступна только владельцу.'},403);
+      if (role === "manager" && command.action === "quality.confirmPositionStore") {
+        const { positionId, expectedStore } = command.payload;
+        if (typeof positionId !== "string" || !positionId.trim() || typeof expectedStore !== "string" || !/^[1-9]\d*$/.test(expectedStore))
+          return json({ error: "Откройте карточку позиции и подтвердите магазин, указанный в справочнике." }, 400);
+      }
       const result = await db.command(
         command.action,
         command.payload,

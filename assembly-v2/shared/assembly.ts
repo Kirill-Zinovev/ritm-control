@@ -4,7 +4,7 @@ import { cartonStoreNumber } from "./carton-number";
 
 function storeCorrection(p: Position, supply: Supply): string {
   const store = p.catalog?.store;
-  const path = "Владелец может подтвердить магазин прямо в карточке позиции.";
+  const path = "Менеджер или владелец может подтвердить магазин в карточке позиции.";
   if (store && /^[1-9]\d*$/.test(store) && cartonStoreNumber(supply.store) === null) {
     const units = p.catalog?.unitsPerBox;
     const capacity = units ? `, ${number(units)} шт. в коробе` : "";

@@ -78,7 +78,7 @@ test("связка не подменяет собственную карточк
   assert.equal(f.db.sqlite.prepare("select data from av2_catalog_entries where entry_id=?").get(own.id)?.data,JSON.stringify(own));
 });
 
-test("подтверждение магазина Ozon переносит одну упакованную позицию с историей и разрешает создание короба", async t => {
+test("менеджер подтверждает магазин позиции Ozon с сохранением выработки и возможностью создать короб", async t => {
   const f = await setup();
   t.after(() => f.db.sqlite.close());
   const shipmentId = "RITM-ROLL-64";
@@ -110,15 +110,16 @@ test("подтверждение магазина Ozon переносит одн
 
   const action = "quality.confirmPositionStore";
   const payload = {positionId:before.id,shipmentId,sku,expectedStore:"2",reason:"Сверили подтверждённую карточку Ozon"};
-  const call = (role:"owner"|"manager"|"collector", cmd:string, data:Record<string,unknown>) => api(
+  const call = (role:"owner"|"manager"|"collector", cmd:string, data:Record<string,unknown>, key = crypto.randomUUID()) => api(
     new Request("https://assembly.test/api/command", {method:"POST",headers:{"content-type":"application/json"},
-      body:JSON.stringify({action:cmd,key:crypto.randomUUID(),payload:data})}), f.db, role, role,
+      body:JSON.stringify({action:cmd,key,payload:data})}), f.db, role, role,
   );
-  for (const role of ["manager","collector"] as const) assert.equal((await call(role,action,payload)).status,403);
+  assert.equal((await call("collector", action, payload)).status, 403);
+  assert.equal((await call("manager", action, {shipmentId, sku, reason: payload.reason})).status, 400);
 
   // The position remains unresolved even when the cached RITM review is empty.
   f.db.sqlite.prepare("update av2_ritm_links set issues='[]' where shipment_id=?").run(shipmentId);
-  await assert.rejects(f.cmd(action,{...payload,expectedStore:"1"}));
+  assert.equal((await call("manager", action, {...payload, expectedStore: "1"})).status, 409);
   const otherPosition = f.db.sqlite.prepare("select id from av2_positions where external_id=?")
     .get(source.positions[1].positionId)!;
   await assert.rejects(f.cmd(action,{...payload,positionId:String(otherPosition.id)}));
@@ -126,13 +127,24 @@ test("подтверждение магазина Ozon переносит одн
 
   const targetedUpdate = f.db.sqlite.prepare("update av2_ritm_links set payload=? where shipment_id=?");
   targetedUpdate.run(JSON.stringify({...source,locked:true}),shipmentId);
-  await assert.rejects(f.cmd(action,payload),/открыта для сборки/);
+  const locked = await call("manager", action, payload);
+  assert.equal(locked.status, 409);
+  assert.match((await locked.json()).error, /открыта для сборки/);
   assert.deepEqual(workFacts(),facts);
   targetedUpdate.run(JSON.stringify(source),shipmentId);
 
   const key = crypto.randomUUID();
-  const repaired = await f.cmd(action,payload,key);
-  assert.deepEqual(await f.cmd(action,payload,key),repaired);
+  const confirmed = await call("manager", action, payload, key);
+  assert.equal(confirmed.status, 200);
+  const {result: repaired} = await confirmed.json();
+  const repeated = await call("manager", action, payload, key);
+  assert.equal(repeated.status, 200);
+  assert.deepEqual((await repeated.json()).result, repaired);
+  assert.deepEqual(
+    f.db.sqlite.prepare("select actor from av2_quality_repairs where kind='position.confirmStore' and entity_id=?").all(before.id)
+      .map(row => row.actor),
+    ["manager"],
+  );
   assert.deepEqual(workFacts(),facts);
   assert.deepEqual(f.db.sqlite.prepare("select * from av2_ritm_work_outbox order by id").all(),events);
   const bound = f.db.sqlite.prepare(`select p.id,p.supply_id,p.external_id,p.barcode,p.units_per_box,p.ready,s.store

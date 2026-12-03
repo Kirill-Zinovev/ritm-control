@@ -15,7 +15,7 @@ test("по позиции без магазина подсказка разли�
   const supply = { title: "OZON Уфа · ноябрь", market: "OZON", store: "Не подтверждён", sourceActive: true } as Supply;
   const guidance = boxingBlockedReason(held, supply);
   assert.match(guidance, /уже указан магазин 2, 108 шт./);
-  assert.match(guidance, /подтвердить магазин прямо в карточке позиции/);
+  assert.match(guidance, /Менеджер или владелец может подтвердить магазин в карточке позиции/);
   assert.match(boxingBlockedReason({ ...held, catalog: null }, supply), /поле «Магазин»/);
   const lockWarning = boxingBlockedReason(held, { ...supply, sourceLocked: true });
   assert.match(lockWarning, /«OZON Уфа · ноябрь» закрыта для сборки/);

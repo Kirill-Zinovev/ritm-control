@@ -173,7 +173,7 @@ function ProductDetails({
   const catalogStore = p.catalog?.store;
   const catalogNeedsReview = storeMissing ? !catalogStore || !p.catalog?.unitsPerBox : !p.unitsPerBox;
   const shipmentId = supply.originShipmentId;
-  const canConfirmStore = role === "owner" && !!shipmentId && supply.store === "Не подтверждён" &&
+  const canConfirmStore = (role === "owner" || role === "manager") && !!shipmentId && supply.store === "Не подтверждён" &&
     !supply.sourceLocked && supply.sourceActive !== false && (p.sourceActive !== false || p.storeNeedsReview) &&
     !!catalogStore && /^[1-9]\d*$/.test(catalogStore) && !catalogNeedsReview;
   const helpId = `boxing-help-${p.id}`;
@@ -190,7 +190,7 @@ function ProductDetails({
     setStoreError("");
     try {
       await w.command("quality.confirmPositionStore",
-        { positionId: p.id, shipmentId, sku: p.sku, expectedStore: catalogStore, reason: "Подтверждено владельцем в карточке позиции" },
+        { positionId: p.id, shipmentId, sku: p.sku, expectedStore: catalogStore, reason: "Подтверждено в карточке позиции" },
         `Для ${p.sku} подтверждён магазин ${catalogStore}.`);
     } catch (error) {
       setStoreError(error instanceof Error ? error.message : "Не удалось подтвердить магазин.");
