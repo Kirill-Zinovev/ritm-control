@@ -803,7 +803,7 @@ test('local stock batches with repeated articles stay separate in Printing and t
   assert.deepEqual(await rollJournal(),journalBefore);
 });
 
-test('confirmed local retirement hides Box and Roll tasks and blocks stale work without changing KPIs or journals', async t=>{
+async function verifyPrintingSupplyRetirement(t, source) {
   const folder=mkdtempSync(path.join(tmpdir(),'ritm-print-retirement-'));
   const dbFile=path.join(folder,'printing.sqlite');
   const h=host(t,{dbFile});
@@ -812,14 +812,15 @@ test('confirmed local retirement hides Box and Roll tasks and blocks stale work 
     rmdirSync(folder);
   });
   await transferPrinting(snapshot(),h.admin);
-  const boxId='RITM_LOCAL_D1_BOX_PRINTING:101';
-  const rollId='RITM_LOCAL_D1_ROLL_PRINTING:102';
+  const boxId=source==='local' ? 'RITM_LOCAL_D1_BOX_PRINTING:101' : 'fixture-legacy-document-box:1';
+  const rollId=source==='local' ? 'RITM_LOCAL_D1_ROLL_PRINTING:102' : 'fixture-legacy-document-roll:2';
   const addSupply=h.sql.prepare(`INSERT INTO printing_supplies(id,name,department,status,sort_order,market)
-    SELECT ?,?,department,status,sort_order,market FROM printing_supplies WHERE id=?`);
+    SELECT ?,coalesce(?,name),department,status,sort_order,market FROM printing_supplies WHERE id=?`);
   const addRow=h.sql.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
     SELECT ?,row_id,sort_order,payload,plan,printed,cut,cut_available FROM printing_positions WHERE supply_id=?`);
-  addSupply.run(boxId,'OZON Локальная поставка',boxSupply);
-  addSupply.run(rollId,'OZON Локальная поставка',rollSupply);
+  const name=source==='local' ? 'OZON Локальная поставка' : null;
+  addSupply.run(boxId,name,boxSupply);
+  addSupply.run(rollId,name,rollSupply);
   addRow.run(boxId,boxSupply);
   addRow.run(rollId,rollSupply);
   const roll={id:'roll-open',name:'д2',number:1,quantity:1,printed:1,cut:0};
@@ -841,13 +842,14 @@ test('confirmed local retirement hides Box and Roll tasks and blocks stale work 
   const journalBefore=await journal();
   let includeRetirements=false;
   let wrongDepartment=false;
+  let activeOverlap=false;
   const sync=createPrintingSync({dbFile,secret:hash,activatedAt:1,fetcher:async url=>{
     const query=new URL(url).searchParams;
     if (query.has('stock')) return new Response(null,{status:409});
     const department=query.get('department');
     const id=department==='box'?boxId:rollId;
-    return Response.json({stale:false,sourceRevision:10,supplies:[],
-      ...(includeRetirements && {retiredSupplyIds:[wrongDepartment && department==='box'?rollId:id]})});
+    return Response.json({stale:false,sourceRevision:10,supplies:activeOverlap ? [{id}] : [],
+      ...(includeRetirements && {retiredSupplyIds:wrongDepartment && department==='box' ? [id,rollId] : [id]})});
   }});
   await sync();
   assert.ok((await readDept('box',box)).value.supplies.some(group=>group.id===boxId));
@@ -856,6 +858,10 @@ test('confirmed local retirement hides Box and Roll tasks and blocks stale work 
   assert.equal((await sync()).box.status,'rejected');
   assert.ok((await readDept('box',box)).value.supplies.some(group=>group.id===boxId));
   wrongDepartment=false;
+  activeOverlap=true;
+  assert.equal((await sync()).box.status,'rejected');
+  assert.ok((await readDept('box',box)).value.supplies.some(group=>group.id===boxId));
+  activeOverlap=false;
   for (let attempt=0;attempt<2;attempt++) {
     const result=await sync();
     assert.equal(result.box.status,'fulfilled');
@@ -874,7 +880,13 @@ test('confirmed local retirement hides Box and Roll tasks and blocks stale work 
   assert.deepEqual(await journal(),journalBefore);
   assert.deepEqual(await h.call(reports,null,reportAccess),kpi);
   assert.deepEqual({...h.sql.prepare('SELECT printed,cut FROM printing_positions WHERE supply_id=?').get(rollId)},{printed:2,cut:1});
-});
+}
+
+test('confirmed local retirement hides Box and Roll tasks and blocks stale work without changing KPIs or journals', t=>
+  verifyPrintingSupplyRetirement(t,'local'));
+
+test('confirmed imported retirement hides the exact Box and Roll tasks including completed cutter rolls', t=>
+  verifyPrintingSupplyRetirement(t,'imported'));
 
 test('fully printed imported roll supplies appear as completed even with an unconfirmed source status', async t=>{
   const h=host(t);

@@ -62,15 +62,21 @@ export function retirePrintingSupplies({ dbFile, supplies, retiredSupplyIds, dep
   const localDocument = `RITM_LOCAL_D1_${department.toUpperCase()}_PRINTING`;
   const active = new Set(supplies.map(supply => supply?.id));
   if (retiredSupplyIds.some(id => typeof id !== 'string' || !supplyIdPattern.test(id) ||
-      id.split(':')[0] !== localDocument || active.has(id))) {
+      (id.startsWith('RITM_LOCAL_D1_') && id.split(':')[0] !== localDocument) || active.has(id))) {
     throw new Error('Получены неверные идентификаторы удалённых поставок Печати.');
   }
+  const ids = JSON.stringify(retiredSupplyIds);
   const db = printDatabase(dbFile, false);
   try {
+    // Imported keys carry their document ID, so validate the department against the local record.
+    const invalid = db.prepare(`SELECT 1 FROM printing_supplies
+      WHERE id IN (SELECT value FROM json_each(?)) AND (department<>? OR kind<>'supply')
+      LIMIT 1`).get(ids, department);
+    if (invalid) throw new Error('Участок или тип удалённой поставки расходится с локальной базой Печати.');
     return db.prepare(`UPDATE printing_supplies SET retired=1
       WHERE department=? AND kind='supply' AND retired=0
       AND id IN (SELECT value FROM json_each(?))`)
-      .run(department, JSON.stringify(retiredSupplyIds)).changes;
+      .run(department, ids).changes;
   } finally {
     db.close();
   }
