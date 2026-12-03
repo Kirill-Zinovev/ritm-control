@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import { Check, ChevronDown, ChevronRight, ClipboardList } from "lucide-react";
 import type { Supply } from "../shared/model";
 
-export function ProductionTasks({ supply, selectedId, departments, disabled, onSelect }: {
-  supply: Supply;
+export function ProductionTasks({ sources, selectedId, departments, disabled, onSelect }: {
+  sources: Supply[];
   selectedId: string | null;
   departments: string[];
   disabled: boolean;
@@ -11,7 +11,6 @@ export function ProductionTasks({ supply, selectedId, departments, disabled, onS
 }) {
   const panel = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
-  const sources = supply.sources?.length ? supply.sources : [supply];
 
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {

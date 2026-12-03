@@ -1,7 +1,7 @@
 import { sameCartonScope } from "../shared/carton-scope";
 import { StockBoxSelect } from "./StockBoxSelect";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import type { Supply } from "../shared/model";
+import type { Position, Supply } from "../shared/model";
 import { number } from "../shared/model";
 import { boxCapacity, boxingBlockedReason, isCartonOverCapacity, placementAmounts, workBlockedReason, type CartonFitConfirmation, type ExcessDestination } from "../shared/assembly";
 import { cartonMergeFingerprint } from "../shared/carton-merge";
@@ -23,19 +23,20 @@ const boxTabs = [
 
 export function BoxDrawer({
   initialPositionId,
-  supply,
+  supply: directionSupply,
+  positions,
   workspace: w,
   onClose,
   onWork,
 }: {
   initialPositionId: string | null;
   supply: Supply;
+  positions: Position[];
   workspace: Workspace;
   onClose(): void;
   onWork?(positionId: string): void;
 }) {
   const state = w.state!;
-  const positions = state.positions.filter(p => p.supplyId === supply.id);
   const [stockBox,setStockBox]=useState("");
   const [tab, setTab] = useState<(typeof boxTabs)[number]["id"]>("direction");
   const tabsId = useId();
@@ -51,6 +52,7 @@ export function BoxDrawer({
     initialPositionId ?? positions.find((p) => p.ready)?.id ?? "",
   );
   const p = positions.find((p) => p.id === positionId);
+  const supply = state.sourceSupplies?.find(source => source.id === p?.supplyId) ?? directionSupply;
   useEffect(()=>setStockBox(""),[supply.market,supply.store]);
   const scopeBoxes = state.cartons.filter((c) => sameCartonScope(c, supply));
   const [boxId, setBoxId] = useState(

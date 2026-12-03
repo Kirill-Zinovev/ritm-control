@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowDownUp, Box, Check, Printer, RefreshCw } from "lucide-react";
-import { number, type Position } from "../shared/model";
+import { number, type Position, type Supply } from "../shared/model";
 import { isFinished, positionStatus, readiness } from "../shared/assembly";
 import { Button, Empty, Status } from "./ui";
 import { useDraftNavigation } from "./DraftGuard";
@@ -15,6 +15,7 @@ import { isSearchablePosition, matchesPositionQuery } from "../shared/position-s
 import { AssemblySearch, type SearchDestination } from "./AssemblySearch";
 import { ProductionTasks } from "./ProductionTasks";
 import { compareDeadlines, compareShippingDates, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
+import { collectorDirectionTitle, directionLockState, workingDirectionSources } from "../shared/directions";
 import { deadlineTone, shipmentDate, ShipmentSchedule, UpcomingDeadlines } from "./AssemblyDeadlines";
 import "./legacy.css";
 import "./legacy-adapter.css";
@@ -74,13 +75,20 @@ export function Collector({
   const direction = state.supplies.find((s) => s.id === state.selectedSupplyId);
   const sourceSupplies = useMemo(() => state.sourceSupplies ??
     state.supplies.flatMap(source => source.sources ?? [source]), [state.sourceSupplies, state.supplies]);
-  const supply = sourceSupplies.find(source => source.id === state.selectedSupplyId) ?? direction;
-  const positions = useMemo(() => state.positions.filter(position => position.supplyId === state.selectedSupplyId),
-    [state.positions, state.selectedSupplyId]);
+  const sourcesById = useMemo(() => new Map(sourceSupplies.map(source => [source.id, source])), [sourceSupplies]);
+  const selectedSource = sourcesById.get(state.selectedSupplyId ?? "") ?? direction;
+  const workingDirection = selectedSource?.sourceActive !== false && !selectedSource?.packingComplete ? direction : undefined;
+  const supply = workingDirection ?? selectedSource;
+  const viewSources = useMemo(() => workingDirection ? workingDirectionSources(workingDirection)
+    : selectedSource ? [selectedSource] : [], [workingDirection, selectedSource]);
+  const positions = useMemo(() => {
+    const sourceIds = new Set(viewSources.map(source => source.id));
+    return state.positions.filter(position => sourceIds.has(position.supplyId));
+  }, [state.positions, viewSources]);
   const safely = useDraftNavigation();
   const params = new URLSearchParams(location.search);
   const [query, setQuery] = useState(params.get("q") ?? "");
-  const [filter, setFilter] = useState(params.get("filter") ?? (supply?.packingComplete ? "all" : "active"));
+  const [filter, setFilter] = useState(params.get("filter") ?? (selectedSource?.packingComplete ? "all" : "active"));
   const [status, setStatus] = useState(params.get("status") ?? "");
   const [department, setDepartment] = useState(params.get("department") ?? "");
   const [kind, setKind] = useState(params.get("kind") ?? "");
@@ -109,10 +117,23 @@ export function Collector({
     const available = new Set(positions.map(p => p.id));
     setLabelSelection(old => [...old].every(id => available.has(id)) ? old : new Set([...old].filter(id => available.has(id))));
   }, [positions]);
-  useEffect(() => setShipmentTab(null), [state.selectedSupplyId, supply?.packingComplete]);
+  useEffect(() => setShipmentTab(null), [state.selectedSupplyId, selectedSource?.packingComplete]);
+  const supplyLock = directionLockState(viewSources);
   const shipments = useMemo(() => sourceSupplies.filter(supply => supply.sourceActive !== false)
     .map(supply => ({ supply, deadlines: supplyDeadlines(supply, now), title: supply.title }))
     .sort((first, second) => compareDeadlines(first.deadlines, second.deadlines)), [sourceSupplies, now]);
+  const workingCards = useMemo(() => {
+    const deadlinesById = new Map(shipments.map(entry => [entry.supply.id, entry.deadlines]));
+    return state.supplies.flatMap(supply => {
+      const sources = workingDirectionSources(supply);
+      if (!sources.length) return [];
+      const ranked = sources.map(source => ({ id: source.id, deadlines: deadlinesById.get(source.id) ?? supplyDeadlines(source, now) }))
+        .sort((a, b) => compareDeadlines(a.deadlines, b.deadlines));
+      const selected = sources.some(source => source.id === state.selectedSupplyId);
+      return [{ supply, sources, deadlines: ranked[0].deadlines, selectId: selected ? supply.id : ranked[0].id,
+        selected, locked: directionLockState(sources), packed: false }];
+    }).sort((a, b) => compareDeadlines(a.deadlines, b.deadlines));
+  }, [state.supplies, state.selectedSupplyId, shipments, now]);
   const upcoming = useMemo(() => shipments
     .filter(({supply, deadlines}) => !supply.packingComplete && (deadlines.next || deadlines.urgent))
     .sort((first, second) => compareShippingDates(first.deadlines, second.deadlines))
@@ -152,15 +173,20 @@ export function Collector({
     row.querySelector<HTMLButtonElement>(".article-main")?.focus({ preventScroll: true });
   }, [searchTarget, supply?.sourceActive, targetIndex, w.loading, w.selectionPending]);
   const shipmentQuery = supplyQuery.trim().toLocaleLowerCase("ru");
-  const visibleShipmentTab = shipmentTab ?? (supply?.packingComplete ? "completed" : "active");
-  const packedShipments = shipments.filter(({supply}) => supply.packingComplete).length;
-  const shipmentCounts = { active: shipments.length - packedShipments, completed: packedShipments };
-  const supplies = shipments.filter(({ supply }) =>
-    Boolean(supply.packingComplete) === (visibleShipmentTab === "completed") &&
-    `${supply.title} ${supply.destination} Магазин ${supply.store}`.toLocaleLowerCase("ru").includes(shipmentQuery),
-  );
-  const activeWork = positions.find((p) => p.id === workId);
-  const labelVersion = labelIds?.map(id => positions.find(p => p.id === id)?.catalog?.labelSha ?? "").join(":");
+  const visibleShipmentTab = shipmentTab ?? (selectedSource?.packingComplete ? "completed" : "active");
+  const packedCards = shipments.filter(({supply}) => supply.packingComplete).map(({supply, deadlines}) => ({
+    supply, sources: [supply], deadlines, selectId: supply.id, selected: supply.id === state.selectedSupplyId,
+    locked: supply.sourceLocked ? "locked" : "open", packed: true,
+  }));
+  const shipmentCounts = { active: shipments.length - packedCards.length, completed: packedCards.length };
+  const matchesShipment = (source: Supply) =>
+    `${source.title} ${source.destination} Магазин ${source.store}`.toLocaleLowerCase("ru").includes(shipmentQuery);
+  const cards = (visibleShipmentTab === "active" ? workingCards : packedCards)
+    .filter(card => matchesShipment(card.supply) || card.sources.some(matchesShipment));
+  const activeWork = state.positions.find((p) => p.id === workId);
+  const drawerTarget = typeof boxesFor === "string" ? state.positions.find(p => p.id === boxesFor) : undefined;
+  const drawerPositions = drawerTarget && !positions.some(p => p.id === drawerTarget.id) ? [...positions, drawerTarget] : positions;
+  const labelVersion = labelIds?.map(id => state.positions.find(p => p.id === id)?.catalog?.labelSha ?? "").join(":");
   function changeFilters(
     q: string,
     f: string,
@@ -285,17 +311,15 @@ export function Collector({
             />
             {visibleShipmentTab === "active" && <div className="assembly-deadline-order"><ArrowDownUp size={13} aria-hidden="true" />Сначала срочные</div>}
             <div className="shipment-list" id="assembly-shipment-list" role="tabpanel" aria-labelledby={`shipment-tab-${visibleShipmentTab}`}>
-              {supplies.map(({ supply: s, deadlines }) => (
+              {cards.map(({ supply: s, sources, deadlines, selectId, selected, locked, packed }) => (
                 <button
                   className="shipment-button direction-button assembly-deadline-direction"
-                  data-tone={s.packingComplete ? "planned" : deadlineTone(deadlines)}
+                  data-tone={packed ? "planned" : deadlineTone(deadlines)}
                   type="button"
                   key={s.id}
-                  aria-current={
-                    s.id === state.selectedSupplyId ? "true" : undefined
-                  }
+                  aria-current={selected ? "true" : undefined}
                   disabled={w.busy || w.loading || w.selectionPending}
-                  onClick={() => selectSupply(s.id)}
+                  onClick={() => selectSupply(selectId)}
                 >
                   <span
                     className={`shipment-icon supplier-logo supplier-logo-${s.market.toLowerCase()}`}
@@ -303,20 +327,21 @@ export function Collector({
                     {s.market}
                   </span>
                   <span className="shipment-copy">
-                    <strong className="shipment-name" title={s.title}>{shipmentTitle(s.title)}</strong>
-                    <span className="shipment-meta">{shipmentStore(s.store)}</span>
-                    {s.sourceLocked ? (
+                    <strong className="shipment-name" title={s.title}>{packed ? shipmentTitle(s.title) : collectorDirectionTitle(s)}</strong>
+                    {packed && <span className="shipment-meta">{shipmentStore(s.store)}</span>}
+                    {!packed && sources.length > 1 && <span className="shipment-meta">Поставок в работе · {sources.length}</span>}
+                    {locked !== "open" ? (
                       <span className="shipment-meta shipment-lock-label">
-                        Закрыта в РИТМ
+                        {locked === "locked" ? "Закрыта в РИТМ" : "Часть поставок закрыта"}
                       </span>
                     ) : null}
-                    {s.packingComplete ? <span className="shipment-packed-label"><Check size={12} aria-hidden="true" />Упаковано</span>
+                    {packed ? <span className="shipment-packed-label"><Check size={12} aria-hidden="true" />Упаковано</span>
                       : deadlines.rank < 2 && <span className="assembly-deadline-badge" data-tone={deadlineTone(deadlines)}>
                       {deadlineCaption(deadlines)}
                     </span>}
                     <span className="shipment-meta">{shipmentDate(deadlines)}</span>
-                    {s.id === state.selectedSupplyId ? (
-                      <><span className="shipment-meta">{s.packingComplete
+                    {selected ? (
+                      <><span className="shipment-meta">{packed
                         ? counts.active ? `Осталось в короба · ${counts.active} поз.` : `В коробах · ${counts.ready} поз.`
                         : `${counts.active} в работе · ${counts.ready} готово`}</span><span className="shipment-readiness-track">
                         <span
@@ -328,7 +353,7 @@ export function Collector({
                   </span>
                 </button>
               ))}
-              {!supplies.length ? (
+              {!cards.length ? (
                 <p className="shipment-search-empty">{shipmentQuery ? "Поставки не найдены"
                   : visibleShipmentTab === "completed" ? "Завершённых поставок пока нет" : "Поставок в работе нет"}</p>
               ) : null}
@@ -347,7 +372,7 @@ export function Collector({
             disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} />
           <div className="page-head">
             <div className="shipment-title-block">
-              <div className="eyebrow">Сборка поставки</div>
+              <div className="eyebrow">{workingDirection ? "Сборка по направлениям" : "Сборка поставки"}</div>
               <div className="shipment-heading">
                 {supply ? (
                   <span
@@ -356,10 +381,11 @@ export function Collector({
                     {supply.market}
                   </span>
                 ) : null}
-                <h1>{supply ? shipmentTitle(supply.title) : "Нет активных поставок"}</h1>
+                <h1>{workingDirection ? collectorDirectionTitle(workingDirection)
+                  : supply ? shipmentTitle(supply.title) : "Нет активных поставок"}</h1>
               </div>
               <div className="shipment-overview" aria-label="Сводка поставки">
-                {supply && <span>{shipmentStore(supply.store)}</span>}
+                {supply && !workingDirection && <span>{shipmentStore(supply.store)}</span>}
                 <span>
                   <strong>{number(positions.length)}</strong> артикулов
                 </span>
@@ -376,7 +402,7 @@ export function Collector({
                   </span>
                 </span>
                 {supply ? (
-                  <ProductionTasks supply={direction ?? supply} selectedId={state.selectedSupplyId}
+                  <ProductionTasks sources={viewSources} selectedId={state.selectedSupplyId}
                     departments={[...new Set(positions.map(p => p.department).filter(Boolean))]}
                     disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} />
                 ) : null}
@@ -419,7 +445,8 @@ export function Collector({
               </Button>
             </div>
           </div>
-          {supply && <ShipmentSchedule deadlines={supplyDeadlines(supply, now)} />}
+          {selectedSource && <ShipmentSchedule deadlines={supplyDeadlines(selectedSource, now)}
+            title={viewSources.length > 1 ? selectedSource.title : undefined} />}
           {jumpUnavailable && <p className="direction-read-status" role="status">Позиция больше недоступна. Повторите поиск по артикулу.</p>}
           {supply ? (
             <>
@@ -523,9 +550,10 @@ export function Collector({
                   {w.loading ? "Обновляем данные…" : "Автообновление"}
                 </span>
               </div>
-              <p className={`direction-read-status${supply.sourceLocked ? " is-restricted" : ""}`}>
-                {supply.sourceLocked
+              <p className={`direction-read-status${supplyLock === "open" ? "" : " is-restricted"}`}>
+                {supplyLock === "locked"
                   ? "Поставка закрыта для сборки. Чтобы записывать работу, откройте её в главном РИТМе. История доступна."
+                  : supplyLock === "partial" ? "Часть поставок закрыта. Название закрытой поставки указано под артикулом."
                   : "Готовые товары и вся история остаются доступны"}
               </p>
               <section className="list-shell" aria-label="Позиции поставки">
@@ -552,7 +580,7 @@ export function Collector({
                       <AssemblyProduct
                         key={p.id}
                         product={p}
-                        supply={supply}
+                        supply={sourcesById.get(p.supplyId) ?? supply}
                         workspace={w}
                         highlighted={targetIndex >= 0 && searchTarget?.id === p.id}
                         expanded={expanded.has(p.id)}
@@ -598,7 +626,7 @@ export function Collector({
                 <div className="list-foot">
                   <span>
                     Показано {Math.min(visibleLimit, matches.length)} из{" "}
-                    {matches.length}. Факты — из журналов этой поставки.
+                    {matches.length}. {workingDirection ? "Факты — из журналов поставок в работе." : "Факты — из журналов этой поставки."}
                   </span>
                   <span title={w.ritm?.message}>
                     {w.ritm?.configured
@@ -639,7 +667,7 @@ export function Collector({
         <WorkDialog
           key={activeWork.id}
           product={activeWork}
-          supply={supply}
+          supply={sourcesById.get(activeWork.supplyId) ?? supply}
           workspace={w}
           onClose={() => setWorkId(null)}
           onSavedPacking={(positionId) => {
@@ -653,6 +681,7 @@ export function Collector({
           key={state.selectedSupplyId}
           initialPositionId={boxesFor}
           supply={supply}
+          positions={drawerPositions}
           workspace={w}
           onClose={() => setBoxesFor(false)}
           onWork={(positionId) => {

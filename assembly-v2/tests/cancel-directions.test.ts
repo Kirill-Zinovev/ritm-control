@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { openDatabase } from "../server/local-db";
 import { bootstrap, fixture } from "./fixtures";
 import type { Snapshot, Supply } from "../shared/model";
-import { collectorDirectionTitle, directionLockState, groupDirections } from "../shared/directions";
+import { collectorDirectionTitle, directionLockState, groupDirections, workingDirectionSources } from "../shared/directions";
 import { readRitmWarehousePage } from "../server/ritm-warehouse";
 
 test("Ozon Yaroslavl groups collector shipments within the confirmed store", () => {
@@ -62,6 +62,7 @@ test("exact supplies within one city and store complete and reopen independently
   const otherStore = await addSource("packing-other-store", "2");
   const snapshot = async () => await db.snapshot(first.id, true, true) as Snapshot;
   const source = (state: Snapshot, id: string) => state.sourceSupplies?.find(s => s.id === id);
+  const working = (state: Snapshot) => workingDirectionSources(state.supplies.find(s => s.id === first.id)!).map(s => s.id);
   const pack = (positionId: string, qty: number) => f.cmd("work.save", {
     positionId, employeeId: f.employee.id, operation: "packing", qty,
   });
@@ -72,12 +73,14 @@ test("exact supplies within one city and store complete and reopen independently
   assert.equal(partial.progress.packed, partial.progress.plan);
   assert.equal(source(partial, first.id)?.packingComplete, true);
   assert.equal(source(partial, second.id)?.packingComplete, false);
+  assert.deepEqual(working(partial), [second.id]);
 
   await pack(second.position, 2);
   const complete = await snapshot();
   assert.equal(source(complete, first.id)?.packingComplete, true);
   assert.equal(source(complete, second.id)?.packingComplete, true);
   assert.equal(source(complete, otherStore.id)?.packingComplete, false);
+  assert.deepEqual(working(complete), []);
   assert.ok(complete.positions.every(position => position.boxed === 0));
   assert.equal(source(complete, first.id)?.schedule, undefined);
   assert.equal(source(complete, second.id)?.schedule, undefined);
@@ -88,6 +91,7 @@ test("exact supplies within one city and store complete and reopen independently
   const reopened = await snapshot();
   assert.equal(source(reopened, first.id)?.packingComplete, true);
   assert.equal(source(reopened, second.id)?.packingComplete, false);
+  assert.deepEqual(working(reopened), [second.id]);
 
   db.sqlite.prepare("update av2_supplies set source_active=0 where id=?").run(second.id);
   const archived = await snapshot();

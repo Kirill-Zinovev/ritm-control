@@ -22,6 +22,10 @@ export function directionLockState(sources: readonly Supply[]): "open" | "partia
   return current.every(source => source.sourceLocked) ? "locked" : "partial";
 }
 
+export function workingDirectionSources(direction: Supply): Supply[] {
+  return (direction.sources ?? [direction]).filter(source => source.sourceActive !== false && !source.packingComplete);
+}
+
 export function groupDirections(supplies: Supply[], selectedId: string | null) {
   const groups = new Map<string, Supply[]>();
   for (const s of supplies) {
