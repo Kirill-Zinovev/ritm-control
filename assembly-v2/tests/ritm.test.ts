@@ -221,9 +221,58 @@ test("RITM confirmed deletion archives every store of one shipment and prevents 
   const rows = c.db.sqlite.prepare("select source_active from av2_supplies where origin_shipment_id=?");
   assert.deepEqual(rows.all(id).map(r=>r.source_active),[0,0]);
   assert.deepEqual(rows.all(otherId).map(r=>r.source_active),[1,1]);
-  const archived = await c.state(sourceRow.id);
-  assert.equal(archived.works.length,1);
-  assert.equal(archived.positions[0].sourceActive,false);
+  const refreshed = await c.state(sourceRow.id);
+  assert.ok(refreshed.supplies.every(group => group.originShipmentId !== id));
+  assert.notEqual(refreshed.selectedSupplyId, sourceRow.id);
+  const history = await readWorkHistory(c.db.store, new URL(`https://assembly.test/api/work-history?supply=${sourceRow.id}`));
+  assert.equal(history.total,1);
+});
+
+test("a local feed retirement removes a completed imported job, keeps its carton and blocks late replay", async t => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  const at = Date.now() - 1000;
+  const part = (shipmentId: string): RitmSupply => ({ ...source(), shipmentId,
+    positions:[{ ...position("SKU-A", "box-printing", "1"), positionId: `${shipmentId}|box:11|uid:TEST-SKU-A`, quantity: 3 }] });
+  const box = part("RITM-BOX-11"), roll = part("RITM-ROLL-11");
+  const earlier = feed([box, roll], at);
+  c.setFeed(earlier);
+  assert.equal((await c.sync()).status, "synced");
+  const supply = (await c.state()).supplies.find(row => row.originShipmentId === box.shipmentId)!;
+  await c.cmd("employee.create", {name:"Тест"});
+  const initial = await c.state(supply.id);
+  const oid = initial.positions[0].id;
+  await c.cmd("work.save", {positionId:oid,employeeId:initial.employees[0].id,operation:"packing",qty:3});
+  await c.cmd("carton.create", {supplyId:supply.id});
+  const carton = (await c.state(supply.id)).cartons.find(item => item.state === "open")!;
+  await c.cmd("allocation.add", {positionId:oid,cartonId:carton.id,qty:3});
+  const before = await c.state(supply.id);
+  const historyUrl = new URL(`https://assembly.test/api/work-history?supply=${supply.id}`);
+  const beforeHistory = await readWorkHistory(c.db.store, historyUrl);
+  c.setFeed({...earlier, sourceRevision:at+1,sourceAt:new Date(at+1).toISOString(), retiredShipmentIds:[box.shipmentId]});
+  assert.equal((await c.sync()).status, "waiting");
+  assert.equal((await c.state(supply.id)).positions[0].sourceActive, true);
+  c.setFeed({...feed([roll], at + 1), retiredShipmentIds:[box.shipmentId]});
+  assert.equal((await c.sync()).status, "synced");
+  const revision = await c.db.revision();
+  assert.equal((await c.sync()).status, "synced");
+  assert.equal(await c.db.revision(), revision);
+  c.setFeed(feed([box, roll], at + 2));
+  assert.equal((await c.sync()).status, "synced");
+  for (const previous of [undefined,supply.id]) {
+    const roster = await c.state(previous);
+    assert.deepEqual(roster.supplies.map(item => item.originShipmentId), [roll.shipmentId]);
+    assert.notEqual(roster.selectedSupplyId, supply.id);
+    assert.deepEqual(roster.cartons.find(item => item.id === carton.id)?.items, before.cartons.find(item => item.id === carton.id)?.items);
+  }
+  const collector = await c.db.snapshot(supply.id, true, true) as Snapshot;
+  assert.ok(collector.supplies.every(group => group.originShipmentId !== box.shipmentId &&
+    (group.sources || []).every(member => member.originShipmentId !== box.shipmentId)));
+  assert.notEqual(collector.selectedSupplyId, supply.id);
+  const totals = c.db.sqlite.prepare("select p.source_active,t.packing,t.boxed from av2_positions p join av2_position_totals t on t.position_id=p.id where p.id=?").get(oid)!;
+  assert.deepEqual([totals.source_active,totals.packing,totals.boxed], [0,3,3]);
+  assert.equal(beforeHistory.total, 1);
+  assert.deepEqual(await readWorkHistory(c.db.store, historyUrl), beforeHistory);
 });
 
 test("unchanged complete feed skips writes; conflicting content still reaches revision validation", async t => {

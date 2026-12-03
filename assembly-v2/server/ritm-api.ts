@@ -173,6 +173,13 @@ function validateFeed(value: unknown): asserts value is RitmFeed {
       new Set(f.activeShipmentIds).size === f.activeShipmentIds.length,
     "Не подтверждён реестр поставок РИТМ.",
   );
+  if (f.retiredShipmentIds !== undefined) {
+    const active = new Set(f.activeShipmentIds);
+    check(Array.isArray(f.retiredShipmentIds) && f.retiredShipmentIds.every(id =>
+      typeof id === "string" && ritmShipmentId(id) && !active.has(id)) &&
+      new Set(f.retiredShipmentIds).size === f.retiredShipmentIds.length,
+    "РИТМ не подтвердил снятые с работы поставки.");
+  }
   check(
     Array.isArray(f.supplies) &&
       f.supplies.length <= 1000 &&
@@ -326,6 +333,17 @@ export async function syncRitm(
       return readRitmStatus(store, env);
     }
     const issues: RitmIssue[] = [...feed.issues];
+    if (feed.retiredShipmentIds?.length) {
+      const todo = await store.all<{ shipmentId: string }>(
+        `select j.value shipment_id from json_each(?) j left join av2_ritm_links l on l.shipment_id=j.value
+         where coalesce(json_extract(l.payload,'$.confirmedDeleted'),0)=0 order by j.value`,
+        [JSON.stringify(feed.retiredShipmentIds)],
+      );
+      for (let offset = 0; offset < todo.length; offset += 1000) {
+        const ids = todo.slice(offset, offset + 1000).map(row => row.shipmentId);
+        await db.command("ritm.retireConfirmed", {ids}, `ritm:retired-feed:${await digest(JSON.stringify(ids))}`, "ritm-service");
+      }
+    }
     for (const source of feed.supplies) {
       const ownership = await syncRow(store);
       check(

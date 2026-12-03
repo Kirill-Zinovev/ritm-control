@@ -50,6 +50,7 @@ export interface RitmFeed {
   sourceRevision: number;
   sourceAt: string;
   activeShipmentIds: string[];
+  retiredShipmentIds?: string[];
   supplies: RitmSupply[];
   issues: RitmIssue[];
 }

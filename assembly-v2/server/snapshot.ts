@@ -55,7 +55,9 @@ export async function readDirectorySnapshot(store: SqlStore): Promise<Snapshot> 
     progress:{plan:0,packed:0},positions:[],works:[],cartons:[],dispatches:[],exports:[]};
 }
 const usable =
-  "s.is_demo=0 and exists(select 1 from av2_positions p where p.supply_id=s.id)";
+  `s.is_demo=0 and exists(select 1 from av2_positions p where p.supply_id=s.id)
+   and not exists(select 1 from av2_ritm_links removed where removed.shipment_id=s.origin_shipment_id
+     and json_extract(removed.payload,'$.confirmedDeleted')=1)`;
 const rosterSql = `select s.id,s.external_id,s.origin_shipment_id,s.source_active,s.title,s.market,s.store,s.destination,s.source_version,
   coalesce(json_extract(l.payload,'$.locked'),0) source_locked,
   json_extract(l.payload,'$.schedule') schedule,
@@ -76,8 +78,8 @@ function readRoster(rows: RosterRow[]): Supply[] {
   }));
 }
 const selected = `coalesce((select s.id from av2_supplies s where ${usable} and s.id=?),
- (select s.id from av2_supplies s join av2_work w on w.supply_id=s.id where ${usable} and s.origin_shipment_id is not null order by w.created_at desc,w.id desc limit 1),
- (select s.id from av2_supplies s where ${usable} order by s.created_at desc,s.id desc limit 1))`;
+ (select s.id from av2_supplies s join av2_work w on w.supply_id=s.id where ${usable} and s.origin_shipment_id is not null and s.source_active=1 order by w.created_at desc,w.id desc limit 1),
+ (select s.id from av2_supplies s where ${usable} and s.source_active=1 order by s.created_at desc,s.id desc limit 1))`;
 
 export async function readWorkspaceSnapshot(
   store: SqlStore,
