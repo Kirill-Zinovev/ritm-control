@@ -1175,6 +1175,58 @@ test('delete-roll rejects a group containing recorded work and keeps the unprint
   assert.deepEqual(work.map(entry=>entry.operation),['print']);
 });
 
+test('delete-roll with an article selection removes only untouched selected assignments in one roll', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(true),h.admin);
+  const {cookie}=await h.login('roll');
+  const send=(command,items,options={})=>h.call(write,{
+    department:'roll',supplyId:rollSupply,command,requestId:randomUUID(),items,...options,
+  },use(cookie));
+  const created=await send('create',[
+    {rowId:'b',name:'д13',quantity:1,count:2,expectedPlan:2,expectedAllocated:0},
+    {rowId:'c',name:'д13',quantity:3,count:1,expectedPlan:3,expectedAllocated:0},
+  ]);
+  assert.equal(created.status,200);
+  const [b,c]=created.value.patches;
+  const printed=await send('work',[
+    {rowId:'b',rollId:b.rolls[0].id,quantity:1,expectedQuantity:1,expectedActual:0},
+  ],{operation:'print'});
+  assert.equal(printed.status,200);
+  const article=(row,roll=row.rolls[0])=>({rowId:row.id,rollId:roll.id,revision:row.workRevision});
+  const selected=article(c);
+  const other=printed.value.patches[0];
+  const selection={selection:'articles'};
+  assert.equal((await send('delete-roll',[selected],{selection:'wrong'})).status,409);
+  assert.equal((await send('delete-roll',[{...selected,revision:0}],selection)).status,409);
+  assert.equal((await send('delete-roll',[selected,article(other,other.rolls[1])],selection)).status,409);
+  assert.equal((await send('delete-roll',[article(other)],selection)).status,409);
+
+  h.sql.prepare("UPDATE printing_positions SET payload=json_set(payload,'$.rolls[0].cutterStart',json(?)) WHERE supply_id=? AND row_id='b'")
+    .run(JSON.stringify({id:randomUUID(),at:'2026-12-03T08:00:00Z'}),rollSupply);
+  const cutting=await send('delete-roll',[selected],selection);
+  assert.equal(cutting.status,409);
+  assert.match(cutting.value.message,/взят в порезку/);
+  h.sql.prepare("UPDATE printing_positions SET payload=json_remove(payload,'$.rolls[0].cutterStart') WHERE supply_id=? AND row_id='b'")
+    .run(rollSupply);
+
+  const readRows=async()=> (await h.call(list+'roll&supply='+rollSupply,null,use(cookie))).value.rows;
+  const [retainedBefore,selectedBefore]=await readRows();
+  assert.deepEqual(selectedBefore.rolls,c.rolls);
+  const requestId=randomUUID();
+  const removed=await send('delete-roll',[selected],{...selection,requestId});
+  assert.equal(removed.status,200);
+  assert.deepEqual(removed.value.patches.map(row=>[row.id,row.workRevision,row.printed,row.cut,row.rolls]),[
+    ['c',2,0,0,[]],
+  ]);
+  const [retainedAfter,selectedAfter]=await readRows();
+  assert.deepEqual(retainedAfter,retainedBefore);
+  assert.deepEqual([selectedAfter.plan,selectedAfter.rolls],[3,[]]);
+  assert.deepEqual((await send('delete-roll',[selected],{...selection,requestId})).value,removed.value);
+  assert.equal((await send('delete-roll',[selected],{requestId})).status,409);
+  const work=(await h.call(list+'roll&journal=1',null,use(cookie))).value.work;
+  assert.deepEqual(work.filter(entry=>entry.operation==='roll-remove-article').map(entry=>entry.rollId),[selected.rollId]);
+});
+
 test('corrections preserve historical rolls and the planned cap for imported overages', ()=>{
   const row={id:'r',article:'SKU-OLD',plan:10,printed:10,cut:10,rolls:[
     {id:'live',name:'д1',quantity:15,printed:15,cut:15},

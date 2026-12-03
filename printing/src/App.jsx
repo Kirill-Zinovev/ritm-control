@@ -49,7 +49,11 @@ const rollQueueEmpty = {
   printing:'Нет назначенных рулонов с остатком печати.',
   completed:'Нет артикулов с завершённой печатью.',
 };
-const journalRollOperations = {'roll-edit':'Изменение рулона','roll-delete':'Удаление рулона'};
+const journalRollOperations = {
+  'roll-edit':'Изменение рулона',
+  'roll-delete':'Удаление рулона',
+  'roll-remove-article':'Артикул убран из рулона',
+};
 
 function pendingOperation(key) {
   try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; }
@@ -671,24 +675,26 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       .filter(part => rollGroupKey(part,warehouseStock) === key)
       .map(part => ({row,part})));
     if (!parts.length) return null;
-    if (parts.some(({part}) => part.legacyOnly)) return {error:'В составе рулона есть архивная запись.'};
-    if (parts.some(({part}) => part.printed > 0 || part.cut > 0 || part.cutterStart)) {
-      return {error:'Удаление доступно до начала печати или порезки по всему рулону.'};
-    }
-    if (parts.length > MAX_ROLLS || parts.some(({row,part}) => !Number.isSafeInteger(row.workRevision) || !rollCanDelete(part))) {
-      return {error:'РИТМ не подтвердил, что рулон можно удалить. Обновите поставку.'};
+    const articles = new Map();
+    for (const {row,part} of parts) {
+      if (!articles.has(row.id)) articles.set(row.id,{rowId:row.id,article:row.article,quantity:0,items:[],error:''});
+      const article = articles.get(row.id);
+      article.quantity += part.quantity;
+      article.items.push({rowId:row.id,revision:row.workRevision,rollId:part.id});
+      if (part.legacyOnly) article.error = 'Архивная запись';
+      else if (part.printed > 0 || part.cut > 0) article.error ||= 'Уже есть печать или порезка';
+      else if (!rollCanDelete(part) || !Number.isSafeInteger(row.workRevision)) article.error ||= 'Обновите поставку';
     }
     return {
-      items:parts.map(({row,part}) => ({rowId:row.id,revision:row.workRevision,rollId:part.id})),
-      count:new Set(parts.map(({row}) => row.id)).size,
-      quantity:parts.reduce((sum,{part}) => sum+part.quantity,0),
+      articles:[...articles.values()],
+      cutterStarted:parts.some(({part}) => part.cutterStart),
     };
   }
 
-  async function saveRollDeletion(items) {
+  async function saveRollDeletion(items, selection) {
     if (blocked || !canDeleteRoll || !id) throw new Error('Откройте актуальную поставку перед удалением рулона.');
-    const reply = await sendWork({supplyId:id,command:'delete-roll',requestId:crypto.randomUUID(),items});
-    return reply.message || 'Рулон удалён.';
+    const reply = await sendWork({supplyId:id,command:'delete-roll',requestId:crypto.randomUUID(),items,selection});
+    return reply.message || (selection ? 'Артикулы убраны из рулона.' : 'Рулон удалён.');
   }
 
   const batchSummary = results => {

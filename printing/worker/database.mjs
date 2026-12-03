@@ -311,7 +311,7 @@ async function writeCorrection(db, request) {
 const rollMemberKey = ({rowId,rollId}) => JSON.stringify([rowId,rollId]);
 const changedRoll = 'Состав рулона изменился. Обновите поставку и проверьте его снова.';
 
-function rollDeletionPlan(group, positions, items) {
+function rollDeletionPlan(group, positions, items, selectedArticles) {
   const [first]=items;
   const warehouse=group.kind==='stock' && group.stock_destination==='warehouse';
   const anchor=positions.get(first.rowId);
@@ -326,18 +326,25 @@ function rollDeletionPlan(group, positions, items) {
     const groupRolls=row.rolls.filter(roll=>rollGroupKey(roll,warehouse)===key);
     if (!groupRolls.length) continue;
     if (row.id!==rowId) throw workError(changedRoll);
+    if (selectedArticles && groupRolls.some(roll=>roll.cutterStart)) {
+      throw workError('Рулон уже взят в порезку. Состав изменить нельзя.');
+    }
     const ids=new Set();
     for (const roll of groupRolls) {
       const item=selected.get(rollMemberKey({rowId,rollId:roll.id}));
+      if (!item && selectedArticles) continue;
       if (!item || item.revision!==revision || ids.has(roll.id)) throw workError(changedRoll);
-      if (!rollCanDelete(roll)) throw workError('Удаление доступно для рулонов без отметок печати и порезки.');
+      if (!rollCanDelete(roll)) throw workError(selectedArticles
+        ? 'Убрать можно позиции без отметок печати и порезки.'
+        : 'Удаление доступно для рулонов без отметок печати и порезки.');
       ids.add(roll.id);
       facts.push({
-        operation:'roll-delete',correction:true,article:row.article,employee:'',
+        operation:selectedArticles ? 'roll-remove-article' : 'roll-delete',correction:true,article:row.article,employee:'',
         rollId:roll.id,rollName:roll.name,unit:'pieces',quantity:roll.quantity,
         before:roll.quantity,after:0,area:null,
       });
     }
+    if (!ids.size) continue;
     if (row.rolls.some(roll=>ids.has(roll.id) && rollGroupKey(roll,warehouse)!==key)) throw workError(changedRoll);
     changes.push({row:{...row,rolls:row.rolls.filter(roll=>!ids.has(roll.id))},revision});
   }
@@ -349,10 +356,15 @@ function rollDeletionPlan(group, positions, items) {
 }
 
 async function writeRollDeletion(db, request) {
-  const {requestId,items,supplyId}=request;
-  const payload=[supplyId,'delete-roll',items], signature=digest(payload);
+  const {requestId,items,supplyId,selection}=request;
+  const selectedArticles=selection==='articles';
+  const payload=[supplyId,'delete-roll',items];
+  if (selectedArticles) payload.push(selection);
+  const signature=digest(payload);
   const confirmed=patches=>response({
-    message:'Рулон удалён. Количество снова доступно для распределения.',
+    message:selectedArticles
+      ? 'Выбранные позиции убраны из рулона. Количество снова доступно для распределения.'
+      : 'Рулон удалён. Количество снова доступно для распределения.',
     patches,
   });
   try {
@@ -367,7 +379,7 @@ async function writeRollDeletion(db, request) {
         }));
       }
       if (group?.department!=='roll' || group.status!=='open') return reject('Откройте активную поставку Рулонной печати.');
-      const plan=rollDeletionPlan(group,positions,items);
+      const plan=rollDeletionPlan(group,positions,items,selectedArticles);
       const applied=await commit(db,group,[{...plan,id:requestId,payload,signature}]);
       if (applied.size) return confirmed(plan.changes.map(({row,revision})=>workPatch(row,revision+1)));
     }

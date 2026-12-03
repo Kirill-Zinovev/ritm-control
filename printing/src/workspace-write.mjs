@@ -43,10 +43,13 @@ export function prepareCloudWrite(request) {
   const scope = {department,supplyId,command,checking:request.checking === true};
   if (command === 'correct') return prepareCorrection(request,scope);
   if (command === 'delete-roll') {
-    if (department !== 'roll' || !uuid(requestId) || items.some(item =>
+    const {selection}=request;
+    if (department !== 'roll' || (selection!==undefined && selection!=='articles') ||
+      !uuid(requestId) || items.some(item =>
       !shortText(item?.rowId,240) || !shortText(item.rollId,120) || !nonnegative(item.revision)) ||
       new Set(items.map(item => JSON.stringify([item.rowId,item.rollId]))).size !== items.length) return null;
-    return {...scope,requestId,items:items.map(({rowId,rollId,revision})=>({rowId,rollId,revision}))};
+    return {...scope,requestId,...(selection && {selection}),
+      items:items.map(({rowId,rollId,revision})=>({rowId,rollId,revision}))};
   }
   if (items.some(item => !shortText(item?.rowId,240) || !positive(item.quantity))) return null;
   const rollBatch = department === 'roll' && command === 'work-many';

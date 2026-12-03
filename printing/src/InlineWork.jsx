@@ -1,7 +1,7 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { BoxEmployee, showAmount } from './BatchWork.jsx';
 import { PrintingCorrection } from './PrintingCorrection.jsx';
-import { boxPrintUsesIntake, boxWorkRemaining, isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintUsesIntake, boxWorkRemaining, isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 export function Meter({label, value, plan, cut = false}) {
   return <span className={'meter'+(cut?' cut':'')} title={label}>
@@ -10,25 +10,54 @@ export function Meter({label, value, plan, cut = false}) {
   </span>;
 }
 
-function RollDeleteControl({roll, deletion, blocked, onDelete}) {
+function RollDeleteControl({roll, rowId, deletion, blocked, onDelete}) {
   const dialog = useRef(null);
   const headingId = useId();
   const descriptionId = useId();
+  const [mode, setMode] = useState('');
+  const [selected, setSelected] = useState(() => new Set());
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const title = rollTitle(roll);
+  const chooseArticles = mode === 'articles';
+  const {articles,cutterStarted} = deletion;
+  const itemCount = articles.reduce((count,article) => count + article.items.length,0);
+  const blockedArticles = articles.some(article => article.error);
+  const canDeleteWhole = !cutterStarted && !blockedArticles && itemCount <= MAX_ROLLS;
+  const canChoose = !cutterStarted && articles.length > 1 && articles.some(article => !article.error);
+  const chosen = chooseArticles ? articles.filter(article => !article.error && selected.has(article.rowId)) : articles;
+  const choices = chosen.flatMap(article => article.items);
+  const quantity = chosen.reduce((sum,article) => sum + article.quantity,0);
+  const canConfirm = chooseArticles
+    ? canChoose && choices.length > 0 && choices.length <= MAX_ROLLS
+    : canDeleteWhole;
 
-  function open() {
+  useEffect(() => {
+    if (mode && dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, [mode]);
+
+  function open(nextMode) {
     setError('');
-    dialog.current.showModal();
+    setMode(nextMode);
+    setSelected(new Set(articles.filter(article => article.rowId === rowId && !article.error).map(article => article.rowId)));
+  }
+
+  function toggle(id) {
+    setSelected(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setError('');
   }
 
   async function remove() {
-    if (blocked || deleting) return;
+    if (blocked || deleting || !canConfirm) return;
     setDeleting(true);
     setError('');
     try {
-      await onDelete(deletion.items);
+      await onDelete(choices, chooseArticles ? 'articles' : undefined);
       dialog.current?.close();
     } catch (failure) {
       setError(failure.message || 'Не удалось удалить рулон.');
@@ -37,20 +66,39 @@ function RollDeleteControl({roll, deletion, blocked, onDelete}) {
     }
   }
 
-  if (deletion.error) return <p className="quiet">{deletion.error}</p>;
+  if (!canDeleteWhole && !canChoose) return <p className="quiet">
+    {cutterStarted ? 'Рулон уже взят в порезку.' :
+      blockedArticles ? articles.find(article => article.error).error + '.' :
+        'Слишком большой состав рулона для удаления.'}
+  </p>;
   return <div className="roll-delete-control">
-    <button className="outline roll-delete-action" type="button" disabled={blocked}
-      onClick={open} aria-label={'Удалить рулон ' + title}>Удалить рулон</button>
+    {canChoose && <button className="outline" type="button" disabled={blocked}
+      onClick={() => open('articles')}>Убрать артикулы</button>}
+    {canDeleteWhole && <button className="outline roll-delete-action" type="button" disabled={blocked}
+      onClick={() => open('whole')} aria-label={'Удалить рулон ' + title}>Удалить рулон</button>}
     <dialog className="roll-delete-dialog" ref={dialog} aria-labelledby={headingId} aria-describedby={descriptionId}
-      aria-busy={deleting} onCancel={event => { if (deleting) event.preventDefault(); }}>
-      <h2 id={headingId}>Удалить рулон «{title}»?</h2>
-      <p id={descriptionId}>Позиции в этой поставке — <strong>{deletion.count}</strong>.
-        После удаления можно заново назначить <strong>{showAmount(deletion.quantity)} шт.</strong></p>
+      aria-busy={deleting} onClose={() => setMode('')} onCancel={event => { if (deleting) event.preventDefault(); }}>
+      <h2 id={headingId}>{chooseArticles ? 'Убрать артикулы из рулона' : 'Удалить рулон'} «{title}»?</h2>
+      {chooseArticles ? <>
+        <p id={descriptionId}>Отметьте позиции, которые нужно убрать.</p>
+        <fieldset className="roll-delete-articles" disabled={blocked || deleting}>
+          <legend className="sr-only">Артикулы рулона</legend>
+          {articles.map(article => <label className="roll-delete-article" key={article.rowId}>
+            <input type="checkbox" checked={selected.has(article.rowId)} disabled={!!article.error}
+              onChange={() => toggle(article.rowId)}/>
+            <span><strong>{article.article}</strong>{article.error && <small>{article.error}</small>}</span>
+            <span>{showAmount(article.quantity)} шт.</span>
+          </label>)}
+        </fieldset>
+        <p role="status">Выбрано <strong>{chosen.length} поз.</strong> Освободится <strong>{showAmount(quantity)} шт.</strong></p>
+        {choices.length > MAX_ROLLS && <p className="notice error">Выберите меньше позиций за один раз.</p>}
+      </> : <p id={descriptionId}>Позиции в этой поставке — <strong>{articles.length}</strong>.
+        После удаления можно заново назначить <strong>{showAmount(quantity)} шт.</strong></p>}
       {error && <p className="notice error" role="alert">{error}</p>}
       <div className="roll-delete-actions">
         <button className="outline" type="button" disabled={deleting} onClick={() => dialog.current.close()}>Отмена</button>
-        <button className="outline roll-delete-action" type="button" disabled={blocked || deleting}
-          onClick={remove}>{deleting ? 'Удаляем…' : 'Удалить рулон'}</button>
+        <button className="outline roll-delete-action" type="button" disabled={blocked || deleting || !canConfirm}
+          onClick={remove}>{deleting ? 'Удаляем…' : chooseArticles ? 'Убрать выбранные' : 'Удалить рулон'}</button>
       </div>
     </dialog>
   </div>;
@@ -145,11 +193,14 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
     setError(null);
   }
 
-  async function deleteRoll(items) {
-    const message = await onDeleteRoll(items);
-    setRollId('');
-    setDraft({});
-    selectOperation('print');
+  async function deleteRoll(items, selection) {
+    const removingCurrent = items.some(item => item.rowId === row.id && item.rollId === current?.id);
+    const message = await onDeleteRoll(items, selection);
+    if (removingCurrent) {
+      setRollId('');
+      setDraft({});
+      selectOperation('print');
+    }
     setInfo(message);
   }
 
@@ -185,8 +236,8 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
           </div>;
         })}
       </div> : <p>{row.rolls ? 'Рулоны ещё не назначены.' : 'Список рулонов недоступен в текущем чтении.'}</p>}
-      {deletion && <RollDeleteControl key={JSON.stringify([current.id,deletion.items,deletion.error])}
-        roll={current} deletion={deletion} blocked={blocked} onDelete={deleteRoll}/>}
+      {deletion && <RollDeleteControl key={JSON.stringify([current.id,deletion])}
+        roll={current} rowId={row.id} deletion={deletion} blocked={blocked} onDelete={deleteRoll}/>}
     </>}
     {working && current?.legacyOnly && <p className="quiet">Рулон из истории.</p>}
     {working && !isRoll && !readOnly && supply.status === 'open' && !available &&
