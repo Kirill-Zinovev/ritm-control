@@ -75,7 +75,7 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true}={}) {
+function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true, layoutRegistry}={}) {
   const sql=new DatabaseSync(dbFile);
   t.after(()=>sql.close());
   if (initialize) {
@@ -90,6 +90,7 @@ function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', 
     return [key,{salt,hash:scryptSync(pin,salt,32).toString('hex')}];
   }));
   const env={DB:binding(sql),PRINTING_IMPORT_KEY:'b'.repeat(64),PRINTING_PINS:JSON.stringify({version:1,pins})};
+  if (layoutRegistry !== undefined) env.PRINTING_LAYOUT_REGISTRY=layoutRegistry;
   if (kpiConfigured) env.PRINTING_KPI_READ_KEY='e'.repeat(64);
   if (cutterConfigured) env.PRINTING_CUTTER_PIN=JSON.stringify({...pins.cutter,employee:'Резчик теста'});
   async function call(route, body, headers={}, method=body ? 'POST' : 'GET') {
@@ -1022,6 +1023,51 @@ test('catalog retry remains pending during backoff and resumes after a temporary
   await Promise.all(jobs.splice(0));
   assert.equal(h.sql.prepare('SELECT size FROM printing_catalog_cards WHERE sku_key=?').get('SKU-B').size,'40×60 мм');
   assert.equal((await refreshCatalog(db,token,false,ctx)).refreshing,false);
+});
+
+test('the verified layout registry decorates Roll detail, previews and search without changing saved work', async t=>{
+  const layoutRegistry=JSON.stringify({version:1,capturedAt:at,articles:['  SKU-É ','SKU-ALIAS','SKU-PRESENT']});
+  const h=host(t,{layoutRegistry});
+  await transferPrinting(snapshot(true),h.admin);
+  const roll=use((await h.login('roll')).cookie);
+  const box=use((await h.login('box')).cookie);
+  const setRow=h.sql.prepare("UPDATE printing_positions SET payload=json_patch(payload,?) WHERE supply_id=? AND row_id=?");
+  setRow.run(JSON.stringify({article:'  sku-e\u0301  ',layout:'unknown'}),rollSupply,'b');
+  setRow.run(JSON.stringify({layout:'available'}),rollSupply,'c');
+  const addRollPosition=h.sql.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut)
+    VALUES (?,?,?, ?,1,0,0)`);
+  const cases=[
+    ['new','SKU-PRESENT','unknown',undefined,'available'],
+    ['newly-available','SKU-PRESENT','missing',undefined,'available'],
+    ['not-registered','SKU-D','unknown',undefined,'missing'],
+    ['alias','SKU-ALIAS(OZ)','unknown',undefined,'unknown'],
+    ['direct-link','SKU-LINK','missing','https://fixture.layout.test/print','available'],
+    ['saved-missing','SKU-OLD','missing',undefined,'missing'],
+  ];
+  cases.forEach(([id,article,layout,layoutUrl],i)=>addRollPosition.run(rollSupply,id,i+2,
+    JSON.stringify({id,article,layout,layoutUrl,plan:1,printed:0,cut:0,rolls:[]})));
+  const afterSeed=h.sql.prepare('SELECT * FROM printing_positions ORDER BY supply_id,row_id').all();
+  const workBefore=h.sql.prepare('SELECT * FROM printing_receipts').all();
+  const route=list+'roll&supply='+encodeURIComponent(rollSupply);
+  for (const suffix of ['', '&preview=1']) {
+    const result=await h.call(route+suffix,null,roll);
+    assert.equal(result.status,200);
+    assert.deepEqual(result.value.rows.map(row=>[row.id,row.layout]),[
+      ['b','available'],['c','available'],...cases.map(([id,,,,expected])=>[id,expected]),
+    ]);
+    assert.equal(result.value.rows.find(row=>row.id==='direct-link').layoutUrl,'https://fixture.layout.test/print');
+  }
+  const search=await h.call(list+'roll&search=SKU-D',null,roll);
+  assert.equal(search.value.hits.find(hit=>hit.rowId==='not-registered').layout,'missing');
+  const legacyBox=await h.call(list+'box&supply='+encodeURIComponent(boxSupply),null,box);
+  assert.equal(legacyBox.value.rows[0].layout,undefined);
+  assert.deepEqual(h.sql.prepare('SELECT * FROM printing_positions ORDER BY supply_id,row_id').all(),afterSeed);
+  assert.deepEqual(h.sql.prepare('SELECT * FROM printing_receipts').all(),workBefore);
+
+  const invalid=host(t,{layoutRegistry:JSON.stringify({version:1,capturedAt:at,articles:[]})});
+  await transferPrinting(snapshot(),invalid.admin);
+  const invalidRoll=use((await invalid.login('roll')).cookie);
+  assert.equal((await invalid.call(route,null,invalidRoll)).value.rows[0].layout,undefined);
 });
 
 test('article search shows current progress from other supplies in the signed-in department', async t=>{

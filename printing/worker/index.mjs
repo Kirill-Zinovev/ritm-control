@@ -8,6 +8,7 @@ import { printingFbsFboReport, printingFbsFboSheets } from './fbs-fbo-sheets.mjs
 import { json, readJson, sameOriginJson } from './http.mjs';
 import { databaseBackup, databaseBackupPath } from './database-backup.mjs';
 import { printingCutter } from './cutter.mjs';
+import { printingLayoutRegistry } from './layout-registry.mjs';
 
 async function printingOwnerAccount(request, expectedHash) {
   const email = request.headers.get('oai-authenticated-user-email')?.trim().toLowerCase();
@@ -71,14 +72,15 @@ export default {
         if (session.department!==url.searchParams.get('department')) return json({message:'Войдите в свой участок по PIN.'},401);
         const id=url.searchParams.get('supply');
         if (id!=null && !validSupplyId(id)) return json({message:'Некорректная поставка.'},400);
+        const layoutRegistry=session.department==='roll' ? printingLayoutRegistry(env.PRINTING_LAYOUT_REGISTRY) : null;
         const search=url.searchParams.get('search');
         if (search!=null) {
           const completedOnly=session.department==='box' && url.searchParams.get('completed')==='1';
-          const result=await searchPrintingPositions(db,session.department,id,search,completedOnly);
+          const result=await searchPrintingPositions(db,session.department,id,search,completedOnly,layoutRegistry);
           return json(result.value,result.status);
         }
         const preview=url.searchParams.get('preview')==='1';
-        const result=await printingFeed(db,session.department,{id,preview,journal:!id&&url.searchParams.get('journal')==='1'});
+        const result=await printingFeed(db,session.department,{id,preview,layoutRegistry,journal:!id&&url.searchParams.get('journal')==='1'});
         if (result.status===200 && result.value.supplies && session.department==='box' && localSheetAccounting) {
           result.value.fbsFboSheets=true;
           result.value.fboSupplySheets=true;

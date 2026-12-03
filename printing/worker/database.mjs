@@ -3,6 +3,7 @@ import { boxStockScope, boxWorkComplete, matchesArticle, normalize, rollCanDelet
 import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs';
 import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
+import { withRegisteredLayout } from './layout-registry.mjs';
 
 const selectSupply='SELECT id,name,department,status,market,kind,stock_destination,stock_created_at FROM printing_supplies WHERE id=? AND retired=0';
 const selectEmployees='SELECT id,name FROM printing_employees ORDER BY sort_order';
@@ -14,15 +15,17 @@ const response = (value,status=200) => ({value,status});
 const reject = message => response({rejected:true,message},409);
 const knownSupply = group => group && ['open','completed'].includes(group.status);
 
-export async function searchPrintingPositions(db, department, excludedId, input, completedOnly = false) {
+export async function searchPrintingPositions(db, department, excludedId, input, completedOnly = false, layoutRegistry) {
   const query = normalize(input);
   if (query.length > 160) return response({message:'Введите артикул или часть названия.'},400);
   if (!query) return response({hits:[],total:0});
+  const layoutFields = layoutRegistry ? `
+      json_extract(p.payload,'$.layout') AS layout, json_extract(p.payload,'$.layoutUrl') AS layoutUrl,` : '';
   const {results} = await db.prepare(`
     SELECT p.supply_id AS supplyId,s.name AS supplyName,s.market,p.row_id AS rowId,
       s.kind,s.stock_destination,s.stock_created_at,p.stock_archived,
       json_extract(p.payload,'$.article') AS article,json_extract(p.payload,'$.name') AS name,
-      json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,
+      json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,${layoutFields}
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine
@@ -51,16 +54,18 @@ export async function searchPrintingPositions(db, department, excludedId, input,
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,extension,kind,stock_destination,stock_created_at,stock_archived,taken,machine,...position} = hit;
-      return {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
+      const {market,catalogStore,extension,kind,stock_destination,stock_created_at,stock_archived,taken,machine,layout,layoutUrl,...position} = hit;
+      const result = {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
         ...(department==='box' ? {taken,machine} : {}),
         extension:extension || extensions.get(hit) || ''};
+      return layoutRegistry
+        ? withRegisteredLayout({...result,layout:layout ?? undefined,layoutUrl:layoutUrl || undefined},market,layoutRegistry) : result;
     }),
     total:exact.length+similar.length,
   });
 }
 
-export async function printingFeed(db, department, {id, journal=false, preview=false}={}) {
+export async function printingFeed(db, department, {id, journal=false, preview=false, layoutRegistry}={}) {
   if (journal) {
     const {results}=await db.prepare(`
       SELECT r.id,r.recorded_at,r.facts,s.name AS supplyName FROM printing_receipts r
@@ -110,8 +115,10 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
     ...(value.stock_archived ? {stockArchived:true} : {})}));
   const activeRows=rows.filter(row=>!row.stockArchived);
   const complete=summarize(group,activeRows.map(row=>progressFacts(row,department))).status!=='open';
+  const decorated=await decorateRows(db,group,rows);
   return response({
-    id,...groupScope(group),rows:await decorateRows(db,group,rows),employees:employees?.results??[],
+    id,...groupScope(group),rows:layoutRegistry ? decorated.map(row=>withRegisteredLayout(row,group.market,layoutRegistry)) : decorated,
+    employees:employees?.results??[],
     delivery:{market:group.market},detailsAvailable:true,cloud:true,partial:preview,
     correctionReady:!preview && knownSupply(group) && activeRows.length>0,
     writeReady:!preview && !complete && activeRows.some(row=>department==='roll' ? Array.isArray(row.rolls) : !!row.fingerprint),
