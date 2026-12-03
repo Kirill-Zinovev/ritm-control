@@ -97,10 +97,22 @@ test("the local Assembly feed retires only explicitly removed shipments and keep
 test("malformed or contradictory retirement data cannot deactivate Assembly shipments", () => {
   const feed = { activeShipmentIds: [shipmentId], supplies: [], issues: [] };
   const other = "RITM-SUPPLY-64158ddd-f9f1-49da-bd96-3391720a024a";
-  for (const retiredShipmentIds of [null, shipmentId, [42], ["RITM-BOX-123"], [shipmentId],
+  for (const retiredShipmentIds of [null, shipmentId, [42], ["RITM-BOX-a"], ["RITM-ROLL-"], [shipmentId],
     [other, other]]) {
     assert.throws(() => stageFeed({ ...feed, retiredShipmentIds }, [shipmentId], capturedAt), /архива Сборки/);
   }
+});
+
+test("imported box and roll sheet retirements remove exactly their identities across repeated merges", () => {
+  const removed = ["RITM-ROLL-1794", "RITM-BOX-2357"];
+  const kept = "RITM-ROLL-2357";
+  const feed = { activeShipmentIds:[], supplies:[], issues:[], retiredShipmentIds:removed };
+  const before = [...removed, kept];
+  const next = stageFeed(feed, before, capturedAt);
+  assert.deepEqual(next.activeShipmentIds, [kept]);
+  assert.deepEqual(next.retiredShipmentIds, removed);
+  assert.deepEqual(stageFeed(feed, next.activeShipmentIds, capturedAt), next);
+  assert.throws(() => stageFeed({...feed, activeShipmentIds:[removed[1]]}, before, capturedAt), /архива Сборки/);
 });
 
 test("Printing import retries retain live progress and fail closed on an identity conflict", async t => {

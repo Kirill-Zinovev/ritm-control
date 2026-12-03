@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { DEPARTMENTS, ProductionSupplyService, routeAssemblyCatalogLines, shipmentMarketplace } from "../../agent/productionSupplies.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
+import { importedRetirementTargets, productionShipmentId } from "./importedSupplyRetirement.js";
 import { projectLocalCatalogRoutes } from "./localCatalogRouteProjection.mjs";
 
 const kind = "local-production-supply";
@@ -85,7 +86,7 @@ const publicOperation = operation => operation.result;
 function supplyState(scope) {
   const operations = localOperations(scope);
   const retirements = localRetirements(scope);
-  const retiredIds = new Set(retirements.map(receipt => receipt.shipmentId));
+  const retiredIds = new Set(retirements.flatMap(receipt => receipt.shipmentIds || [receipt.shipmentId]));
   return { operations, retirements, retiredIds, active: operations.filter(operation => !retiredIds.has(operation.supply.id)) };
 }
 
@@ -95,16 +96,26 @@ export async function readLocalSupplyReceipts(store) {
   return { active, retiredIds, revision: scope.meta("localProductionRevision") };
 }
 
-export async function localProductionStatus(store) {
-  const scope = await store.localProductionScope();
-  const { active } = supplyState(scope);
+async function importedTargets(store, bindings, registry) {
+  const saved = await store.snapshot("printing");
+  const archive = withImportedProduction(saved?.value || {}, bindings.RITM_LOCAL_STOCK_SEED);
+  return importedRetirementTargets(archive, registry);
+}
+
+export async function localProductionStatus(store, bindings) {
+  const [scope, registry] = await Promise.all([store.localProductionScope(), store.readMeta("productionSupplies")]);
+  const { active, retiredIds } = supplyState(scope);
   const operations = [...scope.operations.values()].filter(row => row.kind === kind || row.kind === retirementKind)
     .slice(-100).reverse().map(({ value }) => publicOperation(value));
-  const busy = await store.leaseIsActive("production");
+  const [busy, imported] = await Promise.all([store.leaseIsActive("production"), importedTargets(store, bindings, registry)]);
+  const activeIds = new Set(active.map(operation => operation.supply.id));
+  const importedSupplies = imported.filter(({ id }) => !activeIds.has(id) && !retiredIds.has(id))
+    .map(({ id, name, parts }) => ({ id, name, parts }));
   return {
     ok: true, available: false, busy, mode: "local", reason: null, operations,
     production: {
       available: true, canDeleteSupply: true, busy, operations, supplies: active.reverse().map(operation => operation.supply),
+      importedSupplies,
     },
   };
 }
@@ -189,14 +200,14 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
   }, { waitMs: 5000, reportAdmission: true });
 }
 
-export async function retireLocalSupply(input, store, manager) {
+export async function retireLocalSupply(input, store, bindings, manager) {
   if (input?.action !== "deleteSupply" || Object.keys(input).sort().join(",") !== "action,explicitWriteApproval,name,operationId,shipmentId" ||
       input.explicitWriteApproval !== true || typeof input.operationId !== "string" || !idPattern.test(input.operationId) ||
-      typeof input.shipmentId !== "string" || !/^RITM-SUPPLY-[a-f0-9-]{36}$/i.test(input.shipmentId) || typeof input.name !== "string" ||
+      typeof input.shipmentId !== "string" || !productionShipmentId.test(input.shipmentId) || typeof input.name !== "string" ||
       !input.name.trim() || input.name.length > 100)
     throw new CloudError("local_production_delete_invalid", "Подтвердите точное название локальной поставки.", 400);
 
-  return store.withScope(scope => {
+  return store.withScope(async scope => {
     const { operationId, shipmentId, name } = input;
     const prior = scope.operations.get(retirementKind + ":" + operationId)?.value;
     if (prior?.shipmentId === shipmentId && prior.result.name === name) return publicOperation(prior);
@@ -207,20 +218,29 @@ export async function retireLocalSupply(input, store, manager) {
     if (retiredIds.has(shipmentId))
       throw new CloudError("local_production_already_retired", "Поставка уже снята с работы. Обновите список.", 409);
     const source = active.find(operation => operation.supply.id === shipmentId);
-    if (!source || source.supply.name !== name)
+    const imported = source ? null : (await importedTargets(store, bindings, scope.meta("productionSupplies")))
+      .find(supply => supply.id === shipmentId);
+    const target = source?.supply || imported;
+    if (!target || target.name !== name)
       throw new CloudError("local_production_supply_missing", "Локальная поставка с таким названием не найдена. Обновите список.", 404);
 
     const revision = Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1);
     const at = new Date(revision).toISOString();
+    const steps = source?.result.steps || target.parts.map((part, index) => ({
+      department: part.department, name: DEPARTMENTS[part.department].name, spreadsheetUrl: "",
+      rows: imported.partRows[index], status: "verified", message: null,
+    }));
     const result = {
       id: operationId, action: input.action, status: "verified", shipmentId, name, mode: "local",
-      sheetId: source.result.sheetId, rows: source.result.rows,
-      steps: source.result.steps, spreadsheetUrl: "", updatedAt: at, retryTarget: null,
+      sheetId: source ? source.result.sheetId : target.parts.find(part => part.department === "roll")?.sheetId ?? null,
+      rows: source?.result.rows ?? steps.reduce((total, part) => total + part.rows, 0),
+      steps, spreadsheetUrl: "", updatedAt: at, retryTarget: null,
       message: "Поставка снята с работы в РИТМе. Печать и Сборка обновят списки при синхронизации. Выработка сохранена.",
     };
     // Keep the original creation and journal identifiers for work records and reports.
     scope.putOperation(retirementKind, {
-      id: operationId, shipmentId, parts: source.supply.parts, manager, createdAt: at, updatedAt: at, result,
+      id: operationId, shipmentId, ...(imported && { shipmentIds: imported.shipmentIds }),
+      parts: target.parts, manager, createdAt: at, updatedAt: at, result,
     });
     scope.meta("localProductionRevision", revision);
     return result;

@@ -503,7 +503,9 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
       "box-printing": sourceId(bindings, "boxPrintingId"),
     },
   });
-  if (forAssembly && retirements.length) feed.retiredShipmentIds = retirements.map(receipt => receipt.shipmentId).sort();
+  if (forAssembly && retirements.length) {
+    feed.retiredShipmentIds = [...new Set(retirements.flatMap(receipt => receipt.shipmentIds || [receipt.shipmentId]))].sort();
+  }
   const result = await project(feed, snapshot.value, retirements);
   if (!await snapshotReadAllowed())
     fail(

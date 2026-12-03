@@ -971,7 +971,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (path === "/api/roll-supplies/status" || path === "/api/roll-supplies/operations") {
         methods(request, ["GET"]);
         if (url.searchParams.get("departmentMoves") === "1") return json({ ok: true, moves: [] });
-        return json(await localProductionStatus(store));
+        return json(await localProductionStatus(store, bindings));
       }
       if (path === "/api/roll-supplies/preview" || path === "/api/roll-supplies") {
         methods(request, ["POST"]);
@@ -982,7 +982,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         if (path.endsWith("/preview")) return json({ ok: true, preview: await previewLocalSupply(input, bindings, store, fetcher) });
         const manager = principal.displayName || principal.username || "РИТМ";
         const operation = input?.action === "deleteSupply"
-          ? await retireLocalSupply(input, store, manager)
+          ? await retireLocalSupply(input, store, bindings, manager)
           : await createLocalSupply(input, bindings, store, fetcher, manager);
         return json({ ok: true, operation });
       }

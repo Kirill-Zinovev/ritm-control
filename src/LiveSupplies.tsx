@@ -139,6 +139,11 @@ type SheetSummary = {
   cutMissingOrders: number;
   remainingPrint: number | null;
 };
+type SupplyForRetirement = {
+  id: string;
+  name: string;
+  parts: { department: string; sheetId: number; documentId?: string }[];
+};
 type WriterState = {
   mode?: "cloud" | "local";
   assemblyV2Sync?:{pending:number;failed:number;lastDeliveredAt:number|null};
@@ -161,11 +166,8 @@ type WriterState = {
     busy: boolean;
     canDeleteSupply?: boolean;
     operations: Operation[];
-    supplies?: {
-      id: string;
-      name: string;
-      parts: { department: string; sheetId: number }[];
-    }[];
+    supplies?: SupplyForRetirement[];
+    importedSupplies?: SupplyForRetirement[];
   } | null;
 };
 type Operation = {
@@ -214,6 +216,9 @@ type Props = {
   onArkadyWelcomeOpened?: () => void;
 };
 
+const supplySheetKey = (sheet: SupplySheet) =>
+  sheet.spreadsheetId ? `${sheet.sourceId}:${sheet.spreadsheetId}:${sheet.sheetId}` : `${sheet.sourceId}:${sheet.sheetId}`;
+
 function buildSummaries(live: LivePrinting | null): SheetSummary[] {
   if (!live) return [];
   return live.sheets
@@ -224,7 +229,8 @@ function buildSummaries(live: LivePrinting | null): SheetSummary[] {
       const orders = live.supplies.filter(
         (order) =>
           order.sheetId === sheet.sheetId &&
-          (!order.sourceId || order.sourceId === sheet.sourceId),
+          (!order.sourceId || order.sourceId === sheet.sourceId) &&
+          (!order.spreadsheetId || !sheet.spreadsheetId || order.spreadsheetId === sheet.spreadsheetId),
       );
       const cut = observedTotal(orders.map(rollCut));
       const area = plannedAreaTotal(orders);
@@ -895,6 +901,7 @@ export function LiveSuppliesWorkspace({
       .includes(search.trim().toLocaleLowerCase("ru-RU"));
   });
   const selected =
+    visible.find(summary => supplySheetKey(summary.sheet) === selectedId) ||
     visible.find(
       (summary) =>
         `${summary.sheet.sourceId}:${summary.sheet.sheetId}` === selectedId,
@@ -1103,6 +1110,11 @@ export function LiveSuppliesWorkspace({
       ),
     );
   const selectedProductionPart = !!selectedManagedSupply;
+  const selectedRetirableSupply = isLocal && selected
+    ? [...(writer?.production?.supplies || []), ...(writer?.production?.importedSupplies || [])].find(supply =>
+      supply.parts.some(part => part.department === selectedDepartment && part.sheetId === selected.sheet.sheetId &&
+        part.documentId === selected.sheet.spreadsheetId))
+    : selectedManagedSupply;
   const tabName = selected?.sheet.name;
   const tabId = selected?.sheet.sheetId;
   const tabSource = selected?.sheet.sourceId;
@@ -1155,7 +1167,7 @@ export function LiveSuppliesWorkspace({
       (selectedDepartment === "roll" &&
         selected.sheet.sourceId === "roll-printing"));
   const canDeleteWholeSupply = isLocal
-    ? !!writer?.production?.canDeleteSupply && !!selectedManagedSupply && !writer.busy && !busy
+    ? canReviewAttention && !!writer?.production?.canDeleteSupply && !!selectedRetirableSupply && !writer.busy && !busy
     : canDeleteSelected;
   const canSubmitDelete = deleteTarget?.wholeShipmentId ? canDeleteWholeSupply : canDeleteSelected;
   const removalSource = boxRemoval.pending && writer?.production?.supplies?.filter(s =>
@@ -2206,22 +2218,15 @@ export function LiveSuppliesWorkspace({
                 const lock = supplyLockState(controlIdsForSummary(summary, summaries, effectiveBoxLinks, live?.sheets || []), listLocks);
                 return (
                   <button
-                    className={`live-supply-list-item ${selected?.sheet.sheetId === summary.sheet.sheetId && selected?.sheet.sourceId === summary.sheet.sourceId ? "selected" : ""}${lock === "closed" ? " is-closed" : ""}`}
+                    className={`live-supply-list-item ${selected === summary ? "selected" : ""}${lock === "closed" ? " is-closed" : ""}`}
                     data-marketplace={
                       supplyMarketplace(summary.sheet.name)?.toLowerCase() ||
                       "neutral"
                     }
                     type="button"
-                    key={`${summary.sheet.sourceId}:${summary.sheet.sheetId}`}
-                    onClick={() =>
-                      setSelectedId(
-                        `${summary.sheet.sourceId}:${summary.sheet.sheetId}`,
-                      )
-                    }
-                    aria-pressed={
-                      selected?.sheet.sheetId === summary.sheet.sheetId &&
-                      selected?.sheet.sourceId === summary.sheet.sourceId
-                    }
+                    key={supplySheetKey(summary.sheet)}
+                    onClick={() => setSelectedId(supplySheetKey(summary.sheet))}
+                    aria-pressed={selected === summary}
                   >
                     <span
                       className={`live-supply-market ${marketplace === "WB" ? "wb" : marketplace === "Ozon" ? "ozon" : "unknown"}`}
@@ -2334,15 +2339,15 @@ export function LiveSuppliesWorkspace({
                           : "Удалить поставку"}
                       </Button>
                     ))}
-                    {selectedManagedSupply && <Button kind="danger" disabled={!canDeleteWholeSupply}
+                    {selectedRetirableSupply && (!isLocal || canReviewAttention) && <Button kind="danger" disabled={!canDeleteWholeSupply}
                       onClick={() => {
                         setDeleteTarget({
-                          name: selectedManagedSupply.name,
+                          name: selectedRetirableSupply.name,
                           sheetId: selected.sheet.sheetId,
                           department: selectedDepartment,
                           linked: true,
-                          wholeShipmentId: selectedManagedSupply.id,
-                          departments: selectedManagedSupply.parts.map(part => part.department),
+                          wholeShipmentId: selectedRetirableSupply.id,
+                          departments: selectedRetirableSupply.parts.map(part => part.department),
                         });
                         setDeleteConfirmation("");
                         setFormError("");
@@ -3476,7 +3481,7 @@ export function LiveSuppliesWorkspace({
         description={
           deleteTarget
             ? isLocal
-              ? `Поставка «${deleteTarget.name}» уйдёт из рабочих списков главного РИТМа, Рулонной печати, Бокса и Сборки. Записанная выработка и история сохранятся.`
+              ? `Поставка «${deleteTarget.name}» исчезнет из главного РИТМа, Рулонной печати, Бокса, Резчика и Сборки, включая завершённые. Выработка и история сохранятся.`
               : deleteTarget.wholeShipmentId
               ? `В рабочих таблицах будут удалены листы «${deleteTarget.name}» (${deleteTarget.departments?.map(department => department === "box" ? "Бокс" : "Рулонная печать").join(", ")}), включая скрытые. Поставка уйдёт из активной сборки. Удаление листов нельзя отменить.`
               : deleteTarget.linked

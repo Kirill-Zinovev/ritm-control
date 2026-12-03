@@ -141,7 +141,7 @@ export function stageFeed(feed, active, activatedAt, retired = new Set(),
   "Главный РИТМ передал неоднозначный состав.");
   const tombstones = feed.retiredShipmentIds === undefined ? [] : feed.retiredShipmentIds;
   required(Array.isArray(tombstones) &&
-    tombstones.every(id => typeof id === "string" && supplyId.test(id) && !all.has(id)) &&
+    tombstones.every(id => typeof id === "string" && (supplyId.test(id) || legacySupplyId.test(id)) && !all.has(id)) &&
     new Set(tombstones).size === tombstones.length,
   "Главный РИТМ не подтвердил список поставок для архива Сборки.");
   const excluded = new Set([...retired, ...tombstones]);

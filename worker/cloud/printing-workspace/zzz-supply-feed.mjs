@@ -241,9 +241,9 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
         } : facts;
       })),
     }));
-    const retiredSupplyIds = retirements.flatMap(receipt => receipt.parts
+    const retiredSupplyIds = [...new Set(retirements.flatMap(receipt => receipt.parts
       .filter(part => part.department === department)
-      .map(part => `${part.documentId}:${part.sheetId}`)).sort();
+      .map(part => `${part.documentId}:${part.sheetId}`)))].sort();
     return { ...metadata, supplies, ...(retiredSupplyIds.length && { retiredSupplyIds }) };
   }, true);
   return json(result);
