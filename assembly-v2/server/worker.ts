@@ -199,7 +199,7 @@ export default {
         const files = catalogFiles(env.BUCKET);
         return isLabels
           ? labelsApi(request, store, files, principal.role, actor)
-          : catalogApi(request, store, db, actor, files);
+          : catalogApi(request, store, db, actor, files, undefined, env.RITM_LOCAL_LAYOUT_CATALOG);
       }
       if (principal.role==="service") return json({error:"Служебный маршрут не разрешён."},403);
       const response = await api(request, db, actor, principal.role);

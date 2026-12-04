@@ -21,6 +21,7 @@ import {
   photoAllowed,
 } from "../shared/catalog";
 import { ozonArticle } from "../shared/ozon-shipment";
+import { withLayoutMultiplicities, type LayoutCatalogFetcher } from "./layout-catalog";
 import type {
   CatalogEntry,
   CatalogManifest,
@@ -164,6 +165,7 @@ export async function catalogApi(
   actor: string,
   files?: FileStore,
   remoteFetch: typeof fetch = fetch,
+  layoutCatalog?: LayoutCatalogFetcher,
 ): Promise<Response> {
   if (!actor) return json({ error: "Войдите в RITM Сборка." }, 401);
   const url = new URL(request.url);
@@ -258,8 +260,10 @@ export async function catalogApi(
       ) select before,after,created_at from edits order by depth`,[id]);
       return json({items:rows.map(r=>({before:JSON.parse(r.before),after:JSON.parse(r.after),createdAt:r.createdAt}))});
     }
-    if (request.method === "GET" && url.pathname === "/api/catalog")
-      return json(await catalogList(store, url));
+    if (request.method === "GET" && url.pathname === "/api/catalog") {
+      const page = await catalogList(store, url);
+      return json({ ...page, items: await withLayoutMultiplicities(page.items, layoutCatalog) });
+    }
     if (request.method === "GET" && url.pathname === "/api/catalog/entry") {
       const barcode = url.searchParams.get("barcode");
       if (barcode !== null) {
@@ -277,7 +281,8 @@ export async function catalogApi(
         const entry = await catalogDetail(store, importId, matches[0].entryId);
         if (entry?.barcode !== barcode || entry.market !== market || entry.store !== shop)
           return json({ error: "Карточка изменилась. Повторите проверку." }, 409);
-        return json({ status: "found", entry } satisfies CatalogHandoffLookup);
+        const [product] = await withLayoutMultiplicities([entry], layoutCatalog, true);
+        return json({ status: "found", entry: product } satisfies CatalogHandoffLookup);
       }
       const article = url.searchParams.get("sku");
       if (article !== null) {
@@ -300,7 +305,7 @@ export async function catalogApi(
             return json({ error: "Найдено несколько карточек. Выберите нужную в справочнике." }, 409);
           const [id, importId] = entries.entries().next().value!;
           const item = await catalogDetail(store, importId, id);
-          if (item) return json(item);
+          if (item) return json((await withLayoutMultiplicities([item], layoutCatalog, true))[0]);
           break;
         }
         return json({ error: "Карточка для этого артикула и магазина не найдена." }, 404);
@@ -310,7 +315,7 @@ export async function catalogApi(
         url.searchParams.get("import") ?? "",
         url.searchParams.get("id") ?? "",
       );
-      return item ? json(item) : json({ error: "Карточка не найдена." }, 404);
+      return item ? json((await withLayoutMultiplicities([item], layoutCatalog, true))[0]) : json({ error: "Карточка не найдена." }, 404);
     }
     if (url.pathname === "/api/catalog/source") {
       check(files, "Хранилище исходных файлов не подключено.");

@@ -8,6 +8,8 @@ import type { RitmFeed, RitmSupply, RitmPosition } from "../shared/ritm";
 import type { CatalogEntry } from "../shared/catalog";
 import type { Snapshot } from "../shared/model";
 import { fixture } from "./fixtures";
+import { catalogApi } from "../server/catalog-api";
+import type { LayoutCatalogFetcher } from "../server/layout-catalog";
 const id = "RITM-SUPPLY-00000000-0000-4000-8000-000000000001";
 const env = {
   RITM_ASSEMBLY_V2_FEED_URL:
@@ -700,6 +702,60 @@ test("the production catalog returns updated product details via the existing se
   assert.equal(updated.entries[0].machine, "XEROX");
   assert.equal(updated.entries[0].unitsPerBox, 50);
   assert.equal((await (await call("ritm-service", false)).json()).entries[0].name, undefined);
+});
+
+test("catalog reads use confirmed layout multiplicities by exact card and extension without writing them", async t => {
+  const roll = { ...catalog("SKU-A", "1"), printExtension: "CBI", rollMultiplicity: "6", xeroxMultiplicity: "7" };
+  const xerox = catalog("SKU-B", "2");
+  const variant = { ...catalog("SKU-A(OZ)", "1"), printExtension: "CBI", rollMultiplicity: "8" };
+  const c = await context([roll, xerox, variant]);
+  t.after(() => c.db.sqlite.close());
+  const requests: { article: string; extension: string }[][] = [];
+  const layout: LayoutCatalogFetcher = { async fetch(request) {
+    assert.equal(request.url, "https://ritm-layout.internal/catalog");
+    assert.equal(request.method, "POST");
+    const { rows } = await request.json() as { rows: (typeof requests)[number] };
+    requests.push(rows);
+    return Response.json({ ok: true, rows: [
+      { article: "SKU-A", extension: "CBI", rollMultiple: 24, xeroxMultiple: -5 },
+      { article: "SKU-A(OZ)", extension: "X", rollMultiple: 100 },
+      { article: "SKU-B", extension: "", xeroxMultiple: 4 },
+      { article: "SKU-LATE", extension: "X", xeroxMultiple: 18 },
+      { article: "UNKNOWN", extension: "CBI", rollMultiple: 50 },
+    ].filter(row => rows.some(key => key.article === row.article)) });
+  } };
+  const catalogRead = async (path: string, lookup = layout) => (await catalogApi(
+    new Request(`https://assembly.test/api/catalog${path}`), c.db.store, c.db, "owner", undefined, undefined, lookup,
+  )).json();
+  const production = async (lookup = layout) => (await ritmApi(
+    new Request("https://assembly.test/api/ritm/production-catalog", { method: "POST",
+      body: JSON.stringify({ market: "OZON", articles: ["SKU-A", "SKU-A(OZ)", "SKU-B", "SKU-LATE", "UNKNOWN"] }) }),
+    c.db.store, c.db, "ritm-service", { RITM_LOCAL_LAYOUT_CATALOG: lookup },
+  )).json();
+  const item = await catalogRead("/entry?sku=SKU-A&market=OZON&store=1");
+  assert.deepEqual(requests[0], [{ article: "SKU-A", extension: "CBI" }]);
+  assert.deepEqual([item.rollMultiplicity, item.xeroxMultiplicity, item.storedLayoutMultiplicities], ["24", "7", { rollMultiplicity: "6" }]);
+  const list = await catalogRead("");
+  assert.deepEqual(list.items.map((row: CatalogEntry) => [row.sku, row.rollMultiplicity, row.xeroxMultiplicity]),
+    [["SKU-A", "24", "7"], ["SKU-A(OZ)", "8", ""], ["SKU-B", "", "4"]]);
+  const before = await production();
+  assert.deepEqual(new Map(before.entries.map((row: {article: string; rollMultiplicity: string; xeroxMultiplicity: string}) =>
+    [row.article, [row.rollMultiplicity, row.xeroxMultiplicity]])),
+    new Map([["SKU-A", ["24", "7"]], ["SKU-A(OZ)", ["8", ""]], ["SKU-B", ["", "4"]]]));
+
+  const late = { ...catalog("SKU-LATE", "2"), printExtension: "X" };
+  c.db.sqlite.prepare("insert into av2_catalog_products values(?,?,?,?,?,?,?,?,?,?,?)")
+    .run(late.id, late.market, late.store, late.sku, late.sku, late.machine, 0,
+      JSON.stringify(late), 1, "test", new Date().toISOString());
+  const added = await production();
+  assert.equal(added.entries.find((row: { article: string }) => row.article === "SKU-LATE")?.xeroxMultiplicity, "18");
+  assert.equal((await catalogRead("/entry?sku=SKU-LATE&market=OZON&store=2")).xeroxMultiplicity, "18");
+  const offline: LayoutCatalogFetcher = { async fetch() { throw new Error("disconnected"); } };
+  assert.equal((await catalogRead("/entry?sku=SKU-A&market=OZON&store=1", offline)).rollMultiplicity, "6");
+  assert.equal((await production(offline)).entries.find((row: { article: string }) => row.article === "SKU-A")?.rollMultiplicity, "6");
+  assert.equal(c.db.sqlite.prepare("select json_extract(data, '$.rollMultiplicity') as value from av2_catalog_entries where entry_id=?")
+    .get(roll.id)?.value, "6");
+  assert.equal(c.db.sqlite.prepare("select count(*) as count from av2_quality_repairs").get()?.count, 0);
 });
 
 test("connection API keeps owner/origin checks and never accepts a client-provided source URL", async (t) => {

@@ -1,6 +1,7 @@
 import { json, type Database } from "./api";
 import type { SqlStore, Statement } from "./database";
 import { catalogKey, digest, photoAllowed, type CatalogEntry } from "../shared/catalog";
+import { withLayoutMultiplicities, type LayoutCatalogFetcher } from "./layout-catalog";
 import { readRitmWorkReport } from "./work-history";
 import { readRitmDispatchReport } from "./ritm-dispatch-report";
 import { catalogRouteChanges, catalogRouteHold, catalogRouteProbe } from "./catalog-route-changes";
@@ -24,6 +25,7 @@ import {
 export interface RitmEnv {
   RITM_ASSEMBLY_V2_FEED_SECRET?: string;
   RITM_ASSEMBLY_V2_FEED_URL?: string;
+  RITM_LOCAL_LAYOUT_CATALOG?: LayoutCatalogFetcher;
 }
 const endpoint =
   "https://ritm-erp.zinovevkirill234.chatgpt.site/api/assembly-v2/feed";
@@ -587,14 +589,19 @@ export async function ritmApi(
       [catalog.activeCatalogId,JSON.stringify(photoIds)],
     ) : [];
     const photoById = new Map(photos.map(photo => [photo.photoId,photo.url]));
-    const entries = catalogRows.map(({row, entry}) => {
+    const products = catalogRows.map(({row, entry}) => {
       const matches = new Set(entry.aliases.map(alias => bySku.get(alias)).filter(Boolean));
+      return { row, entry: { ...entry, printExtension: entry.printExtension ?? (matches.size === 1 ? [...matches][0] : "") } };
+    });
+    const effective = await withLayoutMultiplicities(products.map(({entry}) => entry), env.RITM_LOCAL_LAYOUT_CATALOG);
+    const entries = products.map(({row}, index) => {
+      const entry = effective[index];
       const primaryPhoto = entry.photoUrl || (entry.photoId ? photoById.get(entry.photoId) : "");
       const photo = primaryPhoto && photoAllowed(primaryPhoto) ? primaryPhoto : entry.layoutPhotoUrl;
       return {
         article: row.alias, primary: !!row.isPrimary, store: entry.store,
         machine: entry.machine, sheetsPerUnit: entry.sheetsPerUnit, xeroxMultiplicity: entry.xeroxMultiplicity,
-        printExtension: entry.printExtension ?? (matches.size === 1 ? [...matches][0] : ""),
+        printExtension: entry.printExtension,
         rollMultiplicity: entry.rollMultiplicity,
         ...(includeProductDetails === true ? {
           name: entry.name, kind: entry.kind, size: entry.size, printFolder: entry.printFolder,

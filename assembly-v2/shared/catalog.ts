@@ -85,6 +85,7 @@ export interface CatalogEntry {
   issues: string[];
   rows: CatalogRow[];
 }
+export type CatalogMultiplicities = Pick<CatalogEntry, "rollMultiplicity" | "xeroxMultiplicity">;
 export interface CatalogChunk {
   kind: "entries" | "photos";
   part: number;
@@ -123,6 +124,7 @@ export interface CatalogPage {
 export interface CatalogDetail extends CatalogEntry {
   importId: string;
   photo: CatalogPhoto | null;
+  storedLayoutMultiplicities?: Partial<CatalogMultiplicities>;
 }
 
 export function capacity(

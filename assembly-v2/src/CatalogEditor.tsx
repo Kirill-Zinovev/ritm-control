@@ -55,7 +55,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const initial = item ?? initialDraft;
   const [product,setProduct]=useState<ManagedProduct>(() => {
     if (!item) return initialDraft ? { ...initialDraft } : emptyCatalogProduct();
-    const { thumbnailUrl: _thumbnailUrl, ...editable } = item;
+    const { thumbnailUrl: _thumbnailUrl, storedLayoutMultiplicities: _storedLayoutMultiplicities, ...editable } = item;
     return editable;
   });
   const [aliases,setAliases]=useState(item ? editableAliases(item) : '');
@@ -252,6 +252,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     try {
       const draft:ManagedProduct={...product,sku:normalizedSku,aliases:[normalizedSku,...aliases.split(/[,;\n]/).map(catalogKey).filter(Boolean)],unitsPerBox:capacity ? Number(capacity) : null,
         workNorms:Object.fromEntries(Object.entries(norms).map(([k,v])=>[k,v ? Number(v.replace(',','.')) : null]))};
+      for (const field of ['rollMultiplicity', 'xeroxMultiplicity'] as const) {
+        const stored = item?.storedLayoutMultiplicities?.[field];
+        if (stored !== undefined && draft[field] === item?.[field]) draft[field] = stored;
+      }
       if (identityChanged) draft.labelSha = null;
       if (newPhotoSource) {
         setUploading('photo');
