@@ -19,6 +19,10 @@ const caption = row => [departmentLabel[row.department] || row.department,row.ex
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
 const sourceMatches = (row, group) => row.sources?.some(source => source.kind === group.kind && source.id === group.id);
 const validFilePart = value => /^[\p{L}\p{N}._() -]+$/u.test(value) && !value.includes('..');
+const layoutDate = new Intl.DateTimeFormat('ru-RU', {
+  day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit',
+  hourCycle:'h23', timeZone:'Europe/Moscow',
+});
 
 function standaloneRows(value) {
   const rows = [];
@@ -30,21 +34,22 @@ function standaloneRows(value) {
     if (line.includes('\t')) {
       fields = line.split('\t').map(field => field.trim());
     } else {
-      const pair = trimmed.match(/^(.+?)\s*\(([^()]+)\)$/u) || trimmed.match(/^(\S+)\s+(\S+)$/u);
-      fields = pair?.slice(1) || [];
+      const suffix = trimmed.match(/^(.+?)\s*\(([^()]+)\)$/u);
+      const pair = suffix && !/^OZ$/iu.test(suffix[2]) ? suffix : trimmed.match(/^(\S+)\s+(\S+)$/u);
+      fields = pair?.slice(1) || [trimmed];
     }
     const [article = '', extension = '', ...extra] = fields.map(field => field.trim());
-    const header = first && line.includes('\t') && searchable(article) === 'артикул' &&
-      ['расширение','расширение печати'].includes(searchable(extension)) && !extra.some(Boolean);
+    const header = first && searchable(article) === 'артикул' &&
+      ['', 'расширение','расширение печати'].includes(searchable(extension)) && !extra.some(Boolean);
     first = false;
     if (header) return;
-    if (!article || !extension || extra.some(Boolean))
-      throw new Error(`Строка ${index + 1}. Укажите артикул и расширение, например MT0012.A0318(D).`);
-    if (article.length > 140 || extension.length > 48 || !validFilePart(article) || !validFilePart(extension))
-      throw new Error(`Строка ${index + 1}. Проверьте артикул и расширение для имени файла .cdr.`);
+    if (!article || extra.some(Boolean))
+      throw new Error(`Строка ${index + 1}. Укажите артикул. Расширение можно добавить второй колонкой.`);
+    if (article.length > 140 || !validFilePart(article) || (extension && (extension.length > 48 || !validFilePart(extension))))
+      throw new Error(`Строка ${index + 1}. Проверьте написание артикула и указанного расширения.`);
     rows.push({article, extension});
   });
-  if (!rows.length) throw new Error('Вставьте хотя бы один артикул с расширением.');
+  if (!rows.length) throw new Error('Вставьте хотя бы один артикул.');
   return rows;
 }
 
@@ -89,16 +94,29 @@ function LayoutRegistry({rows, selected, onSelect, catalog}) {
   </table>;
 }
 
+function LayoutDate({value}) {
+  const date = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(date) ? <time dateTime={value}>{layoutDate.format(date)} МСК</time> : null;
+}
+
 function LayoutProgress({row}) {
   if (row.source === 'import') return null;
   return <ol className="layout-progress" aria-label="Этапы макета">
+    {row.createdAt && <li data-state="done">
+      <strong>Задание создано</strong>
+      <LayoutDate value={row.createdAt}/>
+    </li>}
     <li data-state={row.status === 'designer' ? 'current' : 'done'}>
       <strong>Кирилл Хохлов</strong>
       <small>{row.status === 'designer' ? 'Готовит макет' : 'Передал на проверку'}</small>
+      {row.handedOffAt && (row.status === 'designer'
+        ? <small>Предыдущая передача · <LayoutDate value={row.handedOffAt}/></small>
+        : <LayoutDate value={row.handedOffAt}/>)}
     </li>
     {row.status !== 'designer' && <li data-state={row.status === 'review' ? 'current' : 'done'}>
       <strong>Константин Быков</strong>
       <small>{row.status === 'review' ? 'Проверяет макет' : 'Подтвердил макет'}</small>
+      <LayoutDate value={row.approvedAt}/>
     </li>}
   </ol>;
 }
@@ -152,6 +170,7 @@ function LayoutDetail({row, role, canEditApproved, onUpdate}) {
   const [xerox,setXerox] = useState(row.xeroxMultiple ?? '');
   const [comment,setComment] = useState('');
   const [copied,setCopied] = useState('');
+  const [fileExtension,setFileExtension] = useState('');
   const designer = role === 'designer' && row.status === 'designer';
   const reviewer = role === 'reviewer' && row.status === 'review';
   const multiple = (value) => value === '' ? undefined : Number(value);
@@ -191,8 +210,20 @@ function LayoutDetail({row, role, canEditApproved, onUpdate}) {
       <strong>Доработка{row.commentBy ? ' · '+row.commentBy : ''}</strong>
       <p>{row.comment}</p>
     </div>}
-    {designer && <button type="button" className="primary layout-handoff"
-      onClick={() => void onUpdate(row,'handoff')}>Передать на проверку</button>}
+    {designer && (row.extension
+      ? <button type="button" className="primary layout-handoff"
+        onClick={() => void onUpdate(row,'handoff')}>Передать на проверку</button>
+      : <form className="layout-handoff-fields" onSubmit={event => {
+        event.preventDefault();
+        const extension = fileExtension.trim();
+        void onUpdate(row,'handoff',extension ? {fileExtension:extension} : {});
+      }}>
+        <label>Расширение макета
+          <input value={fileExtension} onChange={event => setFileExtension(event.target.value)} maxLength={48}
+            autoComplete="off" spellCheck={false} placeholder="Укажите, если файлов несколько"/>
+        </label>
+        <button type="submit" className="primary layout-handoff">Передать на проверку</button>
+      </form>)}
     {reviewer && <form className="layout-review" onSubmit={review}>
       <fieldset>
         <legend>Кратность</legend>
@@ -248,9 +279,9 @@ function StandaloneLayoutForm({onCreate,onCancel}) {
     <fieldset disabled={busy}>
       <legend>Задание без поставки</legend>
       <div className="layout-create-field">
-        <label htmlFor="layout-articles">Артикулы и расширения</label>
-        <small id="layout-create-help" className="quiet">По одному на строку. Можно вставить две колонки из Excel.</small>
-        <textarea id="layout-articles" name="articles" rows={4} placeholder={'MT0012.A0318(D)\nAS0012.A6675(CBI)'} required
+        <label htmlFor="layout-articles">Артикулы</label>
+        <small id="layout-create-help" className="quiet">По одному артикулу на строку. Можно вставить колонку из Excel. Расширение необязательно.</small>
+        <textarea id="layout-articles" name="articles" rows={4} placeholder={'GI0001.A0018\nGI0001.A0019'} required
           autoComplete="off" spellCheck={false} autoFocus aria-describedby="layout-create-help"
           onChange={() => { setError(''); setNotice(''); }}/>
       </div>
@@ -266,7 +297,7 @@ function StandaloneLayoutForm({onCreate,onCancel}) {
 
 export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const params = new URLSearchParams(window.location.search);
-  const [tab,setTab] = useState('all');
+  const [tab,setTab] = useState(() => params.get('view') === 'catalog' ? 'catalog' : 'all');
   const [search,setSearch] = useState(() => params.get('article') || '');
   const [selected,setSelected] = useState(() => params.get('task') || '');
   const [sourceFilter,setSourceFilter] = useState(() => {
@@ -341,7 +372,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     setSearch('');
     switchTab('all');
     const url = new URL(window.location.href);
-    for (const key of ['sourceKind', 'sourceId', 'article', 'task']) url.searchParams.delete(key);
+    for (const key of ['sourceKind', 'sourceId', 'article', 'task', 'view']) url.searchParams.delete(key);
     window.history.replaceState(window.history.state, '', url);
   }
 
@@ -350,16 +381,42 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     setBusy(true);
     setFeedback(null);
     try {
-      const {task} = await layoutRequest({body:{action,article:row.article,extension:row.extension || '',expectedRevision:row.revision,...changes}});
-      if (action === 'edit-approved' && task) {
-        setSelected(keyFor(task));
-        setSnapshot(value => value?.view === view ? {
-          ...value,data:{...value.data,rows:value.data.rows.map(entry => keyFor(entry) === keyFor(task) ? {...entry,...task} : entry)},
-        } : value);
+      const {task,reused} = await layoutRequest({body:{action,article:row.article,extension:row.extension || '',expectedRevision:row.revision,...changes}});
+      if (task && (action === 'edit-approved' || action === 'handoff')) {
+        const oldKey = keyFor(row), nextKey = keyFor(task);
+        const catalogRecord = action === 'handoff' && task.source === 'import';
+        setSelected(nextKey);
+        if (catalogRecord) setTab('catalog');
+        else if (action === 'handoff' && tab !== 'all' && tab !== task.status) setTab('all');
+        if (sourceFilter && !sourceMatches(task, sourceFilter)) setSourceFilter(null);
+        if (oldKey !== nextKey || catalogRecord) {
+          setSearch(task.article);
+          const url = new URL(window.location.href);
+          url.searchParams.set('article',task.article);
+          url.searchParams.set('task',nextKey);
+          if (catalogRecord) url.searchParams.set('view','catalog');
+          if (sourceFilter && !sourceMatches(task, sourceFilter)) {
+            url.searchParams.delete('sourceKind');
+            url.searchParams.delete('sourceId');
+          }
+          window.history.replaceState(window.history.state,'',url);
+        }
+        setSnapshot(value => {
+          if (value?.view !== view) return value;
+          const known = value.data.rows.some(entry => keyFor(entry) === nextKey);
+          const rows = value.data.rows.flatMap(entry => {
+            const key = keyFor(entry);
+            if (key === nextKey) return [{...entry,...task}];
+            if (key !== oldKey) return [entry];
+            return known ? [] : [{...entry,...task}];
+          });
+          return {...value,data:{...value.data,rows}};
+        });
       }
       const notices = {handoff:'Макет передан на проверку.',return:'Макет возвращён Кириллу.',approve:'Макет подтверждён.',
         'edit-approved':'Кратность сохранена.'};
-      setFeedback({message:notices[action]});
+      const existing = {review:'Макет уже на проверке.',approved:'Макет уже подтверждён.'};
+      setFeedback({message:(action === 'handoff' && reused && existing[task?.status]) || notices[action]});
       refresh();
       return 'saved';
     } catch (failure) {

@@ -168,6 +168,11 @@
 }
 .layout-progress li[data-state="current"] { border-color: var(--accent); }
 .layout-progress small { color: var(--muted); }
+.layout-progress time {
+  color: var(--muted);
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+}
 .layout-remark {
   background: var(--notice-bg);
   padding: 10px 13px;
@@ -178,6 +183,9 @@
 .layout-multiples label,
 .layout-approved-edit { display: grid; min-width: 0; gap: 8px; }
 .layout-review > label { display: grid; gap: 8px; }
+.layout-handoff-fields,
+.layout-handoff-fields label { display: grid; min-width: 0; gap: 8px; }
+.layout-handoff-fields input { min-width: 0; width: 100%; }
 .layout-review fieldset {
   padding: 0 0 14px;
   margin: 0 0 4px;
