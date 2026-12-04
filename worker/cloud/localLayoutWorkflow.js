@@ -3,6 +3,7 @@ import { machineDepartment } from "../../agent/productionSupplies.js";
 import { printExtensionPattern } from "../../shared/productionRouting.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
+import { assemblyV2Configured } from "./assemblyV2Transport.js";
 import { setLayoutAvailability, setLayoutAvailabilityBatch } from "./layoutCatalogAvailability.js";
 import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
@@ -206,6 +207,20 @@ async function catalogExtensionsFor(bindings, articles, fetcher, options) {
 
 const confirmedCatalogExtension = extensions => extensions?.size === 1 ? [...extensions][0] : "";
 
+async function handoffCatalogCodes(bindings, articles, fetcher) {
+  if (!assemblyV2Configured(bindings)) return new Map();
+  const candidates = articles.filter(article => article.length <= 120);
+  const extensions = await catalogExtensionsFor(bindings, candidates, fetcher, { timeout: 2500 }).catch(() => {
+    throw new CloudError("layout_catalog_unavailable", "Не удалось сверить код печати со справочником. Повторите передачу на проверку.", 503);
+  });
+  const codes = new Map();
+  for (const [article, values] of extensions) {
+    const extension = confirmedCatalogExtension(values);
+    if (printExtensionPattern.test(extension)) codes.set(article, extension);
+  }
+  return codes;
+}
+
 async function registrationOptionsFor(bindings, article, fetcher) {
   if (article.length > 120) return [];
   const markets = await Promise.all(["OZON", "WB"].map(market =>
@@ -334,11 +349,16 @@ async function editLayoutCatalog(bindings, input, actor) {
   throw new CloudError("layout_employee_required", "Для этого действия войдите под своей учётной записью.", 403);
 }
 
-async function applyLocalLayoutAction(bindings, store, input, actor) {
+async function applyLocalLayoutAction(bindings, store, input, actor, fetcher) {
   if (input.action === "delete-layout") {
     const pair = layoutPair(input, true);
     const requestId = layoutActionId(actor, { ...input, ...pair });
     return { ok: true, ...await deleteLayoutEntry(bindings, { ...input, requestId }, { actor }) };
+  }
+  let catalogExtension;
+  if (input.action === "handoff" && actor.role === "designer") {
+    const { article } = layoutPair(input, true);
+    catalogExtension = (await handoffCatalogCodes(bindings, [article], fetcher)).get(article);
   }
   let clearMissingFilePath = false;
   if (input.action === "approve" && actor.role === "reviewer") {
@@ -373,7 +393,7 @@ async function applyLocalLayoutAction(bindings, store, input, actor) {
   return {
     ok: true,
     ...await applyLayoutAction(bindings, { ...input, requestId: layoutActionId(actor, input) }, {
-      actor, findFile: pair => findLayoutFile(bindings, pair), clearMissingFilePath,
+      actor, findFile: pair => findLayoutFile(bindings, pair), clearMissingFilePath, catalogExtension,
     }),
   };
 }
@@ -411,9 +431,10 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
   if (input?.action === "create-standalone") return Object.hasOwn(input, "rows")
     ? createStandaloneLayoutBatch(bindings, input, actor, fetcher) : createStandaloneLayout(bindings, input, actor, fetcher);
   if (input?.action === "handoff-batch") return handoffLayoutBatch(input, actor, {
+    catalogCodes: articles => handoffCatalogCodes(bindings, articles, fetcher),
     findFiles: targets => findLayoutBatchFiles(bindings, targets),
-    commit: (action, findFile) => applyLayoutAction(bindings,
-      { ...action, requestId: layoutActionId(actor, action) }, { actor, findFile }),
+    commit: (action, findFile, catalogExtension) => applyLayoutAction(bindings,
+      { ...action, requestId: layoutActionId(actor, action) }, { actor, findFile, catalogExtension }),
   });
   if (input?.action === "request") {
     await requestSourceLayouts(bindings, store, input.sourceKind, input.sourceId, actor);
@@ -423,7 +444,7 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
   if (input) {
     if (["edit-approved", "set-availability", "set-availability-batch"].includes(input.action))
       return editLayoutCatalog(bindings, input, actor);
-    return applyLocalLayoutAction(bindings, store, input, actor);
+    return applyLocalLayoutAction(bindings, store, input, actor, fetcher);
   }
   if (sourceKind || sourceId) {
     const current = await sourceRows(store, bindings, sourceKind, sourceId);

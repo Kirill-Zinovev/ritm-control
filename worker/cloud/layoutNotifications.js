@@ -42,10 +42,11 @@ export async function runLayoutIntake(bindings, store) {
 
 async function approvedDepartments(bindings, event, fetcher) {
   const sources = event.sources || [];
+  const recoded = sources.some(source => source.catalogRecoded === true);
   const linked = productionDepartments.filter(department => sources.some(source => source.department === department));
-  if (linked.length) return linked;
+  if (linked.length && !recoded) return linked;
   const { article, extension } = event.articles[0];
-  if (!sources.some(source => source.kind === "standalone") || !article || article.length > 120 || !extension) return [];
+  if ((!recoded && !sources.some(source => source.kind === "standalone")) || !article || article.length > 120 || !extension) return [];
   const catalog = await Promise.all(["OZON", "WB"].map(market =>
     readAssemblyProductionCatalog(bindings, market, [article], fetcher, { timeout: 2500 })));
   const normalize = value => String(value ?? "").trim().normalize("NFC").toUpperCase();
@@ -60,7 +61,9 @@ function approvedNoticeSources(event, approved, audience) {
   const sources = [...(event.sources || [])];
   if (approved.article === article && approved.extension === extension) sources.push(...approved.sources);
   const relevant = new Map();
-  for (const source of sources) {
+  for (const item of sources) {
+    // Keep the original supply/stock label while delivering the recoded file to its current section.
+    const source = item.catalogRecoded === true ? { ...item, department: audience[0] } : item;
     if (!audience.includes(source.department) && !(source.kind === "standalone" && !source.department)) continue;
     const key = JSON.stringify([source.kind, source.id, source.department || null]);
     if (!relevant.has(key)) relevant.set(key, source);

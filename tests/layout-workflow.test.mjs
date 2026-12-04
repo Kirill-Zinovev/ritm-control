@@ -215,6 +215,77 @@ test("Проверка файла вне транзакции не затира�
   assert.deepEqual((await readLayoutWorkflow(env)).tasks.map(x=>[x.status,x.revision]), [["review",2]]);
 });
 
+test("Передача после смены кода ищет новый CDR и сохраняет задание, ссылки и повтор команды", async t => {
+  const env = await setup(t);
+  const currentPair = { ...pair, extension: "X" };
+  const currentFile = String.raw`\\ZZZ\Макеты\AB0001.A0179(X).cdr`;
+  const stock = { kind: "stock", id: "stock:recode", name: "Запасы склад" };
+  const neighbor = { ...pair, extension: "D" };
+  await request(env, "initial", [roll, { ...neighbor, department: "box" }]);
+  const [before] = await lookupApprovedLayouts(env, [pair]);
+  const input = { ...pair, action: "handoff", expectedRevision: 1, requestId: "recoded", fileExtension: "G" };
+  const transfer = findFile => applyLayoutAction(env, input, { ...designer, catalogExtension: "X", findFile });
+  await assert.rejects(transfer(async wanted => {
+    assert.deepEqual(wanted, currentPair);
+    return { found: false };
+  }), { code: "layout_file_unconfirmed", message: /AB0001\.A0179\(X\)\.cdr/ });
+  await assert.rejects(transfer(async () => ({ found: true, path: file })), { code: "layout_file_unconfirmed" });
+
+  const result = await transfer(async wanted => {
+    assert.deepEqual(wanted, currentPair);
+    await request(env, "linked-during-probe", [{ ...pair, department: "box" }], stock);
+    return { found: true, path: currentFile };
+  });
+  assert.equal(result.task.createdAt, before.task.createdAt);
+  assert.equal(result.task.filePath, currentFile);
+  assert.deepEqual([result.task.extension, result.task.status, result.task.revision], ["X", "review", 2]);
+  const [former, recoded] = await lookupApprovedLayouts(env, [pair, currentPair]);
+  assert.deepEqual([former.task, former.deletedRevision], [null, 1]);
+  assert.deepEqual(result.task.sources, recoded.task.sources);
+  assert.deepEqual(recoded.task.sources.map(({ id, department }) => [id, department]), [[stock.id, "box"], [source.id, "roll"]]);
+  const history = await env.DB.prepare("SELECT snapshot FROM ritm_layout_deletions WHERE command_id=?").bind(input.requestId).first("snapshot");
+  assert.equal(JSON.parse(history).movedToExtension, "X");
+  assert.deepEqual((await readLayoutEvents(env)).map(event => [event.id, event.articles]), [
+    ["initial", [neighbor]], ["recoded", [currentPair]],
+  ]);
+  assert.deepEqual(await applyLayoutAction(env, input, { ...designer, catalogExtension: "D" }), result);
+
+  await request(env, "stale-intake", [roll], stock);
+  const [recreated] = await lookupApprovedLayouts(env, [pair]);
+  assert.equal(recreated.task.revision, 2);
+  await assert.rejects(applyLayoutAction(env, { ...input, requestId: "stale-handoff" }, designer), { code: "layout_conflict" });
+  const approved = await applyLayoutAction(env, { ...currentPair, action: "approve", expectedRevision: 2,
+    requestId: "approve-xerox", xeroxMultiple: 8 }, reviewer);
+  assert.deepEqual([approved.task.extension, approved.task.status, approved.task.xeroxMultiple], ["X", "approved", 8]);
+});
+
+test("Смена кода не перезаписывает отдельный макет и откатывается целиком при ошибке", async t => {
+  const env = await setup(t);
+  const currentPair = { ...pair, extension: "X" };
+  const currentFile = String.raw`\\ZZZ\Макеты\AB0001.A0179(X).cdr`;
+  await request(env, "initial");
+  await request(env, "separate", [currentPair]);
+  const input = { ...pair, action: "handoff", expectedRevision: 1, requestId: "recoded" };
+  const transfer = () => applyLayoutAction(env, input, { ...designer, catalogExtension: "X",
+    findFile: async () => ({ found: true, path: currentFile }) });
+  await assert.rejects(transfer(), { code: "layout_target_exists" });
+  assert.equal((await readLayoutWorkflow(env)).tasks.length, 2);
+  await deleteLayoutEntry(env, { ...currentPair, requestId: "remove-separate", expectedRevision: 1 }, reviewer);
+  env.DB.db.exec("CREATE TRIGGER reject_review BEFORE INSERT ON ritm_layout_events WHEN NEW.kind='review' BEGIN SELECT raise(ABORT,'fixture outbox offline'); END");
+  await assert.rejects(transfer(), /fixture outbox offline/);
+  const [former, current] = await lookupApprovedLayouts(env, [pair, currentPair]);
+  assert.deepEqual([former.task.status, former.task.revision, former.deletedRevision, current.task], ["designer", 1, undefined, null]);
+  assert.deepEqual((await readLayoutEvents(env)).map(event => event.id), ["initial"]);
+  env.DB.db.exec("DROP TRIGGER reject_review");
+  let winner;
+  const replay = await applyLayoutAction(env, input, { ...designer, catalogExtension: "X", findFile: async () => {
+    winner = await transfer();
+    return { found: true, path: currentFile };
+  } });
+  assert.deepEqual(replay, winner);
+  assert.deepEqual((await readLayoutEvents(env)).map(event => event.id), ["recoded"]);
+});
+
 test("Вне локальной базы не создаются таблицы участка", async t => {
   const db = new LocalD1();
   t.after(() => db.close());

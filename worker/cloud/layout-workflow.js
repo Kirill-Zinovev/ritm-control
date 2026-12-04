@@ -196,8 +196,13 @@ function transitionEvent(db, id, kind, now, article, extension) {
 }
 
 async function handoffResolvedLayout(db, { id, intent, before, readTask, extension, path, roll, xerox, now, person }) {
-  const { article } = before;
+  const { article, extension: previousExtension } = before;
   const target = await readTask(extension);
+  if (previousExtension && target) {
+    const saved = await receipt(db, id, intent);
+    if (saved) return saved;
+    throw new CloudError("layout_target_exists", "Для актуального кода уже есть отдельная запись макета. Откройте её в списке.", 409);
+  }
   const base = target || before;
   const readPast = async () => (await db.prepare(`SELECT ${deletedLayoutRevisionSql("?", "?")} AS revision`)
     .bind(article, extension).first()).revision;
@@ -209,7 +214,8 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
   const row = { ...base, sources: JSON.stringify(joined) };
   if (transfers) Object.assign(row, {
     extension, status: "review", revision: Math.max(base.revision, past) + 1,
-    roll_multiple: roll ?? base.roll_multiple, xerox_multiple: xerox ?? base.xerox_multiple,
+    roll_multiple: roll ?? (previousExtension ? null : base.roll_multiple),
+    xerox_multiple: xerox ?? (previousExtension ? null : base.xerox_multiple),
     file_path: path, handed_off_at: now, updated_at: now, updated_by: person.name,
   });
   const result = { task: taskFrom(row), eventId: transfers ? id : null, ...(transfers ? {} : { reused: true }) };
@@ -220,8 +226,8 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
   // The receipt reserves both row versions. A failed reserve aborts the entire rename.
   const reserve = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result)
     VALUES(?,?,(SELECT ? WHERE EXISTS (SELECT 1 FROM ritm_layout_workflow
-      WHERE article=? AND extension='' AND status='designer' AND source='manual' AND revision=?) AND ${targetSql}))`).bind(
-    id, intent, JSON.stringify(result), article, before.revision, ...targetArgs);
+      WHERE article=? AND extension=? AND status='designer' AND source='manual' AND revision=?) AND ${targetSql}))`).bind(
+    id, intent, JSON.stringify(result), article, previousExtension, before.revision, ...targetArgs);
   const statements = [reserve];
   if (!target) {
     statements.push(db.prepare(`INSERT INTO ritm_layout_workflow
@@ -239,19 +245,40 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
   statements.push(
     db.prepare(`INSERT INTO ritm_layout_sources(article,extension,kind,source_id,name,department,added_command)
       SELECT article,?,kind,source_id,name,department,added_command FROM ritm_layout_sources
-      WHERE article=? AND extension='' ON CONFLICT DO NOTHING`).bind(extension, article),
-    db.prepare("DELETE FROM ritm_layout_sources WHERE article=? AND extension=''").bind(article),
-    db.prepare("DELETE FROM ritm_layout_workflow WHERE article=? AND extension=''").bind(article),
+      WHERE article=? AND extension=? ON CONFLICT DO NOTHING`).bind(extension, article, previousExtension),
+    db.prepare(`UPDATE ritm_layout_commands SET result=json_set(result,'$.task.sources',json((
+      SELECT ${sourcesSql} FROM ritm_layout_workflow w WHERE w.article=? AND w.extension=?))) WHERE id=?`)
+      .bind(article, extension, id),
+  );
+  if (previousExtension) {
+    // Keep the old pair's revision and audit record while retaining pending notifications for other pairs.
+    const snapshot = { ...taskFrom(before), createdCommand: before.created_command, lastCommand: before.last_command,
+      movedToExtension: extension };
+    statements.push(
+      db.prepare(`INSERT INTO ritm_layout_deletions(article,extension,revision,command_id,deleted_at,deleted_by,snapshot)
+        SELECT w.article,w.extension,w.revision,?,?,?,json_set(?, '$.sources', json(${sourcesSql}))
+        FROM ritm_layout_workflow w WHERE w.article=? AND w.extension=?`)
+        .bind(id, now, person.name, JSON.stringify(snapshot), article, previousExtension),
+      db.prepare(`INSERT OR IGNORE INTO ritm_layout_deleted_event_rows(event_id,article,extension)
+        SELECT e.id,a.value->>'$.article',a.value->>'$.extension'
+        FROM ritm_layout_events e JOIN json_each(e.payload,'$.articles') a ON true
+        WHERE e.acknowledged_at IS NULL AND a.value->>'$.article'=? AND a.value->>'$.extension'=?`)
+        .bind(article, previousExtension),
+    );
+  }
+  statements.push(
+    db.prepare("DELETE FROM ritm_layout_sources WHERE article=? AND extension=?").bind(article, previousExtension),
+    db.prepare("DELETE FROM ritm_layout_workflow WHERE article=? AND extension=?").bind(article, previousExtension),
   );
   if (transfers) statements.push(transitionEvent(db, id, "review", now, article, extension));
   return execute(db, id, intent, statements, async () => {
-    const [current, exact] = await Promise.all([readTask(""), readTask(extension)]);
+    const [current, exact] = await Promise.all([readTask(previousExtension), readTask(extension)]);
     return current?.status === "designer" && current.revision === before.revision &&
       (target ? exact?.revision === target.revision && exact?.status === target.status : !exact && await readPast() === past);
   });
 }
 
-export async function applyLayoutAction(bindings, input, { actor, findFile, clearMissingFilePath = false } = {}) {
+export async function applyLayoutAction(bindings, input, { actor, findFile, catalogExtension, clearMissingFilePath = false } = {}) {
   const db = layoutDb(bindings);
   if (!Object.hasOwn(transitions, input?.action)) invalid("Неизвестное действие с макетом.");
   const transition = transitions[input.action];
@@ -271,7 +298,11 @@ export async function applyLayoutAction(bindings, input, { actor, findFile, clea
   if (saved) return saved;
   const readTask = taskReader(db, article);
   const before = await readTask(extension);
-  if (!before) throw new CloudError("layout_not_found", "Задание макета не найдено.", 404);
+  if (!before) {
+    const concurrent = await receipt(db, id, intent);
+    if (concurrent) return concurrent;
+    throw new CloudError("layout_not_found", "Задание макета не найдено.", 404);
+  }
   if (before.status !== transition.from || before.revision !== revision || before.source !== "manual") {
     const concurrent = await receipt(db, id, intent);
     if (concurrent) return concurrent;
@@ -281,12 +312,17 @@ export async function applyLayoutAction(bindings, input, { actor, findFile, clea
   let resolved = extension;
   if (input.action === "handoff") {
     if (typeof findFile !== "function") throw new CloudError("layout_files_unavailable", "Каталог файлов макетов недоступен.");
-    const found = await findFile({ article, extension: extension || choice });
+    const trusted = catalogExtension ? layoutPair({ article, extension: catalogExtension }).extension : "";
+    if (trusted && !printExtensionPattern.test(trusted)) invalid("Проверьте код расширения печати в справочнике.");
+    const expectedExtension = choice || trusted || extension;
+    const found = await findFile({ article, extension: expectedExtension });
     if (found?.ambiguous === true)
       throw new CloudError("layout_file_ambiguous", "Найдено несколько файлов .cdr. Укажите расширение нужного макета.", 409);
+    if (extension && expectedExtension !== extension && found?.found === false)
+      throw new CloudError("layout_file_unconfirmed", `В папке макетов не найден файл ${article}(${expectedExtension}).cdr.`, 409);
     path = checkedPath(found);
-    if (!extension) {
-      resolved = choice || layoutPair({ article, extension: found.extension ?? "" }, true).extension;
+    if (!extension || expectedExtension !== extension) {
+      resolved = expectedExtension || layoutPair({ article, extension: found.extension ?? "" }, true).extension;
       const expectedName = article + (resolved ? `(${resolved})` : "") + ".cdr";
       if (path.split("\\").at(-1).normalize("NFC").toUpperCase() !== expectedName.toUpperCase())
         throw new CloudError("layout_file_unconfirmed", "Имя файла .cdr не соответствует артикулу и расширению.", 409);

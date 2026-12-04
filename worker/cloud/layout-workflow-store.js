@@ -5,7 +5,7 @@ export const designExtensions = Object.freeze(["CB", "CBI", "CP", "CPB", "D", "G
 
 export const isDesignExtension = extension => designExtensions.includes(String(extension ?? "").trim().toUpperCase());
 export const isDesignSource = (extension, source) => isDesignExtension(extension) || source.catalogMissing === true ||
-  (!extension && source.kind === "standalone");
+  source.catalogRecoded === true || (!extension && source.kind === "standalone");
 export const isDesignTask = task => task.sources.some(source => isDesignSource(task.extension, source));
 
 const tables = [
@@ -100,13 +100,22 @@ export function taskFrom(row) {
   };
 }
 
+const requestedExtension = "j.value->>'$.extension'";
+const designExtensionValues = designExtensions.map(code => `'${code}'`).join(",");
+
+// Original request receipts keep a catalog-rekeyed source in the design workflow
+// even if its new code would not independently qualify for a new design task.
 export const sourcesSql = `(SELECT json_group_array(json_patch(json_object(
-  'id',source_id,'kind',kind,'name',name,'department',nullif(department,'')), CASE WHEN EXISTS (
-    SELECT 1 FROM ritm_layout_commands c JOIN json_each(c.intent,'$[3]') j ON true
+  'id',source_id,'kind',kind,'name',name,'department',nullif(department,'')), (
+    SELECT json_patch(
+      CASE WHEN max((${requestedExtension}=s.extension AND j.value->>'$.catalogMissing'=1)
+        OR (s.kind='standalone' AND ${requestedExtension}='')) THEN '{"catalogMissing":true}' ELSE '{}' END,
+      CASE WHEN max(${requestedExtension}=s.extension)=0 AND max(${requestedExtension}<>''
+        AND (${requestedExtension} IN (${designExtensionValues}) OR j.value->>'$.catalogMissing'=1))
+        THEN '{"catalogRecoded":true}' ELSE '{}' END)
+    FROM ritm_layout_commands c JOIN json_each(c.intent,'$[3]') j ON true
     WHERE c.id=added_command AND j.value->>'$.article'=s.article AND j.value->>'$.department'=s.department
-      AND ((j.value->>'$.extension'=s.extension AND j.value->>'$.catalogMissing'=1)
-        OR (s.kind='standalone' AND j.value->>'$.extension'=''))
-  ) THEN '{"catalogMissing":true}' ELSE '{}' END)) FROM
+  ))) FROM
   (SELECT s.* FROM ritm_layout_sources s WHERE s.article=w.article AND s.extension=w.extension
   ORDER BY kind,source_id,department) s)`;
 

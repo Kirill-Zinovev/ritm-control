@@ -659,6 +659,73 @@ test("the designer transfers a batch with one file lookup and keeps failures ind
   assert.equal((await reviewEvents()).length, 3);
 });
 
+test("an existing layout is handed off with the current catalog code from either action", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
+  const reviewer = { id: "reviewer", role: "manager", displayName: "Константин Быков" };
+  const source = { kind: "stock", id: "2b760633-b334-45a0-8236-476ed8001936", name: "Запасы склад · Заявка №6" };
+  const first = { article: "PT0003.A0007", extension: "CBI", department: "roll" };
+  const second = { article: "PT0003.A0008", extension: "CBI", department: "roll" };
+  const fallback = { article: "PT0003.A0009", extension: "CP", department: "roll" };
+  const catalog = new Map([[first.article, "X"], [second.article, "X"], [fallback.article, "CP"]]);
+  const files = [];
+  const file = (article, extension) => String.raw`\\ZZZ\печать\Бокс\!НОВЫЙ FBO` + `\\${article}(${extension}).cdr`;
+  let newFileReady = false;
+  let catalogUnavailable = false;
+  const matches = ({ article, extension }) => article === first.article && extension === "X" && !newFileReady
+    ? { found: false } : { found: true, extension, path: file(article, extension) };
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", ...assemblyCatalog,
+    RITM_LOCAL_LAYOUT_FILES: { fetch: async (target, init) => {
+      const request = JSON.parse(init.body);
+      if (target.endsWith("/find-batch")) {
+        files.push(request.rows);
+        return Response.json({ rows: request.rows.map(matches) });
+      }
+      files.push([request]);
+      return Response.json(matches(request));
+    } },
+  };
+  const fetcher = async (_url, init) => {
+    if (catalogUnavailable) return Response.json({ ok: false }, { status: 503 });
+    const { market, articles } = JSON.parse(init.body);
+    return Response.json({ ok: true, entries: market === "OZON"
+      ? articles.filter(article => catalog.has(article)).map(article => ({ article, printExtension: catalog.get(article) })) : [] });
+  };
+  await createLayoutRequests(bindings, { requestId: "before-catalog-edit", source, rows: [first, second, fallback] },
+    { actor: { id: "manager", role: "manager" } });
+  const invoke = (principal, input) => localLayoutApi({ bindings, principal, input, fetcher,
+    url: new URL("https://zzz:8671/api/layout-workflow") });
+  const handoff = { ...first, action: "handoff", expectedRevision: 1, catalogExtension: "D", fileExtension: "G" };
+  catalogUnavailable = true;
+  await assert.rejects(invoke(designer, handoff), { status: 503, code: "layout_catalog_unavailable" });
+  assert.equal(files.length, 0);
+  catalogUnavailable = false;
+  await assert.rejects(invoke(designer, handoff), { status: 409, code: "layout_file_unconfirmed" });
+  assert.deepEqual(files[0], [{ article: first.article, extension: "X" }]);
+  assert.equal((await invoke(reviewer)).rows.find(row => row.article === first.article).status, "designer");
+
+  newFileReady = true;
+  const { task } = await invoke(designer, handoff);
+  assert.equal(task.status, "review");
+  assert.equal(task.extension, "X");
+  assert.equal(task.filePath, file(first.article, "X"));
+  assert.equal(task.sources[0].id, source.id);
+  assert.ok(task.createdAt && task.handedOffAt);
+  const batch = await invoke(designer, { action: "handoff-batch", rows: [second, fallback].map(row => ({ ...row, expectedRevision: 1 })) });
+  assert.deepEqual(batch.rows.map(row => [row.ok, row.extension, row.task.extension]), [[true, "CBI", "X"], [true, "CP", "CP"]]);
+  assert.deepEqual(files[2], [{ article: second.article, extension: "X" }, { article: fallback.article, extension: "CP" }]);
+  assert.equal((await invoke(reviewer)).rows.find(row => row.article === first.article).extension, "X");
+
+  catalog.set(first.article, "D");
+  assert.deepEqual((await invoke(designer, handoff)).task, task);
+  assert.equal(files.length, 3);
+  assert.deepEqual((await readLayoutEvents(bindings)).filter(event => event.kind === "review")
+    .map(event => [event.article, event.extension, event.filePath]).sort(), [[first.article, "X", file(first.article, "X")],
+    [second.article, "X", file(second.article, "X")], [fallback.article, "CP", file(fallback.article, "CP")]]);
+});
+
 test("a standalone batch groups new work and links pending tasks without repeating notifications", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());

@@ -6,7 +6,8 @@ import { localBitrixStore } from "../worker/cloud/arkadyLocalBitrix.js";
 import { layoutApprovalRecipientsKey } from "../worker/cloud/bitrixSettings.js";
 import { sendLayoutNotifications } from "../worker/cloud/layoutNotifications.js";
 import { setLayoutAvailability } from "../worker/cloud/layoutCatalogAvailability.js";
-import { ackLayoutEvent, applyLayoutAction, createLayoutRequests, installLayoutWorkflow, readLayoutEvents } from "../worker/cloud/layout-workflow.js";
+import { ackLayoutEvent, applyLayoutAction, createLayoutRequests, installLayoutWorkflow, readLayoutEvents, readLayoutWorkflow } from "../worker/cloud/layout-workflow.js";
+import { isDesignTask } from "../worker/cloud/layout-workflow-store.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
@@ -219,6 +220,59 @@ test("a standalone approved layout uses the exact catalog route and waits if the
   assert.match(message, /Отдельное задание/u);
   assert.match(message, /Рулонная печать/u);
   assert.deepEqual(await readLayoutEvents(bindings), []);
+});
+
+test("a catalog-rekeyed layout reaches the reviewer and the new Xerox section with its original stock link", async t => {
+  const state = await fixture(t);
+  const { bindings, outbox } = state;
+  bindings.RITM_ASSEMBLY_V2_TARGET_URL = "https://assembly-v2.zinovevkirill234.chatgpt.site";
+  bindings.RITM_ASSEMBLY_V2_FEED_SECRET = "2".repeat(64);
+  await setReadyRecipients(outbox, ["301"], ["401"]);
+  const original = { article: "PT0003.A0007", extension: "CBI" };
+  const current = { ...original, extension: "X" };
+  const stock = { kind: "stock", id: "stock-96", name: "Запасы склад · Заявка №96" };
+  await state.create([{ ...original, department: "roll" }], stock);
+  await ackLayoutEvent(bindings, "create");
+  await applyLayoutAction(bindings, { action: "handoff", requestId: "catalog-rekey", expectedRevision: 1, ...original }, {
+    actor: { id: "designer", role: "designer", name: "Кирилл Хохлов" },
+    catalogExtension: current.extension,
+    findFile: async target => {
+      assert.deepEqual(target, current);
+      return { found: true, filePath: String.raw`\\ZZZ\печать\Бокс\PT0003.A0007(X).cdr` };
+    },
+  });
+  const { tasks: [review] } = await readLayoutWorkflow(bindings, { source: stock, tasksOnly: true });
+  assert.equal(review.status, "review");
+  assert.equal(review.extension, "X");
+  assert.equal(isDesignTask(review), true);
+  assert.deepEqual(review.sources, [{ ...stock, department: "roll", catalogRecoded: true }]);
+
+  const sent = [];
+  const fetcher = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith("user.get")) return Response.json({ result: users });
+    if (url.endsWith("/api/ritm/production-catalog")) {
+      assert.deepEqual(body.articles, [current.article]);
+      return Response.json({ ok: true, entries: body.market === "OZON"
+        ? [{ article: current.article, printExtension: current.extension, machine: "XEROX" }] : [] });
+    }
+    assert.ok(url.endsWith("imbot.message.add"));
+    sent.push(body);
+    return Response.json({ result: 600 + sent.length });
+  };
+  assert.equal(await state.send(fetcher, null), 1);
+  assert.equal(sent[0].DIALOG_ID, "102");
+  assert.match(sent[0].MESSAGE + JSON.stringify(sent[0].ATTACH || []), /PT0003\.A0007\(X\)\.cdr/u);
+
+  await applyLayoutAction(bindings, { action: "approve", requestId: "approve-rekey", expectedRevision: review.revision,
+    ...current, xeroxMultiple: 5 }, { actor: { id: "printing:box", role: "reviewer", name: "Бокс" } });
+  assert.equal(await state.send(fetcher, null), 1);
+  assert.equal(await state.send(fetcher, null), 0);
+  assert.deepEqual(sent.map(row => row.DIALOG_ID), ["102", "301"]);
+  const message = sent[1].MESSAGE + JSON.stringify(sent[1].ATTACH || []);
+  assert.match(message, /Бокс/u);
+  assert.match(message, /Запасы склад · Заявка №96/u);
+  assert.doesNotMatch(message, /Рулонная печать/u);
 });
 
 function assertCaption(caption, label, expectedPair, expectedSource) {
