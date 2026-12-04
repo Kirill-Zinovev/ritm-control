@@ -297,6 +297,8 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
   const reviewer = role === 'reviewer' && row.status === 'review';
   const multiple = (value) => value === '' ? undefined : Number(value);
   const file = row.fileName || row.filePath?.split(/[\\/]/).at(-1);
+  const catalogHandoffFile = designer && row.extension && row.catalogExtension && row.catalogExtension !== row.extension
+    ? `${row.article}(${row.catalogExtension}).cdr` : '';
   const handoffLabel = batchActive ? 'Передать этот макет на проверку' : 'Передать на проверку';
 
   async function copyPath() {
@@ -332,6 +334,10 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
     {row.comment && <div className="layout-remark">
       <strong>Доработка{row.commentBy ? ' · '+row.commentBy : ''}</strong>
       <p>{row.comment}</p>
+    </div>}
+    {catalogHandoffFile && <div className="layout-file">
+      <span className="quiet">Файл для проверки</span>
+      <strong>{catalogHandoffFile}</strong>
     </div>}
     {designer && (row.extension
       ? <button type="button" className="primary layout-handoff"
@@ -728,6 +734,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
         });
       } else if (task && (action === 'edit-approved' || action === 'handoff')) {
         const oldKey = keyFor(row), nextKey = keyFor(task);
+        const nextTask = action === 'handoff' && oldKey !== nextKey ? {catalogExtension: '',...task} : task;
         const catalogRecord = action === 'handoff' && task.source === 'import';
         setSelected(nextKey);
         if (catalogRecord) setTab('catalog');
@@ -752,9 +759,9 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           const known = value.data.rows.some(entry => keyFor(entry) === nextKey);
           const rows = value.data.rows.flatMap(entry => {
             const key = keyFor(entry);
-            if (key === nextKey) return [{...entry,...task}];
+            if (key === nextKey) return [{...entry,...nextTask}];
             if (key !== oldKey) return [entry];
-            return known ? [] : [{...entry,...task}];
+            return known ? [] : [{...entry,...nextTask}];
           });
           return {...value,data:{...value.data,rows}};
         });
