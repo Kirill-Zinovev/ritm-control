@@ -439,17 +439,19 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
 
 export async function readLayoutWorkspace(bindings, url, role, fetcher) {
   const view = url.searchParams.get("view");
-  const { tasks, catalog } = await readLayoutWorkflow(bindings, { search: url.searchParams.get("q") || "" });
+  const { tasks, catalog } = await readLayoutWorkflow(bindings, {
+    search: url.searchParams.get("q") || "", tasksOnly: view !== "catalog",
+  });
   const rows = view === "catalog" ? catalog : tasks.filter(isDesignTask);
-  const missing = rows.filter(row => (view === "catalog" || row.source === "manual") && !row.extension)
-    .map(row => row.article);
-  const extensions = await catalogExtensionsFor(bindings, missing, fetcher, { timeout: 2500 }).catch(() => new Map());
+  const articles = rows.map(row => row.article).filter(article => article.length <= 120);
+  const extensions = await catalogExtensionsFor(bindings, articles, fetcher, { timeout: 2500 }).catch(() => new Map());
   return {
     ok: true, role,
     rows: rows.map(row => {
-      const catalogExtension = !row.extension && confirmedCatalogExtension(extensions.get(row.article));
+      const catalogExtension = confirmedCatalogExtension(extensions.get(row.article));
       return {
-        ...row, status: row.status || "approved", ...(catalogExtension && { catalogExtension }),
+        ...row, status: row.status || "approved",
+        ...(catalogExtension && catalogExtension !== row.extension && { catalogExtension }),
         photoUrl: "/api/printing-layouts?view=photo&article=" + encodeURIComponent(row.article),
       };
     }),

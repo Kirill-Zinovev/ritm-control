@@ -1,0 +1,337 @@
+/* Each wallpaper carries the same tones into the working surfaces. */
+:root[data-ritm-wallpaper="botanical"] {
+  --palette-canvas: #becbb5;
+  --palette-nav: #e0ead9;
+  --palette-paper: #eef3e9;
+  --palette-paper-muted: #e4ecdf;
+  --palette-paper-hover: #dce8d7;
+  --palette-ink: #23372b;
+  --palette-muted: #465c4b;
+  --palette-accent: #286047;
+  --palette-accent-hover: #21503c;
+  --palette-link: #286047;
+  --palette-selected: #d4e5cf;
+  --palette-line: #bdcdb8;
+  --palette-line-strong: #8ea78b;
+}
+
+:root[data-ritm-wallpaper="architecture"] {
+  --palette-canvas: #aebcc4;
+  --palette-nav: #dce5eb;
+  --palette-paper: #e8eef2;
+  --palette-paper-muted: #dee8ee;
+  --palette-paper-hover: #d6e3ec;
+  --palette-ink: #213140;
+  --palette-muted: #455e70;
+  --palette-accent: #285b7c;
+  --palette-accent-hover: #204e6b;
+  --palette-link: #285b7c;
+  --palette-selected: #cbdeeb;
+  --palette-line: #b7c9d5;
+  --palette-line-strong: #819eaf;
+}
+
+:root[data-ritm-wallpaper="kraft"] {
+  --palette-canvas: #cfb99a;
+  --palette-nav: #e8dbc3;
+  --palette-paper: #f4ead7;
+  --palette-paper-muted: #eee0c7;
+  --palette-paper-hover: #ebdcc0;
+  --palette-ink: #392d21;
+  --palette-muted: #65513c;
+  --palette-accent: #784722;
+  --palette-accent-hover: #633b1d;
+  --palette-link: #784722;
+  --palette-selected: #e8d5b4;
+  --palette-line: #ceba9b;
+  --palette-line-strong: #a98d69;
+}
+
+:root[data-ritm-wallpaper="sea-map"] {
+  --palette-canvas: #aac3bc;
+  --palette-nav: #d9e7e2;
+  --palette-paper: #e6f0eb;
+  --palette-paper-muted: #dcebe6;
+  --palette-paper-hover: #d6e7df;
+  --palette-ink: #1f3a38;
+  --palette-muted: #3e5e5a;
+  --palette-accent: #1c6162;
+  --palette-accent-hover: #174e50;
+  --palette-link: #1c6162;
+  --palette-selected: #cbe4db;
+  --palette-line: #b0cbc1;
+  --palette-line-strong: #7a9e94;
+}
+
+:root[data-ritm-wallpaper="aurora"] {
+  --palette-canvas: #14232b;
+  --palette-nav: #19292d;
+  --palette-paper: #213439;
+  --palette-paper-muted: #283d40;
+  --palette-paper-hover: #30494a;
+  --palette-ink: #eaf5ee;
+  --palette-muted: #b6d2c7;
+  --palette-accent: #326356;
+  --palette-accent-hover: #2a5349;
+  --palette-link: #9ce0c5;
+  --palette-selected: #2d4d47;
+  --palette-line: #395350;
+  --palette-line-strong: #66877f;
+}
+
+:root[data-ritm-wallpaper="graphite"] {
+  --palette-canvas: #15181d;
+  --palette-nav: #1c2229;
+  --palette-paper: #262d35;
+  --palette-paper-muted: #303945;
+  --palette-paper-hover: #36434f;
+  --palette-ink: #eff3f7;
+  --palette-muted: #becbd7;
+  --palette-accent: #455e76;
+  --palette-accent-hover: #3c5269;
+  --palette-link: #b5cce6;
+  --palette-selected: #344756;
+  --palette-line: #424e5b;
+  --palette-line-strong: #657587;
+}
+
+:root[data-ritm-wallpaper="copper-night"] {
+  --palette-canvas: #211d1a;
+  --palette-nav: #201f20;
+  --palette-paper: #262323;
+  --palette-paper-muted: #302b29;
+  --palette-paper-hover: #3b322e;
+  --palette-ink: #efe9e0;
+  --palette-muted: #b9b0a8;
+  --palette-accent: #315a51;
+  --palette-accent-hover: #284b44;
+  --palette-link: #8cc6ac;
+  --palette-selected: #2a433b;
+  --palette-line: #4d423e;
+  --palette-line-strong: #77685f;
+}
+
+:root[data-ritm-wallpaper="night-city"] {
+  --palette-canvas: #1b192a;
+  --palette-nav: #222037;
+  --palette-paper: #2a293e;
+  --palette-paper-muted: #34334d;
+  --palette-paper-hover: #403c59;
+  --palette-ink: #f2eefc;
+  --palette-muted: #c7c0e0;
+  --palette-accent: #604883;
+  --palette-accent-hover: #513d70;
+  --palette-link: #d1bdff;
+  --palette-selected: #45395e;
+  --palette-line: #4c4762;
+  --palette-line-strong: #756a91;
+}
+
+:root[data-ritm-wallpaper] {
+  --ritm-teal: var(--palette-link);
+  --palette-glow: var(--palette-canvas);
+
+  & .ritm-backdrop { inset-inline-start: 0; }
+  & .ritm-backdrop::after {
+    background: linear-gradient(110deg, color-mix(in srgb, var(--bg) 35%, transparent),
+      color-mix(in srgb, var(--bg) 12%, transparent) 82%);
+  }
+  & .app--atmosphere .sidebar { background: color-mix(in srgb, var(--nav) 96%, transparent); }
+  & :is(.app--atmosphere, .page-header h1, .header-controls .date-control, .header-controls .date-control input,
+        .header-controls .segments button:not(.selected), .main-theme-trigger) { color: var(--text); }
+  & .header-controls .date-control input { background: var(--surface-muted); }
+  & .context-bar { background: var(--surface-muted); }
+  & :is(a.button.secondary, .text-button) { color: var(--palette-link); }
+  & .badge.neutral { background: var(--surface-muted); color: var(--muted); }
+  & .connection-steps b { background: var(--primary-soft); color: var(--palette-link); }
+  & :is(.ov-icon, .ov-machine-icon) { background: var(--primary-soft); color: var(--palette-link); }
+  & .ov-icon.is-teal { background: var(--success-bg); color: var(--success); }
+
+  & :is(.learning, .learning-guide) {
+    --learn-ink: var(--text);
+    --learn-muted: var(--muted);
+    --learn-line: var(--border);
+    --learn-blue: var(--primary);
+    --learn-focus: var(--focus-ring);
+    --learn-blue-soft: var(--primary-soft);
+    --learn-green: var(--success);
+    --learn-green-soft: var(--success-bg);
+  }
+  & :is(.learning-topics button, .learning-secondary:not(:disabled)):hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  & .learning .learning-topics button[aria-pressed="true"] {
+    background: var(--primary-soft);
+    color: var(--palette-link);
+  }
+  & .learning-primary:hover { background: var(--primary-hover); }
+
+  /* These feature-specific panels predate the shared surface tokens. */
+  & :is(.arkady-humor select, .arkady-layout-recipient-departments input,
+        .modal-content.arkady-whats-new, .arkady-whats-new__actions .button.secondary,
+        .welcome-dialog, .manager-temp-pin code,
+        .employee-metric, .employee-calendar-card, .employee-day-card, .employee-journal-card,
+        .printer-profile-toolbar, .assembly-toolbar, .assembly-team-panel, .assembly-detail-panel,
+        .assembly-roster, .assembly-kpis.is-compact, .assembly-detail-tabs,
+        .assembly-team-table tbody th, .production-article-row, .production-supply-card,
+        .production-articles-section, .production-controls, .production-control-article-results,
+        .printing-department-tabs, .assembly-only-preview, .box-fbs-fbo, .box-fbs-totals > div, .supply-write-confirmation,
+        .forecast-summary-item, .forecast-table, .forecast-calendar, .supply-calendar-overview-stage,
+        .supply-calendar-window-summary, .daily-supply-day, .daily-supply-card, .daily-supply-empty,
+        .learning-library, .learning-progress, .learning .learning-lesson, .learning-guide,
+        .learning-guide-footer, .live-supply-list.panel, .live-supply-list-item,
+        .shipment-hero-metrics, .shipment-hero .dp-supply-stats .dp-stat, .supply-overview-stage,
+        .directions-nav, .direction-summary, .directions-nav-item, .stock-routing-lane,
+        .stock-guide, .stock-file, .wh-dispatch-tabs, .wh-import, .wh-secondary) {
+    background: var(--surface);
+    color: var(--text);
+    border-color: var(--border);
+  }
+
+  & :is(.assembly-select-wrap select, .assembly-chart-controls select, .assembly-history-filters select,
+        .assembly-date-range input, .assembly-search, .assembly-button-secondary,
+        .production-search, .production-control-form input, .production-control-form select,
+        .production-control-form textarea, .production-control-article-search, .assembly-only-form input,
+        .assembly-only-form textarea, .supply-quantity-rounding select, .wh-toolbar select, .wh-search,
+        .wh-date-filters input, .wh-date-filters select, .forecast-toolbar select, .forecast-calendar-heading select,
+        .learning-secondary, .learning-outline-number, .directions-search, .direction-stores > button:not(.active),
+        .direction-job-tabs button:not(.active), .live-supply-search input, .stock-workspace textarea,
+        .stock-routing-choices .stock-rounding-choice) {
+    background: var(--surface-muted);
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  & :is(.production-table th, .production-control-article-results-head, .printing-employee-table thead,
+        .forecast-section-tabs, .forecast-timeline-header, .forecast-setup, .supply-calendar-overview,
+        .direction-job-heading, .direction-stage-summary > div, .assembly-table-foot,
+        .wh-detail-overview, .wh-import-file, .stock-workspace th,
+        .stock-form, .stock-layout--local .stock-form, .stock-guide-top, .box-fbs-sheets,
+        .box-fbs-fbo .box-fbs-totals > div, .box-fbs-fbo .box-fbs-grand-total) {
+    background: var(--surface-muted);
+    color: var(--text);
+    border-color: var(--border);
+  }
+
+  & :is(.forecast-summary-item.active, .directions-nav-item.selected, .direction-job-row.expanded,
+        .live-supply-list-item.selected:is([data-marketplace="ozon"], [data-marketplace="wb"]),
+        .wh-dispatch-tabs button.is-active, .production-control-article-option.selected) {
+    background: var(--primary-soft);
+    color: var(--palette-link);
+  }
+  & :is(.production-article-row, .directions-nav-item:not(.selected), .direction-job-select,
+        .learning .learning-lesson, .stock-routing-choices .stock-rounding-choice):hover {
+    background: var(--surface-hover);
+  }
+  & :is(.daily-supply-day.selected, .direction-stores > button.active, .direction-job-tabs .active,
+        .supplies-view-switch .is-active, .forecast-tabs .button.primary, .forecast-section-tabs .button.primary) {
+    background: var(--primary);
+    color: #fff;
+  }
+  & .direction-job-tabs .active b { background: var(--surface); color: var(--palette-link); }
+}
+
+/* Maintain the same semantic hierarchy when older screens get a dark wallpaper. */
+:root[data-ritm-wallpaper][data-ritm-theme^="dark"] {
+  & :is(.production-table, .production-supply-title > strong, .production-article-row td,
+        .production-progress-values strong, .production-supply-card-name strong, .production-supply-head-stat strong,
+        .production-supply-head-packed strong, .production-department-heading strong, .production-department-metric-top strong,
+        .production-department-metric-top b:not(.is-over), .production-packing-title strong, .production-packing-values strong,
+        .production-packing-percent:not(.is-over), .production-articles-heading h3, .production-control-copy p,
+        .assembly-only-form label, .assembly-only-product, .supply-overview-stage > strong,
+        .live-supply-list-item .supply-list-content > strong, .shipment-hero .live-supply-summary strong,
+        .direction-stores > strong, .direction-stage-summary h3, .direction-progress strong, .direction-job-select,
+        .wh-import, .wh-search input, .wh-search-clear:hover, .wh-import textarea, .wh-detail-overview strong,
+        .forecast-workspace, .forecast-summary-item strong, .forecast-stages strong, .supply-calendar-overview-heading h4,
+        .supply-calendar-overview-stage-heading, .supply-calendar-overview-stage p strong, .supply-calendar-deadline dd,
+        .supply-calendar-fact, .learning-hero-copy > p, .learning-progress-topics strong, .learning-outline button) {
+    color: var(--text);
+  }
+
+  & :is(.production-search, .production-table th, .production-supply-title > small, .production-muted,
+        .production-progress-values > span, .production-progress small, .production-no-fact, .production-table-foot,
+        .production-supply-card-name small, .production-supply-head-stat small, .production-supply-head-packed small,
+        .production-department-heading small, .production-department-metric-value, .production-department-metric > small,
+        .production-packing-title small, .production-packing-values small, .production-articles-heading span,
+        .production-control-status:not(.active, .completed, .acknowledged), .assembly-only-product :is(span, small),
+        .assembly-only-quantity small, .assembly-only-note, .supply-list-total, .supply-list-departments, .supply-list-area,
+        .supply-overview-stage-label, .supply-overview-stage > small, .direction-summary-title div > span,
+        .directions-nav-item small, .direction-progress, .direction-job-name small, .direction-job-actions small,
+        .directions-data-note, .wh-intro span, .wh-list-heading p, .wh-product-link small, .wh-detail-items small,
+        .wh-history small, .wh-detail-overview span, .wh-import p, .wh-import-file small, .wh-dispatch-tabs button,
+        .forecast-unconfigured, .forecast-heading p, .forecast-setup p, .forecast-summary-item, .forecast-table small,
+        .forecast-method, .forecast-detail p, .forecast-detail > small, .forecast-stages span, .forecast-legend,
+        .forecast-calendar-heading small, .forecast-hour-ticks, .forecast-timeline-label small,
+        .stock-history-heading p, .stock-history-note, .arkady-panel :is(p, small),
+        .supply-calendar-overview-heading span, .supply-calendar-overview-heading small, .supply-calendar-overview-stage p,
+        .supply-calendar-overview-deadlines, .supply-calendar-window-period, .learning-lesson-meta,
+        .learning-progress-total strong span, .learning-guide-route span) { color: var(--muted); }
+
+  & :is(.production-progress-values b, .production-supply-title > a, .production-department-heading a,
+        .production-direction-label, .directions-nav-item > b, .wh-dispatch-tabs button.is-active,
+        .wh-import-head small, .wh-reset-dates, .wh-warning button, .forecast-eyebrow, .forecast-setup > svg,
+        .dispatch-control-stage-options button[aria-pressed="true"], .supplies-view-switch .button:not(.is-active),
+        .supply-calendar-overview-heading > button, .supply-calendar-overview-deadlines button,
+        .learning-text-link, .learning-eyebrow, .learning-hero h2 span, .learning-stage-label,
+        .learning-mentor strong, .daily-supply-heading, .daily-supply-card-heading h4) { color: var(--palette-link); }
+
+  & :is(.production-progress-track, .production-department-track, .production-packing-track,
+        .direction-progress-track, .wh-fill > span, .learning-progress-track span:not(.is-done),
+        .supply-calendar-overview-progress, .supply-calendar-fact-track, .daily-supply-progress) { background: var(--border-strong); }
+
+  & :is(.production-packing-summary, .production-department-heading a, .direction-stage-summary > div,
+        .supplies-view-switch, .live-supply-stage-card:is(.tone-blue, .tone-orange, .tone-violet, .tone-green),
+        .wh-photo, .wh-detail-section-heading > span, .wh-import-head > button,
+        .learning-hero, .learning-search, .learning-outline, .learning-mentor > div,
+        .learning-guide .learning-icon-button, .forecast-verdict, .forecast-stages > div, .forecast-days label,
+        .forecast-packing-future, .forecast-timeline-row.future, .daily-supply-day.off, .daily-supply-events small,
+        .stock-completion-feedback, .assembly-only-editor, .assembly-only-row, .box-daily-details > td) {
+    background: var(--surface-muted);
+    border-color: var(--border);
+  }
+
+  & :is(.production-control-cancel, .production-control-article-checkbox, .production-department-heading a:hover,
+        .stock-remove, .assembly-only-photo, .assembly-only-delete, .assembly-only-confirm button,
+        .supply-calendar-overview-heading > button, .supply-calendar-marker > span,
+        .employee-month-controls button, .employee-period-tabs button.is-selected) {
+    background: var(--surface);
+    color: var(--palette-link);
+    border-color: var(--border-strong);
+  }
+
+  & :is(.shipment-hero[data-marketplace="ozon"] .shipment-hero-banner, .shipment-hero[data-marketplace="neutral"] .shipment-hero-banner) {
+    background: linear-gradient(110deg, var(--surface), var(--surface-hover));
+  }
+  & .shipment-hero:not([data-marketplace="wb"]) :is(.shipment-hero-source, .shipment-hero-tag) { color: var(--palette-link); }
+  & .shipment-hero:not([data-marketplace="wb"]) .shipment-hero-tag { background: var(--surface-muted); }
+
+  & :is(.production-supply-status, .wh-status.is-closed, .wh-status.is-sent, .wh-inline-dispatch,
+        .direction-job-status.ready, .direction-job-lock:not(.closed, .unknown, .pending), .forecast-verdict.on-time,
+        .daily-supply-status.done, .daily-supply-status.on-time, .stock-history-status--done) {
+    background: var(--success-bg);
+    color: var(--success);
+  }
+  & :is(.forecast-reasons, .forecast-verdict.risk, .wh-warning, .wh-detail-warning, .production-controls-error,
+        .supply-list-lock.is-partial, .supply-list-lock.is-pending, .direction-job-lock:is(.unknown, .pending),
+        .daily-supply-warning, .daily-supply-stale, .daily-supply-status.risk, .stock-routing-rounding) {
+    background: var(--warning-bg);
+    color: var(--warning);
+  }
+  & :is(.live-supply-list-item.is-closed:not(.selected), .supply-list-lock.is-closed, .forecast-verdict.late,
+        .direction-job-status.closed, .direction-job-lock.closed, .daily-supply-status.late, .stock-routing-issues) {
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+  & :is(.production-store-tag, .supply-list-dept-tag.roll, .wh-status.is-open, .direction-job-status:not(.ready, .closed),
+        .daily-supply-status:not(.done, .on-time, .risk, .late), .learning .learning-lesson-video) {
+    background: var(--info-bg);
+    color: var(--info);
+  }
+  & :is(.production-supply-status, .production-progress.is-over .production-progress-values b,
+        .production-over-value, .production-packing-percent.is-over, .production-department-metric-top b.is-over,
+        .forecast-summary-item.on-time strong, .stock-plan-aligned) { color: var(--success); }
+  & :is(.production-missing-store, .production-partial-fact small, .forecast-summary-item.risk strong,
+        .stock-plan-warning, .box-daily-missing) { color: var(--warning); }
+  & .forecast-summary-item.late strong { color: var(--danger); }
+}

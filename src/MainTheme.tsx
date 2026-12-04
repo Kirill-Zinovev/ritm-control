@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { Palette } from "lucide-react";
 import { Button, Modal, Notice } from "./ui";
 import "./mainTheme.css";
+import "./mainWallpaper.css";
 
 const themeKey = "ritm-main-theme";
 const wallpaperKey = "ritm-main-wallpaper";
@@ -32,6 +33,16 @@ const wallpapers = {
 type Theme = keyof typeof themes;
 type Wallpaper = keyof typeof wallpapers;
 type Appearance = { theme: Theme; wallpaper: Wallpaper };
+const wallpaperThemes = {
+  botanical: "warm",
+  architecture: "blue",
+  kraft: "warm",
+  "sea-map": "blue",
+  aurora: "dark-pine",
+  graphite: "dark-graphite",
+  "copper-night": "dark-copper",
+  "night-city": "dark-plum",
+} satisfies Record<Exclude<Wallpaper, "none">, Theme>;
 const tabOverrides: Partial<Appearance> = {};
 
 const wallpaperUrl = (id: Exclude<Wallpaper, "none">) => `/theme-wallpapers/${id}.webp`;
@@ -84,7 +95,7 @@ export function MainTheme() {
 
   useLayoutEffect(() => {
     const root = document.documentElement;
-    root.dataset.ritmTheme = appearance.theme;
+    root.dataset.ritmTheme = appearance.wallpaper === "none" ? appearance.theme : wallpaperThemes[appearance.wallpaper];
     if (appearance.wallpaper === "none") {
       delete root.dataset.ritmWallpaper;
       root.style.removeProperty("--ritm-theme-wallpaper");
@@ -116,15 +127,16 @@ export function MainTheme() {
     setError("");
   }
 
-  function choose<Setting extends keyof Appearance>(setting: Setting, value: Appearance[Setting], control: HTMLInputElement) {
-    const next = { ...requested.current, [setting]: value };
+  function choose(next: Appearance, control: HTMLInputElement) {
     requested.current = next;
     try {
-      localStorage.setItem(setting === "theme" ? themeKey : wallpaperKey, value);
-      delete tabOverrides[setting];
+      localStorage.setItem(themeKey, next.theme);
+      localStorage.setItem(wallpaperKey, next.wallpaper);
+      delete tabOverrides.theme;
+      delete tabOverrides.wallpaper;
       setError("");
     } catch {
-      tabOverrides[setting] = value;
+      Object.assign(tabOverrides, next);
       setError("Браузер заблокировал сохранение. Выбор действует до закрытия страницы.");
     }
     stopWave(wave);
@@ -172,13 +184,15 @@ export function MainTheme() {
       </div>
       {section === "color" ? <fieldset className="main-theme-grid" aria-label="Выберите тему">
         {(Object.keys(themes) as Theme[]).map(id => <label className="main-theme-choice" key={id}>
-          <input type="radio" name="main-theme" checked={appearance.theme === id} onChange={event => choose("theme", id, event.currentTarget)} />
+          <input type="radio" name="main-theme" checked={appearance.wallpaper === "none" && appearance.theme === id}
+            onChange={event => choose({ theme: id, wallpaper: "none" }, event.currentTarget)} />
           <ThemePreview theme={id} />
           {themes[id]}
         </label>)}
       </fieldset> : <fieldset className="main-theme-grid" aria-label="Выберите фон">
         {(Object.keys(wallpapers) as Wallpaper[]).map(id => <label className="main-theme-choice" key={id}>
-          <input type="radio" name="main-wallpaper" checked={appearance.wallpaper === id} onChange={event => choose("wallpaper", id, event.currentTarget)} />
+          <input type="radio" name="main-wallpaper" checked={appearance.wallpaper === id}
+            onChange={event => choose({ ...requested.current, wallpaper: id }, event.currentTarget)} />
           {id === "none" ? <ThemePreview theme={appearance.theme} /> : <img alt="" className="main-theme-wallpaper-preview"
             src={wallpaperUrl(id)} loading="lazy" decoding="async" />}
           {wallpapers[id]}

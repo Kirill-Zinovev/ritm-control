@@ -76,22 +76,40 @@ test("the layout list shows an unambiguous catalog code without changing an old 
   const rows = [{ article: "OLD.A0001", extension: "" }, { article: "OLD.A0002", extension: "" },
     { article: "OLD.A0003", extension: "CBI" }];
   await createLayoutRequests(bindings, { requestId: "old-layouts", source, rows }, { actor: { id: "manager", role: "manager" } });
+  let currentCode = "CP";
   const fetcher = async (_url, init) => {
     const { market, articles } = JSON.parse(init.body);
-    assert.deepEqual(articles, ["OLD.A0001", "OLD.A0002"]);
+    assert.deepEqual(articles, ["OLD.A0001", "OLD.A0002", "OLD.A0003"]);
     return Response.json({ ok: true, entries: [
       { article: "OLD.A0001", printExtension: "cpb" },
       { article: "OLD.A0002", printExtension: market === "OZON" ? "CBI" : "D" },
+      { article: "OLD.A0003", printExtension: currentCode },
     ] });
   };
   const url = new URL("https://zzz:8671/api/layout-workflow");
   const workspace = await readLayoutWorkspace(bindings, url, "observer", fetcher);
   assert.deepEqual(workspace.rows.map(row => [row.id, row.extension, row.catalogExtension]), [
     ['["OLD.A0001",""]', "", "CPB"], ['["OLD.A0002",""]', "", undefined],
-    ['["OLD.A0003","CBI"]', "CBI", undefined],
+    ['["OLD.A0003","CBI"]', "CBI", "CP"],
   ]);
+  currentCode = "D";
+  const updated = (await readLayoutWorkspace(bindings, url, "observer", fetcher)).rows[2];
+  assert.equal(updated.id, '["OLD.A0003","CBI"]');
+  assert.equal(updated.extension, "CBI");
+  assert.equal(updated.catalogExtension, "D");
   const offline = await readLayoutWorkspace(bindings, url, "observer", async () => { throw new Error("offline"); });
   assert.deepEqual(offline.rows.map(row => row.catalogExtension), [undefined, undefined, undefined]);
+
+  const registered = { article: "OLD.A0004", extension: "CBI", rollMultiple: 10 };
+  await importLayoutRegistry(bindings, { rows: [registered] }, { actor: { id: "manager", role: "manager" } });
+  url.searchParams.set("view", "catalog");
+  const { rows: [layout] } = await readLayoutWorkspace(bindings, url, "observer", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body).articles, [registered.article]);
+    return Response.json({ ok: true, entries: [{ article: registered.article, printExtension: "CP" }] });
+  });
+  assert.equal(layout.extension, registered.extension);
+  assert.equal(layout.catalogExtension, "CP");
+  assert.equal(layout.rollMultiple, 10);
   assert.equal((await readLayoutEvents(bindings)).length, 1);
 });
 
