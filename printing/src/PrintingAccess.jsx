@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { App } from './App.jsx';
 import { CutterWorkspace } from './CutterWorkspace.jsx';
+import { LayoutWorkspace } from './LayoutWorkspace.jsx';
 import { isPrintingDepartment, printingDepartments, printingPinDigits, printingPinLength } from './printing-departments.mjs';
 
 const accessUrl = '/api/printing-access';
@@ -32,6 +33,7 @@ function PinField({label,name,initial = false}) {
 
 export function PrintingAccess() {
   const section = window.location.pathname.replace(/^\/|\/$/g,'');
+  const layouts = section === 'layouts';
   const department = isPrintingDepartment(section) ? section : null;
   const [access,setAccess] = useState(null);
   const [busy,setBusy] = useState(false);
@@ -56,12 +58,13 @@ export function PrintingAccess() {
   }
 
   useEffect(() => {
+    if (layouts) return;
     const controller = new AbortController();
     requestAccess(null,controller.signal).then(setAccess).catch(failure => {
       if (!controller.signal.aborted) setError(failure.message);
     });
     return () => controller.abort();
-  },[reload]);
+  },[reload,layouts]);
 
   useEffect(() => {
     function sync(event) {
@@ -143,6 +146,7 @@ export function PrintingAccess() {
   const themeControl = <button className="outline theme-toggle" type="button" aria-pressed={dark} onClick={toggleTheme}>
     <span className="theme-symbol" aria-hidden="true">{dark ? '☀' : '☾'}</span> Тёмная тема
   </button>;
+  if (layouts) return <LayoutWorkspace themeControl={themeControl}/>;
   if (department && access?.department === department && (department !== 'cutter' || access.cutterConfigured)) {
     const Workspace = department === 'cutter' ? CutterWorkspace : App;
     const initialStock = new URLSearchParams(window.location.search).get('stock') === '1';
@@ -186,6 +190,7 @@ export function PrintingAccess() {
       <h1>Выберите участок</h1>
       <nav className="access-choices" aria-label="Вход по участкам">
         {Object.entries(printingDepartments).map(([key,label]) => <a className="outline" key={key} href={'/'+key}>{label}</a>)}
+        <a className="outline" href="/layouts">Макеты</a>
       </nav>
     </>}
     {error && <p className="notice error" role="alert">{error}</p>}

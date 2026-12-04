@@ -510,9 +510,9 @@ test('roll search and batch operations match complete names without regard to ca
   }
 });
 
-test('direct Box, Roll, and Cutter URLs serve the app without a redirect to the home URL', async ()=>{
+test('direct Box, Roll, Cutter, and Layout URLs serve the app without a redirect to the home URL', async ()=>{
   const assets={fetch:request=>new URL(request.url).pathname==='/' ? new Response('print app') : Response.redirect(url)};
-  for (const section of ['/box','/roll','/box?stock=1','/roll?stock=1','/cutter','/cutter/']) {
+  for (const section of ['/box','/roll','/box?stock=1','/roll?stock=1','/cutter','/cutter/','/layouts','/layouts/','/layouts?article=MT0012.A0318']) {
     const response=await worker.fetch(new Request(url+section),{ASSETS:assets});
     assert.equal(response.status,200);
     assert.equal(await response.text(),'print app');

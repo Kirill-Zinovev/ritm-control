@@ -6,6 +6,8 @@ import { InlineWork } from './InlineWork.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from './job-filters.mjs';
+import { layoutBlockReason, layoutLabel, layoutTaskFor } from './layout-status.mjs';
+import { useLayoutQueueStatuses } from './useLayoutQueueStatuses.js';
 import { printingDepartments } from './printing-departments.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
@@ -13,16 +15,14 @@ import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
 import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
-const layouts = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено'};
 const unknown = 'Не указано';
 const readiness = row => row.printed == null ? 'Не подтверждена' : row.printed >= row.plan ? 'Готово' : row.printed ? 'В работе' : 'Не начата';
 const materialGroup = ['material','Материал',row => row.material || unknown];
 const readinessGroup = ['readiness','Готовность печати',readiness];
-const layoutLabel = row => layouts[row.layout] || layouts.unknown;
 const extensionLabel = row => row.extension || unknown;
 const boxGroups = [
   materialGroup,
-  ['layout','Наличие макета',layoutLabel],
+  ['layout','Макет',layoutLabel],
   ['extension','Расширение печати',extensionLabel],
   readinessGroup,
 ];
@@ -303,8 +303,25 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const employees = working ? details?.employees || empty : undefined;
   const draftRolls = working || readOnly ? empty : localRolls;
   const draftWork = working || readOnly ? empty : work;
+  const layoutStatuses = useLayoutQueueStatuses(department,id,working && !!id && page === 'jobs',reload);
+  const previousLayoutStatuses = useRef(null);
+  useEffect(() => {
+    const previous = previousLayoutStatuses.current;
+    previousLayoutStatuses.current = {id, statuses:layoutStatuses};
+    if (!previous || previous.id !== id) return;
+    for (const [key, task] of previous.statuses) {
+      if (task.status !== 'approved' && layoutStatuses.get(key)?.status === 'approved') {
+        setReload(value => value + 1);
+        break;
+      }
+    }
+  },[id,layoutStatuses]);
   const rows = useMemo(() => (sourceRows || []).filter(row => !stock || !row.stockArchived)
-    .map(row => mergeRolls(row,draftRolls,id)), [sourceRows,stock,draftRolls,id]);
+    .map(row => {
+      const base = mergeRolls(row,draftRolls,id);
+      const layoutTask = layoutTaskFor(base,layoutStatuses);
+      return layoutTask ? {...base,layoutTask} : base;
+    }), [sourceRows,stock,draftRolls,id,layoutStatuses]);
   const isRoll = department === 'roll';
   const boxScope = !isRoll && boxStockScope(supply);
   const pickerSupplies = useMemo(() => {
@@ -328,6 +345,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const activeBoxMode = canBrowseBoxWork ? (boxMode === 'work' && !editable ? 'take' : boxMode) : 'correct';
   const showTake = editable && activeBoxMode === 'take';
   const showBoxWork = editable && activeBoxMode === 'work';
+  const waitsForBoxLayout = showTake || (showBoxWork && boxOperation === 'print');
   const completedBoxOnly = !isRoll && activeBoxMode === 'correct' && (canCorrect || boxMode === 'correct');
   const boxCorrections = completedBoxOnly && canCorrect;
   const browseIncompleteBox = !editable && activeBoxMode === 'take';
@@ -372,7 +390,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       boxWorkEntry(row,records,boxOperation,working,boxScope)];
   })) : null,[showTake,showBoxWork,matchingRows,draftWork,id,working,boxOperation,boxScope]);
   const rollChoices = useMemo(() => editable && isRoll
-    ? new Map(rows.map(row => [row.id,rollWorkChoice(row,rollQuery,working,{includeCut:false})])) : null,
+    ? new Map(rows.map(row => {
+      const choice = rollWorkChoice(row,rollQuery,working,{includeCut:false});
+      return [row.id,layoutBlockReason(row) ? {...choice,unassigned:0,needsAssignment:false} : choice];
+    })) : null,
     [editable,isRoll,rows,rollQuery,working]);
   const rollStages = useMemo(() => isRoll
     ? new Map(rows.map(row => [row.id,row.stockArchived ? 'completed' : rollQueueStage(row,rowRecords(draftWork,id,row.id))])) : null,
@@ -387,12 +408,18 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   },[rollStages,rollStage,matchingRows,sortBoxArticles]);
   const selectable = !!(boxChoices || (rollChoices && rollStage !== 'completed'));
   const eligible = useMemo(() => new Set((selectable ? queueRows : [])
-    .filter(row => isRoll
-      ? rollStages.get(row.id) !== 'completed' && rollChoiceMatches(rollChoices.get(row.id),'print')
-      : !boxChoices.get(row.id).error)
-    .map(row => row.id)),[selectable,queueRows,isRoll,rollStages,rollChoices,boxChoices]);
+    .filter(row => {
+      if (isRoll) {
+        const stage = rollStages.get(row.id);
+        return stage !== 'completed' && !(stage === 'to-print' && layoutBlockReason(row)) &&
+          rollChoiceMatches(rollChoices.get(row.id),'print');
+      }
+      return !boxChoices.get(row.id).error && !(waitsForBoxLayout && layoutBlockReason(row));
+    })
+    .map(row => row.id)),[selectable,queueRows,isRoll,rollStages,rollChoices,boxChoices,waitsForBoxLayout]);
   const queueOperation = showBoxWork ? boxOperation : '';
-  const visible = boxChoices ? queueRows.filter(row => eligible.has(row.id)) : queueRows;
+  const visible = boxChoices ? queueRows.filter(row => eligible.has(row.id) ||
+    (waitsForBoxLayout && layoutBlockReason(row) && (showTake || !boxChoices.get(row.id)?.error))) : queueRows;
   const needsBoxIntake = showBoxWork && boxOperation === 'print' && !visible.length &&
     matchingRows.some(row => boxPrintUsesIntake(row,boxScope) && !row.stockArchived &&
       !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
@@ -739,6 +766,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       const previous = working ? empty : readLocal(workKey);
       const at = new Date().toISOString();
       const entries = selected.flatMap(row => {
+        const layoutIssue = waitsForBoxLayout && layoutBlockReason(row);
+        if (layoutIssue) throw new Error(row.article + ' — ' + layoutIssue);
         const records = rowRecords(previous,id,row.id);
         const result = showTake ? takeEntry(row,records,drafts[row.id]) : boxWorkEntry(row,records,boxOperation,working,boxScope);
         if (result.error) throw new Error(row.article + ' — ' + result.error);
@@ -775,6 +804,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       if (!source || source.stockArchived || used.has(rowId)) throw new Error('Обновите список выбранных артикулов.');
       used.add(rowId);
       const row = mergeRolls(source,previous,id);
+      const issue = layoutBlockReason({...row,layoutTask:layoutTaskFor(row,layoutStatuses)});
+      if (issue) throw new Error(row.article + ' — ' + issue);
       const valid = rollDraft(row,draft,shared);
       if (valid.error) throw new Error(row.article + ' — ' + valid.error);
       return {row,valid};
@@ -827,6 +858,9 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     const source = sourceRows?.find(row => row.id === entry.rowId);
     if (!source || source.stockArchived || !editable || entry.supplyId !== id) throw new Error('Откройте артикул заново.');
     if (isRoll && entry.operation !== 'print') throw new Error('Порезку рулонов записывает резчик.');
+    const layoutIssue = !isRoll && entry.operation === 'print' &&
+      layoutBlockReason({...source,layoutTask:layoutTaskFor(source,layoutStatuses)});
+    if (layoutIssue) throw new Error(layoutIssue);
     const previous = working ? empty : readLocal(workKey);
     const records = rowRecords(previous,id,entry.rowId);
     const row = mergeRolls(source,working ? empty : readLocal(rollKey),id);
@@ -1002,7 +1036,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                   <JobQueue rows={visible} showChecks={selectable} selectionDisabled={busy} chosen={checked} eligible={eligible} emptyMessage={emptyQueue}
                     activeId={detailVisible ? detailArticle?.id : undefined} onOpen={openArticle} onChoose={toggleCheck} recordsForRow={recordsForRow}
                     rollQuery={rollQuery} rollStages={rollStages} rollChoices={rollChoices} boxChoices={boxChoices}
-                    showTake={showTake} isBox={!isRoll} boxScope={boxScope} showRemaining={stock || !!keyword}/>
+                    showTake={showTake} isBox={!isRoll} boxScope={boxScope} waitsForBoxLayout={waitsForBoxLayout} showRemaining={stock || !!keyword}/>
                 </>}
           </section>
           <section className={'detail-pane'+(allocationOpen ? ' allocation-open' : boxBatch || rollBatch ? ' box-batch-open' : activeRow ? ' article-open' : '')}
@@ -1038,6 +1072,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                 <div className="article-scroller" key={JSON.stringify([id,activeRow.id,normalize(rollQuery),!isRoll && activeBoxMode,queueOperation])}>
                   <InlineWork row={activeRow} supply={supply} isRoll={isRoll} records={recordsForRow(activeRow.id)} onSave={saveWork} onCreate={handleCreate}
                     rollQuery={rollQuery} working={working} employees={employees} blocked={blocked} boxScope={boxScope}
+                    layoutIssue={layoutBlockReason(activeRow)}
                     readOnly={!editable || boxCorrections || activeRow.stockArchived || Boolean(boxScope && !showBoxWork)}
                     onCorrect={canCorrect && !activeRow.stockArchived ? saveCorrection : undefined} correctionsOnly={boxCorrections}
                     getRollDeletion={showRollDeletion && !activeRow.stockArchived ? getRollDeletion : undefined} onDeleteRoll={saveRollDeletion}

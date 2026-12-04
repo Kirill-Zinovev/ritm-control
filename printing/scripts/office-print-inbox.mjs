@@ -125,6 +125,9 @@ export function normalizedRow(source, supply, department) {
     cut: progress(source.cut),
     sheetsInProduct,
     multiplicity,
+    ...(source.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
+    ...(source.layoutCheckPending === true && { layoutCheckPending: true }),
+    ...(source.layoutMultiplicityReason && { layoutMultiplicityReason: boundedText(source.layoutMultiplicityReason, 300) }),
     url: secureUrl(source.url),
     areaPerPiece: area(source.areaPerPiece) ?? (area(source.plannedArea) ? source.plannedArea / source.plan : null),
   };

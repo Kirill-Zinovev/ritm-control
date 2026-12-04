@@ -107,7 +107,7 @@ function RollDeleteControl({roll, rowId, deletion, blocked, showUnavailable, rea
 }
 
 export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCorrect, getRollDeletion, onDeleteRoll,
-  correctionsOnly, rollQuery, working, employees, blocked, readOnly, defaultOperation, boxScope}) {
+  correctionsOnly, rollQuery, working, employees, blocked, readOnly, defaultOperation, boxScope, layoutIssue}) {
   const xerox = !isRoll && isXerox(row);
   const [rollId, setRollId] = useState('');
   const [chosenOperation, setOperation] = useState('');
@@ -133,13 +133,14 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
   const available = !readOnly && supply.status === 'open' && (!isRoll || !!current) &&
     (!working || (isRoll ? !current?.legacyOnly : !!row.fingerprint && !!employees?.length));
   const maximum = limit == null || factor == null ? null : Math.floor(limit / factor + 1e-8);
+  const printWaitingForLayout = !isRoll && operation === 'print' && Boolean(layoutIssue);
   const noWorkMessage = !isRoll && limit === 0 && (operation === 'print' ?
     (boxPrintUsesIntake(row,boxScope) && printed < row.plan ? 'Сначала возьмите остальное количество в работу.' : 'Весь тираж напечатан.') :
     printed === 0 ? 'Порезка доступна после печати.' : 'Всё напечатанное уже порезано.');
   const assigned = row.rolls?.reduce((sum, roll) => sum + roll.quantity, 0);
   const unassigned = assigned == null ? null : Math.max(0, row.plan - assigned);
   const editable = Number(quantity) > 0 && Number.isSafeInteger(Number(quantity));
-  const canSave = !blocked && available && employee && maximum != null && maximum > 0 && editable && Number(quantity) <= maximum;
+  const canSave = !blocked && available && !printWaitingForLayout && employee && maximum != null && maximum > 0 && editable && Number(quantity) <= maximum;
   const correctingWork = !!onCorrect && (correcting || correctionsOnly);
   const deletion = current && !adding && !correctingWork ? getRollDeletion?.(current) : null;
   const stockRoll = isRoll && supply.kind === 'stock';
@@ -154,7 +155,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
   async function save(event) {
     event.preventDefault();
     if (!canSave) {
-      setError({message:'Проверьте сотрудника и доступное количество.'});
+      setError({message:printWaitingForLayout ? layoutIssue : 'Проверьте сотрудника и доступное количество.'});
       return;
     }
     try {
@@ -174,7 +175,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
 
   async function add(event) {
     event.preventDefault();
-    if (blocked) return;
+    if (blocked || layoutIssue) return;
     const check = rollDraft(row, draft);
     if (check.error) {
       setError({message:check.error});
@@ -211,13 +212,15 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
     {isRoll && <>
       <div className="inline-head">
         <h2>Рулоны</h2>
-        {!readOnly && !correctingWork && supply.status === 'open' && assigned != null && <button className="outline inline-add" disabled={!unassigned}
+        {!readOnly && !correctingWork && supply.status === 'open' && assigned != null && <button className="outline inline-add"
+          disabled={!unassigned || Boolean(layoutIssue) || blocked} title={layoutIssue || undefined}
           type="button" onClick={() => { setAdding(!adding); setError(null); }}>
           {adding ? 'Скрыть добавление' : 'Добавить рулон'}
         </button>}
       </div>
+      {layoutIssue && unassigned > 0 && !readOnly && <p className="quiet roll-balance">{layoutIssue}</p>}
       {unassigned > 0 && <p className="quiet roll-balance">Осталось распределить {showAmount(unassigned)} шт.</p>}
-      {adding && <form className="work-form roll-add-form" onSubmit={add}>
+      {adding && !layoutIssue && <form className="work-form roll-add-form" onSubmit={add}>
         <div className="work-fields">
           <label>Название рулона<input required maxLength={60} placeholder="д17" value={draft.name ?? ''}
             onChange={event => setDraft({...draft,name:event.target.value})}/></label>
@@ -273,7 +276,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
         </select></label>}
         <button className="outline" type="button" disabled={!maximum} onClick={() => setQuantity(String(maximum))}>Весь остаток</button>
       </div>
-      <p className="remaining">{noWorkMessage || (maximum == null ? 'Доступное количество не подтверждено.' :
+      <p className="remaining">{(printWaitingForLayout && layoutIssue) || noWorkMessage || (maximum == null ? 'Доступное количество не подтверждено.' :
         <>Доступно <strong>{showAmount(maximum)}{unit === 'sheets' ? ' л.' : ' шт.'}</strong></>)}</p>
       <button className="primary work-submit" type="submit" disabled={!canSave}>
         {operation === 'cut' ? 'Записать порезку' : 'Записать печать'}{editable ? ' · '+showAmount(Number(quantity))+(unit === 'sheets' ? ' л.' : ' шт.') : ''}

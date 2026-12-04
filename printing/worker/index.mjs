@@ -23,7 +23,7 @@ async function printingOwnerAccount(request, expectedHash) {
 
 async function serveAsset(env, request, url) {
   if (!['GET','HEAD'].includes(request.method)) return new Response(null,{status:405});
-  if (['/','/box','/roll','/cutter','/box/','/roll/','/cutter/'].includes(url.pathname)) {
+  if (['/','/box','/roll','/cutter','/layouts','/box/','/roll/','/cutter/','/layouts/'].includes(url.pathname)) {
     return env.ASSETS.fetch(new Request(new URL('/',url),request));
   }
   return env.ASSETS.fetch(request);

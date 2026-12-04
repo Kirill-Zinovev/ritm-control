@@ -3,9 +3,9 @@ import { PrintExtension, ProductPhoto, showAmount } from './BatchWork.jsx';
 import { Meter } from './InlineWork.jsx';
 import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
 import { sortJobRowsByArticle } from './job-filters.mjs';
+import { layoutBlockReason, layoutLabel, layoutOwner } from './layout-status.mjs';
 import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
-const layouts = {available:'Есть макет', missing:'Нет макета', unknown:'Не проверено'};
 const stockDate = new Intl.DateTimeFormat('ru-RU', {
   day:'2-digit', month:'2-digit', year:'numeric', timeZone:'Europe/Moscow',
 });
@@ -268,7 +268,15 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock, sortB
   </section>;
 }
 
-export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible, activeId, onOpen, onChoose, recordsForRow, rollQuery, rollStages, rollChoices, boxChoices, showTake, isBox, boxScope, showRemaining, emptyMessage = 'По выбранным условиям нет артикулов.'}) {
+function JobLayoutStatus({row}) {
+  const owner = layoutOwner(row);
+  return <span className="job-layout-mark">
+    <span className={'layout-state '+(row.layoutTask?.status || 'designer')}>{layoutLabel(row)}</span>
+    {owner && <small className="quiet">{owner}</small>}
+  </span>;
+}
+
+export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible, activeId, onOpen, onChoose, recordsForRow, rollQuery, rollStages, rollChoices, boxChoices, showTake, isBox, boxScope, waitsForBoxLayout, showRemaining, emptyMessage = 'По выбранным условиям нет артикулов.'}) {
   const columns = 3 + Number(showChecks) + Number(isBox);
   return <table className="job-table" data-selectable={showChecks}>
     <colgroup>{showChecks && <col className="job-check"/>}<col/><col className="job-machine"/>
@@ -295,12 +303,14 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
         const fullyTaken = row.machine && Number.isSafeInteger(row.plan) && row.plan > 0 && taken >= row.plan - 1e-8;
         const found = rollQuery.trim() ? row.rolls?.filter(roll => matchesRoll(roll,rollQuery)) : null;
         const needsRoll = rollStage === 'to-print' && rollChoices?.get(row.id)?.needsAssignment;
-        const blockReason = isBox ? boxChoices?.get(row.id)?.error :
+        const layoutIssue = waitsForBoxLayout || rollStage === 'to-print' ? layoutBlockReason(row) : '';
+        const blockReason = layoutIssue || (isBox ? boxChoices?.get(row.id)?.error :
           ready ? 'Печать завершена.' :
           !Array.isArray(row.rolls) ? 'Список рулонов недоступен.' :
-          !eligible.has(row.id) ? 'Откройте артикул, чтобы проверить остаток по рулонам.' : undefined;
+          !eligible.has(row.id) ? 'Откройте артикул, чтобы проверить остаток по рулонам.' : undefined);
         return <tr key={row.id} className={active ? 'selected' : undefined}>
           {showChecks && <td className="check-cell" title={blockReason || undefined}><input type="checkbox" aria-label={'Выбрать '+row.article}
+            aria-describedby={layoutIssue ? 'layout-status-'+row.id : undefined}
             checked={chosen.has(row.id) && eligible.has(row.id)} disabled={selectionDisabled || !eligible.has(row.id)} onChange={() => onChoose(row.id)}/></td>}
           <td className="product-cell"><button className="product" type="button" aria-current={active ? 'true' : undefined}
             aria-controls="article-details" aria-expanded={active} onClick={() => onOpen(row.id)}>
@@ -314,8 +324,10 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
                   <small className="job-state">В работе · {showAmount(taken)} / {showAmount(row.plan)}</small>}
               </span>
               {row.name && <small className="product-name" title={row.name}>{row.name}</small>}
+              {(row.layoutTask || row.layoutCheckPending) &&
+                <span id={'layout-status-'+row.id}><JobLayoutStatus row={row}/></span>}
               {size && <small className="job-size mobile-job-size">Размер {size}</small>}
-              {showTake && blockReason && !fullyTaken && <small className="quiet">{blockReason}</small>}
+              {showTake && blockReason && !layoutIssue && !fullyTaken && <small className="quiet">{blockReason}</small>}
               {found?.length > 0 && <small className="roll-match">Рулоны: {found.map(rollTitle).join(', ')}</small>}
             </span>
           </button></td>
@@ -350,8 +362,9 @@ export function ArticleSummary({row, records, isRoll}) {
         <div className="article-specs">
           {specs.length > 0 && <strong>{specs.join(' · ')}</strong>}
           {size && <span>Размер <strong>{size}</strong></span>}
-          {row.layoutUrl ? <a className="layout available" href={row.layoutUrl} target="_blank" rel="noreferrer">Открыть макет</a> :
-            <span className={'layout '+row.layout}>{layouts[row.layout] || layouts.unknown}</span>}
+          {row.layoutTask || row.layoutCheckPending ? <JobLayoutStatus row={row}/> :
+            row.layoutUrl ? <a className="layout available" href={row.layoutUrl} target="_blank" rel="noreferrer">Открыть макет</a> :
+              <span className={'layout '+row.layout}>{layoutLabel(row)}</span>}
           <span>План <strong>{showAmount(row.plan)} шт.</strong></span>
         </div>
       </div>
