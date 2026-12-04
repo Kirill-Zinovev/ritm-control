@@ -409,6 +409,7 @@ function StandaloneLayoutForm({onResult,onCancel,initialArticles}) {
 
 export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const params = new URLSearchParams(window.location.search);
+  const fromPrintingMenu = params.get('entry') === 'printing';
   const [tab,setTab] = useState(() => params.get('view') === 'catalog' ? 'catalog' : 'all');
   const [search,setSearch] = useState(() => params.get('article') || '');
   const [selected,setSelected] = useState(() => params.get('task') || '');
@@ -446,9 +447,15 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
       active?.abort();
       const request = new AbortController();
       active = request;
-      layoutRequest({view,signal:request.signal}).then(data => {
+      layoutRequest({view,signal:request.signal}).then(async data => {
         if (request.signal.aborted) return;
-        setSnapshot(previous => ({view,data,photoRevision:(previous?.photoRevision ?? 0) + 1}));
+        let printingEntry = data.canRegisterApproved === true;
+        if (fromPrintingMenu && !printingEntry && data.role === 'designer') {
+          const employee = await layoutRequest({view:'employee-session',signal:request.signal}).catch(() => null);
+          if (request.signal.aborted) return;
+          printingEntry = employee?.role === 'designer';
+        }
+        setSnapshot(previous => ({view,data,printingEntry,photoRevision:(previous?.photoRevision ?? 0) + 1}));
         setError(null);
       }).catch(failure => {
         if (!request.signal.aborted) setError(failure);
@@ -462,7 +469,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
       clearInterval(timer);
       window.removeEventListener('focus',load);
     };
-  },[view,reload,accessRevision]);
+  },[view,reload,accessRevision,fromPrintingMenu]);
 
   const data = snapshot?.view === view ? snapshot.data : null;
   const rows = data?.rows || empty;
@@ -482,7 +489,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   },[rows,search,tab,sourceFilter,sourceKind,extension,availability]);
   const visible = matching.slice(0,limit);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
-  const login = error?.status === 401;
+  const login = error?.status === 401 || Boolean(fromPrintingMenu && data && !snapshot.printingEntry);
   const creating = standaloneDraft !== null;
   const registering = registrationOptions !== null && data?.canRegisterApproved !== false;
   const canRegister = data?.canRegisterApproved === true;

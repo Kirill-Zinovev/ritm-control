@@ -197,7 +197,7 @@ export function PrintingAccess() {
       <h1>Выберите участок</h1>
       <nav className="access-choices" aria-label="Вход по участкам">
         {Object.entries(printingDepartments).map(([key,label]) => <a className="outline" key={key} href={'/'+key}>{label}</a>)}
-        <a className="outline" href="/layouts">Макеты</a>
+        <a className="outline" href="/layouts?entry=printing">Макеты</a>
       </nav>
     </>}
     {error && <p className="notice error" role="alert">{error}</p>}
