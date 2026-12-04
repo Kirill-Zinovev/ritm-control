@@ -30,6 +30,10 @@ import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
 import { runLocalCatalogRouteTick, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
 import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
+import {
+  checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, layoutWorkflowEnabled,
+  localLayoutApi, requestSourceLayouts,
+} from "./localLayoutWorkflow.js";
 import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory } from "./localStocks.js";
 import { localPrintingRevision } from "./local-printing-state.mjs";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
@@ -105,6 +109,7 @@ function managerRouteAllowed(method, path) {
     "/api/assembly-only-catalog",
     "/api/shipment-locks",
     "/api/stocks/history",
+    "/api/layout-workflow",
     "/api/arkady-reminder",
   ].includes(path);
   return method === "POST" && [
@@ -127,6 +132,7 @@ function managerRouteAllowed(method, path) {
     "/api/stocks/close",
     "/api/stocks/close/batch",
     "/api/stocks",
+    "/api/layout-workflow",
   ].includes(path);
 }
 
@@ -648,6 +654,19 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
   const localProduction = localProductionEnabled(bindings);
   const localRouteUnavailable = () => new CloudError("local_production_route_unavailable", "Этот раздел пока не подключён к локальным данным.", 503);
   try {
+    if (path === "/api/layout-workflow-internal") {
+      if (!layoutWorkflowEnabled(bindings)) throw localRouteUnavailable();
+      requireMaintenance(request, bindings, "RITM_LOCAL_LAYOUT_KEY");
+      if (request.method === "GET") return json(await layoutPrintingStatuses(bindings, new CloudStore(bindings.DB)));
+      methods(request, ["POST"]);
+      if (url.searchParams.get("action") === "catalog") {
+        const { rows } = await readJson(request, 150000);
+        return json(await layoutCatalogMultiplicities(bindings, rows));
+      }
+      if (url.searchParams.get("action") !== "initialize") throw localRouteUnavailable();
+      await initializeLocalLayouts(bindings, await readJson(request, 1500000));
+      return json({ ok: true });
+    }
     if (path === "/api/arkady/local-tick" && localProduction) {
       methods(request, ["POST"]);
       requireMaintenance(request, bindings, "RITM_LOCAL_ARKADY_KEY");
@@ -882,6 +901,13 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     }
     if (localProduction) {
       const store = new CloudStore(bindings.DB);
+      if (path === "/api/layout-workflow") {
+        methods(request, ["GET", "POST"]);
+        const printingUrl = new URL(url.origin);
+        printingUrl.port = "8673";
+        const input = request.method === "POST" ? await readJson(request, 8192) : undefined;
+        return json(await localLayoutApi({ bindings, store, url, input, principal, printingUrl }));
+      }
       if (warehouseRoutes.has(path)) return await warehouseApi(request, url, bindings, store, principal, { fetcher, local: true });
       if (path === "/api/production-planning") {
         methods(request, ["GET", "POST"]);
@@ -961,10 +987,18 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         methods(request, ["POST"]);
         const input = await readJson(request, path === "/api/stocks/close/batch" ? 8192 : undefined);
         const manager = principal.displayName || principal.username || "РИТМ";
-        if (path === "/api/stocks/preview")
-          return json({ ok: true, preview: await previewLocalStocks(input, bindings, fetcher) });
-        if (path === "/api/stocks")
-          return json({ ok: true, ...await createLocalStocks(input, bindings, store, fetcher, manager) });
+        if (path === "/api/stocks/preview") {
+          const preview = await previewLocalStocks(input, bindings, fetcher);
+          return json({ ok: true, preview: await checkLayoutPreview(bindings, preview) });
+        }
+        if (path === "/api/stocks") {
+          const result = await createLocalStocks(input, bindings, store, fetcher, manager);
+          if (layoutWorkflowEnabled(bindings) && result.operation?.status === "verified") {
+            try { await requestSourceLayouts(bindings, store, "stock", result.operation.id, { id: principal.id, name: manager }); }
+            catch { result.layoutRequestPending = true; }
+          }
+          return json({ ok: true, ...result });
+        }
         return json({ ok: true, ...await closeLocalStocks(input, store, service, manager,
           path === "/api/stocks/close/batch", bindings.RITM_LOCAL_STOCK_SEED) });
       }
@@ -979,11 +1013,18 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           throw new CloudError("local_production_forbidden", "Войдите как руководитель РИТМ.", 403);
         }
         const input = await readJson(request);
-        if (path.endsWith("/preview")) return json({ ok: true, preview: await previewLocalSupply(input, bindings, store, fetcher) });
+        if (path.endsWith("/preview")) {
+          const preview = await previewLocalSupply(input, bindings, store, fetcher);
+          return json({ ok: true, preview: await checkLayoutPreview(bindings, preview) });
+        }
         const manager = principal.displayName || principal.username || "РИТМ";
         const operation = input?.action === "deleteSupply"
           ? await retireLocalSupply(input, store, bindings, manager)
           : await createLocalSupply(input, bindings, store, fetcher, manager);
+        if (layoutWorkflowEnabled(bindings) && operation.action === "create" && operation.status === "verified") {
+          try { await requestSourceLayouts(bindings, store, "supply", operation.shipmentId, { id: principal.id, name: manager }); }
+          catch { return json({ ok: true, operation, layoutRequestPending: true }); }
+        }
         return json({ ok: true, operation });
       }
       if (path === "/api/printing/revision") {

@@ -86,7 +86,7 @@ export function shipmentMarketplace(name) {
   return marketplaceForSupply(name) || null;
 }
 
-export function routeAssemblyCatalogLines(lines, entries, name, {stock = false} = {}) {
+export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, awaitingLayout} = {}) {
   const selectedShop = supplyCatalogShop(name);
   const index = new Map();
   for (const entry of entries) {
@@ -120,6 +120,16 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false} 
       const value = values.size === 1 ? Number([...values][0].replace(",", ".")) : 0;
       return Number.isSafeInteger(value) && value > 0 ? value : null;
     };
+    const multipleField = department === "roll" ? "rollMultiplicity" : machine.toUpperCase() === "XEROX" ? "xeroxMultiplicity" : null;
+    if (!issue && extension && awaitingLayout?.(line.article, extension, department) === true)
+      result.layoutCheckPending = true;
+    const deferredMultiple = result.layoutCheckPending && multipleField &&
+      matches.every(entry => entry[multipleField] == null || String(entry[multipleField]).trim() === "") &&
+      (department === "roll" || singleNumber("sheetsPerUnit"));
+    if (deferredMultiple) {
+      result.layoutMultiplicityPending = true;
+      result.layoutMultiplicityReason = "Количество сохранено в штуках. После проверки макета потребуется проверить кратность.";
+    }
     if (stock) {
       const photos = new Set(matches.map(entry=>entry.photoUrl).filter(Boolean));
       const text = key => {
@@ -141,6 +151,7 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false} 
     if (department === "roll") {
       const rollMultiplicity = singleNumber("rollMultiplicity");
       if (!rollMultiplicity) {
+        if (deferredMultiple) return result;
         return { ...result, rollIssue: "В справочнике Assembly не подтверждена кратность рулонной печати." };
       }
       const choices = quantityRounding(line.quantity, rollMultiplicity, { minimum: 0, maximum: MAX_SUPPLY_QUANTITY });
@@ -150,6 +161,7 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false} 
     const factors = unique(matches, "sheetsPerUnit"), multiplicities = unique(matches, "xeroxMultiplicity");
     const factor = factors.size === 1 ? Number([...factors][0]) : 0;
     const multiplicity = multiplicities.size === 1 ? Number([...multiplicities][0]) : 0;
+    if (deferredMultiple) return { ...result, xeroxFactor: factor };
     const formats = {xeroxFactor: factor, xeroxMultiplicity: multiplicity};
     const rounding = xeroxPlanRounding(line.quantity, factor, multiplicity, { minimum: 0, maximum: MAX_SUPPLY_QUANTITY });
     if (rounding) return { ...result, ...formats, rounding };

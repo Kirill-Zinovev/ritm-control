@@ -8,8 +8,8 @@ const cookieNames = {
 };
 const requestHeaders = ["accept", "content-type", "origin", "range", "if-none-match", "if-modified-since", "sec-fetch-site"];
 const responseHeaders = ["content-type", "content-disposition", "content-range", "accept-ranges", "last-modified", "retry-after"];
-const printApis = new Set(["/api/printing-access", "/api/printing-workspace", "/api/printing-write", "/api/printing-cutter", "/api/printing-cutter/work", "/api/printing-fbs-fbo"]);
-const internalMain = /^\/api\/(?:assembly-v2|cloud|bridge|agent|machine-layout-photos)(?:\/|$)|^\/api\/printing-workspace-(?:feed|write)$/;
+const printApis = new Set(["/api/printing-access", "/api/printing-workspace", "/api/printing-write", "/api/printing-cutter", "/api/printing-cutter/work", "/api/printing-fbs-fbo", "/api/printing-layouts"]);
+const internalMain = /^\/api\/(?:assembly-v2|cloud|bridge|agent|machine-layout-photos)(?:\/|$)|^\/api\/(?:printing-workspace-(?:feed|write)|layout-workflow-internal)$/;
 const internalAssembly = /^\/api\/(?:ritm|backup|legacy|assembly-v2)(?:\/|$)|^\/api\/access\/link(?:\/|$)/;
 const policy = "default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob:; base-uri 'self'; form-action 'self'";
 
@@ -84,7 +84,9 @@ export function staffHandler({app, origin, dispatch}) {
       }
       const headers = new Headers();
       for (const name of requestHeaders) if (typeof req.headers[name] === "string") headers.set(name, req.headers[name]);
-      const cookies = requestCookies(app, req.headers.cookie);
+      const designSession = app === "printing" && url.pathname === "/api/printing-layouts" &&
+        url.searchParams.get("view") !== "status";
+      const cookies = requestCookies(designSession ? "main" : app, req.headers.cookie);
       if (cookies) headers.set("cookie",cookies);
       if (assemblyOperatorAction) {
         const access = await dispatch(app,new Request(new URL("/api/access",origin),{headers}),req.socket.remoteAddress);

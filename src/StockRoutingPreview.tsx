@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Box, ExternalLink, Printer, TriangleAlert, Trash2, 
 import { localAssemblyUrl } from "./localRitmLinks";
 import type { SupplyImportLine } from "./supplySpreadsheet";
 import { Button } from "./ui";
+import { LayoutPreview, type LayoutCheck } from "./LayoutWorkflow";
 
 type Department = "box" | "roll";
 export type RoundingDirection = "down" | "up";
@@ -199,8 +200,9 @@ function useRoutingMotion(
   return { paths, arrived, traveling };
 }
 
-export default function StockRoutingPreview({ changes, stage, form, choiceFor, onChoose, onEdit, onRemove, onSave, busy, pending }: {
+export default function StockRoutingPreview({ changes, layoutCheck, stage, form, choiceFor, onChoose, onEdit, onRemove, onSave, busy, pending }: {
   changes: StockChange[];
+  layoutCheck?: LayoutCheck;
   stage: RefObject<HTMLDivElement | null>;
   form: RefObject<HTMLDivElement | null>;
   choiceFor: (row: StockChange) => RoundingChoice | undefined;
@@ -235,6 +237,7 @@ export default function StockRoutingPreview({ changes, stage, form, choiceFor, o
   return (
     <section className="stock-routing-review" ref={review} id="stock-routing-review" aria-label="Проверка заявки">
       <h3><span className="stock-heading-icon"><Workflow size={21} aria-hidden="true" /></span>Проверка заявки</h3>
+      <LayoutPreview check={layoutCheck} />
       {groups.map((group, index) => (
         <section key={group.id} className={`stock-routing-lane stock-routing-lane--${group.id}`} data-arrived={index < arrived}>
           <header className="stock-routing-lane-head">

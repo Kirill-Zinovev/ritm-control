@@ -1,0 +1,148 @@
+import { CloudError } from "./access.js";
+
+const tables = [
+  `CREATE TABLE IF NOT EXISTS ritm_layout_workflow (
+    article TEXT NOT NULL, extension TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('designer','review','approved')),
+    source TEXT NOT NULL CHECK(source IN ('manual','import')),
+    revision INTEGER NOT NULL, roll_multiple INTEGER, xerox_multiple INTEGER,
+    file_path TEXT, comment TEXT, comment_by TEXT,
+    updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, created_command TEXT, last_command TEXT,
+    PRIMARY KEY(article,extension))`,
+  `CREATE TABLE IF NOT EXISTS ritm_layout_sources (
+    article TEXT NOT NULL, extension TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL,
+    name TEXT NOT NULL, department TEXT NOT NULL DEFAULT '', added_command TEXT NOT NULL,
+    PRIMARY KEY(article,extension,kind,source_id,department),
+    FOREIGN KEY(article,extension) REFERENCES ritm_layout_workflow(article,extension))`,
+  "CREATE INDEX IF NOT EXISTS ritm_layout_source_scope ON ritm_layout_sources(kind,source_id,article,extension)",
+  "CREATE INDEX IF NOT EXISTS ritm_layout_created_command ON ritm_layout_workflow(created_command)",
+  "CREATE INDEX IF NOT EXISTS ritm_layout_added_command ON ritm_layout_sources(added_command)",
+  "CREATE TABLE IF NOT EXISTS ritm_layout_commands (id TEXT PRIMARY KEY NOT NULL, intent TEXT NOT NULL, result TEXT NOT NULL)",
+  `CREATE TABLE IF NOT EXISTS ritm_layout_events (
+    id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
+    created_at TEXT NOT NULL, acknowledged_at TEXT)`,
+  "CREATE INDEX IF NOT EXISTS ritm_layout_pending_events ON ritm_layout_events(acknowledged_at,created_at,id)",
+];
+
+export async function installLayoutWorkflow(db) {
+  await db.batch(tables.map(sql => db.prepare(sql)));
+}
+
+export function layoutDb(bindings) {
+  if (bindings?.RITM_LOCAL_D1_PRODUCTION !== "true" || !bindings.DB) {
+    throw new CloudError("layout_local_only", "Участок макетов доступен в локальном РИТМ.", 404);
+  }
+  return bindings.DB;
+}
+
+export function invalid(message) {
+  throw new CloudError("layout_invalid", message, 400);
+}
+
+export function field(value, maxLength, label) {
+  const text = typeof value === "string" ? value.trim().normalize("NFC") : "";
+  if (!text || text.length > maxLength || /[\u0000-\u001f\u007f-\u009f]/u.test(text)) {
+    invalid("Проверьте поле «" + label + "».");
+  }
+  return text;
+}
+
+export function layoutPair(row, allowLegacy = false) {
+  const article = field(row?.article, 240, "Артикул").toUpperCase();
+  const extension = allowLegacy && (row.extension == null || row.extension === "")
+    ? "" : field(row.extension, 48, "Расширение").toUpperCase();
+  if (/[\\/<>:"|?*#]/u.test(article + extension)) invalid("Проверьте артикул и расширение макета.");
+  return { article, extension };
+}
+
+export function multiple(value, label) {
+  if (value == null) return null;
+  if (!Number.isSafeInteger(value) || value <= 0) invalid("Укажите положительную целую кратность для " + label + ".");
+  return value;
+}
+
+export function taskFrom(row) {
+  if (!row) return null;
+  const article = row.article, extension = row.extension;
+  return {
+    id: JSON.stringify([article, extension]), article, extension, status: row.status,
+    source: row.source, revision: row.revision, rollMultiple: row.roll_multiple,
+    xeroxMultiple: row.xerox_multiple, filePath: row.file_path,
+    fileName: row.file_path?.split("\\").at(-1) ?? null,
+    comment: row.comment, commentBy: row.comment_by, updatedAt: row.updated_at,
+    updatedBy: row.updated_by, sources: JSON.parse(row.sources || "[]"),
+  };
+}
+
+export const sourcesSql = `(SELECT json_group_array(json_object(
+  'id',source_id,'kind',kind,'name',name,'department',nullif(department,''))) FROM
+  (SELECT s.* FROM ritm_layout_sources s WHERE s.article=w.article AND s.extension=w.extension
+  ORDER BY kind,source_id,department))`;
+
+export async function readLayoutWorkflow(bindings, { source, search } = {}) {
+  const db = layoutDb(bindings);
+  const needle = search ? field(search, 240, "Поиск").toUpperCase() : "";
+  let filter = "";
+  const args = [needle, needle];
+  if (source) {
+    if (!["supply", "stock"].includes(source.kind)) invalid("Проверьте источник задания.");
+    filter = ` AND EXISTS (SELECT 1 FROM ritm_layout_sources s WHERE s.article=w.article
+      AND s.extension=w.extension AND s.kind=? AND s.source_id=?)`;
+    args.push(source.kind, field(source.id, 240, "Источник"));
+  }
+  const base = `SELECT w.*, ${sourcesSql} AS sources FROM ritm_layout_workflow w
+    WHERE (instr(article,?)>0 OR instr(extension,?)>0)`;
+  const [tasks, catalog] = await db.batch([
+    db.prepare(base + " AND source='manual'" + filter + " ORDER BY updated_at DESC,article,extension").bind(...args),
+    db.prepare(base + " AND status='approved' ORDER BY article,extension").bind(needle, needle),
+  ]);
+  return { tasks: tasks.results.map(taskFrom), catalog: catalog.results.map(taskFrom) };
+}
+
+export async function lookupApprovedLayouts(bindings, pairs) {
+  const db = layoutDb(bindings);
+  if (!Array.isArray(pairs) || pairs.length > 20000) invalid("Проверьте список артикулов.");
+  if (!pairs.length) return [];
+  const keys = pairs.map(row => layoutPair(row, true));
+  const { results } = await db.prepare(`WITH keys AS (
+    SELECT key idx,value->>'$.article' article,value->>'$.extension' extension FROM json_each(?))
+    SELECT w.*,k.idx,${sourcesSql} AS sources FROM keys k LEFT JOIN ritm_layout_workflow w ON
+    w.article=k.article AND w.extension=coalesce(
+      (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension=k.extension),'')
+    ORDER BY k.idx`).bind(JSON.stringify(keys)).all();
+  return results.map(row => {
+    const item = row.article == null ? null : taskFrom(row);
+    return { ...keys[row.idx], task: item?.source === "manual" ? item : null,
+      approved: item?.status === "approved" ? item : null };
+  });
+}
+
+export async function awaitingLayoutLookup(bindings, lines) {
+  if (bindings.RITM_LOCAL_LAYOUTS !== "true" || bindings.RITM_LOCAL_D1_PRODUCTION !== "true") return undefined;
+  const pairs = lines.filter(row => row.article && row.extension && row.department);
+  const key = row => JSON.stringify(layoutPair(row, true));
+  try {
+    const states = await lookupApprovedLayouts(bindings, pairs);
+    const awaiting = new Set(states.filter(row => !row.approved).map(key));
+    return (article, extension) => awaiting.has(key({ article, extension }));
+  } catch {
+    throw new CloudError("layouts_unavailable", "Не удалось сверить макеты. Повторите проверку списка.", 503);
+  }
+}
+
+export async function readLayoutEvents(bindings, { limit = 100 } = {}) {
+  const db = layoutDb(bindings);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) invalid("Проверьте размер очереди уведомлений.");
+  const { results } = await db.prepare(`SELECT payload FROM ritm_layout_events WHERE acknowledged_at IS NULL
+    ORDER BY created_at,rowid LIMIT ?`).bind(limit).all();
+  return results.map(row => JSON.parse(row.payload));
+}
+
+export async function ackLayoutEvent(bindings, eventId) {
+  const db = layoutDb(bindings);
+  const id = field(eventId, 240, "Уведомление");
+  const ack = await db.prepare(`UPDATE ritm_layout_events SET acknowledged_at=coalesce(acknowledged_at,?)
+    WHERE id=? RETURNING acknowledged_at`).bind(new Date().toISOString(), id).first();
+  if (!ack) throw new CloudError("layout_event_unknown", "Уведомление не найдено.", 404);
+  return { id, acknowledgedAt: ack.acknowledged_at };
+}

@@ -10,6 +10,7 @@ import { isPrintingDepartment } from "./printing-departments.mjs";
 import { formatRows, grouped, status } from "./workspace-data.mjs";
 import { rollCutAvailable, shipmentOrderFacts, summarizeShipment } from "./shipment-progress.mjs";
 import { validSupplyId } from "./workspace-write.mjs";
+import { projectLayoutMultiplicities } from "./layout-multiplicity.mjs";
 
 const managed = /^RITM-SUPPLY-[a-f0-9-]{36}$/i;
 const sheetRow = ({ sheetId, row }) => `${sheetId}:${row}`;
@@ -75,6 +76,8 @@ function workspaceRows({ group, positions }) {
       : "";
     const projected = {
       ...row,
+      ...(order.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
+      ...(order.layoutCheckPending === true && { layoutCheckPending: true }),
       photo: position.photoUrl || "",
       layout: order.workspaceLayout || "unknown",
       material: order.workspaceMaterial || row.material,
@@ -110,6 +113,8 @@ function stockRows(group) {
       ? order.plannedArea / row.plan : null;
     const projected = {
       ...row, id: order.rawUid, rawUid: order.rawUid, row: order.row,
+      ...(order.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
+      ...(order.layoutCheckPending === true && { layoutCheckPending: true }),
       layout: order.workspaceLayout || "unknown", material: order.workspaceMaterial || row.material,
       store: order.shop || "", storeStatus: order.shopCatalogStatus || "missing", areaPerPiece,
       size: positive(order.widthM) && positive(order.heightM)
@@ -214,7 +219,7 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
     const { sourceRevision, lists } = await readLocalStockLists(store, department, bindings.RITM_LOCAL_STOCK_SEED);
     if (revision !== null && Number(revision) !== sourceRevision)
       throw new CloudError("zzz_stock_revision_changed", "РИТМ обновил запасы. Повторите чтение списка.", 409);
-    return json(projectStockFeed(lists, sourceRevision, id, true));
+    return json(await projectLayoutMultiplicities(bindings, projectStockFeed(lists, sourceRevision, id, true), department, true));
   }
   const result = await readConfirmedSupplySource(bindings, store, (feed, snapshot, retirements) => {
     if (revision !== null && Number(revision) !== feed.sourceRevision) {
@@ -246,5 +251,5 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
       .map(part => `${part.documentId}:${part.sheetId}`)))].sort();
     return { ...metadata, supplies, ...(retiredSupplyIds.length && { retiredSupplyIds }) };
   }, true);
-  return json(result);
+  return json(await projectLayoutMultiplicities(bindings, result, department));
 }

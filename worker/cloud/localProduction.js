@@ -4,6 +4,7 @@ import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { importedRetirementTargets, productionShipmentId } from "./importedSupplyRetirement.js";
 import { projectLocalCatalogRoutes } from "./localCatalogRouteProjection.mjs";
+import { awaitingLayoutLookup } from "./layout-workflow-store.js";
 
 const kind = "local-production-supply";
 const retirementKind = "local-production-retirement";
@@ -70,7 +71,8 @@ class LocalSupplyPlan extends ProductionSupplyService {
       { includePhotos: true, includeProductDetails: true },
     );
     const details = routeAssemblyCatalogLines(payload.lines, entries, payload.name, { stock: true });
-    return routeAssemblyCatalogLines(payload.lines, entries, payload.name).map((line, index) => ({
+    const awaitingLayout = await awaitingLayoutLookup(this.bindings, details);
+    return routeAssemblyCatalogLines(payload.lines, entries, payload.name, { awaitingLayout }).map((line, index) => ({
       ...line,
       ...details[index].stockDetails,
       sheetsInProduct: details[index].sheetsPerUnit || null,
@@ -187,6 +189,9 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
       id: payload.operationId, action: "create", status: "verified", createdAt: at, updatedAt: at,
       requestHash, supply, lines, result, manager,
     });
+    if (bindings.RITM_LOCAL_LAYOUTS === "true") scope.putOperation("layout-intake", {
+      id: payload.operationId, sourceKind: "supply", sourceId: shipmentId, status: "pending",
+    });
     scope.meta("localProductionRevision", revision);
     if (payload.lockAfterCreate) {
       // The first confirmed feed includes the canonical lock in the same transaction.
@@ -265,6 +270,8 @@ function localOrder(operation, part, line, index) {
     productName: line.name || "", photoUrl: line.photoUrl, workspaceLayout: "unknown", workspaceTaken: 0,
     widthM: widthM || null, heightM: heightM || null, sheetsInProduct: line.sheetsInProduct,
     multiplicity: line.rollMultiplicity ?? line.xeroxMultiplicity ?? null,
+    ...(line.layoutCheckPending === true && { layoutCheckPending: true }),
+    ...(line.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
     shop: line.store, shopCatalogStatus: line.store ? "matched" : "missing",
     plannedArea: areaKnown ? widthM * heightM * line.sheetsInProduct * line.quantity : 0, areaKnown,
     areaIssue: areaKnown ? null : "В справочнике не заполнен размер или листы на изделие.",

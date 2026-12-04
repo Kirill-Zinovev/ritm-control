@@ -1,0 +1,210 @@
+import { CloudError } from "./access.js";
+import { field, invalid, layoutDb, layoutPair, multiple, sourcesSql, taskFrom } from "./layout-workflow-store.js";
+export { installLayoutWorkflow, readLayoutWorkflow, lookupApprovedLayouts, readLayoutEvents, ackLayoutEvent } from "./layout-workflow-store.js";
+
+function requireActor(actor, role) {
+  if (actor?.role !== role || typeof actor.id !== "string" || !actor.id.trim()) {
+    throw new CloudError("layout_role", "Это действие доступно сотруднику соответствующего участка.", 403);
+  }
+  return { id: field(actor.id, 240, "Сотрудник"), name: field(actor.name || actor.id, 240, "Имя"), role };
+}
+
+function conflict() {
+  return new CloudError("layout_conflict", "Состояние задания изменилось. Обновите список макетов.", 409);
+}
+
+async function receipt(db, id, intent) {
+  const saved = await db.prepare("SELECT intent,result FROM ritm_layout_commands WHERE id=?").bind(id).first();
+  if (!saved) return null;
+  if (saved.intent !== intent) throw new CloudError("layout_request_conflict", "Этот запрос уже использован для другого действия.", 409);
+  return JSON.parse(saved.result);
+}
+
+async function execute(db, id, intent, statements, expectedState) {
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    const saved = await receipt(db, id, intent);
+    if (saved) return saved;
+    if (expectedState && !await expectedState()) throw conflict();
+    throw error;
+  }
+  return receipt(db, id, intent);
+}
+
+function department(value) {
+  if (value == null || value === "") return "";
+  if (value !== "roll" && value !== "box") invalid("Проверьте участок производства.");
+  return value;
+}
+
+function cleanSource(source) {
+  if (!["supply", "stock"].includes(source?.kind)) invalid("Укажите источник задания.");
+  const section = department(source.department);
+  return { id: field(source.id, 240, "Источник"), kind: source.kind, name: field(source.name, 300, "Название"),
+    ...(section && { department: section }) };
+}
+
+function uniqueRows(entries, limit, normalize) {
+  if (!Array.isArray(entries) || !entries.length || entries.length > limit) invalid("Проверьте количество строк.");
+  const unique = new Map();
+  for (const raw of entries) {
+    const row = normalize(raw);
+    const key = JSON.stringify([row.article, row.extension, row.department]);
+    if (unique.has(key) && JSON.stringify(unique.get(key)) !== JSON.stringify(row)) {
+      invalid("Для одного макета переданы разные кратности.");
+    }
+    unique.set(key, row);
+  }
+  return [...unique.entries()].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([,row]) => row);
+}
+
+export async function createLayoutRequests(bindings, input, { actor } = {}) {
+  const db = layoutDb(bindings);
+  const manager = requireActor(actor, "manager");
+  const id = field(input?.requestId, 240, "Идентификатор запроса");
+  const source = cleanSource(input.source);
+  const rows = uniqueRows(input.rows, 5000, raw => ({
+    ...layoutPair(raw), department: department(raw.department ?? input.source.department),
+  }));
+  const intent = JSON.stringify(["request", manager.id, source, rows]);
+  const existing = await receipt(db, id, intent);
+  if (existing) return existing;
+  const now = new Date().toISOString();
+  const data = JSON.stringify(rows);
+  // Only new work creates a request notification. Other supplies that need the
+  // same variant retain their own links, including when a request is retried.
+  const create = db.prepare(`INSERT INTO ritm_layout_workflow
+    (article,extension,status,source,revision,updated_at,updated_by,created_command,last_command)
+    SELECT DISTINCT value->>'$.article',value->>'$.extension','designer','manual',1,?,?,?,?
+    FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM ritm_layout_workflow w
+      WHERE w.article=j.value->>'$.article' AND w.extension='' AND w.status='approved')
+    ON CONFLICT(article,extension) DO NOTHING`).bind(now, manager.name, id, id, data);
+  const link = db.prepare(`INSERT INTO ritm_layout_sources(article,extension,kind,source_id,name,department,added_command)
+    SELECT w.article,w.extension,?,?,?,value->>'$.department',? FROM json_each(?) j
+    JOIN ritm_layout_workflow w ON w.article=j.value->>'$.article' AND w.extension=j.value->>'$.extension'
+    WHERE w.source='manual' ON CONFLICT DO NOTHING`).bind(source.kind, source.id, source.name, id, data);
+  const event = db.prepare(`INSERT INTO ritm_layout_events(id,kind,created_at,payload)
+    SELECT ?,'request',?,json_object('id',?,'kind','request','createdAt',?,'source',json(?),
+      'articles',json_group_array(json_object('article',article,'extension',extension)),
+      'comment',null,'filePath',null)
+    FROM (SELECT article,extension FROM ritm_layout_workflow WHERE created_command=? ORDER BY article,extension)
+    HAVING count(*)>0`).bind(id, now, id, now, JSON.stringify(source), id);
+  const record = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result)
+    VALUES(?,?,json_object('created',(SELECT count(*) FROM ritm_layout_workflow WHERE created_command=?),
+      'linked',(SELECT count(*) FROM ritm_layout_sources WHERE added_command=?),
+      'eventId',(SELECT id FROM ritm_layout_events WHERE id=?)))`).bind(id, intent, id, id, id);
+  return execute(db, id, intent, [create, link, event, record]);
+}
+
+function checkedPath(result) {
+  const path = result?.filePath ?? result?.path;
+  if (result?.found !== true || typeof path !== "string" || path.length > 2048 || !path.startsWith("\\\\")) {
+    throw new CloudError("layout_file_unconfirmed", "Не найден единственный подходящий файл .cdr.", 409);
+  }
+  const parts = path.slice(2).split("\\");
+  const name = parts.at(-1);
+  if (parts.length < 3 || parts.some(p => !p || p !== p.trim() || /[\u0000-\u001f<>:"/|?*]/u.test(p) || p.endsWith(".")) ||
+      !/\.cdr$/iu.test(name) || name.length < 5 || (result.name && result.name !== name)) {
+    throw new CloudError("layout_file_unconfirmed", "Путь к файлу .cdr не подтверждён.", 409);
+  }
+  return path;
+}
+
+const transitions = {
+  handoff: { role: "designer", from: "designer", to: "review", event: "review" },
+  approve: { role: "reviewer", from: "review", to: "approved", event: null },
+  return: { role: "reviewer", from: "review", to: "designer", event: "return" },
+};
+
+function returnComment(value) {
+  const text = typeof value === "string" ? value.replace(/\r\n?/gu, "\n").trim() : "";
+  if (!text || text.length > 2000 || /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(text)) {
+    invalid("Добавьте комментарий для дизайнера длиной до 2000 символов.");
+  }
+  return text;
+}
+
+export async function applyLayoutAction(bindings, input, { actor, findFile } = {}) {
+  const db = layoutDb(bindings);
+  if (!Object.hasOwn(transitions, input?.action)) invalid("Неизвестное действие с макетом.");
+  const transition = transitions[input.action];
+  const person = requireActor(actor, transition.role);
+  const id = field(input.requestId, 240, "Идентификатор запроса");
+  const { article, extension } = layoutPair(input);
+  const revision = input.expectedRevision;
+  if (!Number.isSafeInteger(revision) || revision < 1) invalid("Проверьте версию задания.");
+  const comment = input.action === "return" ? returnComment(input.comment) : null;
+  const roll = multiple(input.rollMultiple, "рулона");
+  const xerox = multiple(input.xeroxMultiple, "Xerox");
+  const intent = JSON.stringify([input.action, person.id, article, extension, revision, comment, roll, xerox]);
+  const saved = await receipt(db, id, intent);
+  if (saved) return saved;
+  const readTask = () => db.prepare(`SELECT w.*, ${sourcesSql} AS sources FROM ritm_layout_workflow w
+    WHERE article=? AND extension=?`).bind(article, extension).first();
+  const before = await readTask();
+  if (!before) throw new CloudError("layout_not_found", "Задание макета не найдено.", 404);
+  if (before.status !== transition.from || before.revision !== revision || before.source !== "manual") {
+    const concurrent = await receipt(db, id, intent);
+    if (concurrent) return concurrent;
+    throw conflict();
+  }
+  let path = before.file_path;
+  if (input.action === "handoff") {
+    if (typeof findFile !== "function") throw new CloudError("layout_files_unavailable", "Каталог файлов макетов недоступен.");
+    path = checkedPath(await findFile({ article, extension }));
+  }
+  const now = new Date().toISOString();
+  const next = taskFrom({...before, status: transition.to, revision: revision + 1,
+    roll_multiple: roll ?? before.roll_multiple, xerox_multiple: xerox ?? before.xerox_multiple,
+    file_path: path, comment: comment ?? before.comment, comment_by: comment ? person.name : before.comment_by,
+    updated_at: now, updated_by: person.name });
+  const update = db.prepare(`UPDATE ritm_layout_workflow SET status=?,revision=revision+1,roll_multiple=?,
+    xerox_multiple=?,file_path=?,comment=?,comment_by=?,updated_at=?,updated_by=?,last_command=?
+    WHERE article=? AND extension=? AND revision=? AND status=? AND source='manual'`).bind(
+    next.status, next.rollMultiple, next.xeroxMultiple, path, next.comment, next.commentBy, now, person.name, id,
+    article, extension, revision, transition.from);
+  const statements = [update];
+  if (transition.event) {
+    statements.push(db.prepare(`INSERT INTO ritm_layout_events(id,kind,created_at,payload)
+      SELECT ?,?,?,json_object('id',?,'kind',?,'createdAt',?,'article',w.article,'extension',w.extension,
+        'articles',json_array(json_object('article',w.article,'extension',w.extension)),
+        'sources',json(${sourcesSql}),'comment',w.comment,'filePath',w.file_path)
+      FROM ritm_layout_workflow w WHERE w.article=? AND w.extension=? AND w.last_command=?`).bind(
+      id, transition.event, now, id, transition.event, now, article, extension, id));
+  }
+  // A stale revision yields NULL and the NOT NULL receipt rolls back the batch.
+  // Concurrent reuse of a command ID likewise rolls back all preceding writes.
+  statements.push(db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result) VALUES(?,?,(
+    SELECT ? FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?))`).bind(
+    id, intent, JSON.stringify({ task: next, eventId: transition.event ? id : null }), article, extension, id));
+  return execute(db, id, intent, statements, async () => {
+    const current = await readTask();
+    return current?.revision === revision && current.status === transition.from;
+  });
+}
+
+export async function importLayoutRegistry(bindings, { rows }, { actor } = {}) {
+  const db = layoutDb(bindings);
+  const manager = requireActor(actor, "manager");
+  const entries = uniqueRows(rows, 50000, raw => ({ ...layoutPair(raw, true),
+    rollMultiple: multiple(raw.rollMultiple, "рулона"), xeroxMultiple: multiple(raw.xeroxMultiple, "Xerox") }));
+  const time = new Date().toISOString();
+  const statements = [];
+  for (let start = 0; start < entries.length; start += 250) {
+    statements.push(db.prepare(`INSERT INTO ritm_layout_workflow
+      (article,extension,status,source,revision,roll_multiple,xerox_multiple,updated_at,updated_by)
+      SELECT value->>'$.article',value->>'$.extension','approved','import',1,
+        value->>'$.rollMultiple',value->>'$.xeroxMultiple',?,? FROM json_each(?) WHERE true
+      ON CONFLICT(article,extension) DO UPDATE SET
+        roll_multiple=coalesce(ritm_layout_workflow.roll_multiple,excluded.roll_multiple),
+        xerox_multiple=coalesce(ritm_layout_workflow.xerox_multiple,excluded.xerox_multiple),
+        revision=revision+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by
+      WHERE ritm_layout_workflow.source='import' AND (
+        (ritm_layout_workflow.roll_multiple IS NULL AND excluded.roll_multiple IS NOT NULL) OR
+        (ritm_layout_workflow.xerox_multiple IS NULL AND excluded.xerox_multiple IS NOT NULL))`)
+      .bind(time, manager.name, JSON.stringify(entries.slice(start, start + 250))));
+  }
+  const results = await db.batch(statements);
+  return { received: entries.length, changed: results.reduce((sum, r) => sum + r.meta.changes, 0) };
+}

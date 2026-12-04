@@ -35,6 +35,7 @@ export function installManagerSessionFetch() {
       || path === "/api/printing/revision"
       || path === "/api/production-planning"
       || path === "/api/production-dispatch"
+      || path === "/api/layout-workflow"
       || path === "/api/warehouse"
       || path === "/api/warehouse/dispatch"
       || path === "/api/warehouse/dispatch/batch"

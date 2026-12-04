@@ -21,6 +21,7 @@ import { localAssemblyUrl, localPrintingDepartmentUrls, localPrintingUrl } from 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileSpreadsheet } from "lucide-react";
 import { SupplyRoutingReview, needsSupplyRounding, type RoutingPreview, type RoundingDirection, type SupplyReviewFilter } from "./SupplyRoutingReview";
+import { LayoutWorkflowCard } from "./LayoutWorkflow";
 import "./supplyCreation.css";
 import {
   ArrowLeft,
@@ -2484,6 +2485,8 @@ export function LiveSuppliesWorkspace({
                 </div>
               </ShipmentHero>
 
+              {isLocal && selectedManagedSupply && <LayoutWorkflowCard key={selectedManagedSupply.id} sourceKind="supply" sourceId={selectedManagedSupply.id} />}
+
               <section className="supply-overview-stages" aria-label="Готовность поставки">
                 {selected.sheet.sourceId !== "box-printing" && <>
                   <SupplyOverviewStage label="Печать · рулон" value={selected.printed} plan={selected.planned} tone="blue" />
@@ -3193,6 +3196,7 @@ export function LiveSuppliesWorkspace({
               <SupplyRoutingReview
                 name={dialog === "append" ? appendTarget?.name || "" : name}
                 lines={roundedLines}
+                layoutCheck={isLocal ? routingPreview.layoutCheck : undefined}
                 filter={reviewFilter}
                 checking={checkingRouting}
                 disabled={formDisabled || !formAvailable}

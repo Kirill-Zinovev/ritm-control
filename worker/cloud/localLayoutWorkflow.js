@@ -1,0 +1,258 @@
+import { createHash } from "node:crypto";
+import { CloudError } from "./access.js";
+import { readLocalSupplyReceipts } from "./localProduction.js";
+import { readLocalStockLists } from "./localStocks.js";
+import {
+  applyLayoutAction, createLayoutRequests, installLayoutWorkflow, importLayoutRegistry,
+  lookupApprovedLayouts, readLayoutWorkflow,
+} from "./layout-workflow.js";
+
+const sourceKinds = new Set(["supply", "stock"]);
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const canonical = value => String(value ?? "").trim().normalize("NFC").toLocaleUpperCase("ru-RU");
+const personWords = value => canonical(value).replace(/Ё/g, "Е").split(/\s+/u);
+const sourceMissing = () => new CloudError("layout_source_missing", "Действующая поставка или заявка не найдена.", 404);
+const unavailable = () => new CloudError("layouts_unavailable", "Реестр макетов пока недоступен. Повторите проверку.", 503);
+const pairKey = ({ article, extension }) => JSON.stringify([canonical(article), canonical(extension)]);
+
+export const designPeople = Object.freeze({ designer: "Кирилл Хохлов", reviewer: "Константин Быков" });
+export const isDesignPerson = (name, role) => {
+  const words = personWords(name);
+  return words.length >= 2 && words.length <= 3 && personWords(designPeople[role]).every(word => words.includes(word));
+};
+export const layoutWorkflowEnabled = bindings =>
+  bindings.RITM_LOCAL_D1_PRODUCTION === "true" && bindings.RITM_LOCAL_LAYOUTS === "true";
+
+function actorFor(principal) {
+  if (!["owner", "manager"].includes(principal?.role) || principal.mustChangePin)
+    throw new CloudError("layout_entry_required", "Войдите в главный РИТМ.", 401);
+  const name = principal.displayName || principal.username || "РИТМ";
+  const role = Object.keys(designPeople).find(key => isDesignPerson(name, key));
+  return { id: principal.id, name: role ? designPeople[role] : name, role: role || "manager" };
+}
+
+function rowsFor(lines) {
+  const rows = new Map();
+  for (const line of lines || []) {
+    const article = canonical(line.article);
+    const extension = canonical(line.extension);
+    if (!article || !extension || !["box", "roll"].includes(line.department) || line.action === "skip") continue;
+    const row = { article, extension, department: line.department,
+      ...(line.photoUrl && { photoUrl: line.photoUrl }) };
+    rows.set(pairKey(row), row);
+  }
+  return [...rows.values()];
+}
+
+export async function checkLayoutRows(bindings, lines, source) {
+  const rows = rowsFor(lines);
+  const results = await lookupApprovedLayouts(bindings, rows);
+  const pairs = new Map(results.map(result => [pairKey(result), result]));
+  const waiting = rows.filter(row => !pairs.get(pairKey(row))?.approved);
+  const sourceTask = row => {
+    const task = pairs.get(pairKey(row))?.task;
+    return !source || task?.sources?.some(link => link.id === source.id && link.kind === source.kind)
+      ? task : null;
+  };
+  const missing = waiting.filter(row => !source || !sourceTask(row))
+    .map(row => ({ ...row, missing: ["layout"] }));
+  const tasks = rows.flatMap(row => {
+    const task = sourceTask(row);
+    return task ? [{ ...task, department: row.department }] : [];
+  });
+  return { status: "available", missing, readyCount: rows.length - waiting.length, tasks };
+}
+
+export async function checkLayoutPreview(bindings, preview) {
+  if (!layoutWorkflowEnabled(bindings)) return preview;
+  const rows = preview.lines || preview.changes || [];
+  try { return { ...preview, layoutCheck: await checkLayoutRows(bindings, rows) }; }
+  catch { return { ...preview, layoutCheck: { status: "unavailable", missing: [], readyCount: 0 } }; }
+}
+
+async function sourceRows(store, bindings, kind, id) {
+  if (!sourceKinds.has(kind) || typeof id !== "string") throw sourceMissing();
+  if (kind === "supply") {
+    const key = id.replace(/^RITM-SUPPLY-/i, "");
+    if (!uuid.test(key)) throw sourceMissing();
+    const { active } = await readLocalSupplyReceipts(store);
+    const value = active.find(receipt => canonical(receipt.id) === canonical(key));
+    if (!value) throw sourceMissing();
+    return {
+      source: { id: value.supply.id, kind, name: value.supply.name },
+      rows: value.lines,
+      printingIds: value.supply.parts.map(part => `${part.documentId}:${part.sheetId}`),
+    };
+  }
+  const key = id.toLowerCase();
+  if (!uuid.test(key)) throw sourceMissing();
+  const lists = await Promise.all(["box", "roll"].map(department =>
+    readLocalStockLists(store, department, bindings.RITM_LOCAL_STOCK_SEED)));
+  const matching = lists.flatMap(report => report.lists).filter(list => list.id.startsWith(`ritm-stock-${key}:`));
+  if (!matching.length) throw sourceMissing();
+  return {
+    source: { id: key, kind, name: matching[0].name },
+    rows: matching.flatMap(list => list.orders.map(order => ({ ...order, department: list.department }))),
+    printingIds: matching.map(list => list.id),
+  };
+}
+
+function idempotencyKey(...values) {
+  return createHash("sha256").update(JSON.stringify(values)).digest("hex");
+}
+
+export async function requestSourceLayouts(bindings, store, kind, id, actor) {
+  const { source, rows } = await sourceRows(store, bindings, kind, id);
+  const needs = rowsFor(rows);
+  if (!needs.length) return;
+  await createLayoutRequests(bindings, {
+    requestId: idempotencyKey(actor.id, source.kind, source.id, needs.map(pairKey).sort()),
+    source, rows: needs,
+  }, { actor: { ...actor, role: "manager" } });
+}
+
+export async function reconcileLayoutIntake(bindings, store) {
+  if (!layoutWorkflowEnabled(bindings)) return;
+  const pending = (await store.readOperationsByKind("layout-intake")).filter(row => row.status === "pending").slice(0, 8);
+  const done = [];
+  for (const row of pending) {
+    try {
+      await requestSourceLayouts(bindings, store, row.sourceKind, row.sourceId, { id: "local-layout-intake", name: "РИТМ" });
+      done.push(row);
+    } catch (error) {
+      if (error?.code === "layout_source_missing") done.push(row);
+    }
+  }
+  if (done.length) await store.withScope(scope => {
+    for (const row of done) if (scope.operations.get(`layout-intake:${row.id}`)?.value.status === "pending")
+      scope.putOperation("layout-intake", { ...row, status: "complete" });
+  }, { waitMs: 1000 });
+}
+
+async function findLayoutFile(bindings, { article, extension }) {
+  const response = await bindings.RITM_LOCAL_LAYOUT_FILES?.fetch("https://ritm-layout.internal/find", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ article, extension }),
+  });
+  if (!response?.ok || !response.headers.get("content-type")?.includes("application/json")) throw unavailable();
+  return response.json();
+}
+
+export async function localLayoutApi({ bindings, store, url, input, principal, printingUrl }) {
+  if (!layoutWorkflowEnabled(bindings)) throw unavailable();
+  const actor = actorFor(principal);
+  const sourceKind = url.searchParams.get("sourceKind");
+  const sourceId = url.searchParams.get("sourceId");
+  if (input?.action === "request") {
+    await requestSourceLayouts(bindings, store, input.sourceKind, input.sourceId, actor);
+    const current = await sourceRows(store, bindings, input.sourceKind, input.sourceId);
+    return layoutSourceView(bindings, current, printingUrl);
+  }
+  if (input) {
+    const requestId = idempotencyKey(actor.id, input.action, input.article, input.extension, input.expectedRevision);
+    if (input.action === "approve" && actor.role === "reviewer") {
+      const [current] = await lookupApprovedLayouts(bindings, [input]);
+      if (current.task?.status === "review" && current.task.revision === input.expectedRevision) {
+        const file = await findLayoutFile(bindings, input);
+        if (file.found !== true || canonical(file.path) !== canonical(current.task.filePath))
+          throw new CloudError("layout_file_changed", "Файл изменился или исчез. Верните макет Кириллу на доработку.", 409);
+        for (const source of current.task.sources) {
+          let entry;
+          try { entry = await sourceRows(store, bindings, source.kind, source.id); }
+          catch (error) {
+            if (error?.code === "layout_source_missing") continue;
+            throw error;
+          }
+          const waiting = entry.rows.filter(row => row.layoutMultiplicityPending === true && pairKey(row) === pairKey(input));
+          for (const row of waiting) {
+            const value = row.department === "roll" ? input.rollMultiple ?? current.task.rollMultiple
+              : input.xeroxMultiple ?? current.task.xeroxMultiple;
+            if (!Number.isSafeInteger(value) || value <= 0)
+              throw new CloudError("layout_multiple_required", "Укажите кратность для участка, где ожидают этот макет.", 400);
+          }
+        }
+      }
+    }
+    return {
+      ok: true,
+      ...await applyLayoutAction(bindings, { ...input, requestId }, {
+        actor, findFile: pair => findLayoutFile(bindings, pair),
+      }),
+    };
+  }
+  if (sourceKind || sourceId) {
+    const current = await sourceRows(store, bindings, sourceKind, sourceId);
+    return layoutSourceView(bindings, current, printingUrl);
+  }
+  const view = url.searchParams.get("view");
+  const { tasks, catalog } = await readLayoutWorkflow(bindings, { search: url.searchParams.get("q") || "" });
+  return {
+    ok: true, role: actor.role === "manager" ? "observer" : actor.role,
+    rows: (view === "catalog" ? catalog : tasks).map(row => ({
+      ...row, status: row.status || "approved",
+      photoUrl: "/api/printing-layouts?view=photo&article=" + encodeURIComponent(row.article),
+    })),
+  };
+}
+
+async function layoutSourceView(bindings, current, printingUrl) {
+  const { tasks, ...layoutCheck } = await checkLayoutRows(bindings, current.rows, current.source);
+  const url = new URL("/layouts", printingUrl);
+  if (tasks.length === 1) url.searchParams.set("article", tasks[0].article);
+  return { ok: true, layoutCheck, tasks, url: url.href };
+}
+
+export async function layoutPrintingStatuses(bindings, store) {
+  const { tasks, catalog } = await readLayoutWorkflow(bindings);
+  const kinds = new Set(tasks.flatMap(task => task.sources.map(source => source.kind)));
+  const [supplies, ...stock] = await Promise.all([
+    kinds.has("supply") ? readLocalSupplyReceipts(store) : { active: [] },
+    ...["box", "roll"].map(department => kinds.has("stock")
+      ? readLocalStockLists(store, department, bindings.RITM_LOCAL_STOCK_SEED) : { lists: [] }),
+  ]);
+  const printingIds = new Map(supplies.active.map(({ supply }) => [
+    "supply:" + supply.id, supply.parts.map(part => `${part.documentId}:${part.sheetId}`),
+  ]));
+  for (const set of stock) for (const list of set.lists) {
+    const batch = /^ritm-stock-([a-f0-9-]{36}):[12]$/i.exec(list.id)?.[1];
+    if (!batch || !uuid.test(batch)) continue;
+    const key = "stock:" + batch;
+    printingIds.set(key, [...(printingIds.get(key) || []), list.id]);
+  }
+  return {
+    ok: true,
+    rows: [
+      ...tasks.map(task => ({
+        id: task.id, article: task.article, extension: task.extension, status: task.status,
+        department: task.sources?.find(source => source.department)?.department,
+        ...(task.status === "approved" && { rollMultiple: task.rollMultiple, xeroxMultiple: task.xeroxMultiple }),
+        sources: (task.sources || []).map(source => ({
+          id: source.id, kind: source.kind, name: source.name,
+          printingIds: printingIds.get(`${source.kind}:${source.id}`) || [],
+        })),
+      })),
+      ...catalog.filter(row => !row.extension).map(row => ({ article: row.article, extension: "", status: "approved" })),
+    ],
+  };
+}
+
+export async function layoutCatalogMultiplicities(bindings, rows) {
+  if (!Array.isArray(rows) || rows.length > 1000) throw unavailable();
+  const pairs = rows.map(row => ({ article: canonical(row.article), extension: canonical(row.extension) }));
+  const values = await lookupApprovedLayouts(bindings, pairs);
+  return {
+    ok: true,
+    rows: values.flatMap(({ article, extension, approved }) => approved
+      ? [{ article, extension, rollMultiple: approved.rollMultiple, xeroxMultiple: approved.xeroxMultiple }]
+      : []),
+  };
+}
+
+export async function initializeLocalLayouts(bindings, seed) {
+  await installLayoutWorkflow(bindings.DB);
+  if (await bindings.DB.prepare("SELECT value FROM cloud_state WHERE key='layoutWorkflowSeedV1'").first()) return;
+  const result = await importLayoutRegistry(bindings, { rows: seed.rows }, {
+    actor: { id: "layout-seed", name: "Перенос проверенных макетов", role: "manager" },
+  });
+  await bindings.DB.prepare("INSERT OR IGNORE INTO cloud_state (key,value,updated_at) VALUES ('layoutWorkflowSeedV1',?,?)")
+    .bind(JSON.stringify({ date: seed.capturedAt, result }), Date.now()).run();
+}

@@ -7,6 +7,7 @@ import { localAssemblyUrl } from "./localRitmLinks";
 import { supplyMarketplace } from "./liveSupplyMarketplace";
 import { num } from "./model";
 import { Button } from "./ui";
+import { LayoutPreview, type LayoutCheck } from "./LayoutWorkflow";
 
 export type RoundingDirection = "down" | "up";
 type Department = "roll" | "box";
@@ -37,6 +38,7 @@ export type RoutingPreview = {
   input: string;
   blocked: boolean;
   lines: RoutingLine[];
+  layoutCheck?: LayoutCheck;
 };
 
 type ReviewLine = RoutingLine & { plannedQuantity: number };
@@ -204,6 +206,7 @@ function RoundingOptions({
 export function SupplyRoutingReview({
   name,
   lines,
+  layoutCheck,
   filter,
   checking,
   disabled,
@@ -213,6 +216,7 @@ export function SupplyRoutingReview({
 }: {
   name: string;
   lines: ReviewLine[];
+  layoutCheck?: LayoutCheck;
   filter: SupplyReviewFilter;
   checking: boolean;
   disabled: boolean;
@@ -280,6 +284,7 @@ export function SupplyRoutingReview({
             {checking ? "Проверяем…" : "Проверить заново"}
           </Button>
         </div>
+        <LayoutPreview check={layoutCheck} />
         <div
           className="supply-review-filters"
           role="group"

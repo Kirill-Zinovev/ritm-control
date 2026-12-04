@@ -64,7 +64,7 @@ export function recalculateStockReadiness({department, planPieces, xerox=false, 
 
 // Pure preview: caller must re-read and compare fingerprint immediately before
 // writing. No source rows, work history or readiness flags are changed here.
-export function planStockAddition({ destination, lines, catalog, existing }) {
+export function planStockAddition({ destination, lines, catalog, existing, awaitingLayout }) {
   if (!['warehouse', 'urgent'].includes(destination)) throw new Error('Выберите назначение запасов.');
   if (!Array.isArray(lines) || !lines.length || lines.length > 500) throw new Error('Добавьте от 1 до 500 артикулов.');
   const combined = new Map();
@@ -90,7 +90,7 @@ export function planStockAddition({ destination, lines, catalog, existing }) {
     }
   }
   // Stocks are OZON-only: an absent OZON machine must not silently use WB.
-  const routed = Array.isArray(catalog) ? routeAssemblyCatalogLines([...combined.values()], catalog, 'OZON', {stock:true}) : routeSupplyLines([...combined.values()], 'OZON', {
+  const routed = Array.isArray(catalog) ? routeAssemblyCatalogLines([...combined.values()], catalog, 'OZON', {stock:true, awaitingLayout}) : routeSupplyLines([...combined.values()], 'OZON', {
     ...catalog, WB: [['Артикул', 'Вид станка по умолчанию']],
   });
   const changes = routed.map(line => {
@@ -101,6 +101,9 @@ export function planStockAddition({ destination, lines, catalog, existing }) {
     const previousQuantity = current?.quantity ?? 0;
     const newQuantity = previousQuantity + line.quantity;
     if (!Number.isSafeInteger(newQuantity)) throw new Error(`Сумма количества «${line.article}» слишком велика.`);
+    if (line.layoutMultiplicityPending && !current) {
+      return {...line, action:'insert', previousQuantity, newQuantity};
+    }
     const bounds={minimum:previousQuantity,maximum:Number.MAX_SAFE_INTEGER};
     let format=current?.xerox, rounding, quantityRule;
     if(line.assemblyCatalog && line.department==='roll') {

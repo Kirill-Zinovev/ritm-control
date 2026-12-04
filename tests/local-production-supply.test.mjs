@@ -6,6 +6,8 @@ import { eventSignature } from "../worker/cloud/assemblyV2Events.js";
 import { assemblyV2Feed } from "../worker/cloud/assemblyV2Feed.js";
 import { feedSignature } from "../worker/cloud/ritmSupplyReadAuth.js";
 import { localProductionSource } from "../worker/cloud/localProduction.js";
+import { initializeLocalLayouts, layoutPrintingStatuses } from "../worker/cloud/localLayoutWorkflow.js";
+import { readLayoutEvents } from "../worker/cloud/layout-workflow.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { validateApi } from "../agent/adapters.js";
 import { localPrintingStateService } from "../scripts/local-printing-state-service.mjs";
@@ -69,12 +71,12 @@ function setup(t) {
     ...(input ? { body: JSON.stringify(input) } : {}),
   });
   const open = (path, input) => api(ownerRequest(path, input));
-  const signed = (path, secret = feedSecret) => {
+  const signed = (path, secret = feedSecret, overrides) => {
     const at = String(Date.now()), nonce = randomUUID();
     return api(new Request(origin + path, { headers: {
       "x-assembly-v2-at": at, "x-assembly-v2-nonce": nonce,
       "x-assembly-v2-signature": feedSignature(secret, { path, at, nonce }),
-    } }));
+    } }), overrides);
   };
   return { db, api, ownerRequest, open, signed, outbound, catalog };
 }
@@ -84,6 +86,48 @@ async function body(response, status = 200) {
   assert.equal(response.status, status, JSON.stringify(data));
   return data;
 }
+
+test("the normal supply and stock forms save unconfirmed layouts with the exact source and original plan", async t => {
+  const { db, api, ownerRequest, signed, catalog } = setup(t);
+  const layout = { DB: db, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  catalog[0].rollMultiplicity = "";
+  await initializeLocalLayouts(layout, {
+    capturedAt: "2026-12-04T06:24:00Z", rows: [{ article: catalog[1].article }],
+  });
+  const open = (path, input) => api(ownerRequest(path, input), layout);
+  const { preview } = await body(await open("/api/roll-supplies/preview", base));
+  assert.equal(preview.acceptedRows, 2);
+  assert.deepEqual(preview.layoutCheck.missing.map(row => row.article), [catalog[0].article]);
+  const created = await body(await open("/api/roll-supplies", { ...base, previewId: preview.id }));
+  assert.equal(created.operation.status, "verified");
+  assert.equal(created.layoutRequestPending, undefined);
+  const input = { destination: "warehouse", lines: base.lines };
+  const stock = await body(await open("/api/stocks/preview", input));
+  assert.equal(stock.preview.changes[0].layoutMultiplicityPending, true);
+  const stockId = randomUUID();
+  const savedStock = await body(await open("/api/stocks", {
+    operationId: stockId, expectedFingerprint: stock.preview.fingerprint, input,
+  }));
+  assert.equal(savedStock.operation.status, "verified");
+  const { rows } = await layoutPrintingStatuses(layout, new CloudStore(db));
+  const task = rows.find(row => row.article === catalog[0].article);
+  assert.equal(task.status, "designer");
+  assert.deepEqual(task.sources.map(source => source.kind).sort(), ["stock", "supply"]);
+  const stockPrintingId = `ritm-stock-${stockId}:1`;
+  assert.ok(task.sources.find(source => source.kind === "stock").printingIds.includes(stockPrintingId));
+  const supplyPrintingId = task.sources.find(source => source.kind === "supply").printingIds.find(id => id.includes("ROLL_PRINTING"));
+  assert.ok(supplyPrintingId);
+  for (const [prefix, id] of [
+    ["/api/printing-workspace-feed?department=roll&since=" + importAt, supplyPrintingId],
+    ["/api/printing-workspace-feed?department=roll&stock=1", stockPrintingId],
+  ]) {
+    const list = await body(await signed(prefix, feedSecret, layout));
+    const detail = await body(await signed(prefix + `&supply=${id}&revision=${list.sourceRevision}`, feedSecret, layout));
+    assert.deepEqual(detail.rows.map(row => [row.article, row.plan, row.layoutMultiplicityPending]),
+      [[catalog[0].article, base.lines[0].quantity, true]]);
+  }
+  assert.equal((await readLayoutEvents(layout)).length, 1);
+});
 
 test("the session describes office production without changing its authentication mode", async t => {
   const { api, ownerRequest, open, outbound } = setup(t);

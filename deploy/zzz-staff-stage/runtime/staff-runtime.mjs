@@ -16,6 +16,8 @@ const printingOrigin = "https://ritm-print-d1.zinovevkirill234.chatgpt.site";
 const assemblyFeed = "/api/assembly-v2/feed";
 const arkadyTickPath = "/api/arkady/local-tick";
 const catalogRouteTickPath = "/api/printing-workspace-route-tick";
+const layoutInternalPath = "/api/layout-workflow-internal";
+const layoutRoot = "\\\\ZZZ\\печать\\Бокс\\!НОВЫЙ FBO";
 const printingRoutePaths = new Set(["/route-probe", "/route-apply", "/route-receipt", "/route-cancel"]);
 const printingAreaPaths = new Map([
   ["/area-repair-probe", "inspectPrintingAreaRepair"],
@@ -75,6 +77,38 @@ export async function forwardStaffBitrixRequest(app, req, fetcher = fetch) {
 
 function required(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+export async function officeLayoutFile(article, extension, root = layoutRoot) {
+  const valid = value => typeof value === "string" && value === value.trim() &&
+    /^[\p{L}\p{N}._() -]{1,140}$/u.test(value) && !value.includes("..");
+  if (!valid(article) || !valid(extension)) return { found: false };
+  const target = `${article}(${extension}).cdr`.normalize("NFC").toLocaleUpperCase("ru-RU");
+  const folders = [await realpath(root)];
+  const base = folders[0];
+  const matches = [];
+  let scanned = 0;
+  while (folders.length) {
+    const folder = folders.pop();
+    const entries = await readdir(folder, { withFileTypes: true });
+    scanned += entries.length;
+    if (scanned > 20000) throw new Error("Слишком много файлов для однозначной проверки.");
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const child = path.join(folder, entry.name);
+      if (entry.isDirectory()) folders.push(child);
+      else if (entry.isFile() && entry.name.normalize("NFC").toLocaleUpperCase("ru-RU") === target) {
+        const actual = await realpath(child);
+        const relative = path.relative(base, actual);
+        const stat = await lstat(actual);
+        if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || !stat.isFile() || stat.size === 0)
+          continue;
+        matches.push({ found: true, name: entry.name, path: actual });
+        if (matches.length > 1) return { found: false, ambiguous: true };
+      }
+    }
+  }
+  return matches[0] || { found: false };
 }
 
 function checkOffice(access, cutterEmployee) {
@@ -162,8 +196,15 @@ export async function printingReleaseBindings(printingReleaseRoot) {
   required(stat.isFile() && stat.size > 0 && stat.size <= sizeLimit, "Некорректный файл выпуска Печати.");
   const bytes = await readFile(file);
   required(bytes.length === stat.size, "Размер файла выпуска Печати изменился.");
-  const {layoutRegistry, boxRecovery} = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
-  return {...layoutRegistryBindings(layoutRegistry), ...boxRecoveryBindings(boxRecovery)};
+  const {layoutRegistry, boxRecovery, layoutWorkflowSeed} = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+  if (layoutWorkflowSeed !== undefined) {
+    required(layoutWorkflowSeed?.version === 1 && typeof layoutWorkflowSeed.capturedAt === "string" &&
+      Number.isFinite(Date.parse(layoutWorkflowSeed.capturedAt)) && Array.isArray(layoutWorkflowSeed.rows) &&
+      layoutWorkflowSeed.rows.length > 0 && layoutWorkflowSeed.rows.length <= 10000,
+    "Некорректный перенос подтверждённых макетов.");
+  }
+  return {...layoutRegistryBindings(layoutRegistry), ...boxRecoveryBindings(boxRecovery),
+    ...(layoutWorkflowSeed && { layoutWorkflowSeed })};
 }
 
 // Older package checks import this name directly.
@@ -243,7 +284,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const filenames = {};
   for (const [name, config] of Object.entries(settings)) filenames[name] = await seededDatabase(config.d1Persist, stageRoot);
   const printFolder = printingReleaseRoot ? path.join(printingReleaseRoot, "printing-app") : path.join(programRoot, "printing");
-  const printingBindings = await printingReleaseBindings(printingReleaseRoot);
+  const { layoutWorkflowSeed, ...printingBindings } = await printingReleaseBindings(printingReleaseRoot);
   const printSyncFolder = printingReleaseRoot ?? path.join(programRoot, "office");
   const { createPrintingSync } = await import(pathToFileURL(path.join(printSyncFolder, "office-printing-sync.mjs")));
   const printingRoutePath = path.join(printSyncFolder, "office-print-route.mjs");
@@ -273,6 +314,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const ownerPinConfigured = typeof ownerPinKey === "string" && ownerPinKey.length >= 32 && owners.length > 0;
   const arkadyKey = hmac(keys.kpi, "staff-arkady:v1");
   const catalogRouteKey = hmac(keys.printing, "staff-catalog-route:v1");
+  const layoutKey = hmac(keys.printing, "staff-layout-workflow:v1");
 
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
@@ -300,6 +342,155 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
 
   function asLocal(response) {
     return new LocalResponse(response.body, { status: response.status, headers: response.headers });
+  }
+
+  function layoutService(method, query = "", payload) {
+    return fetchWorker("main", new Request(mainOrigin + layoutInternalPath + query, {
+      method,
+      headers: { authorization: `Bearer ${layoutKey}`, "content-type": "application/json" },
+      ...(payload !== undefined && { body: JSON.stringify(payload) }),
+    }));
+  }
+
+  async function layoutFiles(request) {
+    const url = new URL(request.url);
+    if (url.href !== "https://ritm-layout.internal/find" || request.method !== "POST")
+      return Response.json({ ok: false }, { status: 404 });
+    try {
+      const body = await request.text();
+      if (Buffer.byteLength(body) > 1024) return Response.json({ ok: false }, { status: 413 });
+      const { article, extension } = JSON.parse(body);
+      return Response.json(await officeLayoutFile(article, extension));
+    } catch { return Response.json({ ok: false }, { status: 503 }); }
+  }
+
+  async function printingSession(url, headers) {
+    const response = await fetchWorker("printing", new Request(new URL("/api/printing-access", url), {
+      headers: { cookie: headers.get("cookie") || "" },
+    }));
+    return response.ok ? response.json() : null;
+  }
+
+  async function printingLayoutApi(req, headers, url) {
+    if (!layoutWorkflowSeed) return Response.json({ message: "Реестр макетов пока недоступен." }, { status: 503 });
+    if (url.searchParams.get("view") === "status") {
+      if (req.method !== "GET") return Response.json({ ok: false }, { status: 405 });
+      const current = await printingSession(url, headers);
+      if (!["roll", "box", "cutter"].includes(current?.department))
+        return Response.json({ message: "Войдите в участок Печати." }, { status: 401 });
+      return layoutService("GET");
+    }
+    if (!["GET", "POST"].includes(req.method)) return Response.json({ ok: false }, { status: 405 });
+    const target = new URL("https://zzz:8671/api/layout-workflow");
+    target.search = url.search;
+    if (url.searchParams.get("view") === "photo") {
+      if (req.method !== "GET") return new Response(null, { status: 405 });
+      return media.layoutPhoto(new Request(target, { headers }), url.searchParams.get("article"));
+    }
+    if (req.method === "POST") {
+      if (headers.get("origin") !== url.origin) return Response.json({ ok: false }, { status: 403 });
+      headers.set("origin", target.origin);
+    }
+    const wire = { method: req.method, headers, ...(req.method === "POST" && { body: await req.arrayBuffer() }) };
+    const response = await fetchWorker("main", new Request(target, wire));
+    if (req.method === "POST" && response.ok) {
+      const { task } = await response.clone().json().catch(() => ({}));
+      if (task?.status === "approved") await reconcilePrintingLayoutFormats().catch(() => undefined);
+    }
+    return media.decorate("printing", req, response);
+  }
+
+  async function guardPrintingLayout(req, headers, url) {
+    if (!layoutWorkflowSeed || !printingDb) return null;
+    let input;
+    try {
+      const text = await req.clone().text();
+      if (Buffer.byteLength(text) > 260000) return null;
+      input = JSON.parse(text);
+    } catch { return null; }
+    if (typeof input?.supplyId !== "string" || !input.supplyId.match(/^(ritm-stock-|RITM_LOCAL_D1_)/) ||
+        !Array.isArray(input.items) || input.items.length > 500) return null;
+    const gated = input.items.filter(item => input.department === "roll" && input.command === "create" ||
+      input.department === "box" && input.command === "work" && ["take", "print"].includes(item?.action));
+    if (!gated.length) return null;
+    const unavailable = () => Response.json({
+      rejected: true, message: "Не удалось сверить макеты. Повторите после обновления списка.",
+    }, { status: 503 });
+    try {
+      if (headers.get("origin") !== url.origin) return null;
+      const session = await printingSession(url, headers);
+      if (session?.department !== input.department) return null;
+      const response = await layoutService("GET");
+      if (!response.ok) return unavailable();
+      const { rows } = await response.json();
+      const scoped = rows.filter(row => row.sources?.some(source => source.printingIds.includes(input.supplyId)));
+      const keys = new Map(scoped.map(row => [JSON.stringify([row.article, row.extension]), row.status]));
+      const approved = new Set(rows.filter(row => row.status === "approved")
+        .map(row => JSON.stringify([row.article, row.extension])));
+      const positions = await printingDb.prepare(`SELECT payload,printed FROM printing_positions
+        WHERE supply_id=? AND row_id IN (SELECT value FROM json_each(?))`)
+        .bind(input.supplyId, JSON.stringify(gated.map(item => item.rowId))).all();
+      const canonical = value => String(value ?? "").trim().normalize("NFC").toLocaleUpperCase("ru-RU");
+      for (const { payload, printed } of positions.results) {
+        const row = JSON.parse(payload);
+        const key = JSON.stringify([canonical(row.article), canonical(row.extension)]);
+        const status = keys.get(key);
+        const layoutUnconfirmed = status ? status !== "approved" : row.layoutCheckPending === true &&
+          !approved.has(key) && !approved.has(JSON.stringify([canonical(row.article), ""]));
+        if (layoutUnconfirmed && !row.taken && !printed && !row.rolls?.length) {
+          return Response.json({ rejected: true, error: "layout_pending",
+            message: status === "designer" ? "Макет у дизайнера. Позиция станет доступна после проверки."
+              : status === "review" ? "Макет на проверке. Позиция станет доступна после подтверждения."
+              : "Ожидается задача на макет. Обновите список после подтверждения.", }, { status: 409 });
+        }
+        if (row.layoutMultiplicityPending === true && !printed && !row.taken && !row.rolls?.length)
+          return Response.json({ rejected: true, error: "layout_print_format_pending",
+            message: row.layoutMultiplicityReason ||
+              "Уточните кратность и согласуйте количество с менеджером, если оно не делится по макету.", }, { status: 409 });
+      }
+      return null;
+    } catch { return unavailable(); }
+  }
+
+  async function reconcilePrintingLayoutFormats() {
+    if (!layoutWorkflowSeed || !printingDb) return;
+    const pending = await printingDb.prepare(`SELECT p.supply_id,p.row_id,p.payload,p.revision,s.department
+      FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
+      WHERE json_extract(p.payload,'$.layoutMultiplicityPending')=1 AND p.stock_archived=0
+      AND p.printed=0 AND p.cut=0
+      AND ((s.department='box' AND json_extract(p.payload,'$.taken')=0)
+        OR (s.department='roll' AND json_type(p.payload,'$.rolls')='array'
+          AND json_array_length(p.payload,'$.rolls')=0))`).all();
+    if (!pending.results.length) return;
+    const response = await layoutService("GET");
+    if (!response.ok) return;
+    const { rows } = await response.json();
+    const canonical = value => String(value ?? "").trim().normalize("NFC").toLocaleUpperCase("ru-RU");
+    const byKeys = new Map(rows.filter(row => row.status === "approved" && row.extension)
+      .map(row => [JSON.stringify([row.article, row.extension]), row]));
+    const updates = [];
+    for (const item of pending.results) {
+      const row = JSON.parse(item.payload);
+      const approved = byKeys.get(JSON.stringify([canonical(row.article), canonical(row.extension)]));
+      if (!approved) continue;
+      const isRoll = item.department === "roll";
+      const multiple = isRoll ? approved.rollMultiple : approved.xeroxMultiple;
+      const sheets = isRoll ? 1 : row.sheetsInProduct;
+      const known = [multiple, sheets, row.plan].every(value => Number.isSafeInteger(value) && value > 0);
+      const compatible = known && BigInt(row.plan) * BigInt(sheets) % BigInt(multiple) === 0n;
+      const { layoutMultiplicityPending, layoutMultiplicityReason, ...current } = row;
+      const reason = known ? `Кратность ${multiple}. Менеджеру нужно подтвердить количество. Исходный план — ${row.plan} шт.`
+        : "Макет готов. Укажите кратность для этого станка.";
+      if (!compatible && reason === layoutMultiplicityReason) continue;
+      const next = compatible ? { ...current, multiplicity: multiple, layout: "available" }
+        : { ...row, layoutMultiplicityReason: reason };
+      if (compatible && !isRoll) next.fingerprint = sha(JSON.stringify(["layout-multiple-v1", row.fingerprint, row.plan, sheets, multiple]));
+      updates.push(printingDb.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1
+        WHERE supply_id=? AND row_id=? AND revision=? AND printed=0 AND cut=0 AND stock_archived=0`)
+        .bind(JSON.stringify(next), item.supply_id, item.row_id, item.revision));
+    }
+    for (let offset = 0; offset < updates.length; offset += 80)
+      await printingDb.batch(updates.slice(offset, offset + 80));
   }
 
   async function officeAssemblyFeed(req) {
@@ -477,9 +668,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       assemblyService("/api/ritm/sync", JSON.stringify({force:forceAssembly})),
       syncPrinting(),
       assemblyService("/api/ritm/deliver", "{}"),
-    ]).then(([assembly, printing, delivery]) => {
+    ]).then(async ([assembly, printing, delivery]) => {
       scheduleArkady();
       scheduleCatalogRouting();
+      await reconcilePrintingLayoutFormats().catch(() => undefined);
       return { assembly, printing, delivery };
     }).finally(() => { running = undefined; });
     return running;
@@ -516,6 +708,13 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         ...(assemblyManagerToken && { AV2_MANAGER_LINK_TOKEN: assemblyManagerToken }),
         RITM_ASSEMBLY_V2_FEED_URL: mainOrigin + assemblyFeed, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
       },
+      ...(layoutWorkflowSeed && { serviceBindings: { RITM_LOCAL_LAYOUT_CATALOG: async request => {
+        if (request.method !== "POST" || request.url !== "https://ritm-layout.internal/catalog")
+          return new LocalResponse(null, { status: 404 });
+        const body = await request.text();
+        if (Buffer.byteLength(body) > 150000) return new LocalResponse(null, { status: 413 });
+        return asLocal(await layoutService("POST", "?action=catalog", JSON.parse(body)));
+      } } }),
     });
     const readPrinting = localPrintingStateService(async () => printingDb);
     const printingState = async request => {
@@ -556,13 +755,21 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     start("main", mainFolder, mainEntry, settings.ritm, { bindings: {
       RITM_LOCAL_D1_PRODUCTION: "true",
       RITM_LOCAL_ARKADY_KEY: arkadyKey,
+      ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: layoutKey }),
       ...(printingRoute && { RITM_LOCAL_PRINTING_ROUTE_KEY: catalogRouteKey }),
       ...(stockSeed && { RITM_LOCAL_STOCK_SEED: stockSeed }),
       ...(ownerPinConfigured && { RITM_OWNER_USER_IDS: owners.join(","), RITM_OWNER_PIN_KEY: ownerPinKey }),
       RITM_ASSEMBLY_V2_TARGET_URL: assemblyOrigin, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
       RITM_ZZZ_SUPPLY_SECRET: keys.printing, RITM_PRINTING_D1_WORK_KEY: keys.kpi,
-    }, serviceBindings: { RITM_LOCAL_PRINTING_STATE: async request => asLocal(await printingState(request)) } });
+    }, serviceBindings: {
+      RITM_LOCAL_PRINTING_STATE: async request => asLocal(await printingState(request)),
+      ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUT_FILES: async request => asLocal(await layoutFiles(request)) }),
+    } });
     await Promise.all([...apps.values()].map(worker => worker.ready));
+    if (layoutWorkflowSeed) {
+      const result = await layoutService("POST", "?action=initialize", layoutWorkflowSeed);
+      required(result.ok && (await result.json()).ok, "Не подтверждён перенос реестра макетов.");
+    }
     [printingDb, assemblyDb] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
       getBucket:() => apps.get("assembly").getR2Bucket("BUCKET")});
@@ -573,7 +780,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     async function dispatch(app, req, remoteAddress) {
       if (closed || !apps.has(app)) return new Response(null, { status: 503 });
       const url = new URL(req.url);
-      if ((app === "main" && (url.pathname === arkadyTickPath || url.pathname === catalogRouteTickPath ||
+      if ((app === "main" && (url.pathname === arkadyTickPath || url.pathname === catalogRouteTickPath || url.pathname === layoutInternalPath ||
         /^\/api\/assembly-v2\//.test(url.pathname) ||
         /^\/api\/printing-workspace-(feed|write)$/.test(url.pathname))) ||
         (app === "assembly" && signedAssemblyPaths.has(url.pathname)) ||
@@ -581,6 +788,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const safe = new Headers();
       for (const [key, value] of req.headers) if (browserHeaders.has(key)) safe.set(key, value);
       if (typeof remoteAddress === "string" && isIP(remoteAddress)) safe.set("cf-connecting-ip", remoteAddress);
+      if (app === "printing" && url.pathname === "/api/printing-layouts") return printingLayoutApi(req, safe, url);
+      if (app === "printing" && url.pathname === "/api/printing-write" && req.method === "POST") {
+        const guarded = await guardPrintingLayout(req, safe, url);
+        if (guarded) return guarded;
+      }
       if (req.method === "GET" || req.method === "HEAD") {
         const browser = new Request(req.url,{method:req.method,headers:safe});
         const localImage = await media.image(app,browser);

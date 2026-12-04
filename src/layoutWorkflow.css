@@ -1,0 +1,104 @@
+.layout-workflow {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.layout-workflow--preview {
+  margin-bottom: 10px;
+  background: var(--surface-muted);
+}
+
+.layout-workflow h3,
+.layout-workflow h4,
+.layout-workflow p {
+  margin: 0;
+}
+
+.layout-workflow h3,
+.layout-workflow h4 {
+  font-size: .95rem;
+}
+
+.layout-workflow p {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: .83rem;
+}
+
+.layout-workflow-heading,
+.layout-workflow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.layout-workflow-heading {
+  justify-content: space-between;
+}
+
+.layout-workflow-list {
+  margin-top: 8px;
+}
+
+.layout-workflow-list summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: .83rem;
+}
+
+.layout-workflow-list ul {
+  display: grid;
+  gap: 5px;
+  max-height: 230px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.layout-workflow-list li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 8px;
+  background: var(--surface-hover);
+  border-radius: 6px;
+}
+
+.layout-workflow-position {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+  font-size: .83rem;
+}
+
+.layout-workflow-position small { color: var(--muted); }
+
+.layout-workflow-mark {
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary-pressed);
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.layout-workflow-mark.is-missing {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.layout-workflow-mark.is-approved {
+  background: var(--success-bg);
+  color: var(--success);
+}

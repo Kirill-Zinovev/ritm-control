@@ -269,6 +269,11 @@ export async function sendBitrixCutReminder(bindings, recipientId, issue, fetche
   }, fetcher, recipientId, true);
 }
 
+export async function sendBitrixLayoutNotice(bindings, recipientId, message, fetcher = fetch) {
+  if (!bitrixConfigured(bindings) || !validBitrixRecipient(recipientId) || !message) return { status: "failed" };
+  return deliverBitrixNotification({ ...bindings, RITM_BITRIX_LOCAL_MODE: false }, { message }, fetcher, recipientId, true);
+}
+
 async function deliverBitrixNotification(bindings, event, fetcher, dialogId, requireReceipt = false) {
   const notice = bindings.RITM_BITRIX_LOCAL_MODE === true ? { ...event, local: true } : event;
   let card=null;

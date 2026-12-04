@@ -7,10 +7,11 @@ import StockTaskHistory from './StockTaskHistory';
 import StockRoutingPreview, { type RoundingDirection, type StockChange as Change } from './StockRoutingPreview';
 import { useCloudAuth } from './CloudAuth';
 import { localPrintingDepartmentUrls } from './localRitmLinks';
+import { LayoutWorkflowCard, type LayoutCheck } from './LayoutWorkflow';
 import './stockWorkspace.css';
 
 type Destination = 'warehouse' | 'urgent';
-type Preview = { fingerprint: string; changes: Change[] };
+type Preview = { fingerprint: string; changes: Change[]; layoutCheck?: LayoutCheck };
 type Pending = { operationId:string; input:{destination:Destination;lines:SupplyImportLine[]; rounding?:{article:string;direction:RoundingDirection}[]}; expectedFingerprint:string };
 type RecoveryStep = {department:'roll'|'box';status:string;plan?:{entries?:SupplyImportLine[]}};
 type RecoveryOperation = {status:string;message?:string;steps?:RecoveryStep[];batchName?:string};
@@ -46,6 +47,7 @@ export default function StockWorkspace(){
   const [recovery,setRecovery]=useState<RecoveryOperation|null>(null);
   const recoveryStarted=useRef(false);
   const [historyRevision,setHistoryRevision]=useState(0);
+  const [savedLayoutSource,setSavedLayoutSource]=useState<string | null>(null);
   const [articleSearch, setArticleSearch] = useState('');
   const [checkedInput,setCheckedInput]=useState<{destination:Destination;lines:SupplyImportLine[]}|null>(null);
   const [rounding, setRounding] = useState(() => new Map<string, RoundingDirection>());
@@ -133,6 +135,7 @@ export default function StockWorkspace(){
         setMessage(result.message||result.operation?.message||'Запись не отправлена. Проверьте список заново.');
       }else if(result.operation?.status==='verified'){
         setPending(null);setRecovery(null);sessionStorage.removeItem('ritm:stock-pending');setPreview(null);setText('');
+        if (localProduction) setSavedLayoutSource(payload.operationId);
         setMessage(result.operation.batchName
           ? `«${result.operation.batchName}» создана.`
           : 'Запасы добавлены и проверены.');
@@ -160,7 +163,7 @@ export default function StockWorkspace(){
     </div>
     {checkIssue && <div className="stock-check-feedback" role="status"><Notice tone="warning">{displayStockMessage(checkIssue)}</Notice></div>}
     </div>
-    {localProduction ? preview && <StockRoutingPreview key={preview.fingerprint} changes={preview.changes} stage={routeStage} form={routeForm}
+    {localProduction ? preview && <StockRoutingPreview key={preview.fingerprint} changes={preview.changes} layoutCheck={preview.layoutCheck} stage={routeStage} form={routeForm}
       choiceFor={choiceFor} onChoose={chooseRounding} onEdit={editDraft} onRemove={removeDraft} onSave={()=>void save()} busy={busy} pending={!!pending} />
     : <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.</p>
       <div className="stock-workspace-links">
@@ -259,6 +262,7 @@ export default function StockWorkspace(){
       {!busy&&!preview&&<Button onClick={()=>void save()}>Проверить сохранение</Button>}
     </div>}
     {message&&<Notice tone="warning">{displayStockMessage(message)}</Notice>}
+    {localProduction && savedLayoutSource && <LayoutWorkflowCard key={savedLayoutSource} sourceKind="stock" sourceId={savedLayoutSource} />}
     <StockTaskHistory blocked={busy} setBusy={setBusy} revision={historyRevision} localProduction={localProduction} articleSearch={articleSearch} />
   </section>;
 }

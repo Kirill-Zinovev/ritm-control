@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { applyStockRounding, planStockAddition } from "../../agent/stockPlanning.js";
+import { routeAssemblyCatalogLines } from "../../agent/productionSupplies.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { ASSEMBLY_STOCK_ID } from "./assemblyStock.js";
 import { stockCloseBatchInput } from "./stockCloseBatch.js";
+import { awaitingLayoutLookup } from "./layout-workflow-store.js";
 import { shipmentOrderFacts } from "./printing-workspace/shipment-progress.mjs";
 
 const stateKey = "localStockState";
@@ -155,8 +157,10 @@ function stockInput(input) {
 async function stockPlan(input, bindings, fetcher) {
   const articles = [...new Set(input.lines.map(line => articleKey(line.article)))];
   const catalog = await readAssemblyProductionCatalog(bindings, "OZON", articles, fetcher, { includePhotos: true, includeProductDetails: true });
+  const details = routeAssemblyCatalogLines(input.lines, catalog, "OZON", { stock: true });
+  const awaitingLayout = await awaitingLayoutLookup(bindings, details);
   try {
-    return planStockAddition({ ...input, existing: { roll: [], box: [] }, catalog });
+    return planStockAddition({ ...input, existing: { roll: [], box: [] }, catalog, awaitingLayout });
   } catch (error) {
     throw new CloudError("local_stock_plan_invalid", error.message, 409);
   }
@@ -177,6 +181,8 @@ function newOrder(list, change, row, uid) {
     productName: details.name || "", photoUrl: change.photoUrl || "", machine: change.machine,
     extension: change.extension, shop: change.store || "", shopCatalogStatus: change.store ? "matched" : "missing",
     sheetsInProduct: change.sheetsPerUnit, multiplicity: change.stockMultiplicity,
+    ...(change.layoutCheckPending === true && { layoutCheckPending: true }),
+    ...(change.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
     widthM: width || null, heightM: height || null, areaKnown,
     plannedArea: areaKnown ? width * height * change.sheetsPerUnit * change.newQuantity : 0,
     planningPrinted: 0, planningCut: 0, planningPhysicalUnits: false,
@@ -235,6 +241,9 @@ export async function createLocalStocks(body, bindings, store, fetcher, manager)
     const operation = { id: body.operationId, status: "verified", updatedAt: at(state.revision), batchName };
     scope.meta(stateKey, state);
     scope.putOperation(additionKind, { id: body.operationId, hash, operation, manager, added, date: operation.updatedAt });
+    if (bindings.RITM_LOCAL_LAYOUTS === "true") scope.putOperation("layout-intake", {
+      id: `stock:${body.operationId}`, sourceKind: "stock", sourceId: body.operationId, status: "pending",
+    });
     scope.log("stock", `Локальные запасы. Добавлено позиций: ${added.length}.`, body.operationId);
     return { operation };
   }, { waitMs: 3000 });

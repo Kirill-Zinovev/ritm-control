@@ -10,6 +10,7 @@ import { cutReminderRecipients, cutReminderRecipientsKey } from "./bitrixSetting
 import { readLocalPrintingState } from "./local-printing-state.mjs";
 import { localProductionSource, readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockHistory } from "./localStocks.js";
+import { runLayoutIntake, sendLayoutNotifications } from "./layoutNotifications.js";
 
 const departments = ["roll", "box"];
 const sentOrQueued = (scope, id) => scope.operations.has("bitrix-notification:" + id);
@@ -129,6 +130,7 @@ export async function runLocalArkady(bindings, store, {
   fetcher = fetch,
   readPrinting = snapshot => readLocalPrintingState(snapshot, bindings.RITM_LOCAL_PRINTING_STATE),
 } = {}) {
+  await runLayoutIntake(bindings, store).catch(() => undefined);
   const outbox = localBitrixStore(store);
   const bitrix = localBitrixBindings(bindings);
   if (!bitrix.RITM_ASSEMBLY_SYNC_SECRET || await outbox.readMeta("bitrixNotificationsEnabled") !== true)
@@ -139,6 +141,7 @@ export async function runLocalArkady(bindings, store, {
   let config;
   try { config = await decryptBitrixConfig(bitrix, previous.meta("bitrixNotificationConfig")); }
   catch { return { ok: true, queued: 0 }; }
+  await sendLayoutNotifications(bindings, outbox, config, fetcher).catch(() => undefined);
 
   const now = store.now();
   const [productionReceipts, stocks] = await Promise.all([
