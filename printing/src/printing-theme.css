@@ -136,6 +136,7 @@
   color: var(--ink);
   background: var(--canvas);
   overflow: hidden;
+  white-space: normal;
 }
 .printing-theme-panel[open] { display: flex; flex-direction: column; }
 .printing-theme-panel::backdrop { background: rgb(18 26 29 / 18%); }
@@ -161,6 +162,8 @@
 .printing-theme-choice {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   justify-items: stretch;
   gap: 6px;
   padding: 8px 8px 10px;
@@ -186,7 +189,7 @@
   color: var(--workspace-action-ink, #fff);
   background: var(--accent);
 }
-.printing-theme-choice > span:last-child { text-align: center; }
+.printing-theme-choice > span:last-child { text-align: center; overflow-wrap: anywhere; }
 .theme-preview {
   display: grid;
   grid-template: 20% minmax(0, 1fr) / 26% minmax(0, 1fr);
