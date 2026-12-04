@@ -117,6 +117,7 @@ export function normalizedRow(source, supply, department) {
     machine,
     material: boundedText(source.material, 160),
     extension: boundedText(source.extension, 100),
+    ...(source.catalogMissing === true && { catalogMissing: true }),
     size: boundedText(source.size, 160),
     layout: layouts.has(source.layout) ? source.layout : 'unknown',
     layoutUrl: secureUrl(source.layoutUrl),

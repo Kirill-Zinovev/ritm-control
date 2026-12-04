@@ -6,7 +6,7 @@ import { InlineWork } from './InlineWork.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from './job-filters.mjs';
-import { layoutBlockReason, layoutLabel, layoutTaskFor } from './layout-status.mjs';
+import { layoutBlockReason, layoutLabel, withQueueLayout } from './layout-status.mjs';
 import { useLayoutQueueStatuses } from './useLayoutQueueStatuses.js';
 import { printingDepartments } from './printing-departments.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
@@ -303,7 +303,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
   const employees = working ? details?.employees || empty : undefined;
   const draftRolls = working || readOnly ? empty : localRolls;
   const draftWork = working || readOnly ? empty : work;
-  const layoutStatuses = useLayoutQueueStatuses(department,id,working && !!id && page === 'jobs',reload);
+  const queueLayouts = useLayoutQueueStatuses(department,id,working && !!id && page === 'jobs',reload);
+  const layoutStatuses = queueLayouts.index;
   const previousLayoutStatuses = useRef(null);
   useEffect(() => {
     const previous = previousLayoutStatuses.current;
@@ -317,11 +318,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     }
   },[id,layoutStatuses]);
   const rows = useMemo(() => (sourceRows || []).filter(row => !stock || !row.stockArchived)
-    .map(row => {
-      const base = mergeRolls(row,draftRolls,id);
-      const layoutTask = layoutTaskFor(base,layoutStatuses);
-      return layoutTask ? {...base,layoutTask} : base;
-    }), [sourceRows,stock,draftRolls,id,layoutStatuses]);
+    .map(row => withQueueLayout(mergeRolls(row,draftRolls,id),queueLayouts)), [sourceRows,stock,draftRolls,id,queueLayouts]);
   const isRoll = department === 'roll';
   const boxScope = !isRoll && boxStockScope(supply);
   const pickerSupplies = useMemo(() => {
@@ -804,7 +801,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
       if (!source || source.stockArchived || used.has(rowId)) throw new Error('Обновите список выбранных артикулов.');
       used.add(rowId);
       const row = mergeRolls(source,previous,id);
-      const issue = layoutBlockReason({...row,layoutTask:layoutTaskFor(row,layoutStatuses)});
+      const issue = layoutBlockReason(withQueueLayout(row,queueLayouts));
       if (issue) throw new Error(row.article + ' — ' + issue);
       const valid = rollDraft(row,draft,shared);
       if (valid.error) throw new Error(row.article + ' — ' + valid.error);
@@ -859,7 +856,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
     if (!source || source.stockArchived || !editable || entry.supplyId !== id) throw new Error('Откройте артикул заново.');
     if (isRoll && entry.operation !== 'print') throw new Error('Порезку рулонов записывает резчик.');
     const layoutIssue = !isRoll && entry.operation === 'print' &&
-      layoutBlockReason({...source,layoutTask:layoutTaskFor(source,layoutStatuses)});
+      layoutBlockReason(withQueueLayout(source,queueLayouts));
     if (layoutIssue) throw new Error(layoutIssue);
     const previous = working ? empty : readLocal(workKey);
     const records = rowRecords(previous,id,entry.rowId);

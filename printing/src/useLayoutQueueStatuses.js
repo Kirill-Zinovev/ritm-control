@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { exactLayoutIndex, layoutRequest } from './layout-status.mjs';
+import { exactLayoutIndex, layoutRequest, requiredLayoutExtensions } from './layout-status.mjs';
 
 const empty = [];
 
 export function useLayoutQueueStatuses(department, supplyId, enabled, reload) {
-  const [rows,setRows] = useState(empty);
+  const [snapshot,setSnapshot] = useState(null);
   useEffect(() => {
     if (!enabled) return;
     let active;
@@ -14,7 +14,7 @@ export function useLayoutQueueStatuses(department, supplyId, enabled, reload) {
       const request = new AbortController();
       active = request;
       layoutRequest({view:'status',signal:request.signal}).then(data => {
-        if (!request.signal.aborted && Array.isArray(data.rows)) setRows(data.rows);
+        if (!request.signal.aborted && Array.isArray(data.rows)) setSnapshot(data);
       }).catch(() => { /* Keep the last confirmed layout states while the separate layout endpoint is unavailable. */ });
     }
     load();
@@ -27,5 +27,8 @@ export function useLayoutQueueStatuses(department, supplyId, enabled, reload) {
     };
   },[enabled,department,supplyId,reload]);
 
-  return useMemo(() => exactLayoutIndex(enabled ? rows : empty,supplyId),[rows,supplyId,enabled]);
+  return useMemo(() => ({
+    index:exactLayoutIndex((enabled && snapshot?.rows) || empty,supplyId),
+    requiredExtensions:enabled ? requiredLayoutExtensions(snapshot?.requiredExtensions) : null,
+  }),[snapshot,supplyId,enabled]);
 }

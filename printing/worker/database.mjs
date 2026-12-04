@@ -49,6 +49,7 @@ export async function searchPrintingPositions(db, department, excludedId, input,
     SELECT p.supply_id AS supplyId,s.name AS supplyName,s.market,p.row_id AS rowId,
       s.kind,s.stock_destination,s.stock_created_at,p.stock_archived,
       json_extract(p.payload,'$.article') AS article,json_extract(p.payload,'$.name') AS name,
+      json_type(p.payload,'$.catalogMissing')='true' AS catalogMissing,
       json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,${layoutFields}
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
@@ -78,8 +79,9 @@ export async function searchPrintingPositions(db, department, excludedId, input,
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,extension,kind,stock_destination,stock_created_at,stock_archived,taken,machine,layout,layoutUrl,...position} = hit;
+      const {market,catalogStore,extension,catalogMissing,kind,stock_destination,stock_created_at,stock_archived,taken,machine,layout,layoutUrl,...position} = hit;
       const result = {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
+        ...(catalogMissing === 1 ? {catalogMissing:true} : {}),
         ...(department==='box' ? {taken,machine} : {}),
         extension:extension || extensions.get(hit) || ''};
       return layoutRegistry

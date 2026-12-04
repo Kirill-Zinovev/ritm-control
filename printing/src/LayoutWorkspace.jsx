@@ -53,12 +53,13 @@ function standaloneRows(value) {
   return rows;
 }
 
-function standaloneSummary(created, taskCount, approvedCount) {
+function standaloneSummary(created, taskCount, approvedCount, skippedCount) {
   const alreadyRequested = Math.max(0, taskCount - created);
   return [
     created > 0 && `Создано заданий ${created}`,
     alreadyRequested > 0 && `Уже в работе ${alreadyRequested}`,
     approvedCount > 0 && `Уже подтверждено ${approvedCount}`,
+    skippedCount > 0 && `Пропущено ${skippedCount}`,
   ].filter(Boolean).join(' · ');
 }
 
@@ -72,6 +73,26 @@ function LayoutState({status}) {
   return <span className={'layout-state '+(layoutTaskLabels[status] ? status : '')}>{layoutTaskLabels[status] || 'Не проверено'}</span>;
 }
 
+function CopyLayoutArticle({article}) {
+  const [copyState,setCopyState] = useState('');
+  const copied = copyState === 'copied';
+  async function copy() {
+    setCopyState('');
+    try {
+      await navigator.clipboard.writeText(article);
+      setCopyState('copied');
+    } catch { setCopyState('failed'); }
+  }
+  return <>
+    <button className="layout-copy-article" type="button" data-copied={copied}
+      aria-label={'Скопировать артикул '+article} title={copied ? 'Артикул скопирован' : 'Скопировать артикул'} onClick={copy}>
+      {copied && <span aria-hidden="true">✓</span>}
+    </button>
+    {copied && <span className="sr-only" role="status">Артикул скопирован</span>}
+    {copyState === 'failed' && <small className="error" role="alert">Выделите артикул и нажмите Ctrl+C.</small>}
+  </>;
+}
+
 function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision}) {
   return <table className="layout-registry">
     <thead><tr>
@@ -82,11 +103,14 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision}) {
     <tbody>{rows.map(row => {
       const key = keyFor(row);
       return <tr key={key} className={selected === key ? 'active' : undefined}>
-        <td><button className="layout-product" type="button" onClick={() => onSelect(key)}
-          aria-pressed={selected === key} aria-controls="layout-detail">
-          <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
-          <span><strong>{row.article}</strong>{caption(row) && <small>{caption(row)}</small>}</span>
-        </button></td>
+        <td><div className="layout-article-actions">
+          <button className="layout-product" type="button" onClick={() => onSelect(key)}
+            aria-pressed={selected === key} aria-controls="layout-detail">
+            <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
+            <span><strong>{row.article}</strong>{caption(row) && <small>{caption(row)}</small>}</span>
+          </button>
+          <CopyLayoutArticle article={row.article}/>
+        </div></td>
         <td>{catalog ? row.rollMultiple ?? '—' : sources(row) || '—'}</td>
         <td>{catalog ? row.xeroxMultiple ?? '—' : <LayoutState status={row.status}/>}</td>
       </tr>;
@@ -194,7 +218,7 @@ function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision}) {
     <div className="layout-detail-heading">
       <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} loading="eager" retryRevision={photoRevision}/>
       <div>
-        <h2>{row.article}</h2>
+        <div className="layout-article-actions"><h2>{row.article}</h2><CopyLayoutArticle article={row.article}/></div>
         {caption(row) && <p className="quiet">{caption(row)}</p>}
         <LayoutState status={row.status}/>
       </div>
@@ -256,21 +280,45 @@ function LayoutSignIn({boxSignIn,onRefresh}) {
   </main>;
 }
 
-function StandaloneLayoutForm({onCreate,onCancel}) {
+const standaloneSkipReasons = {
+  disallowed:'Для этого расширения задание дизайнеру не требуется.',
+  extension_unresolved:'Укажите расширение во второй колонке.',
+  extension_required:'Для нового артикула добавьте расширение во второй колонке или в скобках.',
+};
+
+function StandaloneLayoutResult({result,onEdit}) {
+  const {created,tasks,approved,skipped = empty} = result;
+  const summary = standaloneSummary(created, tasks.length, approved.length, skipped.length);
+  const editable = [...new Set(skipped.filter(({reason}) => reason === 'extension_required' || reason === 'extension_unresolved')
+    .map(({article}) => article))];
+  if (!summary) return null;
+  return <div className="notice layout-create-result">
+    <p role="status">{summary}.{created > 0 && ' Уведомление Аркадия в очереди.'}</p>
+    {skipped.length > 0 && <details open={tasks.length === 0}>
+      <summary>Пропущенные позиции</summary>
+      <ul>{skipped.map(({article,extension,reason}) => <li key={JSON.stringify([article,extension,reason])}>
+        <strong>{article}</strong>{extension && ` · ${extension}`} · {standaloneSkipReasons[reason] || 'Позиция пропущена.'}
+      </li>)}</ul>
+      {editable.length > 0 && <button className="outline" type="button" onClick={() => onEdit(editable.join('\n'))}>
+        Добавить расширения
+      </button>}
+    </details>}
+  </div>;
+}
+
+function StandaloneLayoutForm({onResult,onCancel,initialArticles}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
-  const [notice,setNotice] = useState('');
   async function submit(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setBusy(true);
     setError('');
-    setNotice('');
+    onResult(null);
     try {
       const rows = standaloneRows(String(form.get('articles')));
       const result = await layoutRequest({body:{action:'create-standalone',rows}});
-      if (result.tasks.length) onCreate(result);
-      else setNotice(standaloneSummary(result.created, 0, result.approved.length));
+      onResult(result);
     } catch (failure) {
       setError(failure.message);
     } finally { setBusy(false); }
@@ -280,17 +328,16 @@ function StandaloneLayoutForm({onCreate,onCancel}) {
       <legend>Задание без поставки</legend>
       <div className="layout-create-field">
         <label htmlFor="layout-articles">Артикулы</label>
-        <small id="layout-create-help" className="quiet">По одному артикулу на строку. Можно вставить колонку из Excel. Расширение необязательно.</small>
+        <small id="layout-create-help" className="quiet">По одному артикулу на строку. Для новых артикулов укажите расширение во второй колонке Excel или в скобках после артикула.</small>
         <textarea id="layout-articles" name="articles" rows={4} placeholder={'GI0001.A0018\nGI0001.A0019'} required
-          autoComplete="off" spellCheck={false} autoFocus aria-describedby="layout-create-help"
-          onChange={() => { setError(''); setNotice(''); }}/>
+          autoComplete="off" spellCheck={false} autoFocus aria-describedby="layout-create-help" defaultValue={initialArticles}
+          onChange={() => setError('')}/>
       </div>
       <div className="layout-create-actions">
         <button type="submit" className="primary">{busy ? 'Создаём…' : 'Передать дизайнеру'}</button>
         <button type="button" className="outline" onClick={onCancel}>Отмена</button>
       </div>
       {error && <p className="notice error" role="alert">{error}</p>}
-      {notice && <p className="notice" role="status">{notice}</p>}
     </fieldset>
   </form>;
 }
@@ -311,7 +358,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const [error,setError] = useState(null);
   const [busy,setBusy] = useState(false);
   const [feedback,setFeedback] = useState(null);
-  const [creating,setCreating] = useState(false);
+  const [standaloneDraft,setStandaloneDraft] = useState(null);
+  const [standaloneResult,setStandaloneResult] = useState(null);
   const results = useRef(null);
   const view = tab === 'catalog' ? 'catalog' : 'tasks';
   const refresh = () => setReload(value => value + 1);
@@ -354,16 +402,23 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const visible = matching.slice(0,limit);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401;
+  const creating = standaloneDraft !== null;
 
-  function showCreated({tasks,created,approved,source}) {
-    setCreating(false);
+  function openStandalone(articles = '') {
+    setStandaloneResult(null);
+    setStandaloneDraft(draft => ({articles,revision:(draft?.revision ?? 0) + 1}));
+  }
+
+  function showStandaloneResult(result) {
+    setStandaloneResult(result);
+    if (!result?.tasks.length) return;
+    const {tasks,source} = result;
+    setStandaloneDraft(null);
     setTab('all');
     setSourceFilter(tasks.length > 1 ? source : null);
     setSearch(tasks.length === 1 ? tasks[0].article : '');
     setSelected(keyFor(tasks[0]));
     setLimit(PAGE_SIZE);
-    const summary = standaloneSummary(created, tasks.length, approved.length);
-    setFeedback({message:created ? summary + '. Уведомление Аркадия в очереди.' : summary + '.'});
     refresh();
   }
 
@@ -446,9 +501,14 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
         <div className="layout-list-heading">
           <h1 id="layout-title">Макеты</h1>
           {data?.canCreate === true && <button className="primary" type="button" aria-expanded={creating}
-            aria-controls="layout-create" disabled={creating || busy} onClick={() => setCreating(true)}>Создать задание</button>}
+            aria-controls="layout-create" disabled={creating || busy} onClick={() => openStandalone()}>Создать задание</button>}
         </div>
-        {creating && data?.canCreate === true && <StandaloneLayoutForm onCreate={showCreated} onCancel={() => setCreating(false)}/>}
+        {creating && data?.canCreate === true && <StandaloneLayoutForm key={standaloneDraft.revision} initialArticles={standaloneDraft.articles}
+          onResult={showStandaloneResult} onCancel={() => {
+          setStandaloneResult(null);
+          setStandaloneDraft(null);
+        }}/>}
+        {standaloneResult && <StandaloneLayoutResult result={standaloneResult} onEdit={openStandalone}/>}
         <SearchField label="Артикул или поставка" maxLength={160} value={search}
           onChange={event => { setSearch(event.target.value); setLimit(PAGE_SIZE); }}/>
         {sourceFilter && view !== 'catalog' && <div className="layout-source-filter">

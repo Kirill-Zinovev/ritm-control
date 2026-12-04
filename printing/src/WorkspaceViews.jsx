@@ -245,7 +245,8 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock, sortB
             return <li key={JSON.stringify([hit.supplyId,hit.rowId])}>
               <button className="article-match" type="button" disabled={busy} onClick={() => onOpen(hit)}>
                 <span className="match-product">
-                  <span className="product-heading"><strong>{hit.article}</strong><PrintExtension value={hit.extension}/></span>
+                  <span className="product-heading"><strong>{hit.article}</strong><PrintExtension value={hit.extension}/>
+                    <MissingCatalogBadge row={hit}/></span>
                   <small>{supplyLabel({...hit,name:hit.supplyName})}</small>
                 </span>
                 <span>
@@ -274,6 +275,10 @@ function JobLayoutStatus({row}) {
     <span className={'layout-state '+(row.layoutTask?.status || 'designer')}>{layoutLabel(row)}</span>
     {owner && <small className="quiet">{owner}</small>}
   </span>;
+}
+
+function MissingCatalogBadge({row}) {
+  return row.catalogMissing === true ? <small className="job-state catalog-missing">Нет карточки</small> : null;
 }
 
 export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible, activeId, onOpen, onChoose, recordsForRow, rollQuery, rollStages, rollChoices, boxChoices, showTake, isBox, boxScope, waitsForBoxLayout, showRemaining, emptyMessage = 'По выбранным условиям нет артикулов.'}) {
@@ -318,14 +323,15 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
             <span className="product-copy">
               <span className="product-heading">
                 <strong>{row.article}</strong><PrintExtension value={row.extension}/>
+                 <MissingCatalogBadge row={row}/>
                 {ready ? <small className="job-state done">{isBox ? 'Готово' : 'Напечатано'}</small> :
                   rollStage === 'printing' ? <small className="job-state">На печати</small> :
                   needsRoll ? <small className="quiet">Нужно назначить рулон</small> : taken > 0 &&
                   <small className="job-state">В работе · {showAmount(taken)} / {showAmount(row.plan)}</small>}
               </span>
               {row.name && <small className="product-name" title={row.name}>{row.name}</small>}
-              {(row.layoutTask || row.layoutCheckPending) &&
-                <span id={'layout-status-'+row.id}><JobLayoutStatus row={row}/></span>}
+               {(row.layoutTask || row.layoutCheckPending) &&
+                 <span id={'layout-status-'+row.id}><JobLayoutStatus row={row}/></span>}
               {size && <small className="job-size mobile-job-size">Размер {size}</small>}
               {showTake && blockReason && !layoutIssue && !fullyTaken && <small className="quiet">{blockReason}</small>}
               {found?.length > 0 && <small className="roll-match">Рулоны: {found.map(rollTitle).join(', ')}</small>}
@@ -357,7 +363,7 @@ export function ArticleSummary({row, records, isRoll}) {
     <div className="article-summary">
       <ProductPhoto key={row.photo} url={row.photo} loading="eager"/>
       <div className="article-copy">
-        <div className="product-heading"><h2>{row.article}</h2><PrintExtension value={row.extension}/></div>
+        <div className="product-heading"><h2>{row.article}</h2><PrintExtension value={row.extension}/><MissingCatalogBadge row={row}/></div>
         {row.name && <p className="article-name">{row.name}</p>}
         <div className="article-specs">
           {specs.length > 0 && <strong>{specs.join(' · ')}</strong>}

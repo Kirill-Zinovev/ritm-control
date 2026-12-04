@@ -5,7 +5,7 @@ export const layoutTaskLabels = Object.freeze({
 });
 
 const layoutOwners = {designer:'Кирилл Хохлов',review:'Константин Быков'};
-const legacyLabels = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено'};
+const legacyLabels = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено','not-required':'Макет не требуется'};
 const normalize = value => String(value ?? '').normalize('NFC').trim().toLocaleUpperCase('ru-RU');
 
 const layoutKey = row => JSON.stringify([normalize(row.article),normalize(row.extension)]);
@@ -26,6 +26,20 @@ export function layoutTaskFor(row, index) {
   if (exact) return exact;
   const historical = index.get(layoutKey({...row,extension:''}));
   return historical?.status === 'approved' ? historical : undefined;
+}
+
+export function requiredLayoutExtensions(value) {
+  if (!Array.isArray(value) || !value.every(extension => typeof extension === 'string' && extension.trim())) return null;
+  return new Set(value.map(normalize));
+}
+
+export function withQueueLayout(row, {index, requiredExtensions}) {
+  const extension = normalize(row.extension);
+  if (requiredExtensions && row.catalogMissing !== true && extension && !requiredExtensions.has(extension)) {
+    return {...row,layoutTask:undefined,layoutCheckPending:false,layout:row.layout === 'available' ? 'available' : 'not-required'};
+  }
+  const task = layoutTaskFor(row,index);
+  return task ? {...row,layoutTask:task} : row;
 }
 
 export function layoutLabel(row) {
