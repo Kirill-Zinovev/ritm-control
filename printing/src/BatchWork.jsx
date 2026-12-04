@@ -4,10 +4,10 @@ import { MAX_ROLLS, boxSelectionText, isXerox, rollDraft, rollDraftDefaults, tak
 export const quantityText = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:3});
 export const showAmount = value => value == null ? '—' : quantityText.format(value);
 
-export function ProductPhoto({url, loading = 'lazy'}) {
-  const [failed, setFailed] = React.useState(false);
-  return url && !failed
-    ? <img className="photo" alt="" src={url} loading={loading} referrerPolicy="no-referrer" onError={() => setFailed(true)}/>
+export function ProductPhoto({url, loading = 'lazy', retryRevision = 0}) {
+  const [failedRevision, setFailedRevision] = React.useState(null);
+  return url && failedRevision !== retryRevision
+    ? <img className="photo" alt="" src={url} loading={loading} referrerPolicy="no-referrer" onError={() => setFailedRevision(retryRevision)}/>
     : <span className="photo missing">Нет фото</span>;
 }
 

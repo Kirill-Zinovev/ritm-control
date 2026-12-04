@@ -72,7 +72,7 @@ function LayoutState({status}) {
   return <span className={'layout-state '+(layoutTaskLabels[status] ? status : '')}>{layoutTaskLabels[status] || 'Не проверено'}</span>;
 }
 
-function LayoutRegistry({rows, selected, onSelect, catalog}) {
+function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision}) {
   return <table className="layout-registry">
     <thead><tr>
       <th scope="col">Артикул</th>
@@ -84,7 +84,7 @@ function LayoutRegistry({rows, selected, onSelect, catalog}) {
       return <tr key={key} className={selected === key ? 'active' : undefined}>
         <td><button className="layout-product" type="button" onClick={() => onSelect(key)}
           aria-pressed={selected === key} aria-controls="layout-detail">
-          <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl}/>
+          <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
           <span><strong>{row.article}</strong>{caption(row) && <small>{caption(row)}</small>}</span>
         </button></td>
         <td>{catalog ? row.rollMultiple ?? '—' : sources(row) || '—'}</td>
@@ -165,7 +165,7 @@ function ApprovedLayoutMultiples({row, editable, onUpdate}) {
   </>;
 }
 
-function LayoutDetail({row, role, canEditApproved, onUpdate}) {
+function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision}) {
   const [roll,setRoll] = useState(row.rollMultiple ?? '');
   const [xerox,setXerox] = useState(row.xeroxMultiple ?? '');
   const [comment,setComment] = useState('');
@@ -192,7 +192,7 @@ function LayoutDetail({row, role, canEditApproved, onUpdate}) {
 
   return <>
     <div className="layout-detail-heading">
-      <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} loading="eager"/>
+      <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} loading="eager" retryRevision={photoRevision}/>
       <div>
         <h2>{row.article}</h2>
         {caption(row) && <p className="quiet">{caption(row)}</p>}
@@ -327,7 +327,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
       active = request;
       layoutRequest({view,signal:request.signal}).then(data => {
         if (request.signal.aborted) return;
-        setSnapshot({view,data});
+        setSnapshot(previous => ({view,data,photoRevision:(previous?.photoRevision ?? 0) + 1}));
         setError(null);
       }).catch(failure => {
         if (!request.signal.aborted) setError(failure);
@@ -467,6 +467,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           {!error && !data && <p className="notice" role="status">Загружаем макеты…</p>}
           {data && !matching.length && <p className="notice">{search ? 'По этому запросу макетов нет.' : 'В этом списке пока нет макетов.'}</p>}
           {visible.length > 0 && <LayoutRegistry rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
+            photoRevision={snapshot.photoRevision}
             onSelect={key => { setSelected(key); setFeedback(null); }}/>}
           {matching.length > visible.length && <button type="button" className="outline layout-more"
             onClick={() => setLimit(value => value + PAGE_SIZE)}>Показать ещё</button>}
@@ -476,7 +477,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
         {feedback && <p className={'notice ' + (feedback.error ? 'error' : 'success')}
           role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
         {current && <fieldset className="layout-detail-fields" disabled={busy || Boolean(error)}>
-          <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update}
+          <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={snapshot.photoRevision}
             canEditApproved={data.canEditApproved === true}/>
         </fieldset>}
       </section>
