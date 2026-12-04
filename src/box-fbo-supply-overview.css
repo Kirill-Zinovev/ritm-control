@@ -8,7 +8,7 @@
   padding: 18px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: white;
+  background: var(--surface);
 }
 
 .fbo-supply-strip {
@@ -31,7 +31,7 @@
   color: var(--muted);
 }
 .fbo-supply-strip > dl dd { margin: 0; font-weight: 700; }
-.fbo-supply-summary summary, .fbo-supply-articles summary { color: var(--primary); cursor: pointer; font-weight: 650; }
+.fbo-supply-summary summary, .fbo-supply-articles summary { color: var(--focus-ring); cursor: pointer; font-weight: 650; }
 .fbo-supply-summary[open] { grid-column: 1 / -1; }
 .fbo-supply-summary > section { margin: 12px 0 0; }
 .fbo-supply-summary > p, .fbo-supply-board > p { margin: 6px 0 0; }
@@ -78,6 +78,17 @@
 .fbo-supply-article-detail > p { margin: 14px 0 8px; }
 .fbo-supply-article-table table { min-width: 340px; }
 .fbo-supply-article-table th, .fbo-supply-article-table td { padding: 9px; }
+
+:root[data-ritm-theme="dark"] .fbo-supply-card { background: var(--surface-muted); }
+:root[data-ritm-theme="dark"] .fbo-supply-material progress {
+  --fbo-progress-color: var(--focus-ring);
+  --fbo-progress-track: var(--primary-soft);
+}
+:root[data-ritm-theme="dark"] .fbo-supply-material--pet progress {
+  --fbo-progress-color: var(--success);
+  --fbo-progress-track: var(--success-bg);
+}
+:root[data-ritm-theme="dark"] .fbo-supply-overage { color: var(--danger); }
 
 @media (max-width: 1050px) {
   .fbo-supply-strip { grid-template-columns: 1fr auto; }

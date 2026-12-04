@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID, scryptSync } from "node:crypto";
+import { createHash, createHmac, randomUUID, scryptSync } from "node:crypto";
 import { lstat, mkdtemp, readFile, readdir, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isIP } from "node:net";
@@ -434,7 +434,7 @@ function boxRecoveryBindings(recovery) {
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
   assemblyReleaseRoot, assemblyManagerToken, stockSeed,
   retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin,
-  layoutApprovalRecipientNames, printingThemePin, intervalMs = 30_000 }) {
+  layoutApprovalRecipientNames, intervalMs = 30_000 }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -492,12 +492,6 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const layoutDesignerPinHash = typeof layoutDesignerPin === "string" && /^\d{4}$/u.test(layoutDesignerPin)
     ? hmac(layoutKey, "layout-designer-pin:v1:" + layoutDesignerPin) : null;
   layoutDesignerPin = undefined;
-  const printingThemePinConfigured = Boolean(printingReleaseRoot && typeof printingThemePin === "string" && /^[0-9]{5}$/u.test(printingThemePin));
-  const printingThemeSalt = printingThemePinConfigured ? randomBytes(16).toString("hex") : undefined;
-  const printingThemeCredential = printingThemePinConfigured
-    ? JSON.stringify({ salt: printingThemeSalt, hash: scryptSync(printingThemePin, printingThemeSalt, 32).toString("hex") })
-    : undefined;
-  printingThemePin = undefined;
 
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
@@ -847,7 +841,6 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       PRINTING_PINS: JSON.stringify({ version: 1, pins: { box: stageAccess.box, roll: stageAccess.roll } }),
       ...printingBindings,
       ...(stageAccess.cutter && { PRINTING_CUTTER_PIN: JSON.stringify(stageAccess.cutter) }),
-      ...(printingThemeCredential && { PRINTING_THEME_PIN: printingThemeCredential }),
       PRINTING_CATALOG_READ_TOKEN: officeConfig.collectorToken, PRINTING_KPI_READ_KEY: keys.kpi,
     } });
     start("assembly", catalogFolder, entry(catalogFolder), settings.assembly, {
@@ -988,7 +981,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const stillActive=results.filter(row => row.active === 1 || row.visiblePositions === 1).length;
       return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
     }
-    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, ownerPinConfigured, designerPinConfigured, printingThemePinConfigured,
+    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, ownerPinConfigured, designerPinConfigured,
       layoutApprovalRecipients, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {

@@ -51,14 +51,6 @@ function openDesignerPin(envelope) {
   return match[1];
 }
 
-function openPrintingThemePin(envelope) {
-  const contents = openOfficeEnvelope(envelope);
-  if (contents === undefined) return undefined;
-  const match = /^ritm-printing-theme-pin:v1:([0-9]{5})$/u.exec(contents);
-  if (!match) throw new Error("Не удалось открыть настройку PIN оформления Печати.");
-  return match[1];
-}
-
 function openLayoutApprovalRecipients(envelope) {
   const contents = openOfficeEnvelope(envelope);
   if (contents === undefined) return undefined;
@@ -122,7 +114,6 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assem
     layoutApprovalRecipients:runtime.layoutApprovalRecipients,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
       cutterConfigured:runtime.cutterConfigured,layoutDesignerConfigured:runtime.designerPinConfigured,
-      printingThemePinConfigured:runtime.printingThemePinConfigured,
       assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
       assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true,
       ...(assemblyVersion !== "baseline" && {assemblyManagerLink,assemblyLinksSaved}),
@@ -212,13 +203,10 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     let layoutDesignerPin;
     try { layoutDesignerPin = openDesignerPin(release.layoutDesignerPinEnvelope); }
     catch { console.warn("Не удалось открыть настройку PIN дизайнера. Проверьте конфигурацию выпуска."); }
-    let printingThemePin;
-    try { printingThemePin = openPrintingThemePin(release.printingThemePinEnvelope); }
-    catch { console.warn("Не удалось открыть настройку PIN оформления Печати. Проверьте конфигурацию выпуска."); }
     let layoutApprovalRecipientNames;
     try { layoutApprovalRecipientNames = openLayoutApprovalRecipients(release.layoutApprovalRecipientsEnvelope); }
     catch { console.warn("Не удалось открыть список получателей готовых макетов."); }
-    runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig, layoutDesignerPin, printingThemePin,
+    runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig, layoutDesignerPin,
       layoutApprovalRecipientNames,
       retiredAssemblyShipmentIds:release.retiredAssemblyShipmentIds,
       assemblyReleaseRoot:assemblyManagerToken ? path.join(packageRoot,"assembly") : undefined,assemblyManagerToken,
@@ -226,7 +214,6 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       printingReleaseRoot:printingVersion === "baseline" ? undefined : path.join(packageRoot,"printing"), stockSeed,
       cutterEmployee:release.cutterEmployee ?? cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
     layoutDesignerPin = undefined;
-    printingThemePin = undefined;
     layoutApprovalRecipientNames = undefined;
     const routes = {main:"/api/runtime", printing:"/api/printing-access", assembly:"/api/access"};
     for (const [app,route] of Object.entries(routes)) {
