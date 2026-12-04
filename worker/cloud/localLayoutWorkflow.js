@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
+import { machineDepartment } from "../../agent/productionSupplies.js";
+import { printExtensionPattern } from "../../shared/productionRouting.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { setLayoutAvailability, setLayoutAvailabilityBatch } from "./layoutCatalogAvailability.js";
 import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
 import { handoffLayoutBatch } from "./layoutBatchReview.js";
-import { designExtensions, isDesignExtension, isDesignSource, isDesignTask, layoutPair } from "./layout-workflow-store.js";
+import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, layoutPair } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
-  lookupApprovedLayouts, readLayoutWorkflow,
+  lookupApprovedLayouts, readLayoutWorkflow, registerApprovedLayout,
 } from "./layout-workflow.js";
 
 const sourceKinds = new Set(["supply", "stock"]);
@@ -19,6 +21,7 @@ const sourceMissing = () => new CloudError("layout_source_missing", "Дейст�
 const unavailable = () => new CloudError("layouts_unavailable", "Реестр макетов пока недоступен. Повторите проверку.", 503);
 const pairKey = ({ article, extension }) => JSON.stringify([canonical(article), canonical(extension)]);
 const printCatalogEditors = { box: "Бокс", roll: "Рулонная печать", cutter: "Резчик" };
+const registerApprovedOptions = [...designExtensions, "X"].map(extension => ({ extension, unit: extension === "X" ? "xerox" : null }));
 
 export const designPeople = Object.freeze({ designer: "Кирилл Хохлов", reviewer: "Константин Быков" });
 export const isDesignPerson = (name, role) => {
@@ -191,6 +194,24 @@ async function catalogExtensionsFor(bindings, articles, fetcher, options) {
 
 const confirmedCatalogExtension = extensions => extensions?.size === 1 ? [...extensions][0] : "";
 
+async function registrationOptionsFor(bindings, article, fetcher) {
+  if (article.length > 120) return [];
+  const markets = await Promise.all(["OZON", "WB"].map(market =>
+    readAssemblyProductionCatalog(bindings, market, [article], fetcher, { timeout: 2500 }))).catch(() => []);
+  const byExtension = new Map();
+  for (const entry of markets.flat()) {
+    if (canonical(entry.article) !== article) continue;
+    const extension = canonical(entry.printExtension);
+    if (!printExtensionPattern.test(extension)) continue;
+    const units = byExtension.get(extension) || new Set();
+    const machine = canonical(entry.machine);
+    units.add(machineDepartment(machine) === "roll" ? "roll" : machine === "XEROX" ? "xerox" : null);
+    byExtension.set(extension, units);
+  }
+  return [...byExtension].map(([extension, units]) => ({ extension,
+    unit: extension === "X" ? "xerox" : units.size === 1 ? [...units][0] : null }));
+}
+
 async function standaloneRouting(bindings, pairs, fetcher) {
   const catalog = await catalogExtensionsFor(bindings, pairs.filter(pair => !isDesignExtension(pair.extension))
     .map(pair => pair.article), fetcher);
@@ -340,11 +361,23 @@ export async function printingLayoutCatalog({ bindings, store, url, input, fetch
     throw new CloudError("layout_employee_required", "Войдите на участок Печати.", 403);
   const canReview = department === "box";
   const actor = { id: "printing:" + department, name: printCatalogEditors[department], role: canReview ? "reviewer" : "observer" };
+  const capabilities = { canRegisterApproved: canReview,
+    ...(canReview && { registerApprovedOptions }) };
   if (input) {
     if (canReview && ["approve", "return"].includes(input.action)) return applyLocalLayoutAction(bindings, store, input, actor);
+    if (canReview && input.action === "register-approved")
+      return { ok: true, ...await registerApprovedLayout(bindings, input, { actor }) };
     return editLayoutCatalog(bindings, input, actor);
   }
-  return { ...await readLayoutWorkspace(bindings, url, actor.role, fetcher), access: "printing", canEditApproved: true, canReview };
+  const view = url.searchParams.get("view");
+  if (view === "capabilities") return { ok: true, ...capabilities };
+  if (view === "register-options") {
+    if (!canReview) throw new CloudError("layout_employee_required", "Добавление готовых макетов доступно на участке Бокс.", 403);
+    const article = field(url.searchParams.get("article"), 240, "Артикул").toUpperCase();
+    return { ok: true, options: await registrationOptionsFor(bindings, article, fetcher) };
+  }
+  return { ...await readLayoutWorkspace(bindings, url, actor.role, fetcher), access: "printing", canEditApproved: true,
+    canReview, ...capabilities };
 }
 
 export async function localLayoutApi({ bindings, store, url, input, principal, printingUrl, fetcher }) {
@@ -430,6 +463,7 @@ export async function layoutPrintingStatuses(bindings, store) {
     const key = "stock:" + batch;
     printingIds.set(key, [...(printingIds.get(key) || []), list.id]);
   }
+  const taskIds = new Set(tasks.map(row => row.id));
   return {
     ok: true,
     requiredExtensions: designExtensions,
@@ -444,9 +478,12 @@ export async function layoutPrintingStatuses(bindings, store) {
           printingIds: printingIds.get(`${source.kind}:${source.id}`) || [],
         })),
       })),
-      ...catalog.filter(row => !row.extension || row.source === "import" || row.disabled).map(row => ({
+      ...catalog.filter(row => !taskIds.has(row.id) &&
+        (!row.extension || row.source === "import" || row.disabled || row.registeredApproved)).map(row => ({
         article: row.article, extension: row.extension,
         ...(row.disabled ? { status: "disabled", disabledReason: row.disabledReason } : { status: "approved" }),
+        ...(row.registeredApproved && !row.disabled &&
+          { rollMultiple: row.rollMultiple, xeroxMultiple: row.xeroxMultiple }),
       })),
     ],
   };

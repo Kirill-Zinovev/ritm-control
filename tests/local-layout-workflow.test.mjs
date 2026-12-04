@@ -352,6 +352,100 @@ test("batch deactivation is available to Main and signed Printing catalog sessio
   assert.equal(results[1].task.disabledReason, "Устаревший файл");
 });
 
+test("Box registers an already ready design with catalog suggestions and a review audit, without creating work or notifications", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    RITM_LOCAL_LAYOUT_KEY: "a".repeat(32), ...assemblyCatalog };
+  const manager = { id: "manager", role: "manager" };
+  const roll = { article: "ZZ0012.A0001", extension: "D" };
+  const xerox = { article: "ZZ0012.A0002", extension: "CPB" };
+  const flatbed = { article: "ZZ0012.A0003", extension: "U3" };
+  const noCard = { article: "ZZ0012.A0004", extension: "CP" };
+  const genericReady = { article: "ZZ0012.A0005", extension: "" };
+  const genericActive = { article: "ZZ0012.A0006", extension: "" };
+  const exactActive = { article: "ZZ0012.A0007", extension: "G" };
+  await importLayoutRegistry(bindings, { rows: [genericReady] }, { actor: manager });
+  await createLayoutRequests(bindings, { requestId: "active-layouts", rows: [genericActive, exactActive],
+    source: { id: "active-layouts", kind: "standalone", name: "Без поставки" } }, { actor: manager });
+  const initialEvents = await readLayoutEvents(bindings);
+  const entries = [{ ...roll, machine: " 2-go " }, { ...xerox, machine: "Xerox" }, { ...flatbed, machine: "УФ ПЛАНШЕТ" }];
+  let lookups = 0;
+  const fetcher = async (_url, init) => {
+    lookups++;
+    const { articles } = JSON.parse(init.body);
+    return Response.json({ ok: true, entries: entries.filter(row => articles.includes(row.article))
+      .map(row => ({ article: row.article, printExtension: row.extension, machine: row.machine })) });
+  };
+  const call = (department, { input, view, article, signed = true } = {}) => {
+    const query = new URLSearchParams({ action: "printing-catalog", department, ...(view && { view }), ...(article && { article }) });
+    return cloudApi(new Request(`https://zzz:8671/api/layout-workflow-internal?${query}`, {
+      method: input ? "POST" : "GET",
+      headers: { "content-type": "application/json", ...(signed && { authorization: `Bearer ${bindings.RITM_LOCAL_LAYOUT_KEY}` }) },
+      ...(input && { body: JSON.stringify(input) }),
+    }), bindings, undefined, { fetcher });
+  };
+  const add = (input, department = "box", signed = true) => call(department,
+    { input: { action: "register-approved", ...input }, signed });
+  const capabilities = await (await call("box", { view: "capabilities" })).json();
+  assert.equal(capabilities.canRegisterApproved, true);
+  assert.deepEqual(capabilities.registerApprovedOptions.find(option => option.extension === "X"), { extension: "X", unit: "xerox" });
+  assert.equal((await (await call("roll", { view: "capabilities" })).json()).canRegisterApproved, false);
+  assert.equal(lookups, 0);
+  assert.equal((await call("cutter", { view: "register-options", article: roll.article })).status, 403);
+  for (const [record, unit] of [[roll, "roll"], [xerox, "xerox"], [flatbed, null]]) {
+    const reply = await call("box", { view: "register-options", article: record.article.toLowerCase() });
+    assert.deepEqual((await reply.json()).options, [{ extension: record.extension, unit }]);
+  }
+  assert.deepEqual((await (await call("box", { view: "register-options", article: noCard.article })).json()).options, []);
+  const resolvedLookups = lookups;
+  assert.equal((await add({ ...roll, rollMultiple: 5 }, "box", false)).status, 403);
+  for (const department of ["roll", "cutter"])
+    assert.equal((await add({ ...roll, rollMultiple: 5 }, department)).status, 403);
+  await assert.rejects(localLayoutApi({ bindings, url: new URL("https://zzz:8671/api/layout-workflow"),
+    input: { action: "register-approved", ...roll, rollMultiple: 5 },
+    principal: { role: "manager", id: "reviewer", displayName: "Константин Быков" } }), { status: 400 });
+  assert.equal((await (await add({ ...noCard, extension: "X", rollMultiple: 5 })).json()).error, "layout_multiple_type");
+  for (const value of [0, -1, 1.5, "5", 10_000_001])
+    assert.equal((await add({ ...noCard, xeroxMultiple: value })).status, 400);
+  assert.equal((await add({ ...noCard })).status, 400);
+  assert.equal((await add({ ...noCard, rollMultiple: 5, xeroxMultiple: 5 })).status, 400);
+
+  const added = await add({ ...roll, extension: "d", rollMultiple: 5, filePath: "not-from-RITM.cdr" });
+  assert.equal(added.status, 200);
+  const { task } = await added.json();
+  assert.deepEqual([task.article, task.extension, task.status, task.rollMultiple, task.xeroxMultiple], [roll.article, "D", "approved", 5, null]);
+  assert.equal(task.updatedBy, "Бокс");
+  assert.equal(task.filePath, null);
+  assert.equal(task.createdAt, null);
+  assert.equal(task.handedOffAt, null);
+  assert.equal(task.registeredApproved, true);
+  assert.ok(Number.isFinite(Date.parse(task.approvedAt)));
+  assert.equal((await add({ ...noCard, xeroxMultiple: 1 })).status, 200);
+  const selectedRoll = await add({ ...xerox, rollMultiple: 4 });
+  assert.equal(selectedRoll.status, 200);
+  assert.equal((await selectedRoll.json()).task.rollMultiple, 4);
+  const activeReply = await add({ ...genericActive, extension: "D", rollMultiple: 5 });
+  assert.equal(activeReply.status, 409);
+  assert.equal((await activeReply.json()).error, "layout_active_task");
+  assert.equal((await (await add({ ...exactActive, rollMultiple: 5 })).json()).error, "layout_active_task");
+  assert.equal((await (await add({ ...genericReady, extension: "D", rollMultiple: 5 })).json()).error, "layout_already_approved");
+  assert.equal((await (await add({ ...roll, rollMultiple: 5 })).json()).error, "layout_already_approved");
+  assert.equal(lookups, resolvedLookups);
+  const { catalog } = await readLayoutWorkflow(bindings, { search: roll.article });
+  assert.deepEqual(catalog, [task]);
+  const workspace = await readLayoutWorkspace(bindings, new URL(`https://zzz:8671/api/layout-workflow?q=${roll.article}`), "reviewer", fetcher);
+  assert.deepEqual(workspace.rows, []);
+  const printing = await layoutPrintingStatuses(bindings);
+  assert.deepEqual(printing.rows.filter(row => row.article === roll.article), [{ ...roll, status: "approved", rollMultiple: 5, xeroxMultiple: null }]);
+  assert.deepEqual((await layoutCatalogMultiplicities(bindings, [roll])).rows, [{ ...roll, rollMultiple: 5, xeroxMultiple: null }]);
+  assert.deepEqual(await readLayoutEvents(bindings), initialEvents);
+  const audit = (await DB.prepare(`SELECT json_extract(intent,'$[1]') AS actor_id FROM ritm_layout_commands
+    WHERE json_extract(intent,'$[0]')='register-approved'`).all()).results;
+  assert.deepEqual(audit.map(row => row.actor_id), ["printing:box", "printing:box", "printing:box"]);
+});
+
 test("a standalone task produces a designer request and a checked handoff without any supply or stock", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());

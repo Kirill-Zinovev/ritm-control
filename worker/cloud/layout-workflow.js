@@ -1,4 +1,5 @@
 import { CloudError } from "./access.js";
+import { printExtensionPattern } from "../../shared/productionRouting.js";
 import { field, invalid, layoutDb, layoutPair, multiple, sourcesSql, taskFrom, workflowDatesSql } from "./layout-workflow-store.js";
 export { installLayoutWorkflow, readLayoutWorkflow, lookupApprovedLayouts, readLayoutEvents, ackLayoutEvent } from "./layout-workflow-store.js";
 
@@ -310,6 +311,43 @@ export async function editApprovedLayoutMultiples(bindings, input, { actor } = {
     const current = await readTask();
     return current?.status === "approved" && current.revision === revision;
   });
+}
+
+export async function registerApprovedLayout(bindings, input, { actor } = {}) {
+  const db = layoutDb(bindings);
+  const reviewer = requireActor(actor, "reviewer");
+  const { article, extension } = layoutPair(input);
+  if (!printExtensionPattern.test(extension)) invalid("Проверьте код расширения печати.");
+  const roll = multiple(input.rollMultiple, "рулона");
+  const xerox = multiple(input.xeroxMultiple, "Xerox");
+  if ((roll === null) === (xerox === null)) invalid("Укажите кратность для Рулонной печати или Xerox.");
+  if ([roll, xerox].some(value => value > 10_000_000)) invalid("Кратность должна быть не больше 10 000 000.");
+  if (extension === "X" && roll !== null)
+    throw new CloudError("layout_multiple_type", "Расширение X относится к Xerox. Укажите кратность Xerox.", 400);
+
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const task = taskFrom({ article, extension, status: "approved", source: "manual", revision: 1,
+    roll_multiple: roll, xerox_multiple: xerox, file_path: null, comment: null, comment_by: null,
+    approved_at: now, updated_at: now, updated_by: reviewer.name, registered_approved: 1 });
+  const intent = JSON.stringify(["register-approved", reviewer.id, article, extension, roll, xerox]);
+  const existing = "SELECT status FROM ritm_layout_workflow WHERE article=? AND extension IN (?,'')";
+  const create = db.prepare(`INSERT INTO ritm_layout_workflow
+    (article,extension,status,source,revision,roll_multiple,xerox_multiple,updated_at,updated_by,created_command,last_command)
+    SELECT ?,?,'approved','manual',1,?,?,?,?,?,? WHERE NOT EXISTS (${existing})`)
+    .bind(article, extension, roll, xerox, now, reviewer.name, id, id, article, extension);
+  const record = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result)
+    SELECT ?,?,? FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?`)
+    .bind(id, intent, JSON.stringify({ task }), article, extension, id);
+  const [created] = await db.batch([create, record]);
+  if (created.meta.changes === 1) return { task };
+
+  const { results } = await db.prepare(existing).bind(article, extension).all();
+  if (results.some(row => row.status !== "approved"))
+    throw new CloudError("layout_active_task", "По этому макету уже есть незавершённое задание. Завершите проверку в нём.", 409);
+  if (results.length)
+    throw new CloudError("layout_already_approved", "Макет для этого артикула и расширения уже есть в реестре.", 409);
+  throw conflict();
 }
 
 export async function importLayoutRegistry(bindings, { rows }, { actor } = {}) {

@@ -88,6 +88,7 @@ export function taskFrom(row) {
     approvedAt: row.approved_at ?? null,
     comment: row.comment, commentBy: row.comment_by, updatedAt: row.updated_at,
     updatedBy: row.updated_by, sources: JSON.parse(row.sources || "[]"),
+    ...(row.registered_approved === 1 && { registeredApproved: true }),
     ...(row.availability_revision && layoutAvailabilityFrom(row)),
   };
 }
@@ -112,12 +113,15 @@ CASE WHEN w.source='manual' THEN (
     AND json_extract(e.payload,'$.article')=w.article AND json_extract(e.payload,'$.extension')=w.extension
   ORDER BY e.created_at DESC LIMIT 1
 ) END AS handed_off_at,
-CASE WHEN w.source='manual' AND w.status='approved' THEN (
+CASE WHEN w.source='manual' AND w.status='approved' THEN coalesce((
   SELECT json_extract(c.result,'$.task.updatedAt') FROM ritm_layout_commands c
   WHERE json_extract(c.intent,'$[0]')='approve'
     AND json_extract(c.result,'$.task.article')=w.article AND json_extract(c.result,'$.task.extension')=w.extension
   ORDER BY json_extract(c.result,'$.task.updatedAt') DESC LIMIT 1
-) END AS approved_at`;
+),(SELECT json_extract(c.result,'$.task.approvedAt') FROM ritm_layout_commands c
+   WHERE c.id=w.created_command AND json_extract(c.intent,'$[0]')='register-approved')) END AS approved_at,
+EXISTS(SELECT 1 FROM ritm_layout_commands c WHERE c.id=w.created_command AND
+  json_extract(c.intent,'$[0]')='register-approved') AS registered_approved`;
 
 export async function readLayoutWorkflow(bindings, { source, search, tasksOnly = false } = {}) {
   const db = layoutDb(bindings);
