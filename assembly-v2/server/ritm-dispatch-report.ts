@@ -23,7 +23,7 @@ interface DispatchPosition {
   packed: number;
   sent: number | null;
   cartons: DispatchCarton[];
-  sentCartons: { id: string; label: string; qty: number }[];
+  sentCartons: { id: string; label: string; qty: number; sentAt: string }[];
 }
 
 export interface RitmDispatchReport {
@@ -37,6 +37,7 @@ type PositionRow = Omit<DispatchPosition, "sent" | "cartons" | "sentCartons"> & 
 type CartonRow = Omit<DispatchCarton, "prepared"> & {
   positionId: string;
   dispatchState: "draft" | "sent" | "canceled" | null;
+  sentAt: string | null;
   archivedQty: number | null;
   correctScope: number;
 };
@@ -69,7 +70,7 @@ export async function readRitmDispatchReport(store: SqlStore, supplyIds: string[
         from positions p join av2_all_allocations a on a.position_id=p.id
         where a.removed_at is null and a.qty>0 group by p.id,a.carton_id
       ), cartons as materialized (
-        select c.id,c.label,c.state,c.market,c.store,d.state dispatch_state,
+        select c.id,c.label,c.state,c.market,c.store,d.state dispatch_state,d.sent_at,
           case when d.state='sent' and c.state='closed' and d.sent_at is not null
             and (d.carton_ids is null or c.id in (select value from json_each(d.carton_ids)))
             then (
@@ -81,7 +82,7 @@ export async function readRitmDispatchReport(store: SqlStore, supplyIds: string[
         join av2_production_cartons c on c.id=wanted.carton_id
         left join av2_dispatches d on d.id=c.dispatch_id
       )
-      select p.id position_id,c.id,c.label,c.state,a.qty,c.dispatch_state,
+      select p.id position_id,c.id,c.label,c.state,a.qty,c.dispatch_state,c.sent_at,
         (c.market=p.market and c.store=p.store) correct_scope,
         (select sum(json_extract(item.value,'$.qty')) from json_each(c.shipped_carton,'$.items') item
           where json_type(item.value,'$.qty')='integer' and json_extract(item.value,'$.qty')>0
@@ -106,10 +107,12 @@ export async function readRitmDispatchReport(store: SqlStore, supplyIds: string[
     if (carton.dispatchState === "sent") {
       // A returned carton has no live sent link. If sent again, only its new
       // departure counts. Mutable contents alone cannot confirm a legacy shipment.
-      if (!carton.correctScope || carton.archivedQty === null) position.sent = null;
+      if (!carton.correctScope || carton.archivedQty === null || carton.sentAt === null) position.sent = null;
       else {
         if (position.sent !== null) position.sent += carton.archivedQty;
-        if (carton.archivedQty > 0) position.sentCartons.push({ id: carton.id, label: carton.label, qty: carton.archivedQty });
+        if (carton.archivedQty > 0) {
+          position.sentCartons.push({ id: carton.id, label: carton.label, qty: carton.archivedQty, sentAt: carton.sentAt });
+        }
       }
     } else if (carton.correctScope) {
       const { id, label, qty, state } = carton;
