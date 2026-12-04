@@ -6,14 +6,24 @@
   flex: 1;
 }
 .layout-list {
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 18px;
   min-width: 0;
+  min-height: 0;
   padding: clamp(18px, 2.45vw, 36px) var(--gutter);
 }
+.layout-results {
+  min-height: 0;
+  max-height: min(62dvh, 640px);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+.layout-results:focus-visible { outline-offset: -2px; }
 .layout-list-heading,
-.layout-create-actions {
+.layout-create-actions,
+.layout-source-filter {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -33,15 +43,25 @@
   border: 0;
 }
 .layout-create legend { font-weight: 700; padding: 0 0 10px; }
-.layout-create-fields {
+.layout-create-field {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-  gap: 12px;
+  min-width: 0;
+  gap: 5px;
   margin-block-end: 14px;
 }
-.layout-create-fields label { display: grid; min-width: 0; gap: 5px; }
-.layout-create-fields input { min-width: 0; width: 100%; }
+.layout-create-field textarea {
+  width: 100%;
+  min-height: 100px;
+  padding: 9px 12px;
+  resize: vertical;
+  border: 1px solid var(--field-line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: inherit;
+  font: inherit;
+}
 .layout-create .notice { margin-block-start: 10px; }
+.layout-source-filter { justify-content: space-between; }
 .layout-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .layout-tabs button[aria-pressed="true"] { border-color: var(--selected-line); background: var(--selected); color: var(--selected-ink); }
 .layout-catalog-tab { margin-inline-start: 5px; }
@@ -52,7 +72,14 @@
   border-spacing: 0;
   font-variant-numeric: tabular-nums;
 }
-.layout-registry th { text-align: left; background: var(--surface); font-size: .88rem; }
+.layout-registry th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  text-align: left;
+  background: var(--surface);
+  font-size: .88rem;
+}
 .layout-registry th,
 .layout-registry td { padding: 10px 12px; overflow-wrap: anywhere; }
 .layout-registry th:first-child { width: 44%; border-start-start-radius: var(--radius); }
@@ -73,7 +100,7 @@
 }
 .layout-product small { display: block; color: var(--muted); }
 .layout-product .photo { width: 56px; height: 62px; flex: none; }
-.layout-more { justify-self: start; }
+.layout-more { margin-block: 12px 3px; }
 
 .layout-state {
   display: inline-block;
@@ -148,7 +175,9 @@
 }
 .layout-remark p { margin-block-start: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .layout-review,
-.layout-review label { display: grid; min-width: 0; gap: 8px; }
+.layout-multiples label,
+.layout-approved-edit { display: grid; min-width: 0; gap: 8px; }
+.layout-review > label { display: grid; gap: 8px; }
 .layout-review fieldset {
   padding: 0 0 14px;
   margin: 0 0 4px;
@@ -162,6 +191,8 @@
 .layout-approved { margin: 0; }
 .layout-approved dt { color: var(--muted); font-size: .85rem; }
 .layout-approved dd { margin: 4px 0 0; font-weight: 700; }
+.layout-approved-edit { gap: 12px; }
+.layout-edit-approved-button { justify-self: start; }
 .layout-review textarea {
   min-height: 84px;
   max-width: 100%;
@@ -180,6 +211,20 @@
 .layout-sign-in .access-form { margin-block-end: 24px; }
 .layout-sign-in > div { display: flex; flex-wrap: wrap; gap: 8px; }
 
+@media (min-width: 1001px) and (min-height: 700px) {
+  body:has(.layout-workspace-main) { overflow: hidden; }
+  #root:has(.layout-workspace-main) { height: 100dvh; }
+  .layout-workspace-main { min-height: 0; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+  .layout-list > :not(.layout-results) { flex: none; }
+  .layout-results { flex: 1 1 0; max-height: none; overscroll-behavior: contain; }
+  .layout-detail {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar) transparent;
+  }
+}
 @media (max-width: 1000px) {
   .layout-workspace-main { grid-template-columns: minmax(0, 1fr); }
   .layout-detail { border-inline-start: 0; border-top: 1px solid var(--line); }

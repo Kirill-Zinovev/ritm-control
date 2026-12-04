@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ProductPhoto } from './BatchWork.jsx';
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { layoutRequest, layoutTaskLabels } from './layout-status.mjs';
@@ -17,6 +17,45 @@ const searchable = value => String(value ?? '').normalize('NFC').trim().toLocale
 const sources = row => (row.sources || []).map(source => source.name).filter(Boolean).join(' · ');
 const caption = row => [departmentLabel[row.department] || row.department,row.extension].filter(Boolean).join(' · ');
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
+const sourceMatches = (row, group) => row.sources?.some(source => source.kind === group.kind && source.id === group.id);
+const validFilePart = value => /^[\p{L}\p{N}._() -]+$/u.test(value) && !value.includes('..');
+
+function standaloneRows(value) {
+  const rows = [];
+  let first = true;
+  value.split(/\r\n?|\n/u).forEach((line, index) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let fields;
+    if (line.includes('\t')) {
+      fields = line.split('\t').map(field => field.trim());
+    } else {
+      const pair = trimmed.match(/^(.+?)\s*\(([^()]+)\)$/u) || trimmed.match(/^(\S+)\s+(\S+)$/u);
+      fields = pair?.slice(1) || [];
+    }
+    const [article = '', extension = '', ...extra] = fields.map(field => field.trim());
+    const header = first && line.includes('\t') && searchable(article) === 'артикул' &&
+      ['расширение','расширение печати'].includes(searchable(extension)) && !extra.some(Boolean);
+    first = false;
+    if (header) return;
+    if (!article || !extension || extra.some(Boolean))
+      throw new Error(`Строка ${index + 1}. Укажите артикул и расширение, например MT0012.A0318(D).`);
+    if (article.length > 140 || extension.length > 48 || !validFilePart(article) || !validFilePart(extension))
+      throw new Error(`Строка ${index + 1}. Проверьте артикул и расширение для имени файла .cdr.`);
+    rows.push({article, extension});
+  });
+  if (!rows.length) throw new Error('Вставьте хотя бы один артикул с расширением.');
+  return rows;
+}
+
+function standaloneSummary(created, taskCount, approvedCount) {
+  const alreadyRequested = Math.max(0, taskCount - created);
+  return [
+    created > 0 && `Создано заданий ${created}`,
+    alreadyRequested > 0 && `Уже в работе ${alreadyRequested}`,
+    approvedCount > 0 && `Уже подтверждено ${approvedCount}`,
+  ].filter(Boolean).join(' · ');
+}
 
 function mainEntrance() {
   const url = new URL('/',window.location.href);
@@ -64,7 +103,51 @@ function LayoutProgress({row}) {
   </ol>;
 }
 
-function LayoutDetail({row, role, onUpdate}) {
+function LayoutMultipleFields({roll, xerox, setRoll, setXerox, max = 100000, focusRoll = false}) {
+  return <div className="layout-multiples">
+    <label>Рулонная печать<input type="number" step="1" min="1" max={max} value={roll} autoFocus={focusRoll}
+      onChange={event => setRoll(event.target.value)} placeholder="—"/></label>
+    <label>Xerox<input type="number" step="1" min="1" max={max} value={xerox}
+      onChange={event => setXerox(event.target.value)} placeholder="—"/></label>
+  </div>;
+}
+
+function ApprovedLayoutMultiples({row, editable, onUpdate}) {
+  const [draft,setDraft] = useState(null);
+
+  async function save(event) {
+    event.preventDefault();
+    const number = value => value === '' ? null : Number(value);
+    const result = await onUpdate(row,'edit-approved',{
+      expectedRevision:draft.revision,rollMultiple:number(draft.roll),xeroxMultiple:number(draft.xerox),
+    });
+    if (result === 'saved' || result === 'conflict') setDraft(null);
+  }
+
+  if (editable && draft) return <form className="layout-approved-edit" onSubmit={save} aria-label="Редактирование кратности">
+    <LayoutMultipleFields roll={draft.roll} xerox={draft.xerox} max={10000000} focusRoll
+      setRoll={roll => setDraft(value => ({...value,roll}))}
+      setXerox={xerox => setDraft(value => ({...value,xerox}))}/>
+    {((row.rollMultiple != null && draft.roll === '') || (row.xeroxMultiple != null && draft.xerox === '')) &&
+      <small className="quiet">После очистки справочник использует собственную кратность, если она задана.</small>}
+    <div className="layout-create-actions">
+      <button className="primary" type="submit">Сохранить</button>
+      <button className="outline" type="button" onClick={() => setDraft(null)}>Отмена</button>
+    </div>
+  </form>;
+
+  return <>
+    <dl className="layout-multiples layout-approved">
+      <div><dt>Кратность · Рулонная печать</dt><dd>{row.rollMultiple ?? '—'}</dd></div>
+      <div><dt>Кратность · Xerox</dt><dd>{row.xeroxMultiple ?? '—'}</dd></div>
+    </dl>
+    {editable && <button className="outline layout-edit-approved-button" type="button" onClick={() => setDraft({
+      revision:row.revision,roll:row.rollMultiple ?? '',xerox:row.xeroxMultiple ?? '',
+    })}>Редактировать кратность</button>}
+  </>;
+}
+
+function LayoutDetail({row, role, canEditApproved, onUpdate}) {
   const [roll,setRoll] = useState(row.rollMultiple ?? '');
   const [xerox,setXerox] = useState(row.xeroxMultiple ?? '');
   const [comment,setComment] = useState('');
@@ -113,12 +196,7 @@ function LayoutDetail({row, role, onUpdate}) {
     {reviewer && <form className="layout-review" onSubmit={review}>
       <fieldset>
         <legend>Кратность</legend>
-        <div className="layout-multiples">
-          <label>Рулонная печать<input type="number" step="1" min="1" max="100000" value={roll}
-            onChange={event => setRoll(event.target.value)} placeholder="—"/></label>
-          <label>Xerox<input type="number" step="1" min="1" max="100000" value={xerox}
-            onChange={event => setXerox(event.target.value)} placeholder="—"/></label>
-        </div>
+        <LayoutMultipleFields roll={roll} xerox={xerox} setRoll={setRoll} setXerox={setXerox}/>
       </fieldset>
       <label>Комментарий для Кирилла<textarea rows="3" maxLength="1000" value={comment}
         placeholder="Что нужно исправить?" onChange={event => setComment(event.target.value)}/></label>
@@ -126,10 +204,7 @@ function LayoutDetail({row, role, onUpdate}) {
         onClick={() => void onUpdate(row,'return',{comment:comment.trim()})}>Вернуть на доработку</button>
       <button className="primary" type="submit">Подтвердить макет</button>
     </form>}
-    {!reviewer && row.status === 'approved' && <dl className="layout-multiples layout-approved">
-      <div><dt>Кратность · Рулонная печать</dt><dd>{row.rollMultiple ?? '—'}</dd></div>
-      <div><dt>Кратность · Xerox</dt><dd>{row.xeroxMultiple ?? '—'}</dd></div>
-    </dl>}
+    {row.status === 'approved' && <ApprovedLayoutMultiples row={row} editable={canEditApproved} onUpdate={onUpdate}/>}
   </>;
 }
 
@@ -153,16 +228,18 @@ function LayoutSignIn({boxSignIn,onRefresh}) {
 function StandaloneLayoutForm({onCreate,onCancel}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
+  const [notice,setNotice] = useState('');
   async function submit(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setBusy(true);
     setError('');
+    setNotice('');
     try {
-      const result = await layoutRequest({body:{
-        action:'create-standalone',article:String(form.get('article')).trim(),extension:String(form.get('extension')).trim(),
-      }});
-      onCreate(result);
+      const rows = standaloneRows(String(form.get('articles')));
+      const result = await layoutRequest({body:{action:'create-standalone',rows}});
+      if (result.tasks.length) onCreate(result);
+      else setNotice(standaloneSummary(result.created, 0, result.approved.length));
     } catch (failure) {
       setError(failure.message);
     } finally { setBusy(false); }
@@ -170,17 +247,19 @@ function StandaloneLayoutForm({onCreate,onCancel}) {
   return <form className="layout-create" id="layout-create" onSubmit={submit}>
     <fieldset disabled={busy}>
       <legend>Задание без поставки</legend>
-      <div className="layout-create-fields">
-        <label>Артикул<input name="article" placeholder="Например, MT0012.A0318" maxLength={140} required
-          autoComplete="off" spellCheck={false} autoFocus/></label>
-        <label>Расширение<input name="extension" placeholder="Например, CBI" maxLength={48} required
-          autoComplete="off" spellCheck={false}/></label>
+      <div className="layout-create-field">
+        <label htmlFor="layout-articles">Артикулы и расширения</label>
+        <small id="layout-create-help" className="quiet">По одному на строку. Можно вставить две колонки из Excel.</small>
+        <textarea id="layout-articles" name="articles" rows={4} placeholder={'MT0012.A0318(D)\nAS0012.A6675(CBI)'} required
+          autoComplete="off" spellCheck={false} autoFocus aria-describedby="layout-create-help"
+          onChange={() => { setError(''); setNotice(''); }}/>
       </div>
       <div className="layout-create-actions">
         <button type="submit" className="primary">{busy ? 'Создаём…' : 'Передать дизайнеру'}</button>
         <button type="button" className="outline" onClick={onCancel}>Отмена</button>
       </div>
       {error && <p className="notice error" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status">{notice}</p>}
     </fieldset>
   </form>;
 }
@@ -190,6 +269,11 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const [tab,setTab] = useState('all');
   const [search,setSearch] = useState(() => params.get('article') || '');
   const [selected,setSelected] = useState(() => params.get('task') || '');
+  const [sourceFilter,setSourceFilter] = useState(() => {
+    const kind = params.get('sourceKind');
+    const id = params.get('sourceId');
+    return kind && id ? {kind,id} : null;
+  });
   const [limit,setLimit] = useState(PAGE_SIZE);
   const [snapshot,setSnapshot] = useState(null);
   const [reload,setReload] = useState(0);
@@ -197,8 +281,12 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const [busy,setBusy] = useState(false);
   const [feedback,setFeedback] = useState(null);
   const [creating,setCreating] = useState(false);
+  const results = useRef(null);
   const view = tab === 'catalog' ? 'catalog' : 'tasks';
   const refresh = () => setReload(value => value + 1);
+  useEffect(() => {
+    if (results.current) results.current.scrollTop = 0;
+  },[search,tab,sourceFilter]);
   useEffect(() => {
     let active;
     const load = () => {
@@ -229,20 +317,32 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const matching = useMemo(() => {
     const query = searchable(search);
     return rows.filter(row => (tab === 'catalog' || tab === 'all' || row.status === tab) &&
+      (tab === 'catalog' || !sourceFilter || sourceMatches(row, sourceFilter)) &&
       (!query || searchable([row.article,row.extension,sources(row)].join(' ')).includes(query)));
-  },[rows,search,tab]);
+  },[rows,search,tab,sourceFilter]);
   const visible = matching.slice(0,limit);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401;
 
-  function showCreated({task,created}) {
+  function showCreated({tasks,created,approved,source}) {
     setCreating(false);
     setTab('all');
-    setSearch(task.article);
-    setSelected(keyFor(task));
+    setSourceFilter(tasks.length > 1 ? source : null);
+    setSearch(tasks.length === 1 ? tasks[0].article : '');
+    setSelected(keyFor(tasks[0]));
     setLimit(PAGE_SIZE);
-    setFeedback({message:created ? 'Задание создано. Уведомление Аркадия в очереди.' : 'Задание уже есть. Открыли текущую карточку.'});
+    const summary = standaloneSummary(created, tasks.length, approved.length);
+    setFeedback({message:created ? summary + '. Уведомление Аркадия в очереди.' : summary + '.'});
     refresh();
+  }
+
+  function clearSource() {
+    setSourceFilter(null);
+    setSearch('');
+    switchTab('all');
+    const url = new URL(window.location.href);
+    for (const key of ['sourceKind', 'sourceId', 'article', 'task']) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, '', url);
   }
 
   async function update(row, action, changes = {}) {
@@ -250,14 +350,25 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     setBusy(true);
     setFeedback(null);
     try {
-      await layoutRequest({body:{action,article:row.article,extension:row.extension || '',expectedRevision:row.revision,...changes}});
-      const notices = {handoff:'Макет передан на проверку.',return:'Макет возвращён Кириллу.',approve:'Макет подтверждён.'};
+      const {task} = await layoutRequest({body:{action,article:row.article,extension:row.extension || '',expectedRevision:row.revision,...changes}});
+      if (action === 'edit-approved' && task) {
+        setSelected(keyFor(task));
+        setSnapshot(value => value?.view === view ? {
+          ...value,data:{...value.data,rows:value.data.rows.map(entry => keyFor(entry) === keyFor(task) ? {...entry,...task} : entry)},
+        } : value);
+      }
+      const notices = {handoff:'Макет передан на проверку.',return:'Макет возвращён Кириллу.',approve:'Макет подтверждён.',
+        'edit-approved':'Кратность сохранена.'};
       setFeedback({message:notices[action]});
       refresh();
+      return 'saved';
     } catch (failure) {
       setFeedback({error:true,message:failure.message});
       if (failure.status === 401) setError(failure);
-      if (failure.status === 409) refresh();
+      if (failure.status === 409) {
+        refresh();
+        return 'conflict';
+      }
     } finally { setBusy(false); }
   }
 
@@ -283,25 +394,33 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
         {creating && data?.canCreate === true && <StandaloneLayoutForm onCreate={showCreated} onCancel={() => setCreating(false)}/>}
         <SearchField label="Артикул или поставка" maxLength={160} value={search}
           onChange={event => { setSearch(event.target.value); setLimit(PAGE_SIZE); }}/>
+        {sourceFilter && view !== 'catalog' && <div className="layout-source-filter">
+          <span>{sourceFilter.name || 'Задания по ссылке'}</span>
+          <button type="button" className="outline" onClick={clearSource}>Показать все задачи</button>
+        </div>}
         <div className="layout-tabs" role="group" aria-label="Список макетов">
           {taskTabs.map(([key,label]) => <button key={key} type="button" className="outline"
             aria-pressed={tab === key} onClick={() => switchTab(key)} disabled={busy}>{label}</button>)}
           <button type="button" className="outline layout-catalog-tab" aria-pressed={tab === 'catalog'}
             onClick={() => switchTab('catalog')} disabled={busy}>Все макеты</button>
         </div>
-        {error && <p className="notice error" role="alert">{error.message} <button type="button" className="link" onClick={refresh}>Повторить</button></p>}
-        {!error && !data && <p className="notice" role="status">Загружаем макеты…</p>}
-        {data && !matching.length && <p className="notice">{search ? 'По этому запросу макетов нет.' : 'В этом списке пока нет макетов.'}</p>}
-        {visible.length > 0 && <LayoutRegistry rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
-          onSelect={key => { setSelected(key); setFeedback(null); }}/>}
-        {matching.length > visible.length && <button type="button" className="outline layout-more"
-          onClick={() => setLimit(value => value + PAGE_SIZE)}>Показать ещё</button>}
+        <div className="layout-results" ref={results} role="region" aria-label="Список артикулов"
+          tabIndex={visible.length ? 0 : undefined}>
+          {error && <p className="notice error" role="alert">{error.message} <button type="button" className="link" onClick={refresh}>Повторить</button></p>}
+          {!error && !data && <p className="notice" role="status">Загружаем макеты…</p>}
+          {data && !matching.length && <p className="notice">{search ? 'По этому запросу макетов нет.' : 'В этом списке пока нет макетов.'}</p>}
+          {visible.length > 0 && <LayoutRegistry rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
+            onSelect={key => { setSelected(key); setFeedback(null); }}/>}
+          {matching.length > visible.length && <button type="button" className="outline layout-more"
+            onClick={() => setLimit(value => value + PAGE_SIZE)}>Показать ещё</button>}
+        </div>
       </section>
       <section className="layout-detail" id="layout-detail" aria-label="Карточка макета">
         {feedback && <p className={'notice ' + (feedback.error ? 'error' : 'success')}
           role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
         {current && <fieldset className="layout-detail-fields" disabled={busy || Boolean(error)}>
-          <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update}/>
+          <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update}
+            canEditApproved={data.canEditApproved === true}/>
         </fieldset>}
       </section>
     </main>}
