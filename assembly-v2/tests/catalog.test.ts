@@ -20,6 +20,7 @@ import {
   catalogKey,
   catalogVersion,
   digest,
+  missingPrintExtension,
   photoAllowed,
 } from "../shared/catalog";
 import type {
@@ -27,6 +28,7 @@ import type {
   CatalogManifest,
   CatalogPhoto,
   CatalogBundle,
+  CatalogPage,
 } from "../shared/catalog";
 import { cellText, parseCatalog } from "../shared/catalog-excel";
 import type { Snapshot, SupplyImport } from "../shared/model";
@@ -170,6 +172,44 @@ async function context() {
   };
   return { db, call, files, upload };
 }
+
+test("catalog filters effective print extensions before pagination and respects other filters", async (t) => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  function product(sku: string, fields: Partial<CatalogEntry> = {}): CatalogEntry {
+    const row = { ...entry(), ...fields, sku };
+    return { ...row, id: JSON.stringify([row.market, row.store, sku]), aliases: fields.aliases ?? [sku] };
+  }
+  await c.upload(await bundle([
+    ...Array.from({ length: 31 }, (_, i) => product(`A-${i}`, { printExtension: "FP" })),
+    product("SKU-LEGACY", { aliases: ["SKU-LEGACY", "OLD-KEY"] }),
+    product("SKU-EXPLICIT", { printExtension: "U3", store: "2", machine: "XEROX" }),
+    product("SKU-EMPTY", { printExtension: "" }),
+  ]));
+  c.db.sqlite.prepare("insert into av2_print_extensions (sku,extension) values (?,?),(?,?)")
+    .run("OLD-KEY", "U3", "SKU-EMPTY", "FP");
+
+  async function list(params: Record<string, string>) {
+    const response = await catalogApi(
+      new Request(`https://assembly.test/api/catalog?${new URLSearchParams(params)}`),
+      c.db.store, c.db, "manager", c.files,
+    );
+    assert.equal(response.status, 200);
+    return await response.json() as CatalogPage;
+  }
+
+  const filtered = await list({ printExtension: "U3", page: "4" });
+  assert.equal(filtered.page, 0);
+  assert.equal(filtered.total, 2);
+  assert.deepEqual(filtered.items.map((row) => [row.sku, row.printExtension]), [
+    ["SKU-EXPLICIT", "U3"], ["SKU-LEGACY", "U3"],
+  ]);
+  assert.deepEqual(filtered.printExtensions, ["FP", "U3"]);
+  assert.deepEqual(filtered.machines, ["2-GO", "XEROX"]);
+  const scoped = await list({ printExtension: "U3", machine: "XEROX", store: "2", q: "EXPLICIT", missingLabel: "1" });
+  assert.deepEqual(scoped.items.map((row) => row.sku), ["SKU-EXPLICIT"]);
+  assert.deepEqual((await list({ printExtension: missingPrintExtension })).items.map((row) => row.sku), ["SKU-EMPTY"]);
+});
 
 function intakePng() {
   const chunk = (name: string, data: Buffer = Buffer.alloc(0)) => {

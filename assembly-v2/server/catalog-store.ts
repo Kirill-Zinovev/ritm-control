@@ -5,7 +5,7 @@ import type {
   CatalogPage,
   CatalogDetail,
 } from "../shared/catalog";
-import { catalogKey } from "../shared/catalog";
+import { catalogKey, missingPrintExtension } from "../shared/catalog";
 import type { Scope, SupplyImport } from "../shared/model";
 import type { SqlStore, Statement } from "./database";
 import { positionNeedsStoreReviewSql } from "./position-search";
@@ -221,13 +221,17 @@ export async function resolveCatalogPositions(
   }
   return out;
 }
+function effectiveCatalogPrintExtension(alias: string): string {
+  const legacy = `(select case when count(distinct x.extension)=1 then min(x.extension) end
+    from av2_print_extensions x where x.sku in(select value from json_each(${alias}.data,'$.aliases')))`;
+  return `coalesce(json_extract(${alias}.data,'$.printExtension'),${legacy},'')`;
+}
+
 export function effectiveCatalogData(alias="e"):string {
   if(!/^[a-z]+$/.test(alias))throw new Error("Недопустимая таблица справочника.");
   const correction=`(select o.kind from av2_catalog_kind_overrides o where o.market=${alias}.market and o.store=${alias}.store and o.sku=${alias}.sku)`;
   const photo=`coalesce((select o.url from av2_photo_overrides o where o.sku=upper(${alias}.sku)),(select case when count(distinct o.url)=1 then min(o.url) end from av2_photo_overrides o where o.sku in(select upper(value) from json_each(${alias}.data,'$.aliases'))))`;
-  const extension = `(select case when count(distinct x.extension)=1 then min(x.extension) end
-    from av2_print_extensions x where x.sku in(select value from json_each(${alias}.data,'$.aliases')))`;
-  return `json_set(${alias}.data,'$.photoUrl',coalesce(json_extract(${alias}.data,'$.photoUrl'),${photo}),'$.kind',coalesce(nullif(trim(json_extract(${alias}.data,'$.kind')),''),${correction},''),'$.kindCorrection',case when nullif(trim(json_extract(${alias}.data,'$.kind')),'') is null then coalesce((select o.reason from av2_catalog_kind_overrides o where o.market=${alias}.market and o.store=${alias}.store and o.sku=${alias}.sku),'') else '' end,'$.printExtension',coalesce(json_extract(${alias}.data,'$.printExtension'),${extension},''))`;
+  return `json_set(${alias}.data,'$.photoUrl',coalesce(json_extract(${alias}.data,'$.photoUrl'),${photo}),'$.kind',coalesce(nullif(trim(json_extract(${alias}.data,'$.kind')),''),${correction},''),'$.kindCorrection',case when nullif(trim(json_extract(${alias}.data,'$.kind')),'') is null then coalesce((select o.reason from av2_catalog_kind_overrides o where o.market=${alias}.market and o.store=${alias}.store and o.sku=${alias}.sku),'') else '' end,'$.printExtension',${effectiveCatalogPrintExtension(alias)})`;
 }
 // A LEFT JOIN to the compound resolved view makes SQLite materialize the whole
 // imported catalog. Probe the exact position key instead, keeping a nullable row.
@@ -311,6 +315,12 @@ export async function catalogList(
       args.push(v.slice(0, 300));
     }
   }
+  const extensionField = `trim(${effectiveCatalogPrintExtension("e")})`;
+  const extension = url.searchParams.get("printExtension")?.trim();
+  if (extension) {
+    where.push(`${extensionField}=?`);
+    args.push(extension === missingPrintExtension ? "" : extension.slice(0, 300));
+  }
   const search = catalogKey(url.searchParams.get("q") ?? "").slice(0, 150);
   if (search) {
     where.push("instr(e.search,?)>0");
@@ -339,7 +349,8 @@ export async function catalogList(
       ...args,
     ),
     q(
-      `select distinct machine from ${selectableCatalog} where import_id=(select active_catalog_id from av2_meta where id=1) and machine<>'' order by machine`,
+      `select distinct e.machine,${extensionField} print_extension from ${selectableCatalog} e
+        where e.import_id=(select active_catalog_id from av2_meta where id=1) order by e.machine`,
     ),
   ]);
   const total = Number(rows[1][0].total);
@@ -358,7 +369,9 @@ export async function catalogList(
           manifest: JSON.parse(active.manifest as string),
         }
       : null,
-    machines: rows[3].map((r) => r.machine as string),
+    machines: [...new Set(rows[3].map((r) => r.machine as string).filter(Boolean))],
+    printExtensions: [...new Set(rows[3].map((r) => r.printExtension as string).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, "ru", { numeric: true })),
   };
 }
 export async function catalogDetail(

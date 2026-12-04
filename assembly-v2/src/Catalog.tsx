@@ -1,7 +1,7 @@
 import { CatalogEditor } from "./CatalogEditor";
 import { CatalogWbPhotos } from "./CatalogWbPhotos";
 import { useAccess } from "./Access";
-import { catalogKey } from "../shared/catalog";
+import { catalogKey, missingPrintExtension } from "../shared/catalog";
 import {
   catalogHandoffBarcode, catalogHandoffStore, emptyCatalogProduct,
   type CatalogHandoffLookup, type ManagedDetail, type ManagedProduct,
@@ -83,6 +83,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [market, setMarket] = useState(initial.get("catalog_market") ?? "");
   const [store, setStore] = useState(initial.get("catalog_store") ?? "");
   const [machine, setMachine] = useState(initial.get("catalog_machine") ?? "");
+  const [printExtension, setPrintExtension] = useState(initial.get("catalog_printExtension") ?? "");
   const [review, setReview] = useState(initial.get("catalog_review") === "1");
   const [missingLabel, setMissingLabel] = useState(initial.get("catalog_missingLabel") === "1");
   const [page, setPage] = useState(Number(initial.get("catalog_page")) || 0);
@@ -177,6 +178,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         market,
         store,
         machine,
+        printExtension,
         review: review ? "1" : "",
         missingLabel: missingLabel ? "1" : "",
         page: String(page),
@@ -208,13 +210,14 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, market, store, machine, review, missingLabel, page, version]);
+  }, [query, market, store, machine, printExtension, review, missingLabel, page, version]);
   function filter(update: () => void) {
     update();
     setPage(0);
   }
   const hasEditor = !!editor && !!data?.active;
   const canOpenEditor = !w.busy && !opening;
+  const printExtensions = data?.printExtensions ?? [];
   const reviewDetails = (item: CatalogListItem) => item.issues.length ? (
     <button className="catalog-review text-action" type="button" onClick={(event) => {
       event.stopPropagation();
@@ -321,6 +324,20 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           {data?.machines.map((m) => (
             <option key={m}>{m}</option>
           ))}
+        </NativeSelect>
+        <NativeSelect
+          label="Расширение печати"
+          value={printExtension}
+          onChange={(e) => filter(() => setPrintExtension(e.target.value))}
+        >
+          <option value="">Все</option>
+          {printExtensions.map((extension) => (
+            <option key={extension} value={extension}>{extension}</option>
+          ))}
+          {printExtension && printExtension !== missingPrintExtension && !printExtensions.includes(printExtension) && (
+            <option value={printExtension}>{printExtension}</option>
+          )}
+          <option value={missingPrintExtension}>Не указано</option>
         </NativeSelect>
         <div className="catalog-filter-checks">
           <label className="check">

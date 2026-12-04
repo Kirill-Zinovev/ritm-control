@@ -1,6 +1,7 @@
 import type { Market } from "./model";
 
 export const catalogVersion = "assembly-catalog-1";
+export const missingPrintExtension = "!missing";
 export const catalogKey = (value: string): string =>
   value.trim().normalize("NFC").toLocaleUpperCase("ru-RU");
 export const spreadsheetError = (value: string): boolean =>
@@ -120,6 +121,7 @@ export interface CatalogPage {
   items: CatalogListItem[];
   active: { id: string; manifest: CatalogManifest; createdAt: string } | null;
   machines: string[];
+  printExtensions: string[];
 }
 export interface CatalogDetail extends CatalogEntry {
   importId: string;
