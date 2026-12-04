@@ -340,13 +340,19 @@ async function applyLocalLayoutAction(bindings, store, input, actor) {
     const requestId = layoutActionId(actor, { ...input, ...pair });
     return { ok: true, ...await deleteLayoutEntry(bindings, { ...input, requestId }, { actor }) };
   }
+  let clearMissingFilePath = false;
   if (input.action === "approve" && actor.role === "reviewer") {
-    const [current] = await lookupApprovedLayouts(bindings, [input]);
-    if (current.task?.status === "review" && current.task.revision === input.expectedRevision) {
+    const [{ task }] = await lookupApprovedLayouts(bindings, [input]);
+    if (task?.status === "review" && task.revision === input.expectedRevision) {
+      if (!task.handedOffAt || !task.filePath)
+        throw new CloudError("layout_file_unconfirmed", "Передача файла .cdr не подтверждена. Верните макет Кириллу на доработку.", 409);
       const file = await findLayoutFile(bindings, input);
-      if (file.found !== true || canonical(file.path) !== canonical(current.task.filePath))
-        throw new CloudError("layout_file_changed", "Файл изменился или исчез. Верните макет Кириллу на доработку.", 409);
-      for (const source of current.task.sources) {
+      if (typeof file?.found !== "boolean") throw unavailable();
+      if (file.ambiguous === true || (file.found && canonical(file.path) !== canonical(task.filePath)))
+        throw new CloudError("layout_file_changed", "В папке найден другой файл или несколько файлов. Верните макет Кириллу на доработку.", 409);
+      // The reviewer can take the handed-off file out of the intake folder to check it.
+      clearMissingFilePath = !file.found;
+      for (const source of task.sources) {
         if (source.kind === "standalone") continue;
         let entry;
         try { entry = await sourceRows(store, bindings, source.kind, source.id); }
@@ -356,8 +362,8 @@ async function applyLocalLayoutAction(bindings, store, input, actor) {
         }
         const waiting = entry.rows.filter(row => row.layoutMultiplicityPending === true && pairKey(row) === pairKey(input));
         for (const row of waiting) {
-          const value = row.department === "roll" ? input.rollMultiple ?? current.task.rollMultiple
-            : input.xeroxMultiple ?? current.task.xeroxMultiple;
+          const value = row.department === "roll" ? input.rollMultiple ?? task.rollMultiple
+            : input.xeroxMultiple ?? task.xeroxMultiple;
           if (!Number.isSafeInteger(value) || value <= 0)
             throw new CloudError("layout_multiple_required", "Укажите кратность для участка, где ожидают этот макет.", 400);
         }
@@ -367,7 +373,7 @@ async function applyLocalLayoutAction(bindings, store, input, actor) {
   return {
     ok: true,
     ...await applyLayoutAction(bindings, { ...input, requestId: layoutActionId(actor, input) }, {
-      actor, findFile: pair => findLayoutFile(bindings, pair),
+      actor, findFile: pair => findLayoutFile(bindings, pair), clearMissingFilePath,
     }),
   };
 }

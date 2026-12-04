@@ -135,7 +135,9 @@ test("the confirmed sheet seed and role-scoped layout actions work in the local 
   assert.equal((await localLayoutApi({ ...parameters, input: action, principal: designer })).task.status, "review");
   const reviewer = { id: "review", role: "manager", displayName: "Константин Быков" };
   const approval = { ...action, action: "approve", expectedRevision: 2, xeroxMultiple: 8 };
-  assert.equal((await localLayoutApi({ ...parameters, input: approval, principal: reviewer })).task.status, "approved");
+  const { task } = await localLayoutApi({ ...parameters, input: approval, principal: reviewer });
+  assert.equal(task.status, "approved");
+  assert.equal(task.filePath, file);
   const values = await layoutCatalogMultiplicities(bindings, [
     pair, { ...pair, extension: "X" }, { article: "PT0001.A0277", extension: "X" },
   ]);
@@ -252,13 +254,13 @@ test("the signed Box session reviews layouts with department attribution and exi
   const productionId = "79a02161-d787-424d-a5b1-e9f39713c4a4";
   const source = { kind: "supply", id: `RITM-SUPPLY-${productionId}`, name: "OZON Москва" };
   const file = String.raw`\\ZZZ\печать\Бокс\ZZ0001.A0009(CBI).cdr`;
-  let present = true;
+  let fileResult = { found: true, path: file };
   let fileChecks = 0;
   const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: "a".repeat(32),
     RITM_LOCAL_LAYOUT_FILES: { fetch: async (_url, init) => {
       assert.deepEqual(JSON.parse(init.body), pair);
       fileChecks++;
-      return Response.json({ found: present, path: file });
+      return Response.json(fileResult, { status: fileResult ? 200 : 503 });
     } },
   };
   const store = new CloudStore(DB);
@@ -299,11 +301,15 @@ test("the signed Box session reviews layouts with department attribution and exi
   assert.equal((await call("box", approval, false)).status, 403);
   assert.equal(fileChecks, 1);
 
-  present = false;
-  const changed = await call("box", { ...approval, xeroxMultiple: 5 });
-  assert.equal(changed.status, 409);
-  assert.equal((await changed.json()).error, "layout_file_changed");
-  present = true;
+  for (const result of [{ found: true, path: file.replace("Бокс\\", "Бокс\\Другая папка\\") }, { found: false, ambiguous: true }]) {
+    fileResult = result;
+    const changed = await call("box", { ...approval, xeroxMultiple: 5 });
+    assert.equal(changed.status, 409);
+    assert.equal((await changed.json()).error, "layout_file_changed");
+  }
+  fileResult = null;
+  assert.equal((await call("box", { ...approval, xeroxMultiple: 5 })).status, 503);
+  fileResult = { found: false };
   const missingMultiple = await call("box", approval);
   assert.equal(missingMultiple.status, 400);
   assert.equal((await missingMultiple.json()).error, "layout_multiple_required");
@@ -313,7 +319,10 @@ test("the signed Box session reviews layouts with department attribution and exi
   assert.equal(returnedTask.status, "designer");
   assert.equal(returnedTask.commentBy, "Бокс");
   assert.equal(returnedTask.updatedBy, "Бокс");
+  await assert.rejects(handoff(3), { code: "layout_file_unconfirmed" });
+  fileResult = { found: true, path: file };
   await handoff(3);
+  fileResult = { found: false };
   const approvalAfterReturn = { ...approval, expectedRevision: 4, xeroxMultiple: 5 };
   const confirmed = await call("box", approvalAfterReturn);
   assert.equal(confirmed.status, 200);
@@ -322,11 +331,17 @@ test("the signed Box session reviews layouts with department attribution and exi
   assert.equal(confirmedTask.status, "approved");
   assert.equal(confirmedTask.updatedBy, "Бокс");
   assert.equal(confirmedTask.xeroxMultiple, 5);
+  assert.equal(confirmedTask.filePath, null);
   assert.deepEqual(await (await call("box", approvalAfterReturn)).json(), confirmedResult);
-  assert.deepEqual((await readLayoutEvents(bindings)).filter(event => event.kind === "approved"), [{
+  const events = await readLayoutEvents(bindings);
+  assert.deepEqual(events.filter(event => event.kind === "review").map(event => event.filePath), [file, file]);
+  assert.deepEqual(events.filter(event => event.kind === "approved"), [{
     id: confirmedResult.eventId, kind: "approved", createdAt: confirmedTask.approvedAt,
     ...pair, articles: [pair], sources: [{ ...source, department: "box" }], rollMultiple: null, xeroxMultiple: 5,
   }]);
+  const refreshed = await (await call("box")).json();
+  assert.equal(refreshed.rows[0].status, "approved");
+  assert.equal(refreshed.rows[0].filePath, null);
   const audit = (await DB.prepare(`SELECT json_extract(intent,'$[1]') AS actor_id FROM ritm_layout_commands
     WHERE json_extract(intent,'$[0]') IN ('approve','return')`).all()).results;
   assert.deepEqual(audit.map(row => row.actor_id), ["printing:box", "printing:box"]);

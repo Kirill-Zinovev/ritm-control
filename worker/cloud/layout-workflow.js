@@ -251,7 +251,7 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
   });
 }
 
-export async function applyLayoutAction(bindings, input, { actor, findFile } = {}) {
+export async function applyLayoutAction(bindings, input, { actor, findFile, clearMissingFilePath = false } = {}) {
   const db = layoutDb(bindings);
   if (!Object.hasOwn(transitions, input?.action)) invalid("Неизвестное действие с макетом.");
   const transition = transitions[input.action];
@@ -277,7 +277,7 @@ export async function applyLayoutAction(bindings, input, { actor, findFile } = {
     if (concurrent) return concurrent;
     throw conflict();
   }
-  let path = before.file_path;
+  let path = input.action === "approve" && clearMissingFilePath ? null : before.file_path;
   let resolved = extension;
   if (input.action === "handoff") {
     if (typeof findFile !== "function") throw new CloudError("layout_files_unavailable", "Каталог файлов макетов недоступен.");
