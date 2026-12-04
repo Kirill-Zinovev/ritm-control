@@ -198,8 +198,6 @@ small { font-size: .85em; }
 .header-actions { margin-left: auto; flex-wrap: wrap; justify-content: end; }
 .header-actions > * { white-space: nowrap; }
 .theme-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 10px; font-size: 14px; }
-.theme-toggle[aria-pressed="true"] { background: var(--selected); }
-.theme-symbol { font-size: 17px; line-height: 1; }
 .access-screen {
   width: min(100%, 570px);
   margin: clamp(30px, 12vh, 120px) auto 32px;

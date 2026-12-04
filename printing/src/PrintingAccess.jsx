@@ -132,7 +132,7 @@ export function PrintingAccess() {
     }
   }
 
-  const themeControl = <PrintingTheme configured={access ? access.themeConfigured === true : null} requestAccess={requestAccess}/>;
+  const themeControl = <PrintingTheme/>;
   if (layouts) return <LayoutWorkspace themeControl={themeControl} accessRevision={reload}
     boxSignIn={<PinSignIn label="PIN Бокса" onSubmit={submit} busy={busy} error={error}/>}/>;
   if (department && access?.department === department && (department !== 'cutter' || access.cutterConfigured)) {

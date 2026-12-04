@@ -75,7 +75,7 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true, layoutRegistry, boxRecovery, themePin}={}) {
+function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true, layoutRegistry, boxRecovery}={}) {
   const sql=new DatabaseSync(dbFile);
   t.after(()=>sql.close());
   if (initialize) {
@@ -94,15 +94,11 @@ function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', 
   if (boxRecovery !== undefined) env.PRINTING_BOX_RECOVERY=JSON.stringify(boxRecovery);
   if (kpiConfigured) env.PRINTING_KPI_READ_KEY='e'.repeat(64);
   if (cutterConfigured) env.PRINTING_CUTTER_PIN=JSON.stringify({...pins.cutter,employee:'Резчик теста'});
-  if (themePin !== undefined) {
-    const salt='c'.repeat(32);
-    env.PRINTING_THEME_PIN=JSON.stringify({salt,hash:scryptSync(themePin,salt,32).toString('hex')});
-  }
   async function call(route, body, headers={}, method=body ? 'POST' : 'GET') {
     const init=body?{method,headers:{Origin:url,'Content-Type':'application/json',...headers},body:JSON.stringify(body)}:{method,headers};
     const result=await worker.fetch(new Request(url+route,init),env,{});
     const setCookie=result.headers.get('set-cookie');
-    return {status:result.status,value:await result.json(),cookie:setCookie?.split(';',1)[0],setCookie,retryAfter:result.headers.get('retry-after')};
+    return {status:result.status,value:await result.json(),cookie:setCookie?.split(';',1)[0],setCookie};
   }
   async function admin(input) {
     const result=await call('/api/printing-import',input,{'X-Ritm-Printing-Import':env.PRINTING_IMPORT_KEY});
@@ -122,59 +118,27 @@ const cutterWork=cutter+'/work';
 const use = cookie => ({Cookie:cookie});
 const rollSelection = rolls => rolls.map(({id,revision})=>({id,revision}));
 
-test('theme settings require their dedicated PIN and never create or change a production session', async t=>{
-  const themePin='05716';
-  const h=host(t,{themePin});
-  const unconfigured=host(t);
+test('opening Print appearance does not create access to a production workspace', async t=>{
+  const h=host(t);
   const route='/api/printing-access';
-  const theme=(pin,headers={})=>h.call(route,{action:'theme',pin},headers);
-  const guest={configured:true,cloud:true,cutterConfigured:true,themeConfigured:true,department:null,expiresAt:null};
+  const guest={configured:true,cloud:true,cutterConfigured:true,department:null,expiresAt:null};
   assert.deepEqual((await h.call(route)).value,guest);
-  assert.deepEqual((await unconfigured.call(route)).value,{...guest,themeConfigured:false});
-  assert.equal((await unconfigured.call(route,{action:'theme',pin:themePin})).status,503);
-  assert.equal((await theme(themePin,{Origin:'https://other.example'})).status,403);
-  for (const invalid of ['2580','1479','3692','０５７１６',themePin+'\n',5]) assert.equal((await theme(invalid)).status,400);
-  const wrong=await theme('12389');
-  assert.equal(wrong.status,401);
-  assert.equal(wrong.setCookie,null);
-  const accepted=await theme(themePin);
-  assert.equal(accepted.status,200);
-  assert.deepEqual(accepted.value,{themeAllowed:true});
-  assert.equal(accepted.setCookie,null);
+  const obsoleteAction=await h.call(route,{action:'theme',pin:'2580'});
+  assert.equal(obsoleteAction.status,400);
+  assert.equal(obsoleteAction.setCookie,null);
   assert.equal(h.sql.prepare('SELECT count(*) AS count FROM printing_sessions').get().count,0);
-  assert.deepEqual((await h.call(route)).value,guest);
   assert.equal((await h.call(list+'box')).status,401);
+  assert.equal((await h.call(list+'roll')).status,401);
+  assert.equal((await h.call(cutter)).status,401);
 
   await transferPrinting(snapshot(),h.admin);
-  assert.equal((await h.login('box',themePin)).status,400);
+  assert.equal((await h.login('box','05716')).status,400);
   const box=await h.login('box');
   assert.equal(box.status,200);
-  assert.equal(box.value.themeConfigured,true);
-  const verified=await theme(themePin,use(box.cookie));
-  assert.equal(verified.setCookie,null);
   assert.deepEqual((await h.call(route,null,use(box.cookie))).value,box.value);
+  assert.equal((await h.call(list+'roll',null,use(box.cookie))).status,401);
+  assert.equal((await h.call(cutter,null,use(box.cookie))).status,403);
   assert.equal(h.sql.prepare('SELECT count(*) AS count FROM printing_sessions').get().count,1);
-});
-
-test('theme attempts cool down separately from production login attempts', async t=>{
-  const themePin='06293';
-  const h=host(t,{themePin});
-  const minute=60_000;
-  let now=Date.now()+1441*minute;
-  t.mock.method(Date,'now',()=>now);
-  const call=(pin,client)=>h.call('/api/printing-access',{action:'theme',pin},{'CF-Connecting-IP':client});
-  for (let attempt=0;attempt<5;attempt++) assert.equal((await call('37052','fixture-client')).status,401);
-  const perClient=await call(themePin,'fixture-client');
-  assert.equal(perClient.status,429);
-  assert.equal(perClient.retryAfter,'900');
-  for (let attempt=0;attempt<3;attempt++) assert.equal((await call('37052',`other-${attempt}`)).status,401);
-  assert.equal((await call(themePin,'new-client')).status,429);
-  assert.equal(h.sql.prepare('SELECT count(*) AS count FROM printing_login_attempts').get().count,0);
-
-  await transferPrinting(snapshot(),h.admin);
-  assert.equal((await h.login('roll')).status,200);
-  now+=15*minute;
-  assert.equal((await call(themePin,'fixture-client')).status,200);
 });
 
 test('office PIN sessions remain valid across database connections, retain department scope and expire after 30 days', async t=>{

@@ -101,6 +101,27 @@
   --printing-motif: var(--palette-field);
 }
 
+:root[data-printing-wallpaper] body {
+  --wallpaper-veil: color-mix(in srgb, var(--canvas) 73%, transparent);
+  background-image: linear-gradient(var(--wallpaper-veil), var(--wallpaper-veil)), var(--printing-wallpaper-image);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+:root[data-printing-wallpaper] :is(.print-main, .cutter-shell) { background: transparent; }
+:root[data-printing-wallpaper] .access-screen {
+  width: min(calc(100% - 24px), 570px);
+  padding-block: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  background: var(--canvas);
+}
+:root[data-printing-wallpaper] .layout-results {
+  border-radius: var(--workspace-radius);
+  background: var(--paper);
+}
+
 .printing-theme-panel {
   position: fixed;
   inset: 0 0 0 auto;
@@ -114,14 +135,17 @@
   border-inline-start: 1px solid var(--line);
   color: var(--ink);
   background: var(--canvas);
+  overflow: hidden;
 }
+.printing-theme-panel[open] { display: flex; flex-direction: column; }
 .printing-theme-panel::backdrop { background: rgb(18 26 29 / 18%); }
-.printing-theme-panel .primary:not(:disabled) { color: var(--workspace-action-ink, #fff); }
-.printing-theme-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.printing-theme-heading { display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .printing-theme-heading .link { min-width: 36px; min-height: 36px; font-size: 24px; line-height: 1; }
-.printing-theme-panel > .quiet { margin-block: 4px 20px; }
-.printing-theme-sign-in { display: grid; justify-items: start; gap: 14px; }
-.printing-theme-sign-in label { width: min(100%, 280px); }
+.printing-theme-tabs { display: flex; flex: none; gap: 6px; margin-block: 8px 14px; }
+.printing-theme-tabs button { min-height: 36px; padding-block: 6px; }
+.printing-theme-tabs button[aria-pressed="true"] { background: var(--selected); color: var(--selected-ink); border-color: var(--selected-line); }
+.printing-theme-panel > .error { margin-block: 0 12px; }
+.printing-theme-options { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 3px; }
 .printing-theme-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -130,6 +154,9 @@
   padding: 0;
   margin: 0;
   border: 0;
+}
+@media (min-width: 560px) {
+  .printing-wallpaper-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .printing-theme-choice {
   position: relative;
@@ -187,7 +214,16 @@
 .theme-preview-content i { border: 1px solid var(--palette-line); border-radius: 3px; background: var(--palette-paper); }
 .theme-preview-content i:first-child { width: 44%; border: 0; background: var(--palette-accent); }
 .theme-preview-content i:nth-child(2) { background: var(--palette-selected); }
-.printing-theme-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 18px; }
+.theme-wallpaper-preview {
+  display: block;
+  aspect-ratio: 2.45;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background-color: var(--surface);
+  background-position: center;
+  background-size: cover;
+}
+.theme-wallpaper-preview[data-wallpaper="none"] { background-color: var(--canvas); }
 
 :root[data-theme-wave]::view-transition-old(root),
 :root[data-theme-wave]::view-transition-new(root) {

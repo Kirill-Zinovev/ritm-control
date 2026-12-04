@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
-const themeKey = 'ritm-printing-theme';
+const storageKeys = { theme: 'ritm-printing-theme', wallpaper: 'ritm-printing-wallpaper' };
 const themes = {
   light: 'Светлая',
   dark: 'Тёмная',
@@ -10,13 +10,31 @@ const themes = {
   plum: 'Сливовая',
   contrast: 'Контрастная',
 };
+const wallpapers = {
+  none: 'Без дополнительного фона',
+  botanical: 'Ботаника',
+  architecture: 'Архитектура',
+  kraft: 'Крафт',
+  'sea-map': 'Морская карта',
+  aurora: 'Северное сияние',
+  graphite: 'Графит',
+  'copper-night': 'Медная ночь',
+  'night-city': 'Ночной город',
+};
+const wallpaperImage = id => `url("/theme-wallpapers/${id}.webp")`;
+const tabOverrides = {};
 
-function savedTheme() {
+function savedAppearance() {
   try {
-    const stored = localStorage.getItem(themeKey);
-    if (Object.hasOwn(themes, stored)) return stored;
+    const theme = localStorage.getItem(storageKeys.theme);
+    const wallpaper = localStorage.getItem(storageKeys.wallpaper);
+    return {
+      theme: Object.hasOwn(themes, theme) ? theme : 'light',
+      wallpaper: Object.hasOwn(wallpapers, wallpaper) ? wallpaper : 'none',
+      ...tabOverrides,
+    };
   } catch { /* The browser may block persistent storage. */ }
-  return 'light';
+  return { theme: 'light', wallpaper: 'none', ...tabOverrides };
 }
 
 function ThemePreview({theme}) {
@@ -27,58 +45,64 @@ function ThemePreview({theme}) {
   </span>;
 }
 
-export function PrintingTheme({configured, requestAccess}) {
-  const [theme, setTheme] = useState(savedTheme);
-  const [preview, setPreview] = useState(null);
-  const [unlocked, setUnlocked] = useState(false);
-  const [busy, setBusy] = useState(false);
+export function PrintingTheme() {
+  const [appearance, setAppearance] = useState(savedAppearance);
+  const [section, setSection] = useState('theme');
   const [error, setError] = useState('');
   const dialog = useRef(null);
-  const pending = useRef(null);
+  const requested = useRef(appearance);
   const wave = useRef(null);
-  const requestedTheme = useRef(null);
   const heading = useRef(null);
   const titleId = useId();
-  const current = preview ?? theme;
 
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = current === 'dark' ? 'dark' : 'light';
-    document.documentElement.dataset.printingTheme = current;
-  }, [current]);
+    const root = document.documentElement;
+    root.dataset.theme = appearance.theme === 'dark' ? 'dark' : 'light';
+    root.dataset.printingTheme = appearance.theme;
+    if (appearance.wallpaper === 'none') {
+      delete root.dataset.printingWallpaper;
+      root.style.removeProperty('--printing-wallpaper-image');
+    } else {
+      root.dataset.printingWallpaper = appearance.wallpaper;
+      root.style.setProperty('--printing-wallpaper-image', wallpaperImage(appearance.wallpaper));
+    }
+  }, [appearance]);
 
   useEffect(() => {
     function sync(event) {
-      if (event.key === themeKey || event.key == null) setTheme(savedTheme());
+      if (event.key != null && !Object.values(storageKeys).includes(event.key)) return;
+      const next = savedAppearance();
+      requested.current = next;
+      wave.current?.skipTransition();
+      setAppearance(next);
     }
     window.addEventListener('storage', sync);
     return () => {
       window.removeEventListener('storage', sync);
-      pending.current?.abort();
       wave.current?.skipTransition();
     };
   }, []);
 
-  useLayoutEffect(() => {
-    if (unlocked) heading.current?.focus();
-  }, [unlocked]);
-
-  function resetPanel() {
-    pending.current?.abort();
-    pending.current = null;
-    wave.current?.skipTransition();
-    requestedTheme.current = null;
-    setBusy(false);
-    setUnlocked(false);
-    setPreview(null);
-    setError('');
+  function openPanel() {
+    dialog.current.showModal();
+    heading.current.focus();
   }
 
-  function chooseTheme(next, control) {
-    requestedTheme.current = next;
+  function chooseAppearance(key, value, control) {
+    const next = { ...requested.current, [key]: value };
+    requested.current = next;
     setError('');
+    try {
+      localStorage.setItem(storageKeys[key], value);
+      delete tabOverrides[key];
+    } catch {
+      tabOverrides[key] = value;
+      setError('Не удалось сохранить оформление в этом браузере.');
+    }
+
     wave.current?.skipTransition();
     if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setPreview(next);
+      setAppearance(next);
       return;
     }
 
@@ -92,7 +116,7 @@ export function PrintingTheme({configured, requestAccess}) {
     viewport.dataset.themeWave = '';
 
     const transition = document.startViewTransition(() => {
-      if (wave.current === transition && dialog.current?.open) flushSync(() => setPreview(next));
+      if (wave.current === transition && requested.current === next) flushSync(() => setAppearance(next));
     });
     wave.current = transition;
     function clearWave() {
@@ -106,81 +130,32 @@ export function PrintingTheme({configured, requestAccess}) {
     transition.finished.then(clearWave, clearWave);
   }
 
-  async function unlock(event) {
-    event.preventDefault();
-    if (pending.current) return;
-    const form = event.currentTarget;
-    const pin = new FormData(form).get('pin');
-    const control = form.elements.namedItem('pin');
-    const controller = new AbortController();
-    pending.current = controller;
-    form.reset();
-    setError('');
-    setBusy(true);
-    try {
-      const result = await requestAccess({action: 'theme', pin}, controller.signal);
-      if (!controller.signal.aborted && result.themeAllowed === true) setUnlocked(true);
-      else if (!controller.signal.aborted) setError('Не удалось открыть настройки темы.');
-    } catch (failure) {
-      if (!controller.signal.aborted) setError(failure.message);
-    } finally {
-      if (pending.current === controller) {
-        pending.current = null;
-        setBusy(false);
-        control?.focus();
-      }
-    }
-  }
-
-  function save() {
-    const selected = requestedTheme.current ?? current;
-    try {
-      localStorage.setItem(themeKey, selected);
-      setTheme(selected);
-      setPreview(null);
-      dialog.current?.close();
-    } catch {
-      setError('Браузер заблокировал сохранение темы.');
-    }
-  }
-
-  if (configured !== true) return <button className="outline theme-toggle" type="button" aria-pressed={theme === 'dark'}
-    disabled={configured == null} onClick={() => {
-      const next = theme === 'dark' ? 'light' : 'dark';
-      setTheme(next);
-      try { localStorage.setItem(themeKey, next); } catch { /* Keep the current tab's theme. */ }
-    }}>
-    <span className="theme-symbol" aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span>
-    {theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
-  </button>;
-
+  const choices = section === 'theme' ? themes : wallpapers;
   return <>
-    <button className="outline theme-toggle" type="button" aria-haspopup="dialog" onClick={() => dialog.current.showModal()}>Тема</button>
-    <dialog className="printing-theme-panel" aria-labelledby={titleId} ref={dialog} onClose={resetPanel}>
+    <button className="outline theme-toggle" type="button" aria-haspopup="dialog" onClick={openPanel}>Тема</button>
+    <dialog className="printing-theme-panel" aria-labelledby={titleId} ref={dialog}>
       <header className="printing-theme-heading">
         <h2 id={titleId} ref={heading} tabIndex={-1}>Тема оформления</h2>
         <button className="link" aria-label="Закрыть настройки темы" type="button" onClick={() => dialog.current.close()}>×</button>
       </header>
-      {unlocked ? <>
-        <p className="quiet">Тема сохраняется в этом браузере.</p>
-        <fieldset className="printing-theme-grid">
-          <legend className="sr-only">Выберите тему</legend>
-          {Object.entries(themes).map(([id, name]) => <label className="printing-theme-choice" key={id}>
-            <input type="radio" name="printing-theme" checked={current === id} onChange={event => chooseTheme(id, event.currentTarget)}/>
-            <ThemePreview theme={id}/>
+      <div className="printing-theme-tabs" role="group" aria-label="Раздел оформления">
+        <button className="outline" type="button" aria-pressed={section === 'theme'} onClick={() => setSection('theme')}>Цвета</button>
+        <button className="outline" type="button" aria-pressed={section === 'wallpaper'} onClick={() => setSection('wallpaper')}>Фоны</button>
+      </div>
+      {error && <p className="notice error" role="alert">{error}</p>}
+      <div className="printing-theme-options">
+        <fieldset className={`printing-theme-grid ${section === 'wallpaper' ? 'printing-wallpaper-grid' : ''}`}>
+          <legend className="sr-only">{section === 'theme' ? 'Выберите цветовую тему' : 'Выберите фон'}</legend>
+          {Object.entries(choices).map(([id, name]) => <label className="printing-theme-choice" key={id}>
+            <input type="radio" name={`printing-${section}`} checked={appearance[section] === id}
+              onChange={event => chooseAppearance(section, id, event.currentTarget)}/>
+            {section === 'theme' ? <ThemePreview theme={id}/> :
+              <span className="theme-wallpaper-preview" data-wallpaper={id} aria-hidden="true"
+                style={id === 'none' ? undefined : { backgroundImage: wallpaperImage(id) }}/>}
             <span>{name}</span>
           </label>)}
         </fieldset>
-        <div className="printing-theme-actions">
-          <button type="button" className="primary" onClick={save}>Сохранить тему</button>
-          <button type="button" className="outline" onClick={() => dialog.current.close()}>Отмена</button>
-        </div>
-      </> : <form className="access-form printing-theme-sign-in" onSubmit={unlock}>
-        <label>PIN для настройки темы<input autoFocus type="password" name="pin" inputMode="numeric"
-          autoComplete="current-password" required minLength={5} maxLength={5} pattern="[0-9]{5}" readOnly={busy}/></label>
-        <button className="primary" type="submit" disabled={busy}>{busy ? 'Проверяем…' : 'Открыть настройки'}</button>
-      </form>}
-      {error && <p className="notice error" role="alert">{error}</p>}
+      </div>
     </dialog>
   </>;
 }
