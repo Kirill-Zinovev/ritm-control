@@ -79,36 +79,51 @@ function required(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-export async function officeLayoutFile(article, extension, root = layoutRoot) {
+export async function officeLayoutFile(article, extension = "", root = layoutRoot) {
   const valid = value => typeof value === "string" && value === value.trim() &&
-    /^[\p{L}\p{N}._() -]{1,140}$/u.test(value) && !value.includes("..");
-  if (!valid(article) || !valid(extension)) return { found: false };
-  const target = `${article}(${extension}).cdr`.normalize("NFC").toLocaleUpperCase("ru-RU");
-  const folders = [await realpath(root)];
-  const base = folders[0];
-  const matches = [];
+    /^[\p{L}\p{N}._() -]{1,140}$/u.test(value.normalize("NFC")) && !value.includes("..");
+  if (!valid(article) || (extension !== "" && !valid(extension))) return { found: false };
+  const canonical = value => value.normalize("NFC").toLocaleUpperCase("ru-RU");
+  const sku = canonical(article);
+  const requested = canonical(extension);
+  const base = await realpath(root);
+  const folders = [base];
+  let match;
   let scanned = 0;
   while (folders.length) {
     const folder = folders.pop();
+    if (path.relative(folder, await realpath(folder))) continue;
     const entries = await readdir(folder, { withFileTypes: true });
     scanned += entries.length;
     if (scanned > 20000) throw new Error("Слишком много файлов для однозначной проверки.");
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const child = path.join(folder, entry.name);
-      if (entry.isDirectory()) folders.push(child);
-      else if (entry.isFile() && entry.name.normalize("NFC").toLocaleUpperCase("ru-RU") === target) {
-        const actual = await realpath(child);
-        const relative = path.relative(base, actual);
-        const stat = await lstat(actual);
-        if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || !stat.isFile() || stat.size === 0)
-          continue;
-        matches.push({ found: true, name: entry.name, path: actual });
-        if (matches.length > 1) return { found: false, ambiguous: true };
+      if (entry.isDirectory()) {
+        folders.push(child);
+        continue;
       }
+      if (!entry.isFile()) continue;
+      const name = canonical(entry.name);
+      let suffix = requested;
+      if (requested) {
+        if (name !== `${sku}(${requested}).CDR`) continue;
+      } else if (name !== `${sku}.CDR`) {
+        if (!name.startsWith(`${sku}(`) || !name.endsWith(").CDR")) continue;
+        // A final suffix may follow an article which already has its own parentheses.
+        suffix = name.slice(sku.length + 1, -").CDR".length);
+        if (!valid(suffix) || /[()]/u.test(suffix)) continue;
+      }
+      const actual = await realpath(child);
+      const relative = path.relative(base, actual);
+      if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
+      const stat = await lstat(actual);
+      if (!stat.isFile() || stat.size === 0) continue;
+      if (match) return { found: false, ambiguous: true };
+      match = { found: true, name: entry.name, path: actual, extension: suffix };
     }
   }
-  return matches[0] || { found: false };
+  return match || { found: false };
 }
 
 function checkOffice(access, cutterEmployee) {

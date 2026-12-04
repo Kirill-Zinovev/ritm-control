@@ -12,7 +12,7 @@ function layoutNotice(event) {
   const action = `[URL=${url}]${linkLabel}[/URL]`;
   if (!presentation) {
     const [row] = event.articles;
-    const item = `${text(row.article, 240)}(${text(row.extension, 48)})`;
+    const item = text(row.article, 240) + (row.extension ? `(${text(row.extension, 48)})` : "");
     return { message: `[B]Макет возвращён на доработку[/B]\nКирилл, Константин Быков вернул ${item}.\n${text(event.comment, 2000)}\n\n${action}` };
   }
   const { heading, subject, description, articles, fileName } = presentation;

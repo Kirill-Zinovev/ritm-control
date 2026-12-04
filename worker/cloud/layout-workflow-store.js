@@ -22,6 +22,12 @@ const tables = [
     id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
     created_at TEXT NOT NULL, acknowledged_at TEXT)`,
   "CREATE INDEX IF NOT EXISTS ritm_layout_pending_events ON ritm_layout_events(acknowledged_at,created_at,id)",
+  `CREATE INDEX IF NOT EXISTS ritm_layout_review_dates ON ritm_layout_events(
+    json_extract(payload,'$.article'),json_extract(payload,'$.extension'),created_at DESC)
+    WHERE kind='review'`,
+  `CREATE INDEX IF NOT EXISTS ritm_layout_approval_dates ON ritm_layout_commands(
+    json_extract(result,'$.task.article'),json_extract(result,'$.task.extension'),json_extract(result,'$.task.updatedAt') DESC)
+    WHERE json_extract(intent,'$[0]')='approve'`,
 ];
 
 export async function installLayoutWorkflow(db) {
@@ -69,6 +75,9 @@ export function taskFrom(row) {
     source: row.source, revision: row.revision, rollMultiple: row.roll_multiple,
     xeroxMultiple: row.xerox_multiple, filePath: row.file_path,
     fileName: row.file_path?.split("\\").at(-1) ?? null,
+    createdAt: row.created_at_workflow ?? null,
+    handedOffAt: row.handed_off_at ?? null,
+    approvedAt: row.approved_at ?? null,
     comment: row.comment, commentBy: row.comment_by, updatedAt: row.updated_at,
     updatedBy: row.updated_by, sources: JSON.parse(row.sources || "[]"),
   };
@@ -79,21 +88,40 @@ export const sourcesSql = `(SELECT json_group_array(json_object(
   (SELECT s.* FROM ritm_layout_sources s WHERE s.article=w.article AND s.extension=w.extension
   ORDER BY kind,source_id,department))`;
 
-export async function readLayoutWorkflow(bindings, { source, search } = {}) {
+// Imported cards carry no recorded job milestones. For active workflow cards,
+// use receipts so corrections never replace dates from the original actions.
+export const workflowDatesSql = `CASE WHEN w.source='manual' THEN (
+  SELECT e.created_at FROM ritm_layout_events e WHERE e.id=w.created_command AND e.kind='request'
+) END AS created_at_workflow,
+CASE WHEN w.source='manual' THEN (
+  SELECT e.created_at FROM ritm_layout_events e WHERE e.kind='review'
+    AND json_extract(e.payload,'$.article')=w.article AND json_extract(e.payload,'$.extension')=w.extension
+  ORDER BY e.created_at DESC LIMIT 1
+) END AS handed_off_at,
+CASE WHEN w.source='manual' AND w.status='approved' THEN (
+  SELECT json_extract(c.result,'$.task.updatedAt') FROM ritm_layout_commands c
+  WHERE json_extract(c.intent,'$[0]')='approve'
+    AND json_extract(c.result,'$.task.article')=w.article AND json_extract(c.result,'$.task.extension')=w.extension
+  ORDER BY json_extract(c.result,'$.task.updatedAt') DESC LIMIT 1
+) END AS approved_at`;
+
+export async function readLayoutWorkflow(bindings, { source, search, tasksOnly = false } = {}) {
   const db = layoutDb(bindings);
   const needle = search ? field(search, 240, "Поиск").toUpperCase() : "";
   let filter = "";
   const args = [needle, needle];
   if (source) {
-    if (!["supply", "stock"].includes(source.kind)) invalid("Проверьте источник задания.");
+    if (!["supply", "stock", "standalone"].includes(source.kind)) invalid("Проверьте источник задания.");
     filter = ` AND EXISTS (SELECT 1 FROM ritm_layout_sources s WHERE s.article=w.article
       AND s.extension=w.extension AND s.kind=? AND s.source_id=?)`;
     args.push(source.kind, field(source.id, 240, "Источник"));
   }
-  const base = `SELECT w.*, ${sourcesSql} AS sources FROM ritm_layout_workflow w
+  const base = `SELECT w.*, ${sourcesSql} AS sources, ${workflowDatesSql} FROM ritm_layout_workflow w
     WHERE (instr(article,?)>0 OR instr(extension,?)>0)`;
+  const tasksQuery = db.prepare(base + " AND source='manual'" + filter + " ORDER BY updated_at DESC,article,extension").bind(...args);
+  if (tasksOnly) return { tasks: (await tasksQuery.all()).results.map(taskFrom) };
   const [tasks, catalog] = await db.batch([
-    db.prepare(base + " AND source='manual'" + filter + " ORDER BY updated_at DESC,article,extension").bind(...args),
+    tasksQuery,
     db.prepare(base + " AND status='approved' ORDER BY article,extension").bind(needle, needle),
   ]);
   return { tasks: tasks.results.map(taskFrom), catalog: catalog.results.map(taskFrom) };
@@ -106,15 +134,27 @@ export async function lookupApprovedLayouts(bindings, pairs) {
   const keys = pairs.map(row => layoutPair(row, true));
   const { results } = await db.prepare(`WITH keys AS (
     SELECT key idx,value->>'$.article' article,value->>'$.extension' extension FROM json_each(?))
-    SELECT w.*,k.idx,${sourcesSql} AS sources FROM keys k LEFT JOIN ritm_layout_workflow w ON
+    SELECT w.*,k.idx,${sourcesSql} AS sources,${workflowDatesSql} FROM keys k LEFT JOIN ritm_layout_workflow w ON
     w.article=k.article AND w.extension=coalesce(
-      (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension=k.extension),'')
+      (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension=k.extension),
+      (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension='' AND e.status='approved'))
     ORDER BY k.idx`).bind(JSON.stringify(keys)).all();
   return results.map(row => {
     const item = row.article == null ? null : taskFrom(row);
     return { ...keys[row.idx], task: item?.source === "manual" ? item : null,
       approved: item?.status === "approved" ? item : null };
   });
+}
+
+export async function lookupStandaloneCandidates(bindings, articles) {
+  const db = layoutDb(bindings);
+  if (!Array.isArray(articles) || articles.length > 20000) invalid("Проверьте список артикулов.");
+  if (!articles.length) return [];
+  const keys = [...new Set(articles.map(article => layoutPair({ article }, true).article))];
+  const { results } = await db.prepare(`SELECT w.article,w.extension,w.status FROM json_each(?) k
+    JOIN ritm_layout_workflow w ON w.article=k.value ORDER BY w.article,w.extension`)
+    .bind(JSON.stringify(keys)).all();
+  return results;
 }
 
 export async function awaitingLayoutLookup(bindings, lines) {

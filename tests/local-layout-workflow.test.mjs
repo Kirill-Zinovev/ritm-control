@@ -161,7 +161,7 @@ test("a standalone batch groups new work and links pending tasks without repeati
     input: { action: "create-standalone", rows },
   });
   await assert.rejects(request([]), { status: 400 });
-  await assert.rejects(request([first, { article: "НЕ СОЗДАВАТЬ" }]), { status: 400, message: /^Строка 2\./u });
+  await assert.rejects(request([first, { article: "НЕ СОЗДАВАТЬ?" }]), { status: 400, message: /^Строка 2\./u });
   await assert.rejects(request([first], { id: "box", role: "box" }), { status: 401 });
   const rows = [first, existing, imported, second, approved, { ...first, article: first.article.toLowerCase(), extension: "d" }];
   const batch = await request(rows);
@@ -240,4 +240,86 @@ test("editing approved registry numbers is exact, audited and independent of the
     ["D", 20, null], ["CBI", 10, null],
   ]);
   assert.deepEqual(await readLayoutEvents(bindings), []);
+});
+
+test("article-only jobs preserve their group and dates when a CDR resolves the exact variant", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const first = "GI0001.A0018";
+  const second = "GI0001.A0019";
+  const roots = String.raw`\\ZZZ\печать\Бокс\!НОВЫЙ FBO`;
+  const prefix = roots + "\\";
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    RITM_LOCAL_LAYOUT_FILES: { fetch: async (_url, init) => {
+      const { article, extension } = JSON.parse(init.body);
+      if (article === first && !extension) return Response.json({ found: false, ambiguous: true });
+      const suffix = extension ? `(${extension})` : "";
+      return Response.json({ found: true, extension, path: `${prefix}${article}${suffix}.cdr` });
+    } },
+  };
+  const manager = { id: "manager", role: "manager", displayName: "Руководитель" };
+  const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
+  const reviewer = { id: "review", role: "manager", displayName: "Константин Быков" };
+  const request = (principal, input) => localLayoutApi({
+    bindings, principal, url: new URL("https://zzz:8671/api/layout-workflow"), input,
+  });
+  const create = { action: "create-standalone", rows: [{ article: first }, { article: second, extension: "" }] };
+  const batch = await request(manager, create);
+  assert.equal(batch.created, 2);
+  assert.deepEqual(batch.tasks.map(row => row.extension), ["", ""]);
+  const opened = batch.tasks.find(row => row.article === first);
+  assert.ok(opened.createdAt);
+  assert.equal(opened.handedOffAt, null);
+  const handoff = { action: "handoff", article: first, extension: "", expectedRevision: 1 };
+  await assert.rejects(request(designer, handoff), { status: 409, code: "layout_file_ambiguous" });
+  const sent = await request(designer, { ...handoff, fileExtension: "d" });
+  assert.equal(sent.task.extension, "D");
+  assert.equal(sent.task.status, "review");
+  assert.equal(sent.task.createdAt, opened.createdAt);
+  assert.ok(sent.task.handedOffAt >= opened.createdAt);
+  assert.equal(sent.task.sources[0].id, batch.source.id);
+  assert.equal((await request(designer, { ...handoff, fileExtension: "d" })).eventId, sent.eventId);
+  const bare = await request(designer, { ...handoff, article: second });
+  assert.equal(bare.task.fileName, second + ".cdr");
+  assert.equal(bare.task.extension, "");
+  const accepted = await request(reviewer, {
+    action: "approve", article: first, extension: "D", expectedRevision: sent.task.revision, rollMultiple: 5,
+  });
+  assert.ok(accepted.task.approvedAt >= sent.task.handedOffAt);
+  const retry = await request(manager, { action: "create-standalone", rows: [{ article: second }, { article: first }] });
+  assert.equal(retry.created, 0);
+  assert.equal(retry.source.id, batch.source.id);
+  assert.deepEqual(retry.tasks.map(row => row.extension).sort(), ["", "D"]);
+  assert.deepEqual((await readLayoutEvents(bindings)).map(event => [event.kind, event.articles[0].extension]), [
+    ["request", ""], ["review", "D"], ["review", ""],
+  ]);
+  assert.equal(await DB.prepare("SELECT count(*) n FROM ritm_layout_workflow WHERE article=?").bind(first).first("n"), 1);
+});
+
+test("a resolved article links to an existing review and creates no duplicate notice", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const article = "GI0001.A0018";
+  const path = String.raw`\\ZZZ\печать\Бокс\GI0001.A0018(D).cdr`;
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    RITM_LOCAL_LAYOUT_FILES: { fetch: async () => Response.json({ found: true, extension: "D", path }) } };
+  const auth = {
+    manager: { id: "manager", role: "manager" },
+    designer: { id: "designer", role: "manager", displayName: "Кирилл Хохлов" },
+  };
+  const request = (actor, input) => localLayoutApi({
+    bindings, url: new URL("https://zzz:8671/api/layout-workflow"), principal: auth[actor], input,
+  });
+  const generic = await request("manager", { action: "create-standalone", rows: [{ article }] });
+  const exact = await request("manager", { action: "create-standalone", rows: [{ article, extension: "D" }] });
+  const handoff = { action: "handoff", article, expectedRevision: 1 };
+  await request("designer", { ...handoff, extension: "D" });
+  const merged = await request("designer", { ...handoff, extension: "" });
+  assert.equal(merged.reused, true);
+  assert.equal(merged.task.status, "review");
+  assert.equal(merged.eventId, null);
+  assert.deepEqual(merged.task.sources.map(source => source.id).sort(), [generic.source.id, exact.source.id].sort());
+  assert.equal((await readLayoutEvents(bindings)).filter(event => event.kind === "review").length, 1);
 });

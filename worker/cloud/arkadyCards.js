@@ -112,11 +112,12 @@ export function layoutNoticePresentation(event) {
   if (!['request', 'review'].includes(event.kind) || !event.articles.length) return null;
   const review = event.kind === 'review';
   const standalone = event.source?.kind === 'standalone';
-  const skus = event.articles.map(({ article, extension }) => `${text(article, 240)}(${text(extension, 48)})`);
+  const skus = event.articles.map(({ article, extension }) => text(article, 240) +
+    (extension ? `(${text(extension, 48)})` : ''));
   const name = review && typeof event.filePath === 'string' && event.filePath.startsWith('\\\\')
     ? event.filePath.split('\\').at(-1) : '';
   const [{ article, extension }] = event.articles;
-  const expected = `${article}(${extension}).cdr`;
+  const expected = extension ? `${article}(${extension}).cdr` : `${article}.cdr`;
   const canonicalFileName = value => value.normalize('NFC').toLocaleUpperCase('ru-RU');
   const fileName = name && canonicalFileName(name) === canonicalFileName(expected) ? name : '';
   const requestDescription = {

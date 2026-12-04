@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { CloudError } from "./access.js";
 import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
-import { layoutPair } from "./layout-workflow-store.js";
+import { layoutPair, lookupStandaloneCandidates } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
   lookupApprovedLayouts, readLayoutWorkflow,
@@ -139,15 +139,30 @@ async function findLayoutFile(bindings, { article, extension }) {
 }
 
 function standalonePair(input) {
-  const pair = layoutPair(input);
+  const extension = typeof input?.extension === "string" ? input.extension.trim() : input?.extension;
+  const pair = layoutPair({ ...input, extension }, true);
   const filePart = /^[\p{L}\p{N}._() -]{1,140}$/u;
-  if (![pair.article, pair.extension].every(value => filePart.test(value) && !value.includes("..")))
+  if ([pair.article, pair.extension].filter(Boolean).some(value => !filePart.test(value) || value.includes("..")))
     throw new CloudError("layout_invalid", "Проверьте артикул и расширение для имени файла .cdr.", 400);
   return pair;
 }
 
+async function reuseStandaloneVariants(bindings, pairs) {
+  const articles = [...new Set(pairs.filter(pair => !pair.extension).map(pair => pair.article))];
+  if (!articles.length) return pairs;
+  const options = new Map(articles.map(article => [article, []]));
+  for (const row of await lookupStandaloneCandidates(bindings, articles)) options.get(row.article)?.push(row);
+  return pairs.map(pair => {
+    if (pair.extension) return pair;
+    const matches = options.get(pair.article);
+    if (matches.length === 1 && matches[0].extension)
+      return { ...pair, extension: matches[0].extension };
+    return pair;
+  });
+}
+
 async function createStandaloneLayout(bindings, input, actor) {
-  const pair = standalonePair(input);
+  const [pair] = await reuseStandaloneVariants(bindings, [standalonePair(input)]);
   const alreadyApproved = () => new CloudError("layout_already_approved", "Макет для этого артикула и расширения уже подтверждён.", 409);
   const [before] = await lookupApprovedLayouts(bindings, [pair]);
   if (before.approved) throw alreadyApproved();
@@ -166,24 +181,35 @@ async function createStandaloneLayout(bindings, input, actor) {
 
 async function createStandaloneLayoutBatch(bindings, input, actor) {
   if (!Array.isArray(input.rows) || !input.rows.length)
-    throw new CloudError("layout_invalid", "Добавьте хотя бы один артикул и его расширение.", 400);
-  const rows = new Map(input.rows.map((row, index) => {
+    throw new CloudError("layout_invalid", "Добавьте хотя бы один артикул.", 400);
+  const requested = input.rows.map((row, index) => {
     try {
-      const pair = standalonePair(row);
-      return [pairKey(pair), pair];
+      return standalonePair(row);
     } catch (error) {
       if (error?.code === "layout_invalid")
         throw new CloudError(error.code, `Строка ${index + 1}. ${error.message}`, 400);
       throw error;
     }
-  }));
+  });
+  const explicit = new Set(requested.filter(pair => pair.extension).map(pair => pair.article));
+  const originals = new Map(requested.filter(pair => pair.extension || !explicit.has(pair.article))
+    .map(pair => [pairKey(pair), pair]));
+  const rows = new Map((await reuseStandaloneVariants(bindings, [...originals.values()])).map(pair => [pairKey(pair), pair]));
   const pairs = [...rows.values()];
   const approvedPairs = states => states.filter(row => row.approved).map(({ article, extension }) => ({ article, extension }));
+  const id = idempotencyKey("standalone-batch", actor.id, [...originals.keys()].sort());
+  const source = { id, kind: "standalone", name: "Без поставки" };
   const prior = await lookupApprovedLayouts(bindings, pairs);
+  if ([...originals.values()].some(pair => !pair.extension)) {
+    const { tasks } = await readLayoutWorkflow(bindings, { source, tasksOnly: true });
+    if (tasks.length) {
+      const attached = new Set(tasks.map(pairKey));
+      const approved = approvedPairs(prior).filter(pair => !attached.has(pairKey(pair)));
+      return { ok: true, created: 0, tasks, approved, source };
+    }
+  }
   if (prior.every(row => row.approved))
     return { ok: true, created: 0, tasks: [], approved: approvedPairs(prior), source: null };
-  const id = idempotencyKey("standalone-batch", actor.id, [...rows.keys()].sort());
-  const source = { id, kind: "standalone", name: "Без поставки" };
   const { created } = await createLayoutRequests(bindings, {
     requestId: idempotencyKey("standalone-batch-create", id), source, rows: pairs,
   }, { actor: { ...actor, role: "manager" } });
