@@ -255,6 +255,10 @@ small { font-size: .85em; }
 .queue-filters select { max-width: min(190px, 48vw); }
 .filter-menu { position: relative; }
 .filter-menu summary { display: list-item; }
+.filter-menu summary[data-active="true"] {
+  background: var(--selected);
+  border-color: var(--accent-text);
+}
 .filter-options {
   position: absolute;
   top: calc(100% + 6px);

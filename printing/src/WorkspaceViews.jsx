@@ -36,16 +36,16 @@ function FilterChoices({label, options, selected = [], onToggle, disabled}) {
   </fieldset>;
 }
 
-export function JobFilters({groups, options, filters, onToggle, onReset, disabled}) {
-  const count = Object.values(filters).reduce((total, values) => total + values.length, 0);
-  return <details className="filter-menu">
-    <summary className="outline">Фильтры{count ? ' · '+count : ''}</summary>
+export function JobFilters({groups, options, filters, onToggle, onReset, disabled, title = 'Фильтры', resetLabel = 'Сбросить фильтры'}) {
+  const count = groups.reduce((total, [key]) => total + (filters[key]?.length || 0), 0);
+  return <details className="filter-menu" name="box-queue-filters">
+    <summary className="outline" data-active={count > 0}>{title}{count ? ' · '+count : ''}</summary>
     <div className="filter-options">
       {groups.map(([key,label]) => <FilterChoices key={key} label={label}
         options={availableChoices(options[key],filters[key])} selected={filters[key]}
         disabled={disabled} onToggle={option => onToggle(key,option)}/>)}
       {count > 0 && <button className="link" type="button" disabled={disabled}
-        onClick={() => onReset()}>Сбросить фильтры</button>}
+        onClick={() => onReset()}>{resetLabel}</button>}
     </div>
   </details>;
 }

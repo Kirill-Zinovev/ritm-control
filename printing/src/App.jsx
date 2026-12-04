@@ -20,12 +20,15 @@ const readiness = row => row.printed == null ? 'Не подтверждена' :
 const materialGroup = ['material','Материал',row => row.material || unknown];
 const readinessGroup = ['readiness','Готовность печати',readiness];
 const extensionLabel = row => row.extension || unknown;
-const boxGroups = [
+const boxExtensionGroups = [
+  ['extension','Расширение печати',row => String(row.extension ?? '').trim() || unknown],
+];
+const boxOtherGroups = [
   materialGroup,
   ['layout','Макет',layoutLabel],
-  ['extension','Расширение печати',extensionLabel],
   readinessGroup,
 ];
+const boxGroups = [...boxExtensionGroups,...boxOtherGroups];
 const rollGroups = [
   ['size','Размеры',row => rollSizeLabel(row.size)],
   ['machine','Станок',row => row.machine || unknown],
@@ -964,12 +967,15 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
                           <option value="">Все станки</option>
                           {machines.map(option => <option key={option}>{option}</option>)}
                         </select>
+                        <JobFilters title="Расширение печати" groups={boxExtensionGroups} options={filterIndex.options}
+                          filters={filters} onToggle={toggleFilter} onReset={() => resetJobFilters('extension')}
+                          resetLabel="Снять выбор" disabled={busy}/>
                         <select aria-label="Сортировка артикулов" value={boxArticleOrder} disabled={busy}
                           onChange={event => changeBoxArticleOrder(event.target.value)}>
                           <option value="default">Порядок задания</option>
                           <option value="article">По артикулу</option>
                         </select>
-                        <JobFilters groups={groups} options={filterIndex.options} filters={filters} onToggle={toggleFilter}
+                        <JobFilters groups={boxOtherGroups} options={filterIndex.options} filters={filters} onToggle={toggleFilter}
                           onReset={resetJobFilters} disabled={busy}/>
                       </div>)}
                 </div>}
