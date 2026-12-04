@@ -142,6 +142,7 @@
   & .header-controls .date-control input { background: var(--surface-muted); }
   & .context-bar { background: var(--surface-muted); }
   & .global-calendar-compact .global-calendar-month { background: var(--surface); }
+  & :is(.page-header p, .wh-intro span) { color: var(--text); }
   & .wh-detail-section-heading span { color: var(--muted); }
   & .app :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
   & :is(a.button.secondary, .text-button) { color: var(--palette-link); }
