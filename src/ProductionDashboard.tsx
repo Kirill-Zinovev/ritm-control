@@ -24,9 +24,11 @@ import { localPrintingDepartmentUrls } from "./localRitmLinks";
 import {
   buildProductionGroups as buildGroups,
   productionFact as fact,
+  productionPackingFact,
   productionStoreCoverage,
   productionStoreIssue,
   type Fact,
+  type PackingFact,
   type ProductionDepartment,
   type SupplyGroup,
 } from "./productionData";
@@ -38,7 +40,7 @@ function factText(metric: Fact, plan: number) {
   return `${num(metric.value)} / ${num(plan)}`;
 }
 
-function ProgressCell({ metric, plan }: { metric: Fact; plan: number }) {
+function ProgressCell({ metric, plan }: { metric: PackingFact; plan: number }) {
   if (metric.value === null)
     return (
       <span className="production-no-fact" title="Нет подтверждённых данных">
@@ -50,7 +52,7 @@ function ProgressCell({ metric, plan }: { metric: Fact; plan: number }) {
   return (
     <div className={`production-progress ${over ? "is-over" : ""}`}>
       <div className="production-progress-values">
-        <strong>{num(metric.value)}</strong>
+        <strong>{metric.complete ? "" : "≥ "}{num(metric.value)}</strong>
         <span>/ {num(plan)}</span>
         {metric.complete && <b>{num(percent)}%</b>}
       </div>
@@ -69,7 +71,7 @@ function ProgressCell({ metric, plan }: { metric: Fact; plan: number }) {
       </div>
       {!metric.complete && (
         <small>
-          Подтверждено по {metric.known} из {metric.expected}
+          Данные по {metric.observed} из {metric.expected} позиций
         </small>
       )}
       {over && (
@@ -241,11 +243,11 @@ function PackingSummary({ group }: { group: SupplyGroup }) {
           <strong>
             {group.packed.value === null
               ? "Нет подтверждённых данных"
-              : `${num(group.packed.value)} из ${num(group.plan)} шт.`}
+              : `${group.packed.complete ? "" : "≥ "}${num(group.packed.value)} из ${num(group.plan)} шт.`}
           </strong>
           {group.packed.value !== null && !group.packed.complete && (
             <small>
-              {group.packed.known}/{group.packed.expected} позиций подтверждено
+              Данные по {group.packed.observed} из {group.packed.expected} позиций
             </small>
           )}
         </div>
@@ -360,7 +362,7 @@ function ProductionWork({
         plan: filteredOrders.reduce((sum, order) => sum + order.quantity, 0),
         printed: fact(filteredOrders.map(rollPrinted)),
         cut: fact(filteredOrders.map(rollCut)),
-        packed: fact(filteredOrders.map((order) => order.packed)),
+        packed: productionPackingFact(filteredOrders),
         stores: [...new Set(rows.map((row) => row.store))],
       };
     })
@@ -368,7 +370,7 @@ function ProductionWork({
   const selectedOrders = visibleGroups.flatMap((group) => group.orders);
   const storeCoverage = productionStoreCoverage(selectedOrders);
   const plan = selectedOrders.reduce((sum, order) => sum + order.quantity, 0);
-  const packed = fact(selectedOrders.map((order) => order.packed));
+  const packed = productionPackingFact(selectedOrders);
   const area = plannedAreaTotal(selectedOrders);
   const remaining =
     packed.complete && packed.value !== null ? plan - packed.value : null;
@@ -521,7 +523,7 @@ function ProductionWork({
                 "—"
               ) : (
                 <>
-                  {num(packed.value)} <em>шт.</em>
+                  {packed.complete ? "" : "≥ "}{num(packed.value)} <em>шт.</em>
                 </>
               )}
             </strong>
@@ -530,7 +532,7 @@ function ProductionWork({
                 ? "Нет позиций в фильтре"
                 : packed.complete
                   ? "Подтверждено по всем позициям"
-                  : `Подтверждено по ${packed.known} из ${packed.expected} позиций`}
+                  : `Данные по ${packed.observed} из ${packed.expected} позиций`}
             </span>
           </div>
         </article>
@@ -661,7 +663,7 @@ function ProductionWork({
                     <strong>
                       {group.packed.value === null
                         ? "Нет данных"
-                        : `${num(group.packed.value)} / ${num(group.plan)} шт.`}
+                        : `${group.packed.complete ? "" : "≥ "}${num(group.packed.value)} / ${num(group.plan)} шт.`}
                     </strong>
                   </div>
                   {remainingForGroup !== null && (

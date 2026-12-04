@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { LiveOrder, LivePrinting } from "../src/livePrinting";
 import {
   buildProductionGroups,
+  productionPackingFact,
   productionStoreCoverage,
   productionStoreName,
 } from "../src/productionData";
@@ -135,6 +136,30 @@ test("article totals conserve quantities, keep over-plan work and retain incompl
   assert.equal(group.printed.value, 5);
   assert.equal(group.printed.complete, false);
   assert.equal(group.rows[0].orders.length, 2);
+});
+
+test("supply and article totals retain verified packing when the exact total is unknown", () => {
+  const supplies = [
+    order({ uid: "partial", packed: null, packedConfirmed: 7 }),
+    order({ uid: "exact", packed: 5, packedConfirmed: 5 }),
+    order({ uid: "unmatched", article: "OTHER", packed: null, packedConfirmed: 0 }),
+  ];
+  const [group] = buildProductionGroups(live(
+    supplies,
+    [{ sheetId: 10, sourceId: "roll-printing", name: "OZON Поставка" }],
+  ));
+  assert.deepEqual(group.packed, {
+    value: 12, known: 1, expected: 3, complete: false, observed: 2,
+  });
+  assert.deepEqual(group.rows[0].packed, {
+    value: 12, known: 1, expected: 2, complete: false, observed: 2,
+  });
+  assert.deepEqual(group.rows[1].packed, {
+    value: null, known: 0, expected: 1, complete: false, observed: 0,
+  });
+  assert.deepEqual(productionPackingFact([order({ packed: 0 })]), {
+    value: 0, known: 1, expected: 1, complete: true, observed: 1,
+  });
 });
 
 test("store warnings only count currently displayed production orders", () => {

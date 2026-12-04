@@ -1,5 +1,5 @@
 import type { LiveOrder, LivePrinting } from "./livePrinting";
-import { rollCut, rollPrinted } from "./liveSupplyProgress";
+import { assemblyPackingTotal, rollCut, rollPrinted } from "./liveSupplyProgress";
 import { supplyMarketplace } from "./liveSupplyMarketplace";
 
 export type Fact = {
@@ -8,6 +8,7 @@ export type Fact = {
   expected: number;
   complete: boolean;
 };
+export type PackingFact = Fact & { observed: number };
 type ArticleRow = {
   key: string;
   department: "roll" | "box";
@@ -17,7 +18,7 @@ type ArticleRow = {
   orders: LiveOrder[];
   printed: Fact;
   cut: Fact;
-  packed: Fact;
+  packed: PackingFact;
 };
 export type ProductionDepartment = {
   id: "roll" | "box";
@@ -41,7 +42,7 @@ export type SupplyGroup = {
   plan: number;
   printed: Fact;
   cut: Fact;
-  packed: Fact;
+  packed: PackingFact;
   stores: string[];
   departments: ProductionDepartment[];
 };
@@ -56,6 +57,17 @@ export function productionFact(values: (number | null | undefined)[]): Fact {
     known: known.length,
     expected: values.length,
     complete: known.length === values.length,
+  };
+}
+
+export function productionPackingFact(orders: LiveOrder[]): PackingFact {
+  const { recorded, observed, known } = assemblyPackingTotal(orders);
+  return {
+    value: recorded,
+    known,
+    expected: orders.length,
+    complete: known === orders.length,
+    observed,
   };
 }
 
@@ -147,7 +159,7 @@ export function buildProductionGroups(
           orders: items,
           printed: productionFact(items.map(rollPrinted)),
           cut: productionFact(items.map(rollCut)),
-          packed: productionFact(items.map((item) => item.packed)),
+          packed: productionPackingFact(items),
         };
       },
     );
@@ -198,7 +210,7 @@ export function buildProductionGroups(
       plan: orders.reduce((sum, item) => sum + item.quantity, 0),
       printed: productionFact(orders.map(rollPrinted)),
       cut: productionFact(orders.map(rollCut)),
-      packed: productionFact(orders.map((item) => item.packed)),
+      packed: productionPackingFact(orders),
       stores,
       departments,
     };
