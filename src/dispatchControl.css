@@ -71,7 +71,7 @@
   display: grid;
   grid-template-columns:
     minmax(115px, 1fr) minmax(155px, 1.4fr) minmax(115px, 1fr)
-    auto;
+    minmax(145px, 0.9fr) auto;
   align-items: center;
   gap: 16px;
   padding: 15px 18px;
@@ -85,6 +85,11 @@
   color: var(--text);
   font-weight: 600;
   text-overflow: ellipsis;
+}
+
+.dispatch-control select.dispatch-control-status {
+  background-color: var(--primary-soft);
+  color: var(--primary-pressed);
 }
 
 .dispatch-control-export {
@@ -375,6 +380,12 @@
   background: var(--surface-hover);
 }
 
+.dispatch-control-stage-options > p {
+  margin: 3px 6px;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+}
+
 .dispatch-control-stage-options button[aria-pressed="true"] {
   color: var(--primary-pressed);
   background: var(--primary-soft);
@@ -598,6 +609,7 @@
   }
 
   .dispatch-control-export {
+    grid-column: 1 / -1;
     border: 0;
     padding: 0;
   }

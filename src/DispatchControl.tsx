@@ -48,10 +48,12 @@ const stages = {
   { label: string; detail: string; Icon: typeof Printer; order: number }
 >;
 const stageKeys = Object.keys(stages) as DispatchStage[];
-type StageFilter = DispatchStage | "sent";
-const stageOptions: StageFilter[] = [...stageKeys, "sent"];
-const stageLabel = (stage: StageFilter) =>
-  stage === "sent" ? "Отправлено" : stages[stage].label;
+const statusLabels = {
+  remaining: "Не отправлено",
+  sent: "Отправлено",
+  all: "Все",
+} as const;
+type DispatchStatus = keyof typeof statusLabels;
 
 const moscowTime = new Intl.DateTimeFormat("ru-RU", {
   day: "2-digit",
@@ -138,9 +140,11 @@ function DispatchMetric({ label, amount }: { label: string; amount: string }) {
 function DispatchStageFilter({
   value,
   onChange,
+  mixed,
 }: {
-  value: StageFilter[];
-  onChange: (value: StageFilter[]) => void;
+  value: DispatchStage[];
+  onChange: (value: DispatchStage[]) => void;
+  mixed: boolean;
 }) {
   const details = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -177,7 +181,7 @@ function DispatchStageFilter({
           {value.length === 0
             ? "Все этапы"
             : value.length === 1
-              ? stageLabel(value[0])
+              ? stages[value[0]].label
               : `Этапы · ${value.length}`}
         </span>
         <CaretDown size={16} aria-hidden="true" />
@@ -185,8 +189,9 @@ function DispatchStageFilter({
       <div
         className="dispatch-control-stage-options"
         role="group"
-        aria-label="Этапы"
+        aria-label={mixed ? "Этапы неотправленных позиций" : "Этапы"}
       >
+        {mixed && <p>Этапы неотправленных позиций</p>}
         <button
           type="button"
           aria-pressed={value.length === 0}
@@ -194,7 +199,7 @@ function DispatchStageFilter({
         >
           Все этапы
         </button>
-        {stageOptions.map((stage) => (
+        {stageKeys.map((stage) => (
           <label key={stage}>
             <input
               type="checkbox"
@@ -207,7 +212,7 @@ function DispatchStageFilter({
                 )
               }
             />
-            {stageLabel(stage)}
+            {stages[stage].label}
           </label>
         ))}
       </div>
@@ -239,8 +244,10 @@ type ExportSnapshot = {
   direction: string;
   checked: string;
   stale: boolean;
-  shipped: boolean;
+  status: DispatchStatus;
 };
+
+type ExportRows = { remaining: DispatchControlRow[]; sent: DispatchControlRow[] };
 
 function addDispatchSheet(
   workbook: Workbook,
@@ -347,7 +354,7 @@ function addDispatchSheet(
 }
 
 async function exportExcel(
-  rows: DispatchControlRow[],
+  rows: ExportRows,
   snapshot: ExportSnapshot,
 ) {
   const [{ default: ExcelJS }, { downloadWorkbook }] = await Promise.all([
@@ -356,9 +363,14 @@ async function exportExcel(
   ]);
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "РИТМ";
-  addDispatchSheet(workbook, rows, snapshot, snapshot.shipped);
+  if (rows.remaining.length) addDispatchSheet(workbook, rows.remaining, snapshot, false);
+  if (rows.sent.length) addDispatchSheet(workbook, rows.sent, snapshot, true);
   const direction = snapshot.direction.replace(/[<>:"/\\|?*]/g, "").trim();
-  const category = snapshot.shipped ? "отправленные" : "неотправленные";
+  const category = {
+    remaining: "неотправленные",
+    sent: "отправленные",
+    all: "контроль-отгрузки",
+  }[snapshot.status];
   await downloadWorkbook(
     workbook,
     `РИТМ-${category}-${direction || "все-направления"}.xlsx`,
@@ -392,20 +404,15 @@ export function DispatchControl({
   );
   const [store, setStore] = useState(all);
   const [query, setQuery] = useState("");
-  const [selectedStages, setSelectedStages] = useState<StageFilter[]>([]);
-  const includeSent = selectedStages.includes("sent");
-  const includeRemaining =
-    !selectedStages.length || selectedStages.some((stage) => stage !== "sent");
-  const shipped = includeSent && !includeRemaining;
-  const mixed = includeSent && includeRemaining;
+  const [status, setStatus] = useState<DispatchStatus>("remaining");
+  const [selectedStages, setSelectedStages] = useState<DispatchStage[]>([]);
+  const shipped = status === "sent";
+  const mixed = status === "all";
+  const includeSent = status !== "remaining";
+  const includeRemaining = !shipped;
   const rows = useMemo(
-    () =>
-      mixed
-        ? [...remainingRows, ...sentRows]
-        : shipped
-          ? sentRows
-          : remainingRows,
-    [mixed, shipped, remainingRows, sentRows],
+    () => [...remainingRows, ...sentRows],
+    [remainingRows, sentRows],
   );
   const [limit, setLimit] = useState(pageSize);
   const [exporting, setExporting] = useState(false);
@@ -421,16 +428,15 @@ export function DispatchControl({
   );
   const visible = useMemo(() => {
     const search = normalize(query);
-    const remainingStages = selectedStages.filter((stage) => stage !== "sent");
     return forSupply
       .filter(
         (row) =>
           row.remaining !== 0 &&
           (!store || row.store === store) &&
-          (!selectedStages.length ||
-            (row.isSent
-              ? includeSent
-              : matchesDispatchStages(row, remainingStages))) &&
+          (row.isSent
+            ? includeSent
+            : includeRemaining &&
+              (!selectedStages.length || matchesDispatchStages(row, selectedStages))) &&
           (!search ||
             normalize(
               `${row.article} ${row.cartons.map((carton) => carton.label).join(" ")}`,
@@ -444,8 +450,12 @@ export function DispatchControl({
           compare(left.article, right.article) ||
           compare(left.supplyName, right.supplyName),
       );
-  }, [forSupply, includeSent, query, selectedStages, store]);
-  const exportRows = dispatchExportRows(visible, shipped);
+  }, [forSupply, includeRemaining, includeSent, query, selectedStages, store]);
+  const exportRows = {
+    remaining: dispatchExportRows(visible, false),
+    sent: dispatchExportRows(visible, true),
+  };
+  const exportCount = exportRows.remaining.length + exportRows.sent.length;
   const unconfirmedCount = shipped
     ? 0
     : visible.filter((row) => !row.isSent && row.remaining === null).length;
@@ -487,13 +497,11 @@ export function DispatchControl({
         : "—"
       : quantityLabel(value);
   const title = mixed
-    ? "Позиции по этапам"
-    : shipped
-      ? "Отправлено"
-      : "Не отправлено";
+    ? "Все позиции"
+    : statusLabels[status];
 
   async function download() {
-    if (!exportRows.length || !checked || exporting) return;
+    if (!exportCount || !checked || exporting) return;
     setExporting(true);
     setExportError("");
     try {
@@ -501,7 +509,7 @@ export function DispatchControl({
         direction,
         checked,
         stale: hasPrevious,
-        shipped,
+        status,
       });
     } catch {
       setExportError("Не удалось скачать Excel. Попробуйте ещё раз.");
@@ -586,19 +594,32 @@ export function DispatchControl({
             </option>
           ))}
         </select>
+        <select
+          className="dispatch-control-status"
+          aria-label="Статус отгрузки"
+          value={status}
+          onChange={(event) => {
+            setStatus(event.target.value as DispatchStatus);
+            setLimit(pageSize);
+          }}
+        >
+          <option value="remaining">{statusLabels.remaining}</option>
+          <option value="sent">{statusLabels.sent}</option>
+          <option value="all">{statusLabels.all}</option>
+        </select>
         <div className="dispatch-control-export">
           <button
             type="button"
             className="button primary dispatch-control-download"
-            disabled={!exportRows.length || !checked || exporting}
+            disabled={!exportCount || !checked || exporting}
             onClick={() => void download()}
           >
             <DownloadSimple size={19} aria-hidden="true" />
             <span>
               {exporting ? "Готовим файл…" : "Скачать Excel"}
               <small>
-                {shipped ? "Отправлено" : "Не отправлено"} ·{" "}
-                {count(exportRows.length, ["позиция", "позиции", "позиций"])}
+                {statusLabels[status]} ·{" "}
+                {count(exportCount, ["позиция", "позиции", "позиций"])}
               </small>
             </span>
           </button>
@@ -703,13 +724,16 @@ export function DispatchControl({
                 }}
               />
             </label>
-            <DispatchStageFilter
-              value={selectedStages}
-              onChange={(next) => {
-                setSelectedStages(next);
-                setLimit(pageSize);
-              }}
-            />
+            {includeRemaining && (
+              <DispatchStageFilter
+                value={selectedStages}
+                mixed={mixed}
+                onChange={(next) => {
+                  setSelectedStages(next);
+                  setLimit(pageSize);
+                }}
+              />
+            )}
           </div>
         </div>
         {visible.length ? (
@@ -718,7 +742,7 @@ export function DispatchControl({
             role="region"
             aria-label={
               mixed
-                ? "Таблица по этапам отгрузки"
+                ? "Все позиции отгрузки"
                 : shipped
                   ? "Подтверждённые отправки"
                   : "Таблица остатков к отгрузке"
@@ -847,7 +871,7 @@ export function DispatchControl({
                 supply ||
                 store ||
                 query ||
-                selectedStages.length > 0) && (
+                (includeRemaining && selectedStages.length > 0)) && (
                 <button
                   type="button"
                   className="button secondary"
