@@ -12,6 +12,36 @@
   min-width: 0;
   padding: clamp(18px, 2.45vw, 36px) var(--gutter);
 }
+.layout-list-heading,
+.layout-create-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.layout-list-heading { justify-content: space-between; }
+.layout-create {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.layout-create fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.layout-create legend { font-weight: 700; padding: 0 0 10px; }
+.layout-create-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+  margin-block-end: 14px;
+}
+.layout-create-fields label { display: grid; min-width: 0; gap: 5px; }
+.layout-create-fields input { min-width: 0; width: 100%; }
+.layout-create .notice { margin-block-start: 10px; }
 .layout-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .layout-tabs button[aria-pressed="true"] { border-color: var(--selected-line); background: var(--selected); color: var(--selected-ink); }
 .layout-catalog-tab { margin-inline-start: 5px; }

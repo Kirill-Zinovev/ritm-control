@@ -150,6 +150,41 @@ function LayoutSignIn({boxSignIn,onRefresh}) {
   </main>;
 }
 
+function StandaloneLayoutForm({onCreate,onCancel}) {
+  const [busy,setBusy] = useState(false);
+  const [error,setError] = useState('');
+  async function submit(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
+    try {
+      const result = await layoutRequest({body:{
+        action:'create-standalone',article:String(form.get('article')).trim(),extension:String(form.get('extension')).trim(),
+      }});
+      onCreate(result);
+    } catch (failure) {
+      setError(failure.message);
+    } finally { setBusy(false); }
+  }
+  return <form className="layout-create" id="layout-create" onSubmit={submit}>
+    <fieldset disabled={busy}>
+      <legend>Задание без поставки</legend>
+      <div className="layout-create-fields">
+        <label>Артикул<input name="article" placeholder="Например, MT0012.A0318" maxLength={140} required
+          autoComplete="off" spellCheck={false} autoFocus/></label>
+        <label>Расширение<input name="extension" placeholder="Например, CBI" maxLength={48} required
+          autoComplete="off" spellCheck={false}/></label>
+      </div>
+      <div className="layout-create-actions">
+        <button type="submit" className="primary">{busy ? 'Создаём…' : 'Передать дизайнеру'}</button>
+        <button type="button" className="outline" onClick={onCancel}>Отмена</button>
+      </div>
+      {error && <p className="notice error" role="alert">{error}</p>}
+    </fieldset>
+  </form>;
+}
+
 export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const params = new URLSearchParams(window.location.search);
   const [tab,setTab] = useState('all');
@@ -161,6 +196,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const [error,setError] = useState(null);
   const [busy,setBusy] = useState(false);
   const [feedback,setFeedback] = useState(null);
+  const [creating,setCreating] = useState(false);
   const view = tab === 'catalog' ? 'catalog' : 'tasks';
   const refresh = () => setReload(value => value + 1);
   useEffect(() => {
@@ -199,6 +235,16 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401;
 
+  function showCreated({task,created}) {
+    setCreating(false);
+    setTab('all');
+    setSearch(task.article);
+    setSelected(keyFor(task));
+    setLimit(PAGE_SIZE);
+    setFeedback({message:created ? 'Задание создано. Уведомление Аркадия в очереди.' : 'Задание уже есть. Открыли текущую карточку.'});
+    refresh();
+  }
+
   async function update(row, action, changes = {}) {
     if (busy) return;
     setBusy(true);
@@ -229,7 +275,12 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     </PrintingHeader>
     {login ? <LayoutSignIn boxSignIn={boxSignIn} onRefresh={refresh}/> : <main className="layout-workspace-main">
       <section className="layout-list" aria-labelledby="layout-title">
-        <h1 id="layout-title">Макеты</h1>
+        <div className="layout-list-heading">
+          <h1 id="layout-title">Макеты</h1>
+          {data?.canCreate === true && <button className="primary" type="button" aria-expanded={creating}
+            aria-controls="layout-create" disabled={creating || busy} onClick={() => setCreating(true)}>Создать задание</button>}
+        </div>
+        {creating && data?.canCreate === true && <StandaloneLayoutForm onCreate={showCreated} onCancel={() => setCreating(false)}/>}
         <SearchField label="Артикул или поставка" maxLength={160} value={search}
           onChange={event => { setSearch(event.target.value); setLimit(PAGE_SIZE); }}/>
         <div className="layout-tabs" role="group" aria-label="Список макетов">
