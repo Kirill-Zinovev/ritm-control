@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
+import { setLayoutAvailability } from "./layoutCatalogAvailability.js";
 import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
+import { handoffLayoutBatch } from "./layoutBatchReview.js";
 import { designExtensions, isDesignExtension, isDesignSource, isDesignTask, layoutPair } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
@@ -16,6 +18,7 @@ const personWords = value => canonical(value).replace(/Ё/g, "Е").split(/\s+/u)
 const sourceMissing = () => new CloudError("layout_source_missing", "Действующая поставка или заявка не найдена.", 404);
 const unavailable = () => new CloudError("layouts_unavailable", "Реестр макетов пока недоступен. Повторите проверку.", 503);
 const pairKey = ({ article, extension }) => JSON.stringify([canonical(article), canonical(extension)]);
+const printCatalogEditors = { box: "Бокс", roll: "Рулонная печать", cutter: "Резчик" };
 
 export const designPeople = Object.freeze({ designer: "Кирилл Хохлов", reviewer: "Константин Быков" });
 export const isDesignPerson = (name, role) => {
@@ -54,18 +57,21 @@ export async function checkLayoutRows(bindings, lines, source) {
   const results = await lookupApprovedLayouts(bindings, rows);
   const pairs = new Map(results.map(result => [pairKey(result), result]));
   const waiting = rows.filter(row => !pairs.get(pairKey(row))?.approved);
+  const disabled = waiting.filter(row => pairs.get(pairKey(row))?.disabled)
+    .map(row => ({ ...row, reason: pairs.get(pairKey(row)).disabled.disabledReason }));
   const sourceTask = row => {
     const task = pairs.get(pairKey(row))?.task;
     return !source || task?.sources?.some(link => link.id === source.id && link.kind === source.kind)
       ? task : null;
   };
-  const missing = waiting.filter(row => !source || !sourceTask(row))
+  const missing = waiting.filter(row => !pairs.get(pairKey(row))?.disabled && (!source || !sourceTask(row)))
     .map(row => ({ ...row, missing: ["layout"] }));
   const tasks = rows.flatMap(row => {
     const task = sourceTask(row);
     return task ? [{ ...task, department: row.department }] : [];
   });
-  return { status: "available", missing, readyCount: rows.length - waiting.length, tasks };
+  return { status: "available", missing, readyCount: rows.length - waiting.length, tasks,
+    ...(disabled.length && { disabled }) };
 }
 
 export async function checkLayoutPreview(bindings, preview) {
@@ -106,9 +112,15 @@ function idempotencyKey(...values) {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");
 }
 
+const layoutActionId = (actor, input) =>
+  idempotencyKey(actor.id, input.action, input.article, input.extension, input.expectedRevision);
+
 export async function requestSourceLayouts(bindings, store, kind, id, actor) {
   const { source, rows } = await sourceRows(store, bindings, kind, id);
-  const needs = rowsFor(rows);
+  const candidates = rowsFor(rows);
+  const disabled = new Set((await lookupApprovedLayouts(bindings, candidates))
+    .filter(row => row.disabled).map(pairKey));
+  const needs = candidates.filter(row => !disabled.has(pairKey(row)));
   if (!needs.length) return;
   await createLayoutRequests(bindings, {
     requestId: idempotencyKey(actor.id, source.kind, source.id, needs.map(pairKey).sort()),
@@ -134,12 +146,20 @@ export async function reconcileLayoutIntake(bindings, store) {
   }, { waitMs: 1000 });
 }
 
-async function findLayoutFile(bindings, { article, extension }) {
-  const response = await bindings.RITM_LOCAL_LAYOUT_FILES?.fetch("https://ritm-layout.internal/find", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ article, extension }),
+async function queryLayoutFiles(bindings, route, input) {
+  const response = await bindings.RITM_LOCAL_LAYOUT_FILES?.fetch(`https://ritm-layout.internal/${route}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
   });
   if (!response?.ok || !response.headers.get("content-type")?.includes("application/json")) throw unavailable();
   return response.json();
+}
+
+const findLayoutFile = (bindings, { article, extension }) => queryLayoutFiles(bindings, "find", { article, extension });
+
+async function findLayoutBatchFiles(bindings, targets) {
+  const { rows } = await queryLayoutFiles(bindings, "find-batch", { rows: [...targets.values()] });
+  if (!Array.isArray(rows) || rows.length !== targets.size || rows.some(row => typeof row?.found !== "boolean")) throw unavailable();
+  return new Map([...targets.keys()].map((key, index) => [key, rows[index]]));
 }
 
 function standalonePair(input) {
@@ -201,6 +221,7 @@ async function createStandaloneLayout(bindings, input, actor, fetcher) {
   if (!pair) return { ok: true, created: false, task: null, skipped };
   const alreadyApproved = () => new CloudError("layout_already_approved", "Макет для этого артикула и расширения уже подтверждён.", 409);
   const [before] = await lookupApprovedLayouts(bindings, [pair]);
+  if (before.disabled) throw new CloudError("layout_disabled", "Макет отключён. Включите его во вкладке «Все макеты».", 409);
   if (before.approved) throw alreadyApproved();
   if (before.task) return { ok: true, created: false, task: before.task };
   const id = idempotencyKey("standalone", pair.article, pair.extension);
@@ -245,8 +266,11 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
       return existing.length === 1 ? { article: pair.article, extension: existing[0].extension } : pair;
     });
   }
-  const pairs = [...new Map(candidates.map(pair => [pairKey(pair), pair])).values()];
-  const prior = await lookupApprovedLayouts(bindings, pairs);
+  const states = await lookupApprovedLayouts(bindings, [...new Map(candidates.map(pair => [pairKey(pair), pair])).values()]);
+  const prior = states.filter(row => !row.disabled);
+  const pairs = prior.map(({ article, extension }) => ({ article, extension }));
+  for (const { article, extension } of states.filter(row => row.disabled))
+    skipped.push({ article, extension, reason: "disabled" });
   const existing = prior.filter(row => row.task?.sources?.some(link => link.id === source.id && link.kind === source.kind));
   const attachedBefore = new Set(existing.map(pairKey));
   if (prior.every(row => row.approved || attachedBefore.has(pairKey(row))))
@@ -265,6 +289,25 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
   return { ok: true, created: newWork ? created : 0, tasks, approved, skipped, source: tasks.length ? source : null };
 }
 
+async function editLayoutCatalog(bindings, input, actor) {
+  if (input?.action === "set-availability") {
+    return { ok: true, task: await setLayoutAvailability(bindings, input, actor) };
+  }
+  if (input?.action === "edit-approved") {
+    return { ok: true, ...await editApprovedLayoutMultiples(bindings,
+      { ...input, requestId: layoutActionId(actor, input) }, { actor: { ...actor, role: "manager" } }) };
+  }
+  throw new CloudError("layout_employee_required", "Для этого действия войдите под своей учётной записью.", 403);
+}
+
+export async function printingLayoutCatalog({ bindings, url, input, fetcher }) {
+  const department = url.searchParams.get("department");
+  if (!Object.hasOwn(printCatalogEditors, department))
+    throw new CloudError("layout_employee_required", "Войдите на участок Печати.", 403);
+  if (input) return editLayoutCatalog(bindings, input, { id: "printing:" + department, name: printCatalogEditors[department] });
+  return { ...await readLayoutWorkspace(bindings, url, "observer", fetcher), access: "printing", canEditApproved: true };
+}
+
 export async function localLayoutApi({ bindings, store, url, input, principal, printingUrl, fetcher }) {
   if (!layoutWorkflowEnabled(bindings)) throw unavailable();
   const actor = actorFor(principal);
@@ -272,21 +315,20 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
   const sourceId = url.searchParams.get("sourceId");
   if (input?.action === "create-standalone") return Object.hasOwn(input, "rows")
     ? createStandaloneLayoutBatch(bindings, input, actor, fetcher) : createStandaloneLayout(bindings, input, actor, fetcher);
+  if (input?.action === "handoff-batch") return handoffLayoutBatch(input, actor, {
+    findFiles: targets => findLayoutBatchFiles(bindings, targets),
+    commit: (action, findFile) => applyLayoutAction(bindings,
+      { ...action, requestId: layoutActionId(actor, action) }, { actor, findFile }),
+  });
   if (input?.action === "request") {
     await requestSourceLayouts(bindings, store, input.sourceKind, input.sourceId, actor);
     const current = await sourceRows(store, bindings, input.sourceKind, input.sourceId);
     return layoutSourceView(bindings, current, printingUrl);
   }
   if (input) {
-    const requestId = idempotencyKey(actor.id, input.action, input.article, input.extension, input.expectedRevision);
-    if (input.action === "edit-approved") {
-      return {
-        ok: true,
-        ...await editApprovedLayoutMultiples(bindings, { ...input, requestId }, {
-          actor: { ...actor, role: "manager" },
-        }),
-      };
-    }
+    const requestId = layoutActionId(actor, input);
+    if (input.action === "edit-approved" || input.action === "set-availability")
+      return editLayoutCatalog(bindings, input, actor);
     if (input.action === "approve" && actor.role === "reviewer") {
       const [current] = await lookupApprovedLayouts(bindings, [input]);
       if (current.task?.status === "review" && current.task.revision === input.expectedRevision) {
@@ -333,7 +375,8 @@ export async function readLayoutWorkspace(bindings, url, role, fetcher) {
   const view = url.searchParams.get("view");
   const { tasks, catalog } = await readLayoutWorkflow(bindings, { search: url.searchParams.get("q") || "" });
   const rows = view === "catalog" ? catalog : tasks.filter(isDesignTask);
-  const missing = rows.filter(row => row.source === "manual" && !row.extension).map(row => row.article);
+  const missing = rows.filter(row => (view === "catalog" || row.source === "manual") && !row.extension)
+    .map(row => row.article);
   const extensions = await catalogExtensionsFor(bindings, missing, fetcher, { timeout: 2500 }).catch(() => new Map());
   return {
     ok: true, role,
@@ -383,7 +426,8 @@ export async function layoutPrintingStatuses(bindings, store) {
     requiredExtensions: designExtensions,
     rows: [
       ...tasks.map(task => ({
-        id: task.id, article: task.article, extension: task.extension, status: task.status,
+        id: task.id, article: task.article, extension: task.extension, status: task.disabled ? "disabled" : task.status,
+        ...(task.disabled && { disabledReason: task.disabledReason }),
         department: task.sources?.find(source => source.department)?.department,
         ...(task.status === "approved" && { rollMultiple: task.rollMultiple, xeroxMultiple: task.xeroxMultiple }),
         sources: task.sources.filter(source => isDesignSource(task.extension, source)).map(source => ({
@@ -391,7 +435,10 @@ export async function layoutPrintingStatuses(bindings, store) {
           printingIds: printingIds.get(`${source.kind}:${source.id}`) || [],
         })),
       })),
-      ...catalog.filter(row => !row.extension).map(row => ({ article: row.article, extension: "", status: "approved" })),
+      ...catalog.filter(row => !row.extension || row.source === "import" || row.disabled).map(row => ({
+        article: row.article, extension: row.extension,
+        ...(row.disabled ? { status: "disabled", disabledReason: row.disabledReason } : { status: "approved" }),
+      })),
     ],
   };
 }

@@ -14,6 +14,7 @@ type LayoutNeed = LayoutPosition & { missing: ("layout" | "photo")[] };
 
 export type LayoutCheck = {
   missing: LayoutNeed[];
+  disabled?: (LayoutPosition & { reason: string })[];
   readyCount: number;
   status: "available" | "unavailable";
 };
@@ -83,6 +84,23 @@ function MissingLayouts({ missing }: { missing: LayoutNeed[] }) {
   );
 }
 
+function DisabledLayouts({ positions = [] }: { positions?: LayoutCheck["disabled"] }) {
+  if (!positions.length) return null;
+  return (
+    <details className="layout-workflow-list" open={positions.length <= 4}>
+      <summary>Макеты отключены · {positions.length}</summary>
+      <ul>
+        {positions.map(position => (
+          <li key={positionKey(position)}>
+            <PositionName position={position} />
+            <span className="layout-workflow-mark is-missing">{position.reason}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function LayoutPreview({ check }: { check?: LayoutCheck }) {
   if (!check) return null;
   return (
@@ -92,6 +110,7 @@ export function LayoutPreview({ check }: { check?: LayoutCheck }) {
         <>
           <p>Подтверждённые макеты · {check.readyCount}</p>
           <MissingLayouts missing={check.missing} />
+          <DisabledLayouts positions={check.disabled} />
         </>
       )}
     </section>
@@ -181,6 +200,7 @@ export function LayoutWorkflowCard({ sourceKind, sourceId }: LayoutSource) {
       </div>
       {sendError && <p role="alert">{sendError}</p>}
       {available && <MissingLayouts missing={unrequested} />}
+      {available && <DisabledLayouts positions={record?.layoutCheck.disabled} />}
       {record && record.tasks.length > 0 && (
         <details className="layout-workflow-list" open={record.tasks.length <= 4}>
           <summary>Задачи по макетам · {record.tasks.length}</summary>

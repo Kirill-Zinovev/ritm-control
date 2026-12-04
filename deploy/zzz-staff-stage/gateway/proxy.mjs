@@ -5,10 +5,12 @@ const cookieNames = {
   main: ["__Host-ritm_session", "__Host-ritm_owner_session"],
   assembly: ["__Host-av2-workplace", "__Host-av2-manager", "__Host-av2-manager-link"],
   printing: ["__Host-ritm-print-d1"],
+  layouts: ["__Host-ritm_session"],
 };
 const requestHeaders = ["accept", "content-type", "origin", "range", "if-none-match", "if-modified-since", "sec-fetch-site"];
 const responseHeaders = ["content-type", "content-disposition", "content-range", "accept-ranges", "last-modified", "retry-after"];
 const printApis = new Set(["/api/printing-access", "/api/printing-workspace", "/api/printing-write", "/api/printing-cutter", "/api/printing-cutter/work", "/api/printing-fbs-fbo", "/api/printing-layouts"]);
+const layoutAuthViews = new Set(["employee-session", "employee-sign-in", "employee-sign-out", "employee-change-pin"]);
 const internalMain = /^\/api\/(?:assembly-v2|cloud|bridge|agent|machine-layout-photos)(?:\/|$)|^\/api\/(?:printing-workspace-(?:feed|write)|layout-workflow-internal)$/;
 const internalAssembly = /^\/api\/(?:ritm|backup|legacy|assembly-v2)(?:\/|$)|^\/api\/access\/link(?:\/|$)/;
 const policy = "default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob:; base-uri 'self'; form-action 'self'";
@@ -60,7 +62,7 @@ function error(res, status, message) {
 
 export function staffHandler({app, origin, dispatch}) {
   const expected = new URL(origin);
-  if (!Object.hasOwn(cookieNames, app) || expected.protocol !== "https:" || origin !== expected.origin) throw new Error("Invalid stage endpoint");
+  if (!Object.hasOwn(cookieNames, app) || app === "layouts" || expected.protocol !== "https:" || origin !== expected.origin) throw new Error("Invalid stage endpoint");
   return async (req, res) => {
     try {
       const target = req.url || "";
@@ -86,15 +88,17 @@ export function staffHandler({app, origin, dispatch}) {
       for (const name of requestHeaders) if (typeof req.headers[name] === "string") headers.set(name, req.headers[name]);
       const designSession = app === "printing" && url.pathname === "/api/printing-layouts" &&
         url.searchParams.get("view") !== "status";
-      const cookies = requestCookies(designSession ? "main" : app, req.headers.cookie);
+      const layoutAuth = designSession && layoutAuthViews.has(url.searchParams.get("view"));
+      const scoped = designSession ? requestCookies("layouts", req.headers.cookie) : "";
+      const cookies = layoutAuth || scoped ? scoped : requestCookies(designSession ? "main" : app, req.headers.cookie);
       if (cookies) headers.set("cookie",cookies);
-      const layoutPrintingCookie = designSession && req.method === "GET"
+      const layoutPrintingCookie = designSession && !layoutAuth
         ? requestCookies("printing", req.headers.cookie) : "";
       if (assemblyOperatorAction) {
         const access = await dispatch(app,new Request(new URL("/api/access",origin),{headers}),req.socket.remoteAddress);
         if (!access.ok || !["collector","manager","owner"].includes((await access.json()).role)) return error(res,401,"Войдите в РИТМ Сборку.");
       }
-      const max = assemblySync ? 128 : /\/api\/(?:auth|access|printing-access)(?:\/|$)/.test(url.pathname) ? 8192 : 16 * 1024 * 1024;
+      const max = assemblySync ? 128 : layoutAuth || /\/api\/(?:auth|access|printing-access)(?:\/|$)/.test(url.pathname) ? 8192 : 16 * 1024 * 1024;
       const body = read ? undefined : await readBody(req,max);
       if (assemblySync) {
         let options;
@@ -112,7 +116,7 @@ export function staffHandler({app, origin, dispatch}) {
         if (to.origin !== origin || to.username || to.password) { await upstream.body?.cancel(); return error(res, 502, "Переход ведёт за пределы стенда."); }
         output.location = to.pathname + to.search + to.hash;
       }
-      const set = responseCookies(app, upstream.headers);
+      const set = responseCookies(layoutAuth ? "layouts" : app, upstream.headers);
       if (set.length) output["set-cookie"] = set;
       if (req.method === "HEAD" || !upstream.body) {res.writeHead(upstream.status,output); res.end(); return;}
       if (app === "main" && !url.pathname.startsWith("/api/") && output["content-type"]?.startsWith("text/html")) {

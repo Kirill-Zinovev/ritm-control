@@ -295,7 +295,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     if (typeof article !== "string" || !article.trim() || article.length > 140)
       return new Response(null, { status: 404, headers: localHeader });
     const mainRole = await imageRole("main", req);
-    if (!mainRole && (!printingRequest || await imageRole("printing", printingRequest) !== "box"))
+    if (!mainRole && (!printingRequest || !await imageRole("printing", printingRequest)))
       return new Response(null, { status: 404, headers: localHeader });
     refresh();
     const sku = normalizeSku(article);

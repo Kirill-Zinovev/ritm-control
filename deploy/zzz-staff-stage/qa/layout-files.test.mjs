@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { officeLayoutFile } from "../runtime/staff-runtime.mjs";
+import { officeLayoutFile, officeLayoutFiles } from "../runtime/staff-runtime.mjs";
 
 test("the office file check finds the exact .cdr inside the common folder", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "ritm-layout-files-"));
@@ -64,4 +64,37 @@ test("layout discovery does not follow a linked folder outside the layout share"
   await symlink(outside, path.join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
   assert.deepEqual(await officeLayoutFile("GI0001.A0019", "", root), { found: false });
   assert.deepEqual(await officeLayoutFile("GI0001.A0019", "D", root), { found: false });
+});
+
+test("batch layout discovery keeps exact, generic and ambiguous matches separate", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "ritm-layout-batch-files-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = path.join(root, "nested");
+  await mkdir(folder);
+  const explicit = "GI0001.A0018(CBI).cdr", variant = "GI0001.A0018(OZ)(D).CDR";
+  const unsuffixed = "GI0001.A0020.cdr";
+  await writeFile(path.join(root, explicit), "layout");
+  await writeFile(path.join(folder, variant), "layout");
+  await writeFile(path.join(folder, unsuffixed), "layout");
+  await writeFile(path.join(root, "GI0001.A0020(D).cdr"), "");
+  await writeFile(path.join(root, "GI0001.A0018(CP).cdr"), "layout");
+  await writeFile(path.join(root, "GI0001.A0019(D).pdf"), "wrong file type");
+  const targets = [
+    { article: "GI0001.A0018", extension: "cbi" }, { article: "GI0001.A0018" },
+    { article: "GI0001.A0018(OZ)" }, { article: "GI0001.A0019", extension: "D" },
+    { article: "GI0001.A0020" }, { article: "../GI0001.A0020" },
+    { article: "gi0001.a0018", extension: "CBI" },
+  ];
+  const result = await officeLayoutFiles(targets, root);
+  assert.equal(result.length, targets.length);
+  assert.equal(result[0].name, explicit);
+  assert.equal(result[0].extension, "CBI");
+  assert.deepEqual(result[1], { found: false, ambiguous: true });
+  assert.equal(result[2].name, variant);
+  assert.equal(result[2].extension, "D");
+  assert.deepEqual(result[3], { found: false });
+  assert.equal(result[4].name, unsuffixed);
+  assert.equal(result[4].extension, "");
+  assert.deepEqual(result[5], { found: false });
+  assert.deepEqual(result[6], result[0]);
 });

@@ -78,6 +78,7 @@ export async function forwardStaffBitrixRequest(app, req, fetcher = fetch) {
 
 export function printingLayoutBlock(row, { printed, status, approved, requiredExtensions }) {
   if (row.taken || printed || row.rolls?.length) return null;
+  if (status === "disabled") return { error: "layout_disabled", message: "Макет отключён. Причина указана в реестре макетов." };
   const extension = canonical(row.extension);
   const needsLayout = !requiredExtensions || requiredExtensions.has(extension) || row.catalogMissing === true;
   const article = canonical(row.article);
@@ -105,16 +106,25 @@ function required(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-export async function officeLayoutFile(article, extension = "", root = layoutRoot) {
+export async function officeLayoutFiles(pairs, root = layoutRoot) {
   const valid = value => typeof value === "string" && value === value.trim() &&
     /^[\p{L}\p{N}._() -]{1,140}$/u.test(value.normalize("NFC")) && !value.includes("..");
-  if (!valid(article) || (extension !== "" && !valid(extension))) return { found: false };
   const canonical = value => value.normalize("NFC").toLocaleUpperCase("ru-RU");
-  const sku = canonical(article);
-  const requested = canonical(extension);
+  const exact = new Map(), generic = new Map();
+  const requests = pairs.map(({ article, extension = "" }) => {
+    const request = { result: { found: false } };
+    if (!valid(article) || (extension !== "" && !valid(extension))) return request;
+    const sku = canonical(article), requested = canonical(extension);
+    const key = requested ? `${sku}(${requested})` : sku;
+    const index = requested ? exact : generic;
+    const matches = index.get(key) || [];
+    matches.push({ request, suffix: requested });
+    index.set(key, matches);
+    return request;
+  });
+  if (!exact.size && !generic.size) return requests.map(request => request.result);
   const base = await realpath(root);
   const folders = [base];
-  let match;
   let scanned = 0;
   while (folders.length) {
     const folder = folders.pop();
@@ -131,25 +141,35 @@ export async function officeLayoutFile(article, extension = "", root = layoutRoo
       }
       if (!entry.isFile()) continue;
       const name = canonical(entry.name);
-      let suffix = requested;
-      if (requested) {
-        if (name !== `${sku}(${requested}).CDR`) continue;
-      } else if (name !== `${sku}.CDR`) {
-        if (!name.startsWith(`${sku}(`) || !name.endsWith(").CDR")) continue;
-        // A final suffix may follow an article which already has its own parentheses.
-        suffix = name.slice(sku.length + 1, -").CDR".length);
-        if (!valid(suffix) || /[()]/u.test(suffix)) continue;
+      if (!name.endsWith(".CDR")) continue;
+      const stem = name.slice(0, -4);
+      const matches = [...(exact.get(stem) || []), ...(generic.get(stem) || [])];
+      // The final suffix can follow an article that already has parentheses.
+      const opening = stem.lastIndexOf("(");
+      if (opening > 0 && stem.endsWith(")")) {
+        const suffix = stem.slice(opening + 1, -1);
+        if (valid(suffix) && !/[()]/u.test(suffix)) {
+          for (const { request } of generic.get(stem.slice(0, opening)) || []) matches.push({ request, suffix });
+        }
       }
+      const unresolved = matches.filter(({ request }) => !request.result.ambiguous);
+      if (!unresolved.length) continue;
       const actual = await realpath(child);
       const relative = path.relative(base, actual);
       if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
       const stat = await lstat(actual);
       if (!stat.isFile() || stat.size === 0) continue;
-      if (match) return { found: false, ambiguous: true };
-      match = { found: true, name: entry.name, path: actual, extension: suffix };
+      for (const { request, suffix } of unresolved) {
+        request.result = request.result.found ? { found: false, ambiguous: true } :
+          { found: true, name: entry.name, path: actual, extension: suffix };
+      }
     }
   }
-  return match || { found: false };
+  return requests.map(request => request.result);
+}
+
+export async function officeLayoutFile(article, extension = "", root = layoutRoot) {
+  return (await officeLayoutFiles([{ article, extension }], root))[0];
 }
 
 function checkOffice(access, cutterEmployee) {
@@ -263,6 +283,20 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
 }) {
   const url = new URL(req.url);
   const view = url.searchParams.get("view");
+  if (["employee-session", "employee-sign-in", "employee-sign-out", "employee-change-pin"].includes(view)) {
+    const method = view === "employee-session" ? "GET" : "POST";
+    if (req.method !== method) return Response.json({ ok: false }, { status: 405 });
+    let payload;
+    if (method === "POST") {
+      if (headers.get("origin") !== url.origin || headers.get("sec-fetch-site") === "cross-site")
+        return Response.json({ message: "Откройте действие в этой вкладке Печати." }, { status: 403 });
+      if (!headers.get("content-type")?.startsWith("application/json"))
+        return Response.json({ message: "Не удалось прочитать данные входа." }, { status: 415 });
+      try { payload = await req.json(); }
+      catch { return Response.json({ message: "Не удалось прочитать данные входа." }, { status: 400 }); }
+    }
+    return layoutService(method, "?action=" + view, payload, headers.get("cookie") || "");
+  }
   if (view === "status") {
     if (req.method !== "GET") return Response.json({ ok: false }, { status: 405 });
     const current = await printingSession(fetchWorker, url, headers.get("cookie"));
@@ -285,11 +319,20 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
   }
   const wire = { method: req.method, headers, ...(req.method === "POST" && { body: await req.arrayBuffer() }) };
   let response = await fetchWorker("main", new Request(target, wire));
-  if (req.method === "GET" && response.status === 401 && layoutPrintingCookie &&
-      (await printingSession(fetchWorker, url, layoutPrintingCookie))?.department === "box") {
-    await response.body?.cancel();
-    const query = new URLSearchParams({ action: "box-observer", view: view || "", q: url.searchParams.get("q") || "" });
-    response = await layoutService("GET", "?" + query);
+  if (response.status === 401 && layoutPrintingCookie) {
+    let update;
+    if (req.method === "POST") {
+      try { update = JSON.parse(new TextDecoder().decode(wire.body)); } catch { /* Keep the native response. */ }
+    }
+    if (req.method === "GET" || ["edit-approved", "set-availability"].includes(update?.action)) {
+      const current = await printingSession(fetchWorker, url, layoutPrintingCookie);
+      if (["box", "roll", "cutter"].includes(current?.department)) {
+        await response.body?.cancel();
+        const query = new URLSearchParams({ action: "printing-catalog", department: current.department,
+          view: view || "", q: url.searchParams.get("q") || "" });
+        response = await layoutService(req.method, "?" + query, update);
+      }
+    }
   }
   if (req.method === "POST" && response.ok) {
     const { task } = await response.clone().json().catch(() => ({}));
@@ -432,22 +475,29 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     return new LocalResponse(response.body, { status: response.status, headers: response.headers });
   }
 
-  function layoutService(method, query = "", payload) {
+  function layoutService(method, query = "", payload, cookie = "") {
     return fetchWorker("main", new Request(mainOrigin + layoutInternalPath + query, {
       method,
-      headers: { authorization: `Bearer ${layoutKey}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${layoutKey}`, "content-type": "application/json", origin: mainOrigin,
+        ...(cookie && { cookie }) },
       ...(payload !== undefined && { body: JSON.stringify(payload) }),
     }));
   }
 
   async function layoutFiles(request) {
     const url = new URL(request.url);
-    if (url.href !== "https://ritm-layout.internal/find" || request.method !== "POST")
+    const batch = url.href === "https://ritm-layout.internal/find-batch";
+    if ((!batch && url.href !== "https://ritm-layout.internal/find") || request.method !== "POST")
       return Response.json({ ok: false }, { status: 404 });
     try {
       const body = await request.text();
-      if (Buffer.byteLength(body) > 1024) return Response.json({ ok: false }, { status: 413 });
-      const { article, extension } = JSON.parse(body);
+      if (Buffer.byteLength(body) > (batch ? 24_000 : 1024)) return Response.json({ ok: false }, { status: 413 });
+      const { article, extension, rows } = JSON.parse(body);
+      if (batch) {
+        if (!Array.isArray(rows) || rows.length < 1 || rows.length > 60 || rows.some(row => !row || typeof row !== "object"))
+          return Response.json({ ok: false }, { status: 400 });
+        return Response.json({ rows: await officeLayoutFiles(rows) });
+      }
       return Response.json(await officeLayoutFile(article, extension));
     } catch { return Response.json({ ok: false }, { status: 503 }); }
   }
@@ -480,6 +530,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         ? new Set(requiredExtensions.map(canonical)) : null;
       const scoped = rows.filter(row => row.sources?.some(source => source.printingIds.includes(input.supplyId)));
       const keys = new Map(scoped.map(row => [JSON.stringify([row.article, row.extension]), row.status]));
+      const availability = new Map(rows.filter(row => ["approved", "disabled"].includes(row.status))
+        .map(row => [JSON.stringify([row.article, row.extension]), row.status]));
       const approved = new Set(rows.filter(row => row.status === "approved")
         .map(row => JSON.stringify([row.article, row.extension])));
       const positions = await printingDb.prepare(`SELECT payload,printed FROM printing_positions
@@ -488,7 +540,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       for (const { payload, printed } of positions.results) {
         const row = JSON.parse(payload);
         const key = JSON.stringify([canonical(row.article), canonical(row.extension)]);
-        const blocked = printingLayoutBlock(row, { printed, status: keys.get(key), approved, requiredExtensions: allowedExtensions });
+        const legacyKey = JSON.stringify([canonical(row.article), ""]);
+        const status = availability.get(key) === "disabled" ? "disabled" :
+          keys.get(key) ?? availability.get(key) ?? availability.get(legacyKey);
+        const blocked = printingLayoutBlock(row, { printed, status, approved, requiredExtensions: allowedExtensions });
         if (blocked) return Response.json({ rejected: true, ...blocked }, { status: 409 });
       }
       return null;

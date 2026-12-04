@@ -8,12 +8,54 @@ import {
 import { createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents, readLayoutWorkflow } from "../worker/cloud/layout-workflow.js";
 import { layoutNoticeLink } from "../worker/cloud/arkadyCards.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
+import { createManagerUser } from "../worker/cloud/auth.js";
 
 const assemblyCatalog = {
   RITM_ASSEMBLY_V2_TARGET_URL: "https://assembly-v2.zinovevkirill234.chatgpt.site",
   RITM_ASSEMBLY_V2_FEED_SECRET: "4".repeat(64),
 };
 const emptyCatalog = async () => Response.json({ ok: true, entries: [] });
+
+test("the signed Printing route gives only designated employees a personal layout session", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await DB.prepare(`CREATE TABLE cloud_audit (
+    id TEXT PRIMARY KEY, at INTEGER, type TEXT, message TEXT, incident_id TEXT
+  )`).run();
+  const env = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: "a".repeat(64) };
+  const designer = await createManagerUser(DB, { username: "designer", displayName: "Кирилл Хохлов" }, "fixture");
+  const reviewer = await createManagerUser(DB, { username: "reviewer", displayName: "Константин Быков" }, "fixture");
+  const staff = await createManagerUser(DB, { username: "print_staff", displayName: "Сотрудник Печати" }, "fixture");
+  const origin = "https://zzz:8671";
+  const call = (action, { body, cookie, signed = true } = {}) => cloudApi(new Request(
+    `${origin}/api/layout-workflow-internal?action=${action}`, {
+      method: body ? "POST" : "GET",
+      headers: { origin, "content-type": "application/json",
+        ...(cookie && { cookie }), ...(signed && { authorization: `Bearer ${env.RITM_LOCAL_LAYOUT_KEY}` }) },
+      body: body && JSON.stringify(body),
+    }), env);
+  const credentials = ({ username, temporaryPin }) => ({ username, pin: temporaryPin });
+  assert.equal((await call("employee-session", { signed: false })).status, 403);
+  const denied = await call("employee-sign-in", { body: credentials(staff) });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get("set-cookie"), null);
+  const approvedReview = await call("employee-sign-in", { body: credentials(reviewer) });
+  assert.deepEqual(await approvedReview.json(), { ok: true, role: "reviewer", mustChangePin: true });
+
+  const signIn = await call("employee-sign-in", { body: credentials(designer) });
+  assert.equal(signIn.status, 200);
+  assert.deepEqual(await signIn.json(), { ok: true, role: "designer", mustChangePin: true });
+  const cookie = signIn.headers.get("set-cookie").split(";")[0];
+  assert.match(cookie, /^__Host-ritm_session=/u);
+  assert.deepEqual(await (await call("employee-session", { cookie })).json(),
+    { ok: true, role: "designer", mustChangePin: true });
+  assert.equal((await call("employee-change-pin", { cookie, body: { newPin: "48259136" } })).status, 200);
+  assert.deepEqual(await (await call("employee-session", { cookie })).json(),
+    { ok: true, role: "designer", mustChangePin: false });
+  assert.equal((await call("employee-sign-out", { cookie, body: {} })).status, 200);
+  assert.deepEqual(await (await call("employee-session", { cookie })).json(),
+    { ok: true, role: null, mustChangePin: false });
+});
 
 test("the layout list shows an unambiguous catalog code without changing an old task identity", async t => {
   const DB = new LocalD1();
@@ -238,6 +280,80 @@ test("a standalone task produces a designer request and a checked handoff withou
   assert.equal((await layoutCatalogMultiplicities(bindings, [pair])).rows[0].rollMultiple, 5);
   await assert.rejects(request(manager, input), { status: 409, code: "layout_already_approved" });
   assert.equal((await readLayoutEvents(bindings)).length, 2);
+});
+
+test("the designer transfers a batch with one file lookup and keeps failures individually retryable", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const exact = { article: "ZZ0010.A0001", extension: "CBI", expectedRevision: 1 };
+  const missing = { article: "ZZ0010.A0002", extension: "D", expectedRevision: 1 };
+  const stale = { article: "ZZ0010.A0003", extension: "G", expectedRevision: 2 };
+  const generic = { article: "ZZ0010.A0004", extension: "", expectedRevision: 1, fileExtension: "d" };
+  const resolved = { article: generic.article, extension: "D", expectedRevision: 1 };
+  const ambiguous = { article: "ZZ0010.A0005", extension: "", expectedRevision: 1 };
+  const conflicting = { article: "ZZ0010.A0006", extension: "CP", expectedRevision: 1 };
+  const calls = [];
+  let missingFixed = false;
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    RITM_LOCAL_LAYOUT_FILES: { fetch: async (target, init) => {
+      assert.equal(target, "https://ritm-layout.internal/find-batch");
+      assert.equal(init.method, "POST");
+      const { rows } = JSON.parse(init.body);
+      calls.push(rows);
+      return Response.json({ rows: rows.map(({ article, extension }) => {
+        if (article === missing.article && !missingFixed) return { found: false };
+        if (article === ambiguous.article) return { found: false, ambiguous: true };
+        return { found: true, extension, path: String.raw`\\ZZZ\печать\Бокс` + `\\${article}(${extension}).cdr` };
+      }) });
+    } },
+  };
+  const manager = { id: "manager", role: "manager", displayName: "Руководитель" };
+  const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
+  const reviewer = { id: "reviewer", role: "manager", displayName: "Константин Быков" };
+  const source = { kind: "standalone", id: "legacy-batch", name: "Без поставки" };
+  await createLayoutRequests(bindings, { requestId: "batch-fixture", source,
+    rows: [exact, missing, stale, generic, resolved, ambiguous, conflicting] }, { actor: manager });
+
+  const invoke = (principal, input) => localLayoutApi({ bindings, principal, input,
+    url: new URL("https://zzz:8671/api/layout-workflow") });
+  const handoff = (principal, rows) => invoke(principal, { action: "handoff-batch", rows });
+  await assert.rejects(handoff(manager, [exact]), { status: 403 });
+  await assert.rejects(handoff(reviewer, [exact]), { status: 403 });
+  await assert.rejects(handoff(designer, []), { status: 400 });
+  await assert.rejects(handoff(designer, Array.from({ length: 61 }, () => exact)), { status: 400 });
+  assert.deepEqual(calls, []);
+
+  const duplicate = { ...exact, article: exact.article.toLowerCase(), extension: "cbi" };
+  const response = await handoff(designer, [exact, missing, stale, generic, ambiguous, conflicting, duplicate,
+    { ...conflicting, expectedRevision: 2 }, null, resolved]);
+  assert.equal(response.ok, true);
+  assert.deepEqual(response.rows.map(row => row.ok), [true, false, false, true, false, false, true, false, false, true]);
+  assert.equal(response.rows[0].task.status, "review");
+  assert.deepEqual(response.rows[0], response.rows[6]);
+  assert.match(response.rows[1].message, /не найден/iu);
+  assert.match(response.rows[2].message, /состояние задания изменилось/iu);
+  assert.equal(response.rows[3].extension, "");
+  assert.equal(response.rows[3].task.extension, "D");
+  assert.equal(response.rows[3].reused, true);
+  assert.equal(response.rows[3].task.id, response.rows[9].task.id);
+  assert.match(response.rows[4].message, /несколько файлов/iu);
+  assert.match(response.rows[5].message, /разные версии/iu);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].filter(row => row.article === exact.article).length, 1);
+  assert.equal(calls[0].filter(row => row.article === generic.article).length, 1);
+  const reviewEvents = async () => (await readLayoutEvents(bindings)).filter(event => event.kind === "review");
+  assert.deepEqual((await reviewEvents()).map(event => event.articles[0].article).sort(), [exact.article, generic.article]);
+
+  await handoff(designer, [exact, generic]);
+  assert.equal((await invoke(designer, { ...exact, action: "handoff" })).task.status, "review");
+  assert.equal(calls.length, 1);
+  assert.equal((await reviewEvents()).length, 2);
+
+  missingFixed = true;
+  assert.equal((await handoff(designer, [missing])).rows[0].task.status, "review");
+  assert.deepEqual(calls[1], [{ article: missing.article, extension: missing.extension }]);
+  assert.equal((await reviewEvents()).length, 3);
 });
 
 test("a standalone batch groups new work and links pending tasks without repeating notifications", async t => {

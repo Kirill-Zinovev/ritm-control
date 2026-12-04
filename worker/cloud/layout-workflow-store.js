@@ -1,4 +1,5 @@
 import { CloudError } from "./access.js";
+import { layoutAvailabilityFields, layoutAvailabilityFrom, layoutAvailabilityJoin, layoutAvailabilitySchema } from "./layoutCatalogAvailability.js";
 
 export const designExtensions = Object.freeze(["CB", "CBI", "CP", "CPB", "D", "G", "XPA"]);
 
@@ -38,7 +39,7 @@ const tables = [
 ];
 
 export async function installLayoutWorkflow(db) {
-  await db.batch(tables.map(sql => db.prepare(sql)));
+  await db.batch([...tables, layoutAvailabilitySchema].map(sql => db.prepare(sql)));
 }
 
 export function layoutDb(bindings) {
@@ -87,6 +88,7 @@ export function taskFrom(row) {
     approvedAt: row.approved_at ?? null,
     comment: row.comment, commentBy: row.comment_by, updatedAt: row.updated_at,
     updatedBy: row.updated_by, sources: JSON.parse(row.sources || "[]"),
+    ...(row.availability_revision && layoutAvailabilityFrom(row)),
   };
 }
 
@@ -128,13 +130,14 @@ export async function readLayoutWorkflow(bindings, { source, search, tasksOnly =
       AND s.extension=w.extension AND s.kind=? AND s.source_id=?)`;
     args.push(source.kind, field(source.id, 240, "Источник"));
   }
-  const base = `SELECT w.*, ${sourcesSql} AS sources, ${workflowDatesSql} FROM ritm_layout_workflow w
-    WHERE (instr(article,?)>0 OR instr(extension,?)>0)`;
-  const tasksQuery = db.prepare(base + " AND source='manual'" + filter + " ORDER BY updated_at DESC,article,extension").bind(...args);
+  const base = `SELECT w.*, ${sourcesSql} AS sources, ${workflowDatesSql}, ${layoutAvailabilityFields}
+    FROM ritm_layout_workflow w ${layoutAvailabilityJoin}
+    WHERE (instr(w.article,?)>0 OR instr(w.extension,?)>0)`;
+  const tasksQuery = db.prepare(base + " AND w.source='manual'" + filter + " ORDER BY w.updated_at DESC,w.article,w.extension").bind(...args);
   if (tasksOnly) return { tasks: (await tasksQuery.all()).results.map(taskFrom) };
   const [tasks, catalog] = await db.batch([
     tasksQuery,
-    db.prepare(base + " AND status='approved' ORDER BY article,extension").bind(needle, needle),
+    db.prepare(base + " AND w.status='approved' ORDER BY w.article,w.extension").bind(needle, needle),
   ]);
   return { tasks: tasks.results.map(taskFrom), catalog: catalog.results.map(taskFrom) };
 }
@@ -146,15 +149,17 @@ export async function lookupApprovedLayouts(bindings, pairs) {
   const keys = pairs.map(row => layoutPair(row, true));
   const { results } = await db.prepare(`WITH keys AS (
     SELECT key idx,value->>'$.article' article,value->>'$.extension' extension FROM json_each(?))
-    SELECT w.*,k.idx,${sourcesSql} AS sources,${workflowDatesSql} FROM keys k LEFT JOIN ritm_layout_workflow w ON
+    SELECT w.*,k.idx,${sourcesSql} AS sources,${workflowDatesSql},${layoutAvailabilityFields} FROM keys k LEFT JOIN ritm_layout_workflow w ON
     w.article=k.article AND w.extension=coalesce(
       (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension=k.extension),
       (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension='' AND e.status='approved'))
+    ${layoutAvailabilityJoin}
     ORDER BY k.idx`).bind(JSON.stringify(keys)).all();
   return results.map(row => {
     const item = row.article == null ? null : taskFrom(row);
     return { ...keys[row.idx], task: item?.source === "manual" ? item : null,
-      approved: item?.status === "approved" ? item : null };
+      approved: item?.status === "approved" && !item.disabled ? item : null,
+      ...(item?.disabled && { disabled: item }) };
   });
 }
 

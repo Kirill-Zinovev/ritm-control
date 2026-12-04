@@ -32,7 +32,7 @@ import { runLocalCatalogRouteTick, validLocalCatalogRouteReplay } from "./localC
 import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
 import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, layoutWorkflowEnabled,
-  localLayoutApi, readLayoutWorkspace, requestSourceLayouts,
+  localLayoutApi, printingLayoutCatalog, readLayoutWorkspace, requestSourceLayouts,
 } from "./localLayoutWorkflow.js";
 import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory } from "./localStocks.js";
 import { localPrintingRevision } from "./local-printing-state.mjs";
@@ -74,6 +74,7 @@ import { runArkadyCutReminders } from './arkadyCutReminders.js';
 import { localBitrixConfig, localBitrixSettings, localBitrixSetup, localBitrixTestNotification } from './arkadyLocalBitrix.js';
 import { runLocalArkady } from './arkadyLocalWatch.js';
 import { listBitrixRecipients, readBitrixRecipient } from './bitrixRecipients.js';
+import { layoutEmployeeAccess } from './layoutEmployeeAccess.js';
 import { drainProductionTaskReminders, normalizeProductionTaskReminder, TASK_REMINDER_KIND } from './productionTaskReminders.js';
 import { productionTaskReminderVerifier } from './productionTaskReminderChecks.js';
 
@@ -657,6 +658,16 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     if (path === "/api/layout-workflow-internal") {
       if (!layoutWorkflowEnabled(bindings)) throw localRouteUnavailable();
       requireMaintenance(request, bindings, "RITM_LOCAL_LAYOUT_KEY");
+      const action = url.searchParams.get("action");
+      if (["employee-session", "employee-sign-in", "employee-sign-out", "employee-change-pin"].includes(action)) {
+        methods(request, [action === "employee-session" ? "GET" : "POST"]);
+        return await layoutEmployeeAccess(request, bindings, action);
+      }
+      if (action === "printing-catalog") {
+        methods(request, ["GET", "POST"]);
+        const input = request.method === "POST" ? await readJson(request, 4096) : null;
+        return json(await printingLayoutCatalog({ bindings, url, input, fetcher }));
+      }
       if (url.searchParams.get("action") === "box-observer") {
         methods(request, ["GET"]);
         return json({ ...await readLayoutWorkspace(bindings, url, "observer", fetcher), access: "box" });

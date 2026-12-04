@@ -333,7 +333,7 @@ async function loginOwnerWithPin(bindings, username, pin, now) {
   return setCookie(response, sessionCookie(token, SESSION_MS / 1000, OWNER_COOKIE));
 }
 
-export async function loginWithPin(request, bindings, now = Date.now()) {
+export async function loginWithPin(request, bindings, now = Date.now(), { managerAllowed } = {}) {
   assertSameOrigin(request);
   const input = await readJson(request, 2048).catch((error) => {
     if (error instanceof CloudError) throw error;
@@ -341,7 +341,8 @@ export async function loginWithPin(request, bindings, now = Date.now()) {
   });
   if (!input || typeof input !== "object") throw new CloudError("invalid_json", "Не удалось прочитать запрос.", 400);
   const username = normalizeUsername(input.username);
-  if (typeof input.pin === "string" && /^\d{4}$/.test(input.pin)) return loginOwnerWithPin(bindings, username, input.pin, now);
+  if (!managerAllowed && typeof input.pin === "string" && /^\d{4}$/.test(input.pin))
+    return loginOwnerWithPin(bindings, username, input.pin, now);
   const pin = requirePin(input.pin);
   const { DB: db } = bindings;
   await ensureAuthSchema(db);
@@ -364,6 +365,8 @@ export async function loginWithPin(request, bindings, now = Date.now()) {
     if (failure?.locked_until > now) throw new CloudError("login_rate_limited", "Слишком много попыток. Попробуйте ещё раз через 15 минут.", 429);
     throw new CloudError("login_invalid", "Неверный логин или PIN.", 401);
   }
+  if (managerAllowed && !managerAllowed(user.display_name))
+    throw new CloudError("layout_employee_required", "Используйте личную учётную запись дизайнера или проверяющего.", 403);
   const token = encode64url(randomBytes(32));
   const tokenHash = await sha256(token);
   await db.batch([

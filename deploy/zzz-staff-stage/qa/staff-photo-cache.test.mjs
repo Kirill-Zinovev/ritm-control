@@ -112,16 +112,20 @@ test("the local printing workspace hides links to imported sheet rows",async t =
   assert.deepEqual((await response.json()).rows,[expected]);
 });
 
-test("a layout image can be read with a valid Box session", async t => {
-  const { media } = await fixture(t);
-  const roll = await fixture(t, { department: "roll" });
+test("layout images are available to validated Printing departments only", async t => {
   const main = new Request("https://zzz:8671/api/layout-workflow?view=photo");
   const printing = new Request(origin + "/api/printing-layouts?view=photo", { headers: { cookie } });
-  assert.equal((await media.layoutPhoto(main, "WB_ONLY")).status, 404);
-  assert.equal((await roll.media.layoutPhoto(main, "WB_ONLY", printing)).status, 404);
-  const response = await media.layoutPhoto(main, "WB_ONLY", printing);
-  assert.equal(response.status, 200);
-  assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+  for (const department of ["box", "roll", "cutter"]) {
+    const { media } = await fixture(t, { department });
+    const response = await media.layoutPhoto(main, "WB_ONLY", printing);
+    assert.equal(response.status, 200, department);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+    assert.equal((await media.layoutPhoto(main, "WB_ONLY")).status, 404);
+  }
+  for (const department of [null, "unknown"]) {
+    const { media } = await fixture(t, { department });
+    assert.equal((await media.layoutPhoto(main, "WB_ONLY", printing)).status, 404);
+  }
 });
 
 test("layout images use catalog aliases and uniquely linked corrections", async t => {
