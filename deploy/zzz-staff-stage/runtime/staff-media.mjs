@@ -104,7 +104,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   let printDb;
   try { printDb = new DatabaseSync(filenames.printing,{readOnly:true}); }
   catch (e) { db.close(); throw e; }
-  const indexed = new Map(), gallery = new Map(), layoutPhotos = new Map();
+  const indexed = new Map(), gallery = new Map();
+  const layoutPrimaryPhotos = new Map(), layoutAliasPhotos = new Map();
   let updated = -Infinity, revision = null;
   const record = (namespace,id) => records.get(namespace + "/" + id);
   function lookupUrl(raw) {
@@ -124,6 +125,14 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   }
   const normalizeSku = sku => sku.trim().normalize("NFC").toUpperCase();
   const catalogKey = (market,store,sku) => JSON.stringify([market,store,normalizeSku(sku)]);
+  function indexLayoutPhoto({ sku, skus, retired }, image) {
+    if (!image || retired) return;
+    for (const article of skus) {
+      const index = article === sku ? layoutPrimaryPhotos : layoutAliasPhotos;
+      const prior = index.get(article);
+      index.set(article, prior === false || prior && prior.sha !== image.sha ? false : image);
+    }
+  }
   function refresh() {
     if (Date.now() - updated < 5000) return;
     const meta = db.prepare(`SELECT
@@ -143,7 +152,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
         bytesIndex.set(sha256,item);
       }
     }
-    indexed.clear(); gallery.clear(); layoutPhotos.clear();
+    indexed.clear(); gallery.clear(); layoutPrimaryPhotos.clear(); layoutAliasPhotos.clear();
     const photoIds = new Set();
     for (const row of db.prepare(`SELECT p.import_id,p.photo_id,p.data FROM av2_catalog_photos p
       JOIN av2_catalog_imports i ON i.id=p.import_id WHERE i.state='active'`).iterate()) {
@@ -165,20 +174,17 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       const data = JSON.parse(row.data);
       const candidate = [data.photoUrl,...photos(data.photo)].map(lookupUrl).find(Boolean) ||
         (photoIds.has(data.photoId) && gallery.get(JSON.stringify([row.import_id,data.photoId]))?.find(Boolean));
-      if (candidate) {
-        const key = normalizeSku(row.sku);
-        const prior = layoutPhotos.get(key);
-        layoutPhotos.set(key, prior === false || prior && prior.sha !== candidate.sha ? false : candidate);
-      }
       const aliases = Array.isArray(data.aliases) ? data.aliases : [];
       const skus = new Set([row.sku,...aliases].filter(v => typeof v === "string" && v.trim()).map(normalizeSku));
       // If a supply omits its store, only an unambiguous card in its marketplace can supply a photo.
       const scopes = new Set(["",String(row.store || "")]);
+      const card = {market:row.market,scopes,skus,sku:normalizeSku(row.sku),candidate,retired:!!data.retiredIdentity};
+      indexLayoutPhoto(card,candidate);
       for (const sku of skus) {
         const override = manual.get(sku);
         // Legacy manual photo corrections have no marketplace or store. An explicit
         // card or alias across the entire directory must identify exactly one card.
-        if (override) { override.matches++; override.card={market:row.market,scopes,skus}; }
+        if (override) { override.matches++; override.card=card; }
       }
       for (const sku of skus) for (const store of scopes) {
         const ck = catalogKey(row.market,store,sku);
@@ -188,6 +194,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     for (const correction of manual.values()) {
       if (correction?.matches !== 1) continue;
       const {card,image} = correction;
+      if (!card.candidate) indexLayoutPhoto(card,image);
       for (const alias of card.skus) for (const store of card.scopes) {
         const ck = catalogKey(card.market,store,alias);
         // Null is one matching card without a photo; false is an ambiguous key.
@@ -291,7 +298,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     if (!mainRole && (!printingRequest || await imageRole("printing", printingRequest) !== "box"))
       return new Response(null, { status: 404, headers: localHeader });
     refresh();
-    return serve(layoutPhotos.get(normalizeSku(article)), req);
+    const sku = normalizeSku(article);
+    return serve(layoutPrimaryPhotos.get(sku) ?? layoutAliasPhotos.get(sku), req);
   }
   function catalogThumbnail(entry) {
     if (!entry || typeof entry.sku !== "string" || typeof entry.importId !== "string") return;

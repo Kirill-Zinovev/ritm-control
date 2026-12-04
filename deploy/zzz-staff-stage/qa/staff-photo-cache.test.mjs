@@ -75,7 +75,8 @@ async function fixture(t,{cache=true,fetchSource,role="manager",department="box"
     a.prepare("INSERT INTO av2_source_photos VALUES(?,?,?)").run(external,"NATIVE",source);
   } finally { a.close(); p.close(); }
   media = await staffMedia({stageRoot:root,filenames,key:Buffer.alloc(32,3),fetchSource,
-    getBucket:async()=>({get:async key=>key==="catalog/images/"+hash(other) ? {size:png.length,arrayBuffer:async()=>png} : null}),
+    getBucket:async()=>({get:async key=>[`catalog/images/${hash(other)}`, `catalog/media/${hash(png)}`].includes(key)
+      ? {size:png.length,arrayBuffer:async()=>png} : null}),
     fetchWorker:async app=>Response.json(app === "main" ? {authorized:true,role:"manager"} :
       app === "assembly" ? {role} : {department})});
   async function rows(articles,supply="spb") {
@@ -84,7 +85,7 @@ async function fixture(t,{cache=true,fetchSource,role="manager",department="box"
     return (await (await media.decorate("printing",request,Response.json({rows}))).json()).rows;
   }
   const image = (url,identity=cookie,method="GET") => media.image("printing",new Request(new URL(url,origin),{method,headers:{cookie:identity}}));
-  return {media,rows,image,cachedFile};
+  return {media,rows,image,cachedFile,filenames};
 }
 
 test("local photos retain exact supply, marketplace, store and unambiguous aliases",async t => {
@@ -119,6 +120,42 @@ test("a layout image can be read with a valid Box session", async t => {
   assert.equal((await media.layoutPhoto(main, "WB_ONLY")).status, 404);
   assert.equal((await roll.media.layoutPhoto(main, "WB_ONLY", printing)).status, 404);
   const response = await media.layoutPhoto(main, "WB_ONLY", printing);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+});
+
+test("layout images use catalog aliases and uniquely linked corrections", async t => {
+  const { media } = await fixture(t);
+  const main = new Request("https://zzz:8671/api/layout-workflow?view=photo");
+  const printing = new Request(origin + "/api/printing-layouts?view=photo", { headers: { cookie } });
+  for (const article of ["MATCH", "CORRECTED", "CORRECTED(OZ)"]) {
+    const response = await media.layoutPhoto(main, article, printing);
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
+  }
+  for (const article of ["SHARED", "MISSING"]) {
+    assert.equal((await media.layoutPhoto(main, article, printing)).status, 404);
+  }
+});
+
+test("an already open layout can read a photo added later to its catalog card", async t => {
+  const { media, filenames } = await fixture(t);
+  t.mock.timers.enable({ apis: ["Date"] });
+  const main = new Request("https://zzz:8671/api/layout-workflow?view=photo");
+  const printing = new Request(origin + "/api/printing-layouts?view=photo", { headers: { cookie } });
+  assert.equal((await media.layoutPhoto(main, "ADDED_LATER", printing)).status, 404);
+
+  const assembly = new DatabaseSync(filenames.assembly);
+  try {
+    const photoId = hash(png);
+    assembly.prepare("INSERT INTO av2_catalog_media VALUES (?)").run(photoId);
+    assembly.prepare("INSERT INTO av2_catalog_products VALUES (?)").run(new Date().toISOString());
+    assembly.prepare("INSERT INTO av2_resolved_catalog_entries VALUES ('WB','1','ADDED_LATER','current',?)")
+      .run(JSON.stringify({ photoUrl: "/api/catalog/media?sha256=" + photoId }));
+  } finally { assembly.close(); }
+  t.mock.timers.tick(5001);
+
+  const response = await media.layoutPhoto(main, "ADDED_LATER", printing);
   assert.equal(response.status, 200);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
 });
