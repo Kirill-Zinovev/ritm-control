@@ -36,6 +36,7 @@ export function PrintingTheme({configured, requestAccess}) {
   const dialog = useRef(null);
   const pending = useRef(null);
   const wave = useRef(null);
+  const requestedTheme = useRef(null);
   const heading = useRef(null);
   const titleId = useId();
   const current = preview ?? theme;
@@ -65,6 +66,7 @@ export function PrintingTheme({configured, requestAccess}) {
     pending.current?.abort();
     pending.current = null;
     wave.current?.skipTransition();
+    requestedTheme.current = null;
     setBusy(false);
     setUnlocked(false);
     setPreview(null);
@@ -72,6 +74,7 @@ export function PrintingTheme({configured, requestAccess}) {
   }
 
   function chooseTheme(next, control) {
+    requestedTheme.current = next;
     setError('');
     wave.current?.skipTransition();
     if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -130,9 +133,10 @@ export function PrintingTheme({configured, requestAccess}) {
   }
 
   function save() {
+    const selected = requestedTheme.current ?? current;
     try {
-      localStorage.setItem(themeKey, current);
-      setTheme(current);
+      localStorage.setItem(themeKey, selected);
+      setTheme(selected);
       setPreview(null);
       dialog.current?.close();
     } catch {
