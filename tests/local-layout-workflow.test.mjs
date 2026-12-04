@@ -3,7 +3,7 @@ import test from "node:test";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
 import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, localLayoutApi,
-  requestSourceLayouts,
+  readLayoutWorkspace, requestSourceLayouts,
 } from "../worker/cloud/localLayoutWorkflow.js";
 import { createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents, readLayoutWorkflow } from "../worker/cloud/layout-workflow.js";
 import { layoutNoticeLink } from "../worker/cloud/arkadyCards.js";
@@ -14,6 +14,34 @@ const assemblyCatalog = {
   RITM_ASSEMBLY_V2_FEED_SECRET: "4".repeat(64),
 };
 const emptyCatalog = async () => Response.json({ ok: true, entries: [] });
+
+test("the layout list shows an unambiguous catalog code without changing an old task identity", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", ...assemblyCatalog };
+  const source = { kind: "standalone", id: "old-request", name: "Без поставки" };
+  const rows = [{ article: "OLD.A0001", extension: "" }, { article: "OLD.A0002", extension: "" },
+    { article: "OLD.A0003", extension: "CBI" }];
+  await createLayoutRequests(bindings, { requestId: "old-layouts", source, rows }, { actor: { id: "manager", role: "manager" } });
+  const fetcher = async (_url, init) => {
+    const { market, articles } = JSON.parse(init.body);
+    assert.deepEqual(articles, ["OLD.A0001", "OLD.A0002"]);
+    return Response.json({ ok: true, entries: [
+      { article: "OLD.A0001", printExtension: "cpb" },
+      { article: "OLD.A0002", printExtension: market === "OZON" ? "CBI" : "D" },
+    ] });
+  };
+  const url = new URL("https://zzz:8671/api/layout-workflow");
+  const workspace = await readLayoutWorkspace(bindings, url, "observer", fetcher);
+  assert.deepEqual(workspace.rows.map(row => [row.id, row.extension, row.catalogExtension]), [
+    ['["OLD.A0001",""]', "", "CPB"], ['["OLD.A0002",""]', "", undefined],
+    ['["OLD.A0003","CBI"]', "CBI", undefined],
+  ]);
+  const offline = await readLayoutWorkspace(bindings, url, "observer", async () => { throw new Error("offline"); });
+  assert.deepEqual(offline.rows.map(row => row.catalogExtension), [undefined, undefined, undefined]);
+  assert.equal((await readLayoutEvents(bindings)).length, 1);
+});
 
 test("the confirmed sheet seed and role-scoped layout actions work in the local app", async t => {
   const db = new LocalD1();

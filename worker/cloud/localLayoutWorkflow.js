@@ -151,13 +151,13 @@ function standalonePair(input) {
   return pair;
 }
 
-async function standaloneRouting(bindings, pairs, fetcher) {
-  const keys = [...new Set(pairs.filter(pair => !isDesignExtension(pair.extension)).map(pair => pair.article))];
+async function catalogExtensionsFor(bindings, articles, fetcher, options) {
+  const keys = [...new Set(articles)];
   const catalog = new Map();
   for (let offset = 0; offset < keys.length; offset += 500) {
-    const articles = keys.slice(offset, offset + 500);
+    const batch = keys.slice(offset, offset + 500);
     const markets = await Promise.all(["OZON", "WB"].map(market =>
-      readAssemblyProductionCatalog(bindings, market, articles, fetcher)));
+      readAssemblyProductionCatalog(bindings, market, batch, fetcher, options)));
     for (const entry of markets.flat()) {
       const article = canonical(entry.article);
       const extensions = catalog.get(article) || new Set();
@@ -166,6 +166,14 @@ async function standaloneRouting(bindings, pairs, fetcher) {
       catalog.set(article, extensions);
     }
   }
+  return catalog;
+}
+
+const confirmedCatalogExtension = extensions => extensions?.size === 1 ? [...extensions][0] : "";
+
+async function standaloneRouting(bindings, pairs, fetcher) {
+  const catalog = await catalogExtensionsFor(bindings, pairs.filter(pair => !isDesignExtension(pair.extension))
+    .map(pair => pair.article), fetcher);
   const eligible = [], skipped = [];
   for (const pair of pairs) {
     const extensions = catalog.get(pair.article);
@@ -181,7 +189,7 @@ async function standaloneRouting(bindings, pairs, fetcher) {
       eligible.push({ ...pair, catalogMissing: true });
       continue;
     }
-    const extension = pair.extension || (extensions.size === 1 ? [...extensions][0] : "");
+    const extension = pair.extension || confirmedCatalogExtension(extensions);
     if (isDesignExtension(extension)) eligible.push({ ...pair, extension });
     else skipped.push({ ...pair, extension, reason: extension ? "disallowed" : "extension_unresolved" });
   }
@@ -315,21 +323,27 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
     return layoutSourceView(bindings, current, printingUrl);
   }
   return {
-    ...await readLayoutWorkspace(bindings, url, actor.role === "manager" ? "observer" : actor.role),
+    ...await readLayoutWorkspace(bindings, url, actor.role === "manager" ? "observer" : actor.role, fetcher),
     canCreate: true,
     canEditApproved: true,
   };
 }
 
-export async function readLayoutWorkspace(bindings, url, role) {
+export async function readLayoutWorkspace(bindings, url, role, fetcher) {
   const view = url.searchParams.get("view");
   const { tasks, catalog } = await readLayoutWorkflow(bindings, { search: url.searchParams.get("q") || "" });
+  const rows = view === "catalog" ? catalog : tasks.filter(isDesignTask);
+  const missing = rows.filter(row => row.source === "manual" && !row.extension).map(row => row.article);
+  const extensions = await catalogExtensionsFor(bindings, missing, fetcher, { timeout: 2500 }).catch(() => new Map());
   return {
     ok: true, role,
-    rows: (view === "catalog" ? catalog : tasks.filter(isDesignTask)).map(row => ({
-      ...row, status: row.status || "approved",
-      photoUrl: "/api/printing-layouts?view=photo&article=" + encodeURIComponent(row.article),
-    })),
+    rows: rows.map(row => {
+      const catalogExtension = !row.extension && confirmedCatalogExtension(extensions.get(row.article));
+      return {
+        ...row, status: row.status || "approved", ...(catalogExtension && { catalogExtension }),
+        photoUrl: "/api/printing-layouts?view=photo&article=" + encodeURIComponent(row.article),
+      };
+    }),
   };
 }
 

@@ -659,7 +659,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       requireMaintenance(request, bindings, "RITM_LOCAL_LAYOUT_KEY");
       if (url.searchParams.get("action") === "box-observer") {
         methods(request, ["GET"]);
-        return json({ ...await readLayoutWorkspace(bindings, url, "observer"), access: "box" });
+        return json({ ...await readLayoutWorkspace(bindings, url, "observer", fetcher), access: "box" });
       }
       if (request.method === "GET") return json(await layoutPrintingStatuses(bindings, new CloudStore(bindings.DB)));
       methods(request, ["POST"]);
