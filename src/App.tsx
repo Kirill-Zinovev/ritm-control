@@ -72,6 +72,7 @@ import { WarehouseDashboard, type WarehouseView } from "./WarehouseDashboard";
 import { useLiveWarehouse } from "./liveWarehouse";
 import { printingSnapshotTime } from "./printingSnapshotRefresh";
 import { RitmBackdrop } from "./RitmBackdrop";
+import { MainTheme } from "./MainTheme";
 import { useCloudAuth } from "./CloudAuth";
 import { localAssemblyUrl, localPrintingDepartmentUrls, localPrintingUrl } from "./localRitmLinks";
 import { ManagerAccessPanel } from "./ManagerAccessPanel";
@@ -1111,10 +1112,11 @@ function AppShell() {
             </div>
             {page !== "help" && <p>{page === "stock" && stockView !== "stock" ? "Короба «RITM Сборка» и их состав по поставкам" : SUBTITLES[page]}</p>}
           </div>
-          {page !== "help" && page !== "intelligence" &&
-            page !== "assembly" &&
-            page !== "production" && page !== "machines" && page !== "stock" && page !== "arkady" && page !== "printing-parameters" && (
-              <div className="header-controls">
+          <div className="header-controls">
+            {page !== "help" && page !== "intelligence" &&
+              page !== "assembly" && page !== "production" && page !== "machines" &&
+              page !== "stock" && page !== "arkady" && page !== "printing-parameters" && (
+              <>
                 <div
                   className="segments"
                   role="group"
@@ -1142,8 +1144,10 @@ function AppShell() {
                     }}
                   />
                 </label>
-              </div>
+              </>
             )}
+            {!(page === "printing" && printerProfileId && activePrinterProfile) && <MainTheme />}
+          </div>
         </header>
         {page !== "help" && page !== "intelligence" && page !== "assembly" && page !== "machines" && page !== "arkady" && page !== "printing-parameters" && (
           <div className="context-bar">
@@ -1342,6 +1346,7 @@ function AppShell() {
             records={printerProfileRecords}
             selectedDate={date}
             demo={mode === "demo"}
+            themeControl={<MainTheme />}
             onBack={() => {
               setPrinterProfileId(null);
               setPrinter("all");

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -490,12 +490,14 @@ export function PrinterProfilePage({
   records,
   selectedDate,
   demo = false,
+  themeControl,
   onBack,
 }: {
   employee: Employee;
   records: PrinterRecord[];
   selectedDate: string;
   demo?: boolean;
+  themeControl?: ReactNode;
   onBack: () => void;
 }) {
   const [date, setDate] = useState(selectedDate);
@@ -536,9 +538,12 @@ export function PrinterProfilePage({
         >
           <ArrowLeft size={17} /> К списку печатников
         </button>
-        <span className="employee-source-pill">
-          {demo ? "Демонстрационные данные" : "Источник: журнал выпуска"}
-        </span>
+        <div className="header-controls profile-header-controls">
+          <span className="employee-source-pill">
+            {demo ? "Демонстрационные данные" : "Источник: журнал выпуска"}
+          </span>
+          {themeControl}
+        </div>
       </div>
       <div className="printer-profile-title">
         <div className="printer-profile-avatar">
