@@ -5,12 +5,12 @@ const cookieNames = {
   main: ["__Host-ritm_session", "__Host-ritm_owner_session"],
   assembly: ["__Host-av2-workplace", "__Host-av2-manager", "__Host-av2-manager-link"],
   printing: ["__Host-ritm-print-d1"],
-  layouts: ["__Host-ritm_session"],
+  layouts: ["__Host-ritm_layout_designer"],
 };
 const requestHeaders = ["accept", "content-type", "origin", "range", "if-none-match", "if-modified-since", "sec-fetch-site"];
 const responseHeaders = ["content-type", "content-disposition", "content-range", "accept-ranges", "last-modified", "retry-after"];
 const printApis = new Set(["/api/printing-access", "/api/printing-workspace", "/api/printing-write", "/api/printing-cutter", "/api/printing-cutter/work", "/api/printing-fbs-fbo", "/api/printing-layouts"]);
-const layoutAuthViews = new Set(["employee-session", "employee-sign-in", "employee-sign-out", "employee-change-pin"]);
+const layoutAuthViews = new Set(["employee-session", "employee-sign-in", "employee-sign-out"]);
 const internalMain = /^\/api\/(?:assembly-v2|cloud|bridge|agent|machine-layout-photos)(?:\/|$)|^\/api\/(?:printing-workspace-(?:feed|write)|layout-workflow-internal)$/;
 const internalAssembly = /^\/api\/(?:ritm|backup|legacy|assembly-v2)(?:\/|$)|^\/api\/access\/link(?:\/|$)/;
 const policy = "default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob:; base-uri 'self'; form-action 'self'";

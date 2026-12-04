@@ -283,7 +283,8 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
 }) {
   const url = new URL(req.url);
   const view = url.searchParams.get("view");
-  if (["employee-session", "employee-sign-in", "employee-sign-out", "employee-change-pin"].includes(view)) {
+  const designCookie = headers.get("cookie")?.startsWith("__Host-ritm_layout_designer=") ? headers.get("cookie") : "";
+  if (["employee-session", "employee-sign-in", "employee-sign-out"].includes(view)) {
     const method = view === "employee-session" ? "GET" : "POST";
     if (req.method !== method) return Response.json({ ok: false }, { status: 405 });
     let payload;
@@ -295,7 +296,7 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
       try { payload = await req.json(); }
       catch { return Response.json({ message: "Не удалось прочитать данные входа." }, { status: 400 }); }
     }
-    return layoutService(method, "?action=" + view, payload, headers.get("cookie") || "");
+    return layoutService(method, "?action=" + view, payload, designCookie, headers.get("cf-connecting-ip"));
   }
   if (view === "status") {
     if (req.method !== "GET") return Response.json({ ok: false }, { status: 405 });
@@ -311,22 +312,32 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
     if (req.method !== "GET") return new Response(null, { status: 405 });
     const printingRequest = layoutPrintingCookie
       ? new Request(url, { headers: { cookie: layoutPrintingCookie } }) : undefined;
-    return media.layoutPhoto(new Request(target, { headers }), url.searchParams.get("article"), printingRequest);
+    const designer = designCookie && (await (await layoutService("GET", "?action=employee-session",
+      undefined, designCookie)).json().catch(() => null))?.role === "designer";
+    return media.layoutPhoto(new Request(target, { headers }), url.searchParams.get("article"), printingRequest, designer);
   }
   if (req.method === "POST") {
     if (headers.get("origin") !== url.origin) return Response.json({ ok: false }, { status: 403 });
     headers.set("origin", target.origin);
   }
   const wire = { method: req.method, headers, ...(req.method === "POST" && { body: await req.arrayBuffer() }) };
-  let response = await fetchWorker("main", new Request(target, wire));
+  let update;
+  if (req.method === "POST") {
+    try { update = JSON.parse(new TextDecoder().decode(wire.body)); } catch { /* Upstream handles invalid data. */ }
+  }
+  let response;
+  if (designCookie && (req.method === "GET" || update)) {
+    const query = new URLSearchParams(target.search);
+    query.set("action", "printing-designer");
+    response = await layoutService(req.method, "?" + query, update, designCookie);
+  } else {
+    response = await fetchWorker("main", new Request(target, wire));
+  }
   if (response.status === 401 && layoutPrintingCookie) {
-    let update;
-    if (req.method === "POST") {
-      try { update = JSON.parse(new TextDecoder().decode(wire.body)); } catch { /* Keep the native response. */ }
-    }
-    if (req.method === "GET" || ["edit-approved", "set-availability"].includes(update?.action)) {
+    const review = ["approve", "return"].includes(update?.action);
+    if (req.method === "GET" || review || ["edit-approved", "set-availability", "set-availability-batch"].includes(update?.action)) {
       const current = await printingSession(fetchWorker, url, layoutPrintingCookie);
-      if (["box", "roll", "cutter"].includes(current?.department)) {
+      if (["box", "roll", "cutter"].includes(current?.department) && (!review || current.department === "box")) {
         await response.body?.cancel();
         const query = new URLSearchParams({ action: "printing-catalog", department: current.department,
           view: view || "", q: url.searchParams.get("q") || "" });
@@ -391,7 +402,7 @@ function boxRecoveryBindings(recovery) {
 
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
   assemblyReleaseRoot, assemblyManagerToken, stockSeed,
-  retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, intervalMs = 30_000 }) {
+  retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin, intervalMs = 30_000 }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -446,6 +457,9 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const arkadyKey = hmac(keys.kpi, "staff-arkady:v1");
   const catalogRouteKey = hmac(keys.printing, "staff-catalog-route:v1");
   const layoutKey = hmac(keys.printing, "staff-layout-workflow:v1");
+  const layoutDesignerPinHash = typeof layoutDesignerPin === "string" && /^\d{4}$/u.test(layoutDesignerPin)
+    ? hmac(layoutKey, "layout-designer-pin:v1:" + layoutDesignerPin) : null;
+  layoutDesignerPin = undefined;
 
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
@@ -475,11 +489,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     return new LocalResponse(response.body, { status: response.status, headers: response.headers });
   }
 
-  function layoutService(method, query = "", payload, cookie = "") {
+  function layoutService(method, query = "", payload, cookie = "", ip) {
     return fetchWorker("main", new Request(mainOrigin + layoutInternalPath + query, {
       method,
       headers: { authorization: `Bearer ${layoutKey}`, "content-type": "application/json", origin: mainOrigin,
-        ...(cookie && { cookie }) },
+        ...(cookie && { cookie }), ...(ip && isIP(ip) && { "cf-connecting-ip": ip }) },
       ...(payload !== undefined && { body: JSON.stringify(payload) }),
     }));
   }
@@ -853,6 +867,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       RITM_LOCAL_D1_PRODUCTION: "true",
       RITM_LOCAL_ARKADY_KEY: arkadyKey,
       ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: layoutKey }),
+      ...(layoutDesignerPinHash && { RITM_LAYOUT_DESIGNER_PIN_HASH: layoutDesignerPinHash }),
       ...(printingRoute && { RITM_LOCAL_PRINTING_ROUTE_KEY: catalogRouteKey }),
       ...(stockSeed && { RITM_LOCAL_STOCK_SEED: stockSeed }),
       ...(ownerPinConfigured && { RITM_OWNER_USER_IDS: owners.join(","), RITM_OWNER_PIN_KEY: ownerPinKey }),
@@ -863,9 +878,12 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUT_FILES: async request => asLocal(await layoutFiles(request)) }),
     } });
     await Promise.all([...apps.values()].map(worker => worker.ready));
+    let designerPinConfigured = false;
     if (layoutWorkflowSeed) {
       const result = await layoutService("POST", "?action=initialize", layoutWorkflowSeed);
-      required(result.ok && (await result.json()).ok, "Не подтверждён перенос реестра макетов.");
+      const state = await result.json();
+      required(result.ok && state.ok, "Не подтверждён перенос реестра макетов.");
+      designerPinConfigured = state.designerPinConfigured === true;
     }
     [printingDb, assemblyDb] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
@@ -928,7 +946,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const stillActive=results.filter(row => row.active === 1 || row.visiblePositions === 1).length;
       return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
     }
-    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, ownerPinConfigured, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
+    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, ownerPinConfigured, designerPinConfigured,
+      cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
     await close();

@@ -14,7 +14,7 @@ function layoutNotice(event) {
   if (!presentation) {
     const [row] = event.articles;
     const item = text(row.article, 240) + (row.extension ? `(${text(row.extension, 48)})` : "");
-    return { message: `[B]Макет возвращён на доработку[/B]\nКирилл, Константин Быков вернул ${item}.\n${text(event.comment, 2000)}\n\n${action}` };
+    return { message: `[B]Макет вернули на доработку[/B]\nКирилл, проверь замечание по ${item}.\n${text(event.comment, 2000)}\n\n${action}` };
   }
   const { heading, subject, description, articles, fileName } = presentation;
   let detail = "Проверьте файл в карточке.";

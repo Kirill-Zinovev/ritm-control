@@ -74,7 +74,7 @@ import { runArkadyCutReminders } from './arkadyCutReminders.js';
 import { localBitrixConfig, localBitrixSettings, localBitrixSetup, localBitrixTestNotification } from './arkadyLocalBitrix.js';
 import { runLocalArkady } from './arkadyLocalWatch.js';
 import { listBitrixRecipients, readBitrixRecipient } from './bitrixRecipients.js';
-import { layoutEmployeeAccess } from './layoutEmployeeAccess.js';
+import { initializeLayoutDesigner, layoutDesignerPrincipal, layoutEmployeeAccess } from './layoutEmployeeAccess.js';
 import { drainProductionTaskReminders, normalizeProductionTaskReminder, TASK_REMINDER_KIND } from './productionTaskReminders.js';
 import { productionTaskReminderVerifier } from './productionTaskReminderChecks.js';
 
@@ -659,14 +659,23 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (!layoutWorkflowEnabled(bindings)) throw localRouteUnavailable();
       requireMaintenance(request, bindings, "RITM_LOCAL_LAYOUT_KEY");
       const action = url.searchParams.get("action");
-      if (["employee-session", "employee-sign-in", "employee-sign-out", "employee-change-pin"].includes(action)) {
+      if (["employee-session", "employee-sign-in", "employee-sign-out"].includes(action)) {
         methods(request, [action === "employee-session" ? "GET" : "POST"]);
         return await layoutEmployeeAccess(request, bindings, action);
       }
+      if (action === "printing-designer") {
+        methods(request, ["GET", "POST"]);
+        const principal = await layoutDesignerPrincipal(request, bindings);
+        const input = request.method === "POST" ? await readJson(request, 150000) : null;
+        if (input && !["handoff", "handoff-batch", "create-standalone", "edit-approved", "set-availability", "set-availability-batch"].includes(input.action))
+          throw new CloudError("layout_designer_action", "Проверка макетов доступна со входом Бокса.", 403);
+        return json(await localLayoutApi({ bindings, store: new CloudStore(bindings.DB),
+          url, input, principal, printingUrl: "https://zzz:8673", fetcher }));
+      }
       if (action === "printing-catalog") {
         methods(request, ["GET", "POST"]);
-        const input = request.method === "POST" ? await readJson(request, 4096) : null;
-        return json(await printingLayoutCatalog({ bindings, url, input, fetcher }));
+        const input = request.method === "POST" ? await readJson(request, 150000) : null;
+        return json(await printingLayoutCatalog({ bindings, store: new CloudStore(bindings.DB), url, input, fetcher }));
       }
       if (url.searchParams.get("action") === "box-observer") {
         methods(request, ["GET"]);
@@ -680,7 +689,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       }
       if (url.searchParams.get("action") !== "initialize") throw localRouteUnavailable();
       await initializeLocalLayouts(bindings, await readJson(request, 1500000));
-      return json({ ok: true });
+      return json({ ok: true, designerPinConfigured: await initializeLayoutDesigner(bindings) });
     }
     if (path === "/api/arkady/local-tick" && localProduction) {
       methods(request, ["POST"]);

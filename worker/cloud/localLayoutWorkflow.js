@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
-import { setLayoutAvailability } from "./layoutCatalogAvailability.js";
+import { setLayoutAvailability, setLayoutAvailabilityBatch } from "./layoutCatalogAvailability.js";
 import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
 import { handoffLayoutBatch } from "./layoutBatchReview.js";
@@ -290,6 +290,7 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
 }
 
 async function editLayoutCatalog(bindings, input, actor) {
+  if (input?.action === "set-availability-batch") return setLayoutAvailabilityBatch(bindings, input, actor);
   if (input?.action === "set-availability") {
     return { ok: true, task: await setLayoutAvailability(bindings, input, actor) };
   }
@@ -300,12 +301,50 @@ async function editLayoutCatalog(bindings, input, actor) {
   throw new CloudError("layout_employee_required", "Для этого действия войдите под своей учётной записью.", 403);
 }
 
-export async function printingLayoutCatalog({ bindings, url, input, fetcher }) {
+async function applyLocalLayoutAction(bindings, store, input, actor) {
+  if (input.action === "approve" && actor.role === "reviewer") {
+    const [current] = await lookupApprovedLayouts(bindings, [input]);
+    if (current.task?.status === "review" && current.task.revision === input.expectedRevision) {
+      const file = await findLayoutFile(bindings, input);
+      if (file.found !== true || canonical(file.path) !== canonical(current.task.filePath))
+        throw new CloudError("layout_file_changed", "Файл изменился или исчез. Верните макет Кириллу на доработку.", 409);
+      for (const source of current.task.sources) {
+        if (source.kind === "standalone") continue;
+        let entry;
+        try { entry = await sourceRows(store, bindings, source.kind, source.id); }
+        catch (error) {
+          if (error?.code === "layout_source_missing") continue;
+          throw error;
+        }
+        const waiting = entry.rows.filter(row => row.layoutMultiplicityPending === true && pairKey(row) === pairKey(input));
+        for (const row of waiting) {
+          const value = row.department === "roll" ? input.rollMultiple ?? current.task.rollMultiple
+            : input.xeroxMultiple ?? current.task.xeroxMultiple;
+          if (!Number.isSafeInteger(value) || value <= 0)
+            throw new CloudError("layout_multiple_required", "Укажите кратность для участка, где ожидают этот макет.", 400);
+        }
+      }
+    }
+  }
+  return {
+    ok: true,
+    ...await applyLayoutAction(bindings, { ...input, requestId: layoutActionId(actor, input) }, {
+      actor, findFile: pair => findLayoutFile(bindings, pair),
+    }),
+  };
+}
+
+export async function printingLayoutCatalog({ bindings, store, url, input, fetcher }) {
   const department = url.searchParams.get("department");
   if (!Object.hasOwn(printCatalogEditors, department))
     throw new CloudError("layout_employee_required", "Войдите на участок Печати.", 403);
-  if (input) return editLayoutCatalog(bindings, input, { id: "printing:" + department, name: printCatalogEditors[department] });
-  return { ...await readLayoutWorkspace(bindings, url, "observer", fetcher), access: "printing", canEditApproved: true };
+  const canReview = department === "box";
+  const actor = { id: "printing:" + department, name: printCatalogEditors[department], role: canReview ? "reviewer" : "observer" };
+  if (input) {
+    if (canReview && ["approve", "return"].includes(input.action)) return applyLocalLayoutAction(bindings, store, input, actor);
+    return editLayoutCatalog(bindings, input, actor);
+  }
+  return { ...await readLayoutWorkspace(bindings, url, actor.role, fetcher), access: "printing", canEditApproved: true, canReview };
 }
 
 export async function localLayoutApi({ bindings, store, url, input, principal, printingUrl, fetcher }) {
@@ -326,39 +365,9 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
     return layoutSourceView(bindings, current, printingUrl);
   }
   if (input) {
-    const requestId = layoutActionId(actor, input);
-    if (input.action === "edit-approved" || input.action === "set-availability")
+    if (["edit-approved", "set-availability", "set-availability-batch"].includes(input.action))
       return editLayoutCatalog(bindings, input, actor);
-    if (input.action === "approve" && actor.role === "reviewer") {
-      const [current] = await lookupApprovedLayouts(bindings, [input]);
-      if (current.task?.status === "review" && current.task.revision === input.expectedRevision) {
-        const file = await findLayoutFile(bindings, input);
-        if (file.found !== true || canonical(file.path) !== canonical(current.task.filePath))
-          throw new CloudError("layout_file_changed", "Файл изменился или исчез. Верните макет Кириллу на доработку.", 409);
-        for (const source of current.task.sources) {
-          if (source.kind === "standalone") continue;
-          let entry;
-          try { entry = await sourceRows(store, bindings, source.kind, source.id); }
-          catch (error) {
-            if (error?.code === "layout_source_missing") continue;
-            throw error;
-          }
-          const waiting = entry.rows.filter(row => row.layoutMultiplicityPending === true && pairKey(row) === pairKey(input));
-          for (const row of waiting) {
-            const value = row.department === "roll" ? input.rollMultiple ?? current.task.rollMultiple
-              : input.xeroxMultiple ?? current.task.xeroxMultiple;
-            if (!Number.isSafeInteger(value) || value <= 0)
-              throw new CloudError("layout_multiple_required", "Укажите кратность для участка, где ожидают этот макет.", 400);
-          }
-        }
-      }
-    }
-    return {
-      ok: true,
-      ...await applyLayoutAction(bindings, { ...input, requestId }, {
-        actor, findFile: pair => findLayoutFile(bindings, pair),
-      }),
-    };
+    return applyLocalLayoutAction(bindings, store, input, actor);
   }
   if (sourceKind || sourceId) {
     const current = await sourceRows(store, bindings, sourceKind, sourceId);

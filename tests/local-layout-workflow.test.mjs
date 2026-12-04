@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import test from "node:test";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
+import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
 import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, localLayoutApi,
   readLayoutWorkspace, requestSourceLayouts,
@@ -8,7 +10,8 @@ import {
 import { createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents, readLayoutWorkflow } from "../worker/cloud/layout-workflow.js";
 import { layoutNoticeLink } from "../worker/cloud/arkadyCards.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
-import { createManagerUser } from "../worker/cloud/auth.js";
+import { CloudStore } from "../worker/cloud/store.js";
+import { initializeLayoutDesigner } from "../worker/cloud/layoutEmployeeAccess.js";
 
 const assemblyCatalog = {
   RITM_ASSEMBLY_V2_TARGET_URL: "https://assembly-v2.zinovevkirill234.chatgpt.site",
@@ -16,45 +19,52 @@ const assemblyCatalog = {
 };
 const emptyCatalog = async () => Response.json({ ok: true, entries: [] });
 
-test("the signed Printing route gives only designated employees a personal layout session", async t => {
+test("the signed Design route accepts its dedicated PIN and keeps the session out of Main and review actions", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());
-  await DB.prepare(`CREATE TABLE cloud_audit (
-    id TEXT PRIMARY KEY, at INTEGER, type TEXT, message TEXT, incident_id TEXT
-  )`).run();
-  const env = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: "a".repeat(64) };
-  const designer = await createManagerUser(DB, { username: "designer", displayName: "Кирилл Хохлов" }, "fixture");
-  const reviewer = await createManagerUser(DB, { username: "reviewer", displayName: "Константин Быков" }, "fixture");
-  const staff = await createManagerUser(DB, { username: "print_staff", displayName: "Сотрудник Печати" }, "fixture");
+  await installLayoutWorkflow(DB);
+  const key = "a".repeat(64), pin = "1258";
+  const env = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: key,
+    RITM_LAYOUT_DESIGNER_PIN_HASH: createHmac("sha256", key).update("layout-designer-pin:v1:" + pin).digest("hex") };
+  await initializeLayoutDesigner(env);
   const origin = "https://zzz:8671";
-  const call = (action, { body, cookie, signed = true } = {}) => cloudApi(new Request(
+  const call = (action, { body, cookie, signed = true, requestOrigin = origin } = {}) => cloudApi(new Request(
     `${origin}/api/layout-workflow-internal?action=${action}`, {
       method: body ? "POST" : "GET",
-      headers: { origin, "content-type": "application/json",
+      headers: { origin: requestOrigin, "content-type": "application/json",
         ...(cookie && { cookie }), ...(signed && { authorization: `Bearer ${env.RITM_LOCAL_LAYOUT_KEY}` }) },
       body: body && JSON.stringify(body),
     }), env);
-  const credentials = ({ username, temporaryPin }) => ({ username, pin: temporaryPin });
   assert.equal((await call("employee-session", { signed: false })).status, 403);
-  const denied = await call("employee-sign-in", { body: credentials(staff) });
-  assert.equal(denied.status, 403);
+  assert.equal((await call("employee-sign-in", { body: { pin }, requestOrigin: "https://zzz:8672" })).status, 403);
+  const denied = await call("employee-sign-in", { body: { pin: "2468" } });
+  assert.equal(denied.status, 401);
   assert.equal(denied.headers.get("set-cookie"), null);
-  const approvedReview = await call("employee-sign-in", { body: credentials(reviewer) });
-  assert.deepEqual(await approvedReview.json(), { ok: true, role: "reviewer", mustChangePin: true });
+  const managerCookie = "__Host-ritm_session=" + "b".repeat(43);
+  assert.equal((await call("printing-designer", { cookie: managerCookie })).status, 401);
+  assert.deepEqual(await (await call("employee-session", { cookie: managerCookie })).json(), { ok: true, role: null });
 
-  const signIn = await call("employee-sign-in", { body: credentials(designer) });
+  const signIn = await call("employee-sign-in", { body: { pin } });
   assert.equal(signIn.status, 200);
-  assert.deepEqual(await signIn.json(), { ok: true, role: "designer", mustChangePin: true });
+  assert.deepEqual(await signIn.json(), { ok: true, role: "designer" });
   const cookie = signIn.headers.get("set-cookie").split(";")[0];
-  assert.match(cookie, /^__Host-ritm_session=/u);
-  assert.deepEqual(await (await call("employee-session", { cookie })).json(),
-    { ok: true, role: "designer", mustChangePin: true });
-  assert.equal((await call("employee-change-pin", { cookie, body: { newPin: "48259136" } })).status, 200);
-  assert.deepEqual(await (await call("employee-session", { cookie })).json(),
-    { ok: true, role: "designer", mustChangePin: false });
-  assert.equal((await call("employee-sign-out", { cookie, body: {} })).status, 200);
-  assert.deepEqual(await (await call("employee-session", { cookie })).json(),
-    { ok: true, role: null, mustChangePin: false });
+  assert.match(cookie, /^__Host-ritm_layout_designer=[A-Za-z0-9_-]{43}$/u);
+  assert.match(signIn.headers.get("set-cookie"), /; Secure; HttpOnly; SameSite=Strict$/u);
+  assert.deepEqual(await (await call("employee-session", { cookie })).json(), { ok: true, role: "designer" });
+  const workspace = await call("printing-designer", { cookie });
+  assert.equal(workspace.status, 200);
+  assert.equal((await workspace.json()).role, "designer");
+  assert.equal((await call("printing-designer", { cookie, body: { action: "approve" } })).status, 403);
+  assert.equal((await cloudApi(new Request(`${origin}/api/layout-workflow`, { headers: { cookie } }), env)).status, 401);
+  assert.equal((await call("printing-designer", { cookie: `${cookie}; ${cookie}` })).status, 401);
+
+  await DB.prepare("UPDATE ritm_layout_designer_sessions SET expires_at=0").run();
+  assert.deepEqual(await (await call("employee-session", { cookie })).json(), { ok: true, role: null });
+  assert.equal((await call("printing-designer", { cookie })).status, 401);
+  const secondSignIn = await call("employee-sign-in", { body: { pin } });
+  const secondCookie = secondSignIn.headers.get("set-cookie").split(";")[0];
+  assert.equal((await call("employee-sign-out", { cookie: secondCookie, body: {} })).status, 200);
+  assert.deepEqual(await (await call("employee-session", { cookie: secondCookie })).json(), { ok: true, role: null });
 });
 
 test("the layout list shows an unambiguous catalog code without changing an old task identity", async t => {
@@ -231,6 +241,115 @@ test("the office-only Box observer route reads the catalog without accepting wri
   assert.equal(data.canEditApproved, undefined);
   assert.deepEqual(data.rows.map(row => [row.article, row.xeroxMultiple]), [["PT0001.A0277", 4]]);
   assert.equal((await cloudApi(new Request(url, { method: "POST", headers }), env)).status, 405);
+});
+
+test("the signed Box session reviews layouts with department attribution and existing checks", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  DB.db.exec(cloudSchemaStatements().join(";\n"));
+  await installLayoutWorkflow(DB);
+  const pair = { article: "ZZ0001.A0009", extension: "CBI" };
+  const productionId = "79a02161-d787-424d-a5b1-e9f39713c4a4";
+  const source = { kind: "supply", id: `RITM-SUPPLY-${productionId}`, name: "OZON Москва" };
+  const file = String.raw`\\ZZZ\печать\Бокс\ZZ0001.A0009(CBI).cdr`;
+  let present = true;
+  let fileChecks = 0;
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: "a".repeat(32),
+    RITM_LOCAL_LAYOUT_FILES: { fetch: async (_url, init) => {
+      assert.deepEqual(JSON.parse(init.body), pair);
+      fileChecks++;
+      return Response.json({ found: present, path: file });
+    } },
+  };
+  const store = new CloudStore(DB);
+  await store.withScope(scope => scope.putOperation("local-production-supply", {
+    id: productionId, supply: { id: source.id, name: source.name, parts: [] },
+    lines: [{ ...pair, department: "box", layoutMultiplicityPending: true }],
+  }));
+  await createLayoutRequests(bindings, { requestId: "needs-review", source, rows: [{ ...pair, department: "box" }] },
+    { actor: { id: "manager", role: "manager" } });
+  const handoff = expectedRevision => localLayoutApi({ bindings, store,
+    url: new URL("https://zzz:8671/api/layout-workflow"),
+    input: { ...pair, action: "handoff", expectedRevision },
+    principal: { id: "designer", role: "manager", displayName: "Кирилл Хохлов" },
+  });
+  await handoff(1);
+  const call = (department, input, signed = true) => cloudApi(new Request(
+    `https://zzz:8671/api/layout-workflow-internal?action=printing-catalog&department=${department}`, {
+      method: input ? "POST" : "GET",
+      headers: { "content-type": "application/json", ...(signed && { authorization: `Bearer ${bindings.RITM_LOCAL_LAYOUT_KEY}` }) },
+      ...(input && { body: JSON.stringify(input) }),
+    }), bindings);
+  const box = await (await call("box")).json();
+  assert.equal(box.role, "reviewer");
+  assert.equal(box.canReview, true);
+  assert.equal(box.canCreate, undefined);
+  assert.equal(box.rows[0].status, "review");
+  const approval = { ...pair, action: "approve", expectedRevision: 2 };
+  const correction = { ...pair, action: "return", expectedRevision: 2, comment: "Проверьте ширину." };
+  for (const department of ["roll", "cutter"]) {
+    const show = await (await call(department)).json();
+    assert.equal(show.role, "observer");
+    assert.equal(show.canReview, false);
+    assert.equal((await call(department, { ...approval, department: "box" })).status, 403);
+    assert.equal((await call(department, correction)).status, 403);
+  }
+  for (const action of ["create-standalone", "handoff", "handoff-batch"])
+    assert.equal((await call("box", { ...pair, action, expectedRevision: 2 })).status, 403);
+  assert.equal((await call("box", approval, false)).status, 403);
+  assert.equal(fileChecks, 1);
+
+  present = false;
+  const changed = await call("box", { ...approval, xeroxMultiple: 5 });
+  assert.equal(changed.status, 409);
+  assert.equal((await changed.json()).error, "layout_file_changed");
+  present = true;
+  const missingMultiple = await call("box", approval);
+  assert.equal(missingMultiple.status, 400);
+  assert.equal((await missingMultiple.json()).error, "layout_multiple_required");
+  const returned = await call("box", correction);
+  assert.equal(returned.status, 200);
+  const returnedTask = (await returned.json()).task;
+  assert.equal(returnedTask.status, "designer");
+  assert.equal(returnedTask.commentBy, "Бокс");
+  assert.equal(returnedTask.updatedBy, "Бокс");
+  await handoff(3);
+  const confirmed = await call("box", { ...approval, expectedRevision: 4, xeroxMultiple: 5 });
+  assert.equal(confirmed.status, 200);
+  const confirmedTask = (await confirmed.json()).task;
+  assert.equal(confirmedTask.status, "approved");
+  assert.equal(confirmedTask.updatedBy, "Бокс");
+  assert.equal(confirmedTask.xeroxMultiple, 5);
+  const audit = (await DB.prepare(`SELECT json_extract(intent,'$[1]') AS actor_id FROM ritm_layout_commands
+    WHERE json_extract(intent,'$[0]') IN ('approve','return')`).all()).results;
+  assert.deepEqual(audit.map(row => row.actor_id), ["printing:box", "printing:box"]);
+});
+
+test("batch deactivation is available to Main and signed Printing catalog sessions", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    RITM_LOCAL_LAYOUT_KEY: "a".repeat(32) };
+  const manager = { id: "manager", role: "manager", displayName: "Руководитель" };
+  const first = { article: "ZZ0011.A0001", extension: "CBI", expectedAvailabilityRevision: 0 };
+  const second = { article: "ZZ0011.A0002", extension: "D", expectedAvailabilityRevision: 0 };
+  await importLayoutRegistry(bindings, { rows: [first, second] }, { actor: manager });
+  const payload = rows => ({ action: "set-availability-batch", disabled: true, reason: "Устаревший файл", rows });
+  const fromMain = await localLayoutApi({ bindings, principal: manager,
+    url: new URL("https://zzz:8671/api/layout-workflow"), input: payload([first]) });
+  assert.equal(fromMain.results[0].task.availabilityChangedBy, "Руководитель");
+  const signedPrinting = await cloudApi(new Request(
+    "https://zzz:8671/api/layout-workflow-internal?action=printing-catalog&department=roll", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bindings.RITM_LOCAL_LAYOUT_KEY}` },
+      body: JSON.stringify(payload([first, second])),
+    }), bindings);
+  assert.equal(signedPrinting.status, 200);
+  const { results } = await signedPrinting.json();
+  assert.equal(results[0].error, "layout_availability_conflict");
+  assert.equal(results[1].task.availabilityChangedBy, "Рулонная печать");
+  assert.equal(results[1].task.disabledReason, "Устаревший файл");
 });
 
 test("a standalone task produces a designer request and a checked handoff without any supply or stock", async t => {

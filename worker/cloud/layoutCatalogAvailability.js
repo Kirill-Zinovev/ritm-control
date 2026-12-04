@@ -68,3 +68,34 @@ export async function setLayoutAvailability(bindings, input, actor) {
     throw new CloudError("layout_availability_conflict", "Состояние макета изменилось. Обновите карточку.", 409);
   return { ...pair, ...availability };
 }
+
+export async function setLayoutAvailabilityBatch(bindings, input, actor) {
+  if (input.disabled !== true || !Array.isArray(input.rows) || input.rows.length < 1 || input.rows.length > 60)
+    invalid("Выберите от 1 до 60 действующих макетов.");
+  const reason = field(input.reason, 240, "Причина");
+  const rows = new Map();
+  for (const row of input.rows) {
+    const pair = layoutPair(row, true);
+    const revision = row.expectedAvailabilityRevision;
+    if (typeof row.extension !== "string" || !Number.isSafeInteger(revision) ||
+        revision < 0 || revision >= Number.MAX_SAFE_INTEGER)
+      invalid("Обновите список и проверьте состояние выбранных макетов.");
+    const key = JSON.stringify([pair.article, pair.extension]);
+    if (rows.has(key)) invalid("Каждый макет можно выбрать один раз.");
+    rows.set(key, { ...pair, expectedAvailabilityRevision: revision });
+  }
+  const results = [];
+  for (const row of rows.values()) {
+    const { article, extension } = row;
+    try {
+      const task = await setLayoutAvailability(bindings, { ...row, reason, disabled: true }, actor);
+      results.push({ article, extension, ok: true, task });
+    } catch (error) {
+      const known = error instanceof CloudError && error.status < 500;
+      results.push({ article, extension, ok: false,
+        error: known ? error.code : "layout_catalog_unavailable",
+        message: known ? error.message : "Не удалось отключить макет. Повторите после обновления." });
+    }
+  }
+  return { ok: true, results };
+}

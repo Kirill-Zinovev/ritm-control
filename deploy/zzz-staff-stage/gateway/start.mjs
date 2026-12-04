@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
 import { readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { createHmac, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
@@ -16,6 +17,30 @@ const receiptFolder = String.raw`\\Zzz\проекты\RITM\check-local-20261130\
 
 async function json(file) {
   return JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
+}
+
+function openDesignerPin(envelope) {
+  if (!envelope) return undefined;
+  assert.ok(typeof envelope === "string" && envelope.length <= 8192 && /^[A-Za-z0-9+/]+={0,2}$/u.test(envelope));
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.Security
+    $certificate = Get-Item -LiteralPath 'Cert:\\CurrentUser\\My\\3D7E15557BFF174789DAD70B3F43F6876690D4ED'
+    try {
+      if (!$certificate.HasPrivateKey) { throw 'Private certificate required.' }
+      $cms = New-Object Security.Cryptography.Pkcs.EnvelopedCms
+      $cms.Decode([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()))
+      $cms.Decrypt([Security.Cryptography.X509Certificates.X509Certificate2Collection]::new($certificate))
+      [Console]::Out.Write([Text.Encoding]::ASCII.GetString($cms.ContentInfo.Content))
+    } finally { $certificate.Dispose() }
+  `;
+  const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const opened = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-Command", command], {
+    input: envelope, encoding: "utf8", windowsHide: true, timeout: 10000, maxBuffer: 8192,
+  });
+  const match = /^ritm-layout-designer-pin:v1:(\d{4})$/u.exec(opened.stdout || "");
+  if (opened.status !== 0 || !match) throw new Error("Не удалось открыть настройку PIN дизайнера.");
+  return match[1];
 }
 
 async function stopServer(server) {
@@ -71,7 +96,8 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assem
     host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion, assemblyVersion,
     catalogPhotoCache:runtime.photoCacheInfo, catalogPhotos, imported, assemblyArchive, catalogRouteReplay,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
-      cutterConfigured:runtime.cutterConfigured,assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
+      cutterConfigured:runtime.cutterConfigured,layoutDesignerConfigured:runtime.designerPinConfigured,
+      assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
       assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true,
       ...(assemblyVersion !== "baseline" && {assemblyManagerLink,assemblyLinksSaved}),
       boxFeed:printVerified(printing.box),
@@ -157,12 +183,16 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     }
     const ownerPinKey = process.env.RITM_OWNER_PIN_KEY;
     delete process.env.RITM_OWNER_PIN_KEY;
-    runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig,
+    let layoutDesignerPin;
+    try { layoutDesignerPin = openDesignerPin(release.layoutDesignerPinEnvelope); }
+    catch { console.warn("Не удалось открыть настройку PIN дизайнера. Проверьте конфигурацию выпуска."); }
+    runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig, layoutDesignerPin,
       retiredAssemblyShipmentIds:release.retiredAssemblyShipmentIds,
       assemblyReleaseRoot:assemblyManagerToken ? path.join(packageRoot,"assembly") : undefined,assemblyManagerToken,
       mainProgramRoot:mainVersion === "baseline" ? undefined : path.join(packageRoot,"main"),
       printingReleaseRoot:printingVersion === "baseline" ? undefined : path.join(packageRoot,"printing"), stockSeed,
       cutterEmployee:release.cutterEmployee ?? cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
+    layoutDesignerPin = undefined;
     const routes = {main:"/api/runtime", printing:"/api/printing-access", assembly:"/api/access"};
     for (const [app,route] of Object.entries(routes)) {
       const response = await runtime.dispatch(app,new Request(`https://zzz:${ports[app]}${route}`));

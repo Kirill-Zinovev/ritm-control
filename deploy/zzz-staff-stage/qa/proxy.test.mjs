@@ -108,7 +108,7 @@ test("the Box FBS/FBO tab forwards authenticated requests through the real gatew
     ["DELETE",path,"__Host-ritm-print-d1=fixture",payload]]);
 });
 
-test("all validated Printing departments can read layouts and edit catalog fields but cannot perform design actions", async t => {
+test("Printing departments can edit the catalog and only Box can review layouts", async t => {
   const mainCookie = "__Host-ritm_session=reviewer";
   const main = "__Host-zzz-stage-main-ritm_session=reviewer";
   const printCookie = department => "__Host-zzz-stage-printing-ritm-print-d1=" + department;
@@ -135,8 +135,12 @@ test("all validated Printing departments can read layouts and edit catalog field
     layoutService(method, query, payload) {
       const { action, department, view, q } = Object.fromEntries(new URLSearchParams(query));
       calls.push({ method, action, department, view, q, payload });
-      if (method === "POST") return Response.json({ ok: true, task: { status: payload.action === "edit-approved" ? "approved" : "disabled" } });
-      return Response.json({ ok: true, role: "observer", access: department, rows: [] });
+      if (method === "POST") {
+        const status = { "edit-approved": "approved", approve: "approved", return: "designer" }[payload.action] || "disabled";
+        return Response.json({ ok: true, task: { status } });
+      }
+      return Response.json({ ok: true, role: department === "box" ? "reviewer" : "observer",
+        access: department, canReview: department === "box", rows: [] });
     },
     async reconcilePrintingLayoutFormats() { reconciliations++; },
     media: {
@@ -159,77 +163,88 @@ test("all validated Printing departments can read layouts and edit catalog field
     const cookie = printCookie(department);
     const catalog = await call(endpoint + "?view=catalog&q=AA01", "GET", { cookie });
     assert.equal(catalog.status, 200);
-    assert.deepEqual(JSON.parse(catalog.body), { ok: true, role: "observer", access: department, rows: [] });
+    assert.deepEqual(JSON.parse(catalog.body), { ok: true, role: department === "box" ? "reviewer" : "observer",
+      access: department, canReview: department === "box", rows: [] });
     assert.equal((await call(endpoint, "GET", { cookie })).status, 200);
-    for (const action of ["edit-approved", "set-availability"]) {
+    for (const action of ["edit-approved", "set-availability", "set-availability-batch"]) {
       const payload = { action, article: "AA01", extension: "D", expectedRevision: 1 };
       assert.equal((await call(endpoint + "?view=catalog", "POST", { ...headers, cookie }, JSON.stringify(payload))).status, 200);
       assert.deepEqual(calls.at(-1), { method: "POST", action: "printing-catalog", department, view: "catalog", q: "", payload });
     }
-    for (const action of ["handoff", "handoff-batch", "approve", "return", "create-standalone"]) {
+    for (const action of ["handoff", "handoff-batch", "create-standalone"]) {
       assert.equal((await call(endpoint, "POST", { ...headers, cookie }, JSON.stringify({ action }))).status, 401);
+    }
+    for (const action of ["approve", "return"]) {
+      const payload = { action, article: "AA01", extension: "D", expectedRevision: 1 };
+      assert.equal((await call(endpoint, "POST", { ...headers, cookie }, JSON.stringify(payload))).status, department === "box" ? 200 : 401);
+      if (department === "box") assert.deepEqual(calls.at(-1), { method: "POST", action: "printing-catalog", department, view: "", q: "", payload });
     }
     const photo = await call(endpoint + "?view=photo&article=AA01", "GET", { cookie });
     assert.deepEqual(JSON.parse(photo.body), { article: "AA01", printingCookie: "__Host-ritm-print-d1=" + department });
   }
-  assert.equal(reconciliations, 3);
-  assert.equal(calls.length, 12);
+  assert.equal(reconciliations, 4);
+  assert.equal(calls.length, 17);
   assert.deepEqual(calls[0], { method: "GET", action: "printing-catalog", department: "box", view: "catalog", q: "AA01", payload: undefined });
   const both = { cookie: printCookie("box") + "; " + main };
   assert.equal(JSON.parse((await call(endpoint, "GET", both)).body).role, "reviewer");
   assert.equal((await call(endpoint, "POST", { ...headers, ...both, origin: "https://zzz:8671" }, '{"action":"approve"}')).status, 403);
   assert.equal((await call(endpoint, "POST", { ...headers, ...both }, '{"action":"approve"}')).status, 200);
   assert.deepEqual(workerActions, ["approve"]);
-  assert.equal(calls.length, 12);
+  assert.equal(calls.length, 17);
 });
 
 test("layout employee authentication uses its own cookie and retains the Printing origin check", async t => {
   const endpoint = "/api/printing-layouts";
   const ownerCookie = "__Host-zzz-stage-main-ritm_session=main-fixture";
   const printCookie = "__Host-zzz-stage-printing-ritm-print-d1=print-fixture";
-  const scopedCookie = "__Host-zzz-stage-layouts-ritm_session=layout-fixture";
-  const allCookies = [ownerCookie, printCookie, scopedCookie, "__Host-ritm_session=unscoped"].join("; ");
+  const scopedCookie = "__Host-zzz-stage-layouts-ritm_layout_designer=layout-fixture";
+  const nativeDesignerCookie = "__Host-ritm_layout_designer=layout-fixture";
+  const allCookies = [ownerCookie, printCookie, scopedCookie, "__Host-ritm_layout_designer=unscoped"].join("; ");
   const calls = [];
   const deps = {
-    async layoutService(method, query, payload, cookie) {
-      calls.push({ method, query, payload, cookie });
+    async layoutService(method, query, payload, cookie, ip) {
+      calls.push({ method, query, payload, cookie, ip });
       const responseHeaders = new Headers();
-      responseHeaders.append("set-cookie", "__Host-ritm_session=layout-fixture; Path=/; HttpOnly; Secure; SameSite=Strict");
+      responseHeaders.append("set-cookie", nativeDesignerCookie + "; Path=/; HttpOnly; Secure; SameSite=Strict");
       responseHeaders.append("set-cookie", "__Host-ritm_owner_session=wrong-context; Path=/; HttpOnly; Secure; SameSite=Strict");
       return Response.json({ ok: true, role: "designer" }, { headers: responseHeaders });
     },
-    async fetchWorker(app, req) {
-      assert.equal(app, "main");
-      return req.headers.get("cookie") === "__Host-ritm_session=layout-fixture"
-        ? Response.json({ ok: true, role: "designer" }) : new Response(null, { status: 401 });
-    },
+    async fetchWorker() { throw new Error("A layout designer session must stay inside the signed Design route."); },
     media: { decorate: (_app, _req, response) => response },
   };
-  const call = await openGateway(t, "printing", 8673, (_app, req, _ip, printingCookie) => {
+  const call = await openGateway(t, "printing", 8673, (_app, req, ip, printingCookie) => {
     if (new URL(req.url).pathname === "/api/printing-access") {
       return Response.json({ cookie: req.headers.get("cookie") });
     }
-    return forwardPrintingLayouts(req, new Headers(req.headers), printingCookie, deps);
+    assert.equal(req.headers.get("cf-connecting-ip"), null);
+    assert.equal(req.headers.get("x-forwarded-for"), null);
+    assert.equal(ip, "127.0.0.1");
+    const forwarded = new Headers(req.headers);
+    forwarded.set("cf-connecting-ip", ip);
+    return forwardPrintingLayouts(req, forwarded, printingCookie, deps);
   });
   const route = view => endpoint + "?view=" + view;
   const headers = { origin: "https://zzz:8673", "content-type": "application/json", cookie: allCookies };
-  const login = { username: "designer-fixture", pin: "2468" };
+  const login = { pin: "2468" };
   assert.equal((await call(route("employee-sign-in"), "POST", { ...headers, origin: "https://zzz:8671" }, JSON.stringify(login))).status, 403);
   assert.equal((await call(route("employee-sign-in"), "POST", { ...headers, "sec-fetch-site": "cross-site" }, JSON.stringify(login))).status, 403);
   assert.equal((await call(route("employee-sign-in"), "POST", { ...headers, "content-type": "text/plain" }, JSON.stringify(login))).status, 415);
   assert.equal((await call(route("employee-sign-out"))).status, 405);
   assert.deepEqual(calls, []);
-  const signedIn = await call(route("employee-sign-in"), "POST", headers, JSON.stringify(login));
+  const signedIn = await call(route("employee-sign-in"), "POST", { ...headers,
+    "cf-connecting-ip": "198.51.100.15", "x-forwarded-for": "198.51.100.16" }, JSON.stringify(login));
   assert.equal(signedIn.status, 200);
   assert.match(signedIn.headers["set-cookie"][0], new RegExp("^" + scopedCookie + ";"));
   assert.equal(signedIn.headers["set-cookie"].length, 1);
   assert.deepEqual(calls[0], { method: "POST", query: "?action=employee-sign-in", payload: login,
-    cookie: "__Host-ritm_session=layout-fixture" });
+    cookie: nativeDesignerCookie, ip: "127.0.0.1" });
   assert.equal((await call(route("employee-session"), "GET", { cookie: ownerCookie + "; " + printCookie })).status, 200);
   assert.equal(calls[1].cookie, "");
   assert.equal((await call(route("employee-session"), "GET", { cookie: scopedCookie + "; " + scopedCookie })).status, 200);
   assert.equal(calls[2].cookie, "");
   assert.equal(JSON.parse((await call(endpoint, "GET", { cookie: allCookies })).body).role, "designer");
+  assert.deepEqual(calls[3], { method: "GET", query: "?action=printing-designer", payload: undefined,
+    cookie: nativeDesignerCookie, ip: undefined });
   assert.deepEqual(JSON.parse((await call("/api/printing-access", "GET", { cookie: allCookies })).body),
     { cookie: "__Host-ritm-print-d1=print-fixture" });
 

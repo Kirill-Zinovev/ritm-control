@@ -177,12 +177,14 @@ test("layout notifications fall back before a send and never resend an ambiguous
   const state = await outbox.scope();
   assert.equal(state.operations.get("bitrix-notification:layout:handoff").value.status, "uncertain");
   await applyLayoutAction(bindings, { action: "return", requestId: "return", expectedRevision: 2, ...pair, comment: "Поправь размер." }, {
-    actor: { id: "reviewer", role: "reviewer", name: "Константин Быков" },
+    actor: { id: "printing:box", role: "reviewer", name: "Бокс" },
   });
   assert.equal(await send(fetcher), 1);
   assert.equal(uploadCalls, 1);
   assert.equal(textCalls, 2);
   assert.equal(sentText[1].DIALOG_ID, "101");
+  assert.match(sentText[1].MESSAGE, /Макет вернули на доработку/u);
+  assert.doesNotMatch(sentText[1].MESSAGE, /Константин Быков/u);
   assert.match(sentText[1].MESSAGE, /Поправь размер\./u);
   assert.match(sentText[1].MESSAGE, /Открыть замечание/u);
 });
