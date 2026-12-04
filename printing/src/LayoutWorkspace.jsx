@@ -15,7 +15,9 @@ const departmentLabel = {box:'Бокс',roll:'Рулонная печать'};
 const empty = [];
 const searchable = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('ru');
 const sources = row => (row.sources || []).map(source => source.name).filter(Boolean).join(' · ');
-const caption = row => [departmentLabel[row.department] || row.department,row.extension].filter(Boolean).join(' · ');
+const displayExtension = row => row.extension || row.catalogExtension || '';
+const caption = row => [departmentLabel[row.department] || row.department,
+  displayExtension(row) || (row.source === 'manual' ? 'Расширение не указано' : '')].filter(Boolean).join(' · ');
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
 const sourceMatches = (row, group) => row.sources?.some(source => source.kind === group.kind && source.id === group.id);
 const validFilePart = value => /^[\p{L}\p{N}._() -]+$/u.test(value) && !value.includes('..');
@@ -397,7 +399,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     const query = searchable(search);
     return rows.filter(row => (tab === 'catalog' || tab === 'all' || row.status === tab) &&
       (tab === 'catalog' || !sourceFilter || sourceMatches(row, sourceFilter)) &&
-      (!query || searchable([row.article,row.extension,sources(row)].join(' ')).includes(query)));
+      (!query || searchable([row.article,displayExtension(row),sources(row)].join(' ')).includes(query)));
   },[rows,search,tab,sourceFilter]);
   const visible = matching.slice(0,limit);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
