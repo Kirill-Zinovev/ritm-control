@@ -15,7 +15,7 @@
   --wallpaper-paper: #e8eef2;
   --wallpaper-surface: #dee8ee;
   --wallpaper-ink: #213140;
-  --wallpaper-muted: #455e70;
+  --wallpaper-muted: #40596b;
   --wallpaper-accent: #285b7c;
 }
 
@@ -179,6 +179,11 @@
 :root[data-printing-wallpaper] .journal { margin: 12px var(--gutter); }
 :root[data-printing-wallpaper] .journal th { background: var(--surface); }
 :root[data-printing-wallpaper] .printing-theme-panel { background: var(--wallpaper-chrome); }
+
+:root[data-printing-wallpaper] :is(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
 
 :root[data-printing-wallpaper] :is(.primary:not(:disabled), .operation-tabs button[aria-pressed="true"]) {
   color: var(--workspace-action-ink);
