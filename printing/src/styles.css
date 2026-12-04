@@ -547,6 +547,18 @@ small { font-size: .85em; }
   gap: 6px 12px;
   min-height: 48px;
 }
+[data-department="roll"] .queue-toolbar { padding-block: clamp(12px, 1.4vw, 22px) 4px; }
+[data-department="roll"] .queue-heading h1 { font-size: clamp(26px, 2.5vw, 37px); }
+[data-department="roll"] .queue-search { gap: 8px; margin-block: 10px 8px; }
+[data-department="roll"] .queue-search > .printing-search { flex-basis: min(100%, 205px); }
+[data-department="roll"] .queue-search > .printing-search > .printing-search-input[type="search"] {
+  min-height: 42px;
+  padding-block: 7px;
+}
+[data-department="roll"] .roll-filter-button,
+[data-department="roll"] .queue-mode-controls .segments button { min-height: 36px; padding-block: 6px; }
+[data-department="roll"] .queue-mode-controls { margin-bottom: 4px; }
+[data-department="roll"] .queue-tools { min-height: 40px; }
 .selection-bar {
   display: flex;
   align-items: center;
