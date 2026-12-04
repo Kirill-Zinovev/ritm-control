@@ -20,10 +20,11 @@ const empty = [];
 const searchable = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('ru');
 const sources = row => (row.sources || []).map(source => source.name).filter(Boolean).join(' · ');
 const displayExtension = row => row.catalogExtension || row.extension || '';
-const layoutCodeDiffers = row => row.catalogExtension && row.extension && row.catalogExtension !== row.extension;
 const extensionChoice = row => displayExtension(row) ? `code:${displayExtension(row)}` : 'unspecified';
 const caption = row => [departmentLabel[row.department] || row.department,
-  displayExtension(row) || 'Расширение не указано'].filter(Boolean).join(' · ');
+  row.catalogExtension && row.extension && row.catalogExtension !== row.extension
+    ? `${row.extension} → ${row.catalogExtension}`
+    : displayExtension(row) || 'Расширение не указано'].filter(Boolean).join(' · ');
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
 const pairKey = row => JSON.stringify([row.article,row.extension || '']);
 const revisionKey = row => JSON.stringify([keyFor(row),row.revision]);
@@ -126,7 +127,7 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
           <button className="layout-product" type="button" onClick={() => onSelect(key)}
             aria-pressed={selected === key} aria-controls="layout-detail">
             <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
-            <span><strong>{row.article}</strong><small>{caption(row)}{layoutCodeDiffers(row) && ` · макет ${row.extension}`}</small>
+            <span><strong>{row.article}</strong><small>{caption(row)}</small>
               {catalog && <LayoutCatalogState row={row}/>}</span>
           </button>
           <CopyLayoutArticle article={row.article}/>
@@ -317,9 +318,7 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
       <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} loading="eager" retryRevision={photoRevision}/>
       <div>
         <div className="layout-article-actions"><h2>{row.article}</h2><CopyLayoutArticle article={row.article}/></div>
-        <p className="quiet">{layoutCodeDiffers(row) ? `Код из справочника · ${row.catalogExtension}` : caption(row)}</p>
-        {layoutCodeDiffers(row) &&
-          <p className="quiet">Код макета · {row.extension}</p>}
+        <p className="quiet">{caption(row)}</p>
         {row.status === 'approved' && row.disabled === true ? <LayoutCatalogState row={row}/> : <LayoutState status={row.status}/>}
       </div>
     </div>
