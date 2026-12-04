@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ProductPhoto } from './BatchWork.jsx';
 import { LayoutCatalogAvailability, LayoutCatalogState, defaultLayoutDisableReason } from './LayoutCatalogAvailability.jsx';
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
@@ -250,7 +250,43 @@ function ApprovedLayoutMultiples({row, editable, onUpdate}) {
   </>;
 }
 
-function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision, fileExtension, onFileExtension, batchActive}) {
+function DeleteLayout({row, onUpdate}) {
+  const dialog = useRef(null);
+  const target = useRef(null);
+  const cancel = useRef(null);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  function open() {
+    target.current = row;
+    dialog.current.showModal();
+    cancel.current?.focus();
+  }
+
+  function confirm() {
+    const confirmed = target.current;
+    dialog.current.close();
+    if (confirmed) void onUpdate(confirmed,'delete-layout');
+  }
+
+  return <>
+    <button className="outline layout-delete-action" type="button" onClick={open}>Удалить макет</button>
+    <dialog className="layout-delete-dialog" ref={dialog} aria-labelledby={titleId} aria-describedby={descriptionId}
+      onClose={() => { target.current = null; }}>
+      <h2 id={titleId}>Удалить запись о макете?</h2>
+      <div id={descriptionId}>
+        <p><strong>{row.article} · {row.extension || 'Без расширения'}</strong></p>
+        <p>Запись исчезнет из списка макетов. Файл .cdr и журнал печати сохранятся.</p>
+      </div>
+      <div className="layout-create-actions">
+        <button className="outline" type="button" ref={cancel} onClick={() => dialog.current.close()}>Отмена</button>
+        <button className="outline layout-delete-action" type="button" onClick={confirm}>Удалить запись</button>
+      </div>
+    </dialog>
+  </>;
+}
+
+function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, photoRevision, fileExtension, onFileExtension, batchActive}) {
   const [roll,setRoll] = useState(row.rollMultiple ?? '');
   const [xerox,setXerox] = useState(row.xeroxMultiple ?? '');
   const [comment,setComment] = useState('');
@@ -325,6 +361,7 @@ function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision, file
       {(canEditApproved || row.disabled === true) && <LayoutCatalogAvailability
         key={row.availabilityRevision ?? 0} row={row} editable={canEditApproved} onUpdate={onUpdate}/>}
     </>}
+    {canDeleteLayout && Number.isSafeInteger(row.revision) && row.revision > 0 && <DeleteLayout row={row} onUpdate={onUpdate}/>}
   </>;
 }
 
@@ -660,9 +697,28 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     setBusy(true);
     setFeedback(null);
     try {
-      const {task,reused} = await layoutRequest({body:{action,article:row.article,extension:row.extension || '',
+      const {task,reused,deleted,article,extension:removedExtension} = await layoutRequest({body:{action,article:row.article,extension:row.extension || '',
         ...(action !== 'set-availability' ? {expectedRevision:row.revision} : {}),...changes}});
-      if (task && action === 'set-availability') {
+      if (action === 'delete-layout') {
+        const key = keyFor(row);
+        if (deleted !== true || article !== row.article || removedExtension !== (row.extension || ''))
+          throw new Error('Сервер не подтвердил удаление записи. Обновите список.');
+        setSelected(current => current === key ? '' : current);
+        setBatchKeys(previous => {
+          const next = new Set(previous);
+          next.delete(key);
+          return next;
+        });
+        setSnapshot(value => {
+          if (value?.view !== view) return value;
+          return {...value,data:{...value.data,rows:value.data.rows.filter(entry => keyFor(entry) !== key)}};
+        });
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('task') === key) {
+          url.searchParams.delete('task');
+          window.history.replaceState(window.history.state,'',url);
+        }
+      } else if (task && action === 'set-availability') {
         setSnapshot(value => {
           if (value?.view !== view) return value;
           const rows = value.data.rows.map(entry => keyFor(entry) === keyFor(row) ? {...entry,...task} : entry);
@@ -702,7 +758,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
         });
       }
       const notices = {handoff:'Макет передан на проверку.',return:'Макет возвращён Кириллу.',approve:'Макет подтверждён.',
-        'edit-approved':'Кратность сохранена.', 'set-availability':changes.disabled ? 'Макет отключён.' : 'Макет снова доступен.'};
+        'edit-approved':'Кратность сохранена.', 'set-availability':changes.disabled ? 'Макет отключён.' : 'Макет снова доступен.',
+        'delete-layout':'Запись о макете удалена.'};
       const existing = {review:'Макет уже на проверке.',approved:'Макет уже подтверждён.'};
       setFeedback({message:(action === 'handoff' && reused && existing[task?.status]) || notices[action]});
       refresh();
@@ -811,7 +868,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={snapshot.photoRevision}
             batchActive={chooseHandoff && batchRows.length > 0} fileExtension={fileExtensions.get(revisionKey(current)) || ''}
             onFileExtension={value => setFileExtensions(previous => new Map(previous).set(revisionKey(current),value))}
-            canEditApproved={data.canEditApproved === true}/>
+            canEditApproved={data.canEditApproved === true}
+            canDeleteLayout={data.canReview === true && data.canDeleteLayout === true}/>
         </fieldset>}
         </>}
       </section>

@@ -9,6 +9,10 @@ const themes = {
   warm: 'Тёплая',
   plum: 'Сливовая',
   contrast: 'Контрастная',
+  'dark-graphite': 'Графитовая',
+  'dark-pine': 'Тёмная хвоя',
+  'dark-plum': 'Тёмная слива',
+  'dark-copper': 'Тёмная медь',
 };
 const wallpapers = {
   none: 'Без дополнительного фона',
@@ -57,7 +61,7 @@ export function PrintingTheme() {
 
   useLayoutEffect(() => {
     const root = document.documentElement;
-    root.dataset.theme = appearance.theme === 'dark' ? 'dark' : 'light';
+    root.dataset.theme = appearance.theme.startsWith('dark') ? 'dark' : 'light';
     root.dataset.printingTheme = appearance.theme;
     if (appearance.wallpaper === 'none') {
       delete root.dataset.printingWallpaper;

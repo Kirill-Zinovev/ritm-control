@@ -240,6 +240,19 @@
 .layout-availability, .layout-availability form, .layout-availability label { display: grid; min-width: 0; gap: 8px; }
 .layout-availability { justify-items: start; overflow-wrap: anywhere; }
 .layout-availability form { width: 100%; }
+.layout-delete-action { justify-self: start; color: var(--error-ink); }
+.layout-delete-action:hover:not(:disabled) { background: var(--error-bg); }
+.layout-delete-dialog {
+  width: min(calc(100% - 32px), 480px);
+  padding: clamp(16px, 2.8vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  background: var(--paper);
+  color: var(--ink);
+}
+.layout-delete-dialog::backdrop { background: #10161c70; }
+.layout-delete-dialog p { margin: 12px 0; line-height: 1.5; overflow-wrap: anywhere; }
+.layout-delete-dialog .layout-create-actions { margin-top: 20px; }
 .layout-review textarea {
   min-height: 84px;
   max-width: 100%;

@@ -16,6 +16,62 @@
   --palette-line: #588f7b;
   --palette-muted: #afc0bf;
 }
+:root[data-printing-theme="dark-graphite"],
+.theme-preview[data-palette="dark-graphite"] {
+  --palette-canvas: #121417;
+  --palette-surface: #1a1f24;
+  --palette-paper: #242a30;
+  --palette-ink: #f0f3f5;
+  --palette-muted: #c1cbd2;
+  --palette-accent: #d2e0eb;
+  --palette-hover: #e6eff6;
+  --palette-selected: #313f4b;
+  --palette-line: #3c4651;
+  --palette-field: #71808e;
+  --palette-action-ink: #202b34;
+}
+:root[data-printing-theme="dark-pine"],
+.theme-preview[data-palette="dark-pine"] {
+  --palette-canvas: #0e1e1b;
+  --palette-surface: #142a25;
+  --palette-paper: #1c352e;
+  --palette-ink: #eefbf2;
+  --palette-muted: #badecd;
+  --palette-accent: #a0ebc1;
+  --palette-hover: #bef2d4;
+  --palette-selected: #294c3e;
+  --palette-line: #355b4e;
+  --palette-field: #5f927e;
+  --palette-action-ink: #143427;
+}
+:root[data-printing-theme="dark-plum"],
+.theme-preview[data-palette="dark-plum"] {
+  --palette-canvas: #211729;
+  --palette-surface: #2b2038;
+  --palette-paper: #362844;
+  --palette-ink: #fbf3ff;
+  --palette-muted: #e0cce9;
+  --palette-accent: #e3bdf5;
+  --palette-hover: #efd4fa;
+  --palette-selected: #503762;
+  --palette-line: #564469;
+  --palette-field: #88709b;
+  --palette-action-ink: #382546;
+}
+:root[data-printing-theme="dark-copper"],
+.theme-preview[data-palette="dark-copper"] {
+  --palette-canvas: #221a17;
+  --palette-surface: #2d231f;
+  --palette-paper: #3a2c25;
+  --palette-ink: #fff4ea;
+  --palette-muted: #e7d0bc;
+  --palette-accent: #ffd0a5;
+  --palette-hover: #ffe1c1;
+  --palette-selected: #5a4032;
+  --palette-line: #604d43;
+  --palette-field: #987866;
+  --palette-action-ink: #412519;
+}
 :root[data-printing-theme="blue"],
 .theme-preview[data-palette="blue"] {
   --palette-canvas: #f5f9fe;
@@ -94,11 +150,20 @@
   --photo-bg: var(--palette-surface);
   --layout-bg: var(--palette-surface);
   --scrollbar: var(--palette-field);
-  --workspace-action-ink: #fff;
+  --workspace-action-ink: var(--palette-action-ink, #fff);
   --workspace-selected-hover: var(--palette-selected);
 }
 :root[data-printing-theme]:not([data-printing-theme="light"], [data-printing-theme="dark"]) .printing-header.header {
   --printing-motif: var(--palette-field);
+}
+:root[data-printing-theme^="dark-"] .primary:not(:disabled),
+:root[data-printing-theme^="dark-"] .filter-count {
+  color: var(--workspace-action-ink);
+}
+:root[data-printing-theme^="dark-"] .cutter-shell {
+  --cutter-row-action-bg: var(--selected);
+  --cutter-row-action-hover: var(--hover-row);
+  --cutter-row-action-ink: var(--ink);
 }
 
 :root[data-printing-wallpaper] body {
@@ -110,6 +175,27 @@
   background-attachment: fixed;
 }
 :root[data-printing-wallpaper] :is(.print-main, .cutter-shell) { background: transparent; }
+:root[data-printing-wallpaper] body:has(.printing-workspace) {
+  background-image:
+    linear-gradient(90deg, color-mix(in srgb, var(--canvas) 66%, transparent),
+      color-mix(in srgb, var(--canvas) 43%, transparent) 57%, color-mix(in srgb, var(--canvas) 22%, transparent)),
+    var(--printing-wallpaper-image);
+  background-position: center right;
+}
+:root[data-printing-wallpaper] .queue-toolbar {
+  margin-block-start: 12px;
+  padding-inline: clamp(12px, 1.2vw, 18px);
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  box-shadow: 0 4px 16px var(--overlay-shadow);
+}
+:root[data-printing-wallpaper] .queue-tools {
+  margin-block: 8px;
+  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
 :root[data-printing-wallpaper] .access-screen {
   width: min(calc(100% - 24px), 570px);
   padding-block: 24px;
