@@ -1,7 +1,7 @@
 // Dependency-free Cloudflare/Node renderer. Only public, versioned glyph masks
 // and the decorative branch are cached. Generated business cards stay in memory
 // and go directly to Bitrix, never into a public URL or another rendering service.
-import { arkadyCardContent, arkadyCardCaption } from "./arkadyCards.js";
+import { approvedLayoutSourceLimit, arkadyCardContent, arkadyCardCaption } from "./arkadyCards.js";
 
 const ASSET_ORIGIN = "https://ritm-erp.zinovevkirill234.chatgpt.site";
 const cache = new WeakMap();
@@ -230,7 +230,9 @@ export function layoutArkadyCard(model, assets) {
     y = header.height + 29;
     const request = model.kind === "request";
     const shown = request ? model.articles.slice(0, MAX_LAYOUT_ARTICLES) : [];
-    const hiddenRows = request ? Math.max(0, model.articleCount - shown.length) : 0;
+    let hiddenRows = request ? Math.max(0, model.articleCount - shown.length) : 0;
+    let shownRows = [shown.length];
+    const truncatedSources = [];
     if (request) {
       const count = plural(model.articleCount);
       const badgeWidth = Math.ceil(measure(count, assets.fonts.small)) + 44;
@@ -245,8 +247,41 @@ export function layoutArkadyCard(model, assets) {
     y += 22;
     y += limitedBlock(model.description, inset, y, contentWidth, 3, "body") + 24;
     if (model.kind === "approved") {
-      for (const location of model.locations || []) {
-        y += limitedBlock(location, inset, y, contentWidth, 2, "strong", COLORS.ink) + 9;
+      if (Array.isArray(model.sourceGroups)) {
+        const panelTop = y;
+        const border = { kind: "rect", x: inset, y, width: contentWidth, height: 0, color: "#bed7f8", radius: 24 };
+        const panel = { kind: "rect", x: inset + 2, y: y + 2, width: contentWidth - 4, height: 0, color: "#e9f2fe", radius: 22 };
+        commands.push(border, panel);
+        const labelX = inset + 32, labelWidth = contentWidth - 64;
+        y += 19;
+        y += limitedBlock("Откуда макет", labelX, y, labelWidth, 1, "strong") + 13;
+        shownRows = [];
+        for (const group of model.sourceGroups) {
+          if (shownRows.length) {
+            rect(labelX, y + 3, labelWidth, 2, "#bed7f8");
+            y += 20;
+          }
+          const label = `${group.label} · ${Intl.NumberFormat("ru-RU").format(group.count)}`;
+          rect(labelX, y, Math.ceil(measure(label, assets.fonts.small)) + 42, 44, "#c6defc", 20);
+          text(label, labelX + 21, y + 4, "small", "#0755cf");
+          y += 53;
+          const names = group.names.slice(0, approvedLayoutSourceLimit);
+          for (const name of names) {
+            const rows = wrap(cleanGlyphText(name, assets), assets.fonts.strong, labelWidth);
+            if (rows.length > 2) truncatedSources.push({ kind: group.kind, name });
+            y += limitedBlock(name, labelX, y, labelWidth, 2, "strong") + 4;
+          }
+          shownRows.push(names.length);
+          hiddenRows += Math.max(0, group.count - names.length);
+        }
+        if (model.sourceNote) y += limitedBlock(model.sourceNote, labelX, y, labelWidth, 2, "body");
+        y += 17;
+        border.height = y - panelTop;
+        panel.height = border.height - 4;
+      } else {
+        for (const location of model.locations || []) {
+          y += limitedBlock(location, inset, y, contentWidth, 2, "strong", COLORS.ink) + 9;
+        }
       }
     }
     for (const article of shown) {
@@ -258,7 +293,9 @@ export function layoutArkadyCard(model, assets) {
     if (hiddenRows) {
       divider(y);
       y += 17;
-      y += limitedBlock(`Ещё ${plural(hiddenRows)} в списке задач`, inset, y, contentWidth, 2, "small", COLORS.muted) + 10;
+      const more = model.kind === "approved" ? `Ещё ${Intl.NumberFormat("ru-RU").format(hiddenRows)} в списках Печати`
+        : `Ещё ${plural(hiddenRows)} в списке задач`;
+      y += limitedBlock(more, inset, y, contentWidth, 2, "small", COLORS.muted) + 10;
     }
     if (!request && model.fileName) {
       const panelTop = y;
@@ -277,7 +314,7 @@ export function layoutArkadyCard(model, assets) {
     y += 18;
     y += limitedBlock(`${model.linkLabel} ↗`, inset, y, contentWidth, 2, "body", "#075bb9") + 19;
     if (y > MAX_HEIGHT) throw Error("card_layout_too_tall");
-    return { width: WIDTH, height: y, commands, lines, hiddenRows, shownRows: [shown.length] };
+    return { width: WIDTH, height: y, commands, lines, hiddenRows, shownRows, ...(truncatedSources.length && {truncatedSources}) };
   }
   if (premiumSupply(model)) {
     const inset = 50;
@@ -798,7 +835,7 @@ export async function renderArkadyCard(event, assetsBinding) {
     png,
     width: layout.width,
     height: layout.height,
-    caption: arkadyCardCaption(model),
+    caption: arkadyCardCaption(model, layout.truncatedSources),
     layout,
     model,
   };

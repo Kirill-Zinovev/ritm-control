@@ -12,6 +12,11 @@ const suppliesUrl = 'https://ritm-erp.zinovevkirill234.chatgpt.site/?page=suppli
 const localSuppliesUrl = 'https://zzz:8671/?page=supplies';
 const localDepartmentUrls = {roll: 'https://zzz:8673/roll', box: 'https://zzz:8673/box'};
 const localLayoutUrl = 'https://zzz:8673/layouts';
+const layoutSourceLabels = {supply: 'Поставки', stock: 'Запасы'};
+export const approvedLayoutSourceLimit = 3;
+const maxApprovedCaptionBytes = 3200;
+const isLayoutUrl = value => /^https:\/\/zzz:8673\/layouts(?:\?[^#\[\]\s]+)?$/u.test(value || '');
+const isLayoutWorkplaceUrl = value => /^https:\/\/zzz:8673\/(?:box|roll)(?:\?stock=1)?$/u.test(value || '');
 const suppliesLinkTitle = 'Открыть поставки в RITM';
 const taskCheckLabels = {
   production: 'Печать и порезка ещё не завершены.',
@@ -100,7 +105,7 @@ function approvedLayoutContext(event) {
   const article = safePart(row?.article, 240);
   const extension = safePart(row?.extension, 48);
   const departments = [...new Set((event.departments || []).filter(department => Object.hasOwn(labels, department)))];
-  const sources = (event.sources || []).filter(source => source && ['supply', 'stock'].includes(source.kind) &&
+  const sources = (event.sources || []).filter(source => source && ['supply', 'stock', 'standalone'].includes(source.kind) &&
     (!departments.length || !source.department || departments.includes(source.department)));
   return { article, extension, departments, sources };
 }
@@ -108,7 +113,8 @@ function approvedLayoutContext(event) {
 function approvedLayoutLink({article, extension, departments, sources}) {
   if (departments.length === 1) {
     const [department] = departments;
-    const stock = sources.length > 0 && sources.every(source => source.kind === 'stock');
+    const linked = sources.filter(source => Object.hasOwn(layoutSourceLabels, source.kind));
+    const stock = linked.length > 0 && linked.every(source => source.kind === 'stock');
     const url = new URL(localDepartmentUrls[department]);
     if (stock) url.searchParams.set('stock', '1');
     return { url: url.href, linkLabel: stock ? `Открыть запасы · ${labels[department]}` : `Открыть участок · ${labels[department]}` };
@@ -127,21 +133,28 @@ function approvedLayoutPresentation(event) {
   const {article, extension, departments, sources} = context;
   if (!article || event.articles.length !== 1) return null;
   const subject = extension ? `${article}(${extension})` : article;
-  const locationNames = [...new Set(sources.flatMap(source => {
-    const name = text(source.name, 240);
-    if (!name || /\\\\|\/\//u.test(name)) return [];
-    return [source.kind === 'stock'
-      ? /^Запасы(?:\s|$)/iu.test(name) ? name : `Запасы · ${name}`
-      : `Поставка · ${name}`];
-  }))];
-  const locations = locationNames.slice(0, 3);
-  if (locationNames.length > locations.length) locations.push(`Ещё ${number(locationNames.length - locations.length)} в Печати`);
+  const groups = {supply: new Map(), stock: new Map()};
+  for (const {kind, id, name} of sources) {
+    if (!Object.hasOwn(groups, kind) || typeof id !== 'string' || !id || groups[kind].has(id)) continue;
+    const safeName = text(name, 300);
+    if (safeName && !/\\\\|\/\//u.test(safeName)) groups[kind].set(id, safeName);
+  }
+  const sourceGroups = Object.entries(groups).filter(([, names]) => names.size > 0).map(([kind, names]) => ({
+    kind, label: layoutSourceLabels[kind], count: names.size, names: [...names.values()],
+    url: approvedLayoutLink({ ...context, sources: [{ kind }] }).url,
+  }));
+  const sourceNote = sourceGroups.length ? '' : sources.some(source => source.kind === 'standalone')
+    ? 'Отдельное задание' : 'Источник не указан';
+  const locations = sourceNote ? [sourceNote] : sourceGroups.flatMap(group => [
+    `${group.label} · ${number(group.count)}`, ...group.names.slice(0, approvedLayoutSourceLimit),
+    ...(group.count > approvedLayoutSourceLimit ? [`Ещё ${number(group.count - approvedLayoutSourceLimit)} в Печати`] : []),
+  ]);
   const description = departments.length
     ? `${departments.length === 1 ? 'Участок' : 'Участки'} · ${departments.map(department => labels[department]).join(' · ')}`
     : 'Готовый макет доступен в РИТМ Печать.';
   return {
     version: 1, type: 'layout', kind: 'approved', heading: 'Макет готов к печати', subject, description,
-    articles: [subject], articleCount: 1, locations, ...approvedLayoutLink(context),
+    articles: [subject], articleCount: 1, sourceGroups, sourceNote, locations, ...approvedLayoutLink(context),
   };
 }
 
@@ -196,11 +209,9 @@ export function arkadyCardContent(event) {
   const card=event.presentation;
   const local = event.local === true;
   const delivery = local ? { local } : {};
-  const localLayout = /^https:\/\/zzz:8673\/layouts(?:\?[^#\[\]\s]+)?$/u.test(card?.url || '');
-  const localWorkplace = /^https:\/\/zzz:8673\/(?:box|roll)(?:\?stock=1)?$/u.test(card?.url || '');
   if (card?.version === 1 && card.type === 'layout' && ['request', 'review', 'approved'].includes(card.kind) &&
       card.subject && validQuantity(card.articleCount) && Array.isArray(card.articles) &&
-      (localLayout || (card.kind === 'approved' && localWorkplace))) {
+      (isLayoutUrl(card.url) || (card.kind === 'approved' && isLayoutWorkplaceUrl(card.url)))) {
     return { ...card, ...delivery };
   }
   if (card?.version === 1 && card.type === 'cut-mark-reminder' && labels[card.department] &&
@@ -241,8 +252,46 @@ export function arkadyCardContent(event) {
   };
 }
 
-export function arkadyCardCaption(model) {
-  if (model.type === 'layout') return suppliesCaption(model.url, model.linkLabel);
+function approvedLayoutCaption(model, truncated) {
+  const encoder = new TextEncoder();
+  const primary = suppliesCaption(model.url, model.linkLabel);
+  let remainingBytes = maxApprovedCaptionBytes - 120 - encoder.encode(primary).length;
+  const groups = (model.sourceGroups || []).map(group => {
+    const names = [
+      ...truncated.filter(row => row.kind === group.kind).map(row => row.name),
+      ...group.names.slice(approvedLayoutSourceLimit),
+    ];
+    const link = isLayoutWorkplaceUrl(group.url) || isLayoutUrl(group.url) ? group.url : model.url;
+    return { names, link, heading: `\n${group.label} · ${number(group.count)}`, lines: [] };
+  });
+  let omitted = 0;
+  const longestGroup = Math.max(0, ...groups.map(group => group.names.length));
+  for (let index = 0; index < longestGroup; index++) {
+    for (const group of groups) {
+      const name = group.names[index];
+      if (!name) continue;
+      const line = suppliesCaption(group.link, text(name, 300));
+      const addition = group.lines.length ? `\n${line}` : `\n${group.heading}\n${line}`;
+      const bytes = encoder.encode(addition).length;
+      if (bytes > remainingBytes) {
+        omitted++;
+        continue;
+      }
+      group.lines.push(line);
+      remainingBytes -= bytes;
+    }
+  }
+  const caption = [primary];
+  for (const group of groups) {
+    if (group.lines.length) caption.push(group.heading, ...group.lines);
+  }
+  if (omitted) caption.push(`\nЕщё ${number(omitted)} в Печати`);
+  return caption.join('\n');
+}
+
+export function arkadyCardCaption(model, truncated = []) {
+  if (model.type === 'layout') return model.kind === 'approved'
+    ? approvedLayoutCaption(model, truncated) : suppliesCaption(model.url, model.linkLabel);
   if (model.local === true) {
     const links = localAssignmentLinks(model);
     return links.length
@@ -269,7 +318,15 @@ export function arkadyMessageFields(event) {
     const model = arkadyCardContent(event);
     if (!model) return fallbackFields(event);
     const blocks = [{GRID: [grid(model.heading, model.subject, 'BLOCK', {WIDTH: 560})]}, {MESSAGE: model.description}];
-    for (const location of model.locations || []) blocks.push({MESSAGE: location});
+    if (Array.isArray(model.sourceGroups)) {
+      blocks.push(delimiter(), {MESSAGE: '[B]Откуда макет[/B]'});
+      if (model.sourceNote) blocks.push({MESSAGE: model.sourceNote});
+      for (const group of model.sourceGroups) {
+        const names = group.names.slice(0, 8);
+        blocks.push({GRID: names.map((name, index) => grid(index === 0 ? `${group.label} · ${number(group.count)}` : '', name, 'BLOCK'))});
+        if (group.count > names.length) blocks.push({MESSAGE: `Ещё ${number(group.count - names.length)} в Печати`});
+      }
+    } else for (const location of model.locations || []) blocks.push({MESSAGE: location});
     blocks.push(suppliesLink(model.url, model.linkLabel + ' ↗'));
     return {MESSAGE: model.heading, ATTACH: {ID: 1, COLOR: '#16a34a', BLOCKS: blocks}};
   }

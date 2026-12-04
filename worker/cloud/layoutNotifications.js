@@ -55,14 +55,28 @@ async function approvedDepartments(bindings, event, fetcher) {
   return matchesDepartments.size === 1 && productionDepartments.includes(department) ? [department] : [];
 }
 
+function approvedNoticeSources(event, approved, audience) {
+  const { article, extension } = event.articles[0];
+  const sources = [...(event.sources || [])];
+  if (approved.article === article && approved.extension === extension) sources.push(...approved.sources);
+  const relevant = new Map();
+  for (const source of sources) {
+    if (!audience.includes(source.department) && !(source.kind === "standalone" && !source.department)) continue;
+    const key = JSON.stringify([source.kind, source.id, source.department || null]);
+    if (!relevant.has(key)) relevant.set(key, source);
+  }
+  return [...relevant.values()];
+}
+
 async function sendApprovedLayouts(bindings, outbox, config, events, fetcher) {
   if (!events.length) return 0;
   const teams = layoutApprovalRecipientState(await outbox.readMeta(layoutApprovalRecipientsKey));
   const states = await lookupApprovedLayouts(bindings, events.map(event => event.articles[0]));
   let sent = 0;
   for (const [index, event] of events.entries()) {
+    const { approved } = states[index];
     const approvedAt = Date.parse(event.createdAt);
-    if (!states[index].approved ||
+    if (!approved ||
         !productionDepartments.some(department => teams[department].ids.length && approvedAt > teams[department].from)) {
       await ackLayoutEvent(bindings, event.id);
       continue;
@@ -79,7 +93,7 @@ async function sendApprovedLayouts(bindings, outbox, config, events, fetcher) {
     const approvedRecipients = [...destinations.keys()];
     for (const [dialogId, audience] of destinations) {
       const notice = layoutNotice({ ...event, departments: audience,
-        sources: (event.sources || []).filter(source => audience.includes(source.department)) });
+        sources: approvedNoticeSources(event, approved, audience) });
       const id = "layout:" + event.id + ":approved:" + dialogId;
       const record = { id, departments: audience, department: audience[0], createdAt: event.createdAt };
       const reserved = await outbox.withScope(scope => {

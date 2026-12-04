@@ -96,6 +96,45 @@ test("ready layouts notify only named recipients with locations for their depart
   assert.ok(sent.every(row => (row.MESSAGE + JSON.stringify(row.ATTACH || [])).includes("MT0012.A0318")));
 });
 
+test("approval receipts list linked supplies and stock once for the exact layout and recipient department", async t => {
+  const state = await fixture(t);
+  const { bindings, outbox } = state;
+  await setReadyRecipients(outbox, ["301"], ["401"]);
+  const eventId = await confirmedForBothDepartments(state);
+  const link = (requestId, kind, name, department, row = pair) => createLayoutRequests(bindings, {
+    requestId, source: { kind, id: requestId, name }, rows: [{ ...row, department }],
+  }, { actor: { id: "manager", role: "manager" } });
+  await link("late-supply", "supply", "OZON Санкт-Петербург", "roll");
+  await link("late-stock", "stock", "Срочное на 2 этаж", "roll");
+  await link("other-extension", "supply", "Не тот код", "roll", { ...pair, extension: "CBI" });
+  await ackLayoutEvent(bindings, "other-extension");
+  const messages = new Map();
+  const fetcher = async (url, init) => {
+    assert.ok(url.endsWith("imbot.message.add"));
+    const { DIALOG_ID, ATTACH } = JSON.parse(init.body);
+    assert.ok(!messages.has(DIALOG_ID));
+    messages.set(DIALOG_ID, JSON.stringify(ATTACH));
+    return Response.json({ result: 800 + messages.size });
+  };
+  assert.equal(await state.send(fetcher, null), 2);
+  const roll = messages.get("401");
+  assert.match(roll, /OZON Москва/u);
+  assert.equal(roll.match(/OZON Москва/gu).length, 1);
+  assert.match(roll, /OZON Санкт-Петербург/u);
+  assert.match(roll, /Срочное на 2 этаж/u);
+  assert.doesNotMatch(roll, /Запасы на склад|Не тот код/u);
+  assert.match(messages.get("301"), /Запасы на склад/u);
+  assert.doesNotMatch(messages.get("301"), /OZON|Срочное на 2 этаж/u);
+  const sentBeforeRelink = (await outbox.scope()).operations.get(`bitrix-notification:layout:${eventId}:approved:401`);
+  await link("after-delivery", "supply", "OZON Казань", "roll");
+  assert.equal(await state.send(fetcher, null), 0);
+  // Even if processing resumes from an old unacknowledged event, its existing receipt owns the send.
+  await bindings.DB.prepare("UPDATE ritm_layout_events SET acknowledged_at=NULL WHERE id=?").bind(eventId).run();
+  assert.equal(await state.send(fetcher, null), 0);
+  assert.deepEqual((await outbox.scope()).operations.get(`bitrix-notification:layout:${eventId}:approved:401`), sentBeforeRelink);
+  assert.deepEqual(await readLayoutEvents(bindings), []);
+});
+
 test("a recipient selected for both departments gets one message even when delivery is uncertain", async t => {
   const state = await fixture(t);
   await setReadyRecipients(state.outbox, ["chat90"], ["chat90"]);
@@ -176,6 +215,9 @@ test("a standalone approved layout uses the exact catalog route and waits if the
   catalogOnline = true;
   assert.equal(await state.send(fetcher, null), 1);
   assert.deepEqual(sent.map(row => row.DIALOG_ID), ["401"]);
+  const message = sent[0].MESSAGE + JSON.stringify(sent[0].ATTACH || []);
+  assert.match(message, /Отдельное задание/u);
+  assert.match(message, /Рулонная печать/u);
   assert.deepEqual(await readLayoutEvents(bindings), []);
 });
 
