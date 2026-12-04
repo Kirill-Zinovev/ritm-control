@@ -243,6 +243,104 @@
   }
 }
 
+:root[data-ritm-theme="dark"] .assembly-analytics {
+  --assembly-blue: var(--palette-link);
+  --assembly-blue-soft: var(--primary-soft);
+  --assembly-green: var(--success);
+  --assembly-green-soft: var(--success-bg);
+  --assembly-violet: #dec2fa;
+  --assembly-violet-soft: #362d48;
+  --assembly-indigo: var(--palette-link);
+  --assembly-teal: #9fe8d9;
+
+  & :is(.assembly-toolbar, .assembly-team-panel, .assembly-detail-panel, .assembly-roster, .assembly-kpis.is-compact) {
+    background: var(--surface);
+  }
+  & :is(.assembly-tabs, .assembly-table-foot, .assembly-detail-source-note, .assembly-mini-breakdowns > div,
+        .assembly-source-breakdown, .assembly-empty-inline) {
+    background: var(--surface-muted);
+    border-color: var(--assembly-border);
+  }
+  & :is(.assembly-select-wrap select, .assembly-chart-controls select, .assembly-history-filters select,
+        .assembly-date-range input, .assembly-search, .assembly-button-secondary) {
+    color: var(--assembly-text);
+    background: var(--surface-muted);
+    border-color: var(--border-strong);
+  }
+  & :is(.assembly-select-wrap select, .assembly-history-filters select):disabled {
+    color: var(--assembly-muted);
+    background: var(--surface);
+  }
+  & .assembly-search input::placeholder { color: var(--assembly-muted); opacity: 1; }
+  & .assembly-search:focus-within { border-color: var(--assembly-blue); }
+  & :is(.assembly-search > svg, .assembly-search button, .assembly-source-label, .assembly-loading-indicator,
+        .assembly-tabs button, .assembly-chart-day small, .assembly-detail-table .is-unknown, .assembly-source-key,
+        .assembly-breakdown-row span, .assembly-muted, .assembly-supply-breakdown p,
+        .assembly-source-breakdown-heading span, .assembly-source-breakdown-row small,
+        .assembly-source-breakdown > p.is-source, .assembly-detail-source-note, .assembly-empty-inline) {
+    color: var(--assembly-muted);
+  }
+  & :is(.assembly-tabs button:hover, .assembly-button-secondary:hover:not(:disabled), .assembly-roster-person:hover) {
+    color: var(--assembly-text);
+    background: var(--surface-hover);
+  }
+  & :is(.assembly-button-primary, .assembly-tabs button.is-active, .assembly-team-back:hover) {
+    color: white;
+    background: var(--primary);
+  }
+  & .assembly-button-primary:hover:not(:disabled) { background: var(--primary-hover); }
+
+  & :is(.assembly-panel-heading, .assembly-table-foot, .assembly-detail-table-scroll,
+        .assembly-team-table thead th, .assembly-team-table tbody :is(td, th),
+        .assembly-roster-list li + li, .assembly-employee-kpis .assembly-kpi,
+        .assembly-detail-table thead th, .assembly-detail-table tbody td,
+        .assembly-breakdown-row, .assembly-source-breakdown-row, .assembly-source-breakdown > p) {
+    border-color: var(--assembly-border);
+  }
+  & :is(.assembly-team-table thead th, .assembly-detail-table thead th) { background: var(--surface-muted); }
+  & .assembly-team-table tbody tr:is(:hover, :focus-within) { --assembly-row-surface: var(--surface-hover); }
+  & :is(.assembly-team-table tbody tr, .assembly-team-table tbody th) {
+    background: var(--assembly-row-surface, var(--surface));
+  }
+  & :is(.assembly-bar-cell b, .assembly-coef-value, .assembly-detail-table tbody td,
+        .assembly-source-breakdown-heading h3, .assembly-source-breakdown-row :is(strong, b)) {
+    color: var(--assembly-text);
+  }
+  & .assembly-value-bar { background: var(--border-strong); }
+  & .assembly-avatar { background: var(--assembly-blue-soft); border-color: var(--border-strong); }
+  & .assembly-spinner { border-color: var(--assembly-border); border-top-color: var(--assembly-blue); }
+
+  & .assembly-roster-person[aria-current="true"] { background: var(--assembly-blue-soft); }
+  & .assembly-detail-hero {
+    background: linear-gradient(110deg, var(--primary-soft), var(--surface-muted));
+    border-color: var(--assembly-border);
+  }
+  & .assembly-detail-tabs { background: var(--surface); }
+  & .assembly-detail-tabs button.is-active { color: var(--assembly-blue); background: var(--surface-muted); }
+  & .assembly-show-more { background: var(--surface-muted); border-color: var(--assembly-border); }
+  & .assembly-chart {
+    background: repeating-linear-gradient(to top, var(--surface) 0, var(--surface) 49px, var(--assembly-border) 50px);
+    border-color: var(--assembly-border);
+  }
+  & .assembly-chart-bar.is-coefficient { background: var(--assembly-violet); }
+  & .assembly-operation:not(.is-cut, .is-assembly, .is-packing) { background: var(--surface-muted); }
+  & :is(.assembly-operation.is-packing, .assembly-source-pill) {
+    color: var(--assembly-blue);
+    background: var(--assembly-blue-soft);
+  }
+  & .assembly-source-pill.is-both { color: var(--assembly-violet); background: var(--assembly-violet-soft); }
+  & :is(.assembly-source-pill.is-fbo, .assembly-review-pill, .assembly-norm-pending, .assembly-alert) {
+    color: var(--warning);
+    background: var(--warning-bg);
+    border-color: color-mix(in srgb, var(--warning) 35%, var(--warning-bg));
+  }
+  & .assembly-review-pill.is-clear { color: var(--success); background: var(--success-bg); }
+  & .assembly-review-pill.is-source { color: var(--assembly-blue); background: var(--assembly-blue-soft); }
+  & .assembly-alert.is-error { color: var(--danger); background: var(--danger-bg); border-color: var(--danger); }
+  & .assembly-filter-note { color: var(--info); background: var(--info-bg); border-color: var(--assembly-border); }
+  & .assembly-source-breakdown > p:not(.is-source) { color: var(--warning); }
+}
+
 .main-theme-trigger { flex-shrink: 0; }
 .modal-overlay:has(+ .main-theme-dialog) { background: rgb(12 30 43 / 22%); }
 .modal-content.main-theme-dialog {
