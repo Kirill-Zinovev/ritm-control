@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { PrintingAccess } from "./PrintingAccess.jsx";
 import "./styles.css";
 import "./printing-theme.css";
+import "./printing-wallpaper.css";
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>

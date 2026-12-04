@@ -19,7 +19,8 @@ const layoutSourceKinds = {supply:'Поставки',stock:'Запасы',standa
 const empty = [];
 const searchable = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('ru');
 const sources = row => (row.sources || []).map(source => source.name).filter(Boolean).join(' · ');
-const displayExtension = row => row.extension || row.catalogExtension || '';
+const displayExtension = row => row.catalogExtension || row.extension || '';
+const layoutCodeDiffers = row => row.catalogExtension && row.extension && row.catalogExtension !== row.extension;
 const extensionChoice = row => displayExtension(row) ? `code:${displayExtension(row)}` : 'unspecified';
 const caption = row => [departmentLabel[row.department] || row.department,
   displayExtension(row) || 'Расширение не указано'].filter(Boolean).join(' · ');
@@ -125,7 +126,7 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
           <button className="layout-product" type="button" onClick={() => onSelect(key)}
             aria-pressed={selected === key} aria-controls="layout-detail">
             <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
-            <span><strong>{row.article}</strong><small>{caption(row)}</small>
+            <span><strong>{row.article}</strong><small>{caption(row)}{layoutCodeDiffers(row) && ` · макет ${row.extension}`}</small>
               {catalog && <LayoutCatalogState row={row}/>}</span>
           </button>
           <CopyLayoutArticle article={row.article}/>
@@ -316,7 +317,9 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
       <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} loading="eager" retryRevision={photoRevision}/>
       <div>
         <div className="layout-article-actions"><h2>{row.article}</h2><CopyLayoutArticle article={row.article}/></div>
-        <p className="quiet">{caption(row)}</p>
+        <p className="quiet">{layoutCodeDiffers(row) ? `Код из справочника · ${row.catalogExtension}` : caption(row)}</p>
+        {layoutCodeDiffers(row) &&
+          <p className="quiet">Код макета · {row.extension}</p>}
         {row.status === 'approved' && row.disabled === true ? <LayoutCatalogState row={row}/> : <LayoutState status={row.status}/>}
       </div>
     </div>
@@ -522,7 +525,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
       (tab === 'catalog' || !sourceKind || row.sources?.some(source => source.kind === sourceKind)) &&
       (!extension || extensionChoice(row) === extension) &&
       (tab !== 'catalog' || !availability || (row.disabled === true) === (availability === 'disabled')) &&
-      (!query || searchable([row.article,displayExtension(row),sources(row)].join(' ')).includes(query)));
+      (!query || searchable([row.article,displayExtension(row),row.extension,sources(row)].join(' ')).includes(query)));
   },[rows,search,tab,sourceFilter,sourceKind,extension,availability]);
   const visible = matching.slice(0,limit);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];

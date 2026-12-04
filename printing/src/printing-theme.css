@@ -125,8 +125,8 @@
   --palette-field: #393939;
 }
 
-:root[data-theme][data-printing-theme]:not([data-printing-theme="light"], [data-printing-theme="dark"]),
-:root[data-theme][data-printing-theme]:not([data-printing-theme="light"], [data-printing-theme="dark"]) .cutter-shell {
+:root[data-theme][data-printing-theme]:not([data-printing-theme="light"], [data-printing-theme="dark"], [data-printing-wallpaper]),
+:root[data-theme][data-printing-theme]:not([data-printing-theme="light"], [data-printing-theme="dark"], [data-printing-wallpaper]) .cutter-shell {
   --canvas: var(--palette-canvas);
   --surface: var(--palette-surface);
   --paper: var(--palette-paper);
@@ -153,59 +153,17 @@
   --workspace-action-ink: var(--palette-action-ink, #fff);
   --workspace-selected-hover: var(--palette-selected);
 }
-:root[data-printing-theme]:not([data-printing-theme="light"], [data-printing-theme="dark"]) .printing-header.header {
+:root[data-printing-theme]:not([data-printing-theme="light"], [data-printing-theme="dark"], [data-printing-wallpaper]) .printing-header.header {
   --printing-motif: var(--palette-field);
 }
-:root[data-printing-theme^="dark-"] .primary:not(:disabled),
-:root[data-printing-theme^="dark-"] .filter-count {
+:root[data-printing-theme^="dark-"]:not([data-printing-wallpaper]) .primary:not(:disabled),
+:root[data-printing-theme^="dark-"]:not([data-printing-wallpaper]) .filter-count {
   color: var(--workspace-action-ink);
 }
-:root[data-printing-theme^="dark-"] .cutter-shell {
+:root[data-printing-theme^="dark-"]:not([data-printing-wallpaper]) .cutter-shell {
   --cutter-row-action-bg: var(--selected);
   --cutter-row-action-hover: var(--hover-row);
   --cutter-row-action-ink: var(--ink);
-}
-
-:root[data-printing-wallpaper] body {
-  --wallpaper-veil: color-mix(in srgb, var(--canvas) 73%, transparent);
-  background-image: linear-gradient(var(--wallpaper-veil), var(--wallpaper-veil)), var(--printing-wallpaper-image);
-  background-position: center;
-  background-size: cover;
-  background-repeat: no-repeat;
-  background-attachment: fixed;
-}
-:root[data-printing-wallpaper] :is(.print-main, .cutter-shell) { background: transparent; }
-:root[data-printing-wallpaper] body:has(.printing-workspace) {
-  background-image:
-    linear-gradient(90deg, color-mix(in srgb, var(--canvas) 66%, transparent),
-      color-mix(in srgb, var(--canvas) 43%, transparent) 57%, color-mix(in srgb, var(--canvas) 22%, transparent)),
-    var(--printing-wallpaper-image);
-  background-position: center right;
-}
-:root[data-printing-wallpaper] .queue-toolbar {
-  margin-block-start: 12px;
-  padding-inline: clamp(12px, 1.2vw, 18px);
-  border: 1px solid var(--line);
-  border-radius: var(--workspace-radius);
-  box-shadow: 0 4px 16px var(--overlay-shadow);
-}
-:root[data-printing-wallpaper] .queue-tools {
-  margin-block: 8px;
-  padding: 3px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-:root[data-printing-wallpaper] .access-screen {
-  width: min(calc(100% - 24px), 570px);
-  padding-block: 24px;
-  border: 1px solid var(--line);
-  border-radius: var(--workspace-radius);
-  background: var(--canvas);
-}
-:root[data-printing-wallpaper] .layout-results {
-  border-radius: var(--workspace-radius);
-  background: var(--paper);
 }
 
 .printing-theme-panel {

@@ -25,6 +25,7 @@ const wallpapers = {
   'copper-night': 'Медная ночь',
   'night-city': 'Ночной город',
 };
+const darkWallpapers = new Set(['aurora', 'graphite', 'copper-night', 'night-city']);
 const wallpaperImage = id => `url("/theme-wallpapers/${id}.webp")`;
 const tabOverrides = {};
 
@@ -61,7 +62,10 @@ export function PrintingTheme() {
 
   useLayoutEffect(() => {
     const root = document.documentElement;
-    root.dataset.theme = appearance.theme.startsWith('dark') ? 'dark' : 'light';
+    const dark = appearance.wallpaper === 'none'
+      ? appearance.theme.startsWith('dark')
+      : darkWallpapers.has(appearance.wallpaper);
+    root.dataset.theme = dark ? 'dark' : 'light';
     root.dataset.printingTheme = appearance.theme;
     if (appearance.wallpaper === 'none') {
       delete root.dataset.printingWallpaper;
@@ -93,15 +97,20 @@ export function PrintingTheme() {
   }
 
   function chooseAppearance(key, value, control) {
-    const next = { ...requested.current, [key]: value };
+    const changes = key === 'theme' && requested.current.wallpaper !== 'none'
+      ? { theme: value, wallpaper: 'none' }
+      : { [key]: value };
+    const next = { ...requested.current, ...changes };
     requested.current = next;
     setError('');
-    try {
-      localStorage.setItem(storageKeys[key], value);
-      delete tabOverrides[key];
-    } catch {
-      tabOverrides[key] = value;
-      setError('Не удалось сохранить оформление в этом браузере.');
+    for (const [setting, choice] of Object.entries(changes)) {
+      try {
+        localStorage.setItem(storageKeys[setting], choice);
+        delete tabOverrides[setting];
+      } catch {
+        tabOverrides[setting] = choice;
+        setError('Не удалось сохранить оформление в этом браузере.');
+      }
     }
 
     wave.current?.skipTransition();
@@ -151,7 +160,8 @@ export function PrintingTheme() {
         <fieldset className={`printing-theme-grid ${section === 'wallpaper' ? 'printing-wallpaper-grid' : ''}`}>
           <legend className="sr-only">{section === 'theme' ? 'Выберите цветовую тему' : 'Выберите фон'}</legend>
           {Object.entries(choices).map(([id, name]) => <label className="printing-theme-choice" key={id}>
-            <input type="radio" name={`printing-${section}`} checked={appearance[section] === id}
+            <input type="radio" name={`printing-${section}`}
+              checked={appearance[section] === id && (section === 'wallpaper' || appearance.wallpaper === 'none')}
               onChange={event => chooseAppearance(section, id, event.currentTarget)}/>
             {section === 'theme' ? <ThemePreview theme={id}/> :
               <span className="theme-wallpaper-preview" data-wallpaper={id} aria-hidden="true"

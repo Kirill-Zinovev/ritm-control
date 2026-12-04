@@ -1,0 +1,198 @@
+/* Each wallpaper carries its own palette across the printing workspaces. */
+:root[data-printing-wallpaper="botanical"] {
+  --wallpaper-canvas: #becbb5;
+  --wallpaper-chrome: #e0ead9;
+  --wallpaper-paper: #eef3e9;
+  --wallpaper-surface: #e4ecdf;
+  --wallpaper-ink: #23372b;
+  --wallpaper-muted: #465c4b;
+  --wallpaper-accent: #286047;
+}
+
+:root[data-printing-wallpaper="architecture"] {
+  --wallpaper-canvas: #aebcc4;
+  --wallpaper-chrome: #dce5eb;
+  --wallpaper-paper: #e8eef2;
+  --wallpaper-surface: #dee8ee;
+  --wallpaper-ink: #213140;
+  --wallpaper-muted: #455e70;
+  --wallpaper-accent: #285b7c;
+}
+
+:root[data-printing-wallpaper="kraft"] {
+  --wallpaper-canvas: #cfb99a;
+  --wallpaper-chrome: #e8dbc3;
+  --wallpaper-paper: #f4ead7;
+  --wallpaper-surface: #eee0c7;
+  --wallpaper-ink: #392d21;
+  --wallpaper-muted: #65513c;
+  --wallpaper-accent: #784722;
+}
+
+:root[data-printing-wallpaper="sea-map"] {
+  --wallpaper-canvas: #aac3bc;
+  --wallpaper-chrome: #d9e7e2;
+  --wallpaper-paper: #e6f0eb;
+  --wallpaper-surface: #dcebe6;
+  --wallpaper-ink: #1f3a38;
+  --wallpaper-muted: #3e5e5a;
+  --wallpaper-accent: #1c6162;
+}
+
+:root[data-printing-wallpaper="aurora"] {
+  --wallpaper-canvas: #14232b;
+  --wallpaper-chrome: #19292d;
+  --wallpaper-paper: #213439;
+  --wallpaper-surface: #283d40;
+  --wallpaper-ink: #eaf5ee;
+  --wallpaper-muted: #b6d2c7;
+  --wallpaper-accent: #9ce0c5;
+}
+
+:root[data-printing-wallpaper="graphite"] {
+  --wallpaper-canvas: #15181d;
+  --wallpaper-chrome: #1c2229;
+  --wallpaper-paper: #262d35;
+  --wallpaper-surface: #303945;
+  --wallpaper-ink: #eff3f7;
+  --wallpaper-muted: #becbd7;
+  --wallpaper-accent: #b5cce6;
+}
+
+:root[data-printing-wallpaper="copper-night"] {
+  --wallpaper-canvas: #211d1a;
+  --wallpaper-chrome: #201f20;
+  --wallpaper-paper: #262323;
+  --wallpaper-surface: #302b29;
+  --wallpaper-ink: #efe9e0;
+  --wallpaper-muted: #b9b0a8;
+  --wallpaper-accent: #8cc6ac;
+  --wallpaper-selected: #29463d;
+}
+
+:root[data-printing-wallpaper="night-city"] {
+  --wallpaper-canvas: #1b192a;
+  --wallpaper-chrome: #222037;
+  --wallpaper-paper: #2a293e;
+  --wallpaper-surface: #34334d;
+  --wallpaper-ink: #f2eefc;
+  --wallpaper-muted: #c7c0e0;
+  --wallpaper-accent: #d1bdff;
+}
+
+:root[data-theme="light"][data-printing-wallpaper] {
+  --wallpaper-action-ink: #f7f4ed;
+  --wallpaper-contrast: #000;
+  --wallpaper-wash: 67%;
+  --wallpaper-cut: #246777;
+}
+
+:root[data-theme="dark"][data-printing-wallpaper] {
+  --wallpaper-action-ink: var(--wallpaper-canvas);
+  --wallpaper-contrast: #fff;
+  --wallpaper-wash: 50%;
+  --wallpaper-cut: #9ed5e4;
+}
+
+:root[data-theme][data-printing-wallpaper],
+:root[data-theme][data-printing-wallpaper] .cutter-shell {
+  --canvas: var(--wallpaper-canvas);
+  --surface: var(--wallpaper-surface);
+  --paper: var(--wallpaper-paper);
+  --ink: var(--wallpaper-ink);
+  --muted: var(--wallpaper-muted);
+  --accent: var(--wallpaper-accent);
+  --accent-text: var(--wallpaper-accent);
+  --accent-hover: color-mix(in srgb, var(--accent), var(--wallpaper-contrast) 15%);
+  --brand-mark: var(--accent-text);
+  --selected: var(--wallpaper-selected, color-mix(in srgb, var(--paper), var(--accent) 18%));
+  --selected-line: color-mix(in srgb, var(--surface), var(--accent) 63%);
+  --selected-ink: var(--ink);
+  --line: color-mix(in srgb, var(--surface), var(--ink) 18%);
+  --field-line: color-mix(in srgb, var(--surface), var(--ink) 47%);
+  --track: color-mix(in srgb, var(--surface), var(--ink) 22%);
+  --hover-row: color-mix(in srgb, var(--paper), var(--accent) 9%);
+  --print: var(--accent);
+  --cut: var(--wallpaper-cut);
+  --field-disabled: var(--muted);
+  --action-disabled: var(--surface);
+  --action-disabled-ink: var(--muted);
+  --notice-bg: var(--surface);
+  --photo-bg: var(--surface);
+  --layout-bg: var(--surface);
+  --scrollbar: var(--field-line);
+  --workspace-action-ink: var(--wallpaper-action-ink);
+  --workspace-selected-hover: color-mix(in srgb, var(--selected), var(--accent) 13%);
+}
+
+:root[data-printing-wallpaper] body {
+  background-image:
+    linear-gradient(90deg, color-mix(in srgb, var(--canvas) var(--wallpaper-wash), transparent),
+      color-mix(in srgb, var(--canvas) 26%, transparent)),
+    var(--printing-wallpaper-image);
+  background-position: center right;
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+
+:root[data-printing-wallpaper] :is(.print-main, .cutter-shell) { background: transparent; }
+:root[data-printing-wallpaper] .printing-header.header {
+  --printing-motif: var(--selected-line);
+  background: color-mix(in srgb, var(--wallpaper-chrome) 92%, transparent);
+}
+:root[data-printing-wallpaper] :is(.workspace-toolbar, .shipment-sidebar, .cutter-shipments, .detail-pane, .layout-detail) {
+  background: var(--wallpaper-chrome);
+}
+:root[data-printing-wallpaper] .shipment-toolbar { background: var(--wallpaper-chrome); }
+:root[data-printing-wallpaper] :is(.cutter-queue, .layout-list, .fbs-workspace) {
+  background: color-mix(in srgb, var(--paper) 82%, transparent);
+}
+:root[data-printing-wallpaper] .queue-toolbar {
+  margin-block-start: 12px;
+  padding-inline: clamp(12px, 1.2vw, 18px);
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  background: var(--paper);
+  box-shadow: 0 4px 16px var(--overlay-shadow);
+}
+:root[data-printing-wallpaper] .queue-tools {
+  margin-block: 8px;
+  padding: 3px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+:root[data-printing-wallpaper] .access-screen { width: min(calc(100% - 24px), 570px); }
+:root[data-printing-wallpaper] .layout-sign-in { width: min(calc(100% - 24px), 470px); }
+:root[data-printing-wallpaper] :is(.access-screen, .layout-sign-in) {
+  padding-block: 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  background: var(--paper);
+}
+:root[data-printing-wallpaper] :is(.layout-results, .journal) {
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  background: var(--paper);
+}
+:root[data-printing-wallpaper] .journal { margin: 12px var(--gutter); }
+:root[data-printing-wallpaper] .journal th { background: var(--surface); }
+:root[data-printing-wallpaper] .printing-theme-panel { background: var(--wallpaper-chrome); }
+
+:root[data-printing-wallpaper] :is(.primary:not(:disabled), .operation-tabs button[aria-pressed="true"]) {
+  color: var(--workspace-action-ink);
+}
+:root[data-theme][data-printing-wallpaper] .segments button[aria-pressed="true"] {
+  border-color: var(--selected-line);
+  background: var(--selected);
+  color: var(--selected-ink);
+}
+:root[data-theme][data-printing-wallpaper] .segments button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--workspace-selected-hover);
+}
+:root[data-printing-wallpaper] .cutter-shell {
+  --cutter-row-action-bg: var(--selected);
+  --cutter-row-action-hover: var(--workspace-selected-hover);
+  --cutter-row-action-ink: var(--ink);
+}
