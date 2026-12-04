@@ -31,6 +31,16 @@ function PinField({label,name,initial = false}) {
     required minLength={printingPinLength} maxLength={printingPinLength} pattern={printingPinDigits} title="Четыре цифры"/></label>;
 }
 
+function PinSignIn({label,onSubmit,busy,error}) {
+  return <form className="access-form" onSubmit={onSubmit}>
+    <fieldset disabled={busy}>
+      <PinField name="pin" label={label}/>
+      <button className="primary" type="submit">{busy ? 'Проверяем…' : 'Войти'}</button>
+    </fieldset>
+    {error && <p className="notice error" role="alert">{error}</p>}
+  </form>;
+}
+
 export function PrintingAccess() {
   const section = window.location.pathname.replace(/^\/|\/$/g,'');
   const layouts = section === 'layouts';
@@ -102,8 +112,8 @@ export function PrintingAccess() {
     const form = event.currentTarget;
     const values = new FormData(form);
     setError('');
-    let payload = {action:'login',department,pin:values.get('pin')};
-    if (!access.configured) {
+    let payload = {action:'login',department:layouts ? 'box' : department,pin:values.get('pin')};
+    if (!layouts && !access.configured) {
       const roll = values.get('roll');
       const box = values.get('box');
       if (roll !== values.get('roll-confirm') || box !== values.get('box-confirm')) {
@@ -122,6 +132,7 @@ export function PrintingAccess() {
       form.reset();
       setAccess(result);
       notifyOtherTabs();
+      if (layouts) setReload(value => value+1);
     } catch (failure) {
       if (failure.status === 409) setReload(value => value+1);
       if (payload.action === 'login') form.reset();
@@ -146,7 +157,8 @@ export function PrintingAccess() {
   const themeControl = <button className="outline theme-toggle" type="button" aria-pressed={dark} onClick={toggleTheme}>
     <span className="theme-symbol" aria-hidden="true">{dark ? '☀' : '☾'}</span> Тёмная тема
   </button>;
-  if (layouts) return <LayoutWorkspace themeControl={themeControl}/>;
+  if (layouts) return <LayoutWorkspace themeControl={themeControl} accessRevision={reload}
+    boxSignIn={<PinSignIn label="PIN Бокса" onSubmit={submit} busy={busy} error={error}/>}/>;
   if (department && access?.department === department && (department !== 'cutter' || access.cutterConfigured)) {
     const Workspace = department === 'cutter' ? CutterWorkspace : App;
     const initialStock = new URLSearchParams(window.location.search).get('stock') === '1';
@@ -180,12 +192,7 @@ export function PrintingAccess() {
       <h1>{printingDepartments[department]}</h1>
       {department === 'cutter' && !access.cutterConfigured ?
         <p className="notice">Вход резчика откроется после настройки отдельного PIN.</p> :
-        <form className="access-form" onSubmit={submit}>
-          <fieldset disabled={busy}>
-            <PinField name="pin" label={department === 'cutter' ? 'PIN резчика' : 'PIN участка'}/>
-            <button className="primary" type="submit">{busy ? 'Проверяем…' : 'Войти'}</button>
-          </fieldset>
-        </form>}
+        <PinSignIn label={department === 'cutter' ? 'PIN резчика' : 'PIN участка'} busy={busy} onSubmit={submit}/>}
     </> : <>
       <h1>Выберите участок</h1>
       <nav className="access-choices" aria-label="Вход по участкам">

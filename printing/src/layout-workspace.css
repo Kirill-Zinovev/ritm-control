@@ -145,8 +145,9 @@
 }
 .layout-review button,
 .layout-handoff { white-space: normal; }
-.layout-sign-in { margin: clamp(30px, 10vh, 105px) auto; padding: 0 var(--gutter); }
+.layout-sign-in { width: min(100%, 470px); margin: clamp(30px, 10vh, 105px) auto; padding: 0 var(--gutter); }
 .layout-sign-in p { margin: 14px 0 20px; }
+.layout-sign-in .access-form { margin-block-end: 24px; }
 .layout-sign-in > div { display: flex; flex-wrap: wrap; gap: 8px; }
 
 @media (max-width: 1000px) {

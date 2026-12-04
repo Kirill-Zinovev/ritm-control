@@ -133,18 +133,24 @@ function LayoutDetail({row, role, onUpdate}) {
   </>;
 }
 
-function LayoutSignIn({onRefresh}) {
-  return <div className="layout-sign-in">
-    <h1>Макеты</h1>
-    <p>Войдите своей учётной записью в главном РИТМе.</p>
-    <div>
-      <a className="primary" href={mainEntrance()} target="_blank" rel="noopener noreferrer">Войти в главный РИТМ</a>
-      <button className="outline" type="button" onClick={onRefresh}>Проверить вход</button>
-    </div>
-  </div>;
+function MainSignInLink() {
+  return <a className="outline" href={mainEntrance()} target="_blank" rel="noopener noreferrer">Войти в главный РИТМ</a>;
 }
 
-export function LayoutWorkspace({themeControl}) {
+function LayoutSignIn({boxSignIn,onRefresh}) {
+  return <main className="layout-sign-in">
+    <h1>Макеты</h1>
+    <p>Введите PIN Бокса, чтобы посмотреть макеты и их статусы.</p>
+    {boxSignIn}
+    <p>Для работы с задачами войдите в главный РИТМ.</p>
+    <div>
+      <MainSignInLink/>
+      <button className="outline" type="button" onClick={onRefresh}>Проверить вход</button>
+    </div>
+  </main>;
+}
+
+export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const params = new URLSearchParams(window.location.search);
   const [tab,setTab] = useState('all');
   const [search,setSearch] = useState(() => params.get('article') || '');
@@ -180,7 +186,7 @@ export function LayoutWorkspace({themeControl}) {
       clearInterval(timer);
       window.removeEventListener('focus',load);
     };
-  },[view,reload]);
+  },[view,reload,accessRevision]);
 
   const data = snapshot?.view === view ? snapshot.data : null;
   const rows = data?.rows || empty;
@@ -218,8 +224,10 @@ export function LayoutWorkspace({themeControl}) {
   }
 
   return <div className="print-main layout-workspace">
-    <PrintingHeader title="Макеты">{themeControl}<a className="outline" href="/">Сменить участок</a></PrintingHeader>
-    {login ? <LayoutSignIn onRefresh={refresh}/> : <main className="layout-workspace-main">
+    <PrintingHeader title="Макеты">{themeControl}{data?.access === 'box' && !login && <MainSignInLink/>}
+      <a className="outline" href="/">Сменить участок</a>
+    </PrintingHeader>
+    {login ? <LayoutSignIn boxSignIn={boxSignIn} onRefresh={refresh}/> : <main className="layout-workspace-main">
       <section className="layout-list" aria-labelledby="layout-title">
         <h1 id="layout-title">Макеты</h1>
         <SearchField label="Артикул или поставка" maxLength={160} value={search}
