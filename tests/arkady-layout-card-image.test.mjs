@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { arkadyCardCaption, arkadyCardContent, arkadyMessageFields, layoutNoticePresentation } from "../worker/cloud/arkadyCards.js";
 import { layoutArkadyCard, loadArkadyRenderAssets } from "../worker/cloud/arkadyCardImage.js";
 
 const assets = await loadArkadyRenderAssets({
@@ -49,6 +50,54 @@ test("the Arkady reviewer card reserves the green file status for a verified bas
   const noFile = layoutArkadyCard(model, assets);
   assert.ok(!noFile.lines.includes("Файл найден"));
   assert.ok(!noFile.commands.some(command => command.name === "file-verified"));
+});
+
+const approvedLayout = { kind: "approved", articles: [{ article: "MT0012.A0318", extension: "D" }],
+  filePath: "\\\\ZZZ\\private\\MT0012.A0318(D).cdr" };
+
+test("the approved layout card links Roll stock and shows the article, department and stock name without a file claim", () => {
+  const presentation = layoutNoticePresentation({ ...approvedLayout, departments: ["roll"], sources: [
+    { kind: "stock", name: "Запасы на склад · 02.12.2026", department: "roll" },
+    { kind: "supply", name: "Поставка другого участка", department: "box" },
+  ] });
+  const model = arkadyCardContent({ presentation });
+  assert.equal(model.subject, firstArticle);
+  assert.equal(model.url, "https://zzz:8673/roll?stock=1");
+  assert.deepEqual(model.locations, ["Запасы на склад · 02.12.2026"]);
+  assert.deepEqual(layoutArkadyCard(model, assets).lines, [
+    "RITM", "/", "Макет готов к печати", firstArticle, "Участок · Рулонная печать",
+    "Запасы на склад · 02.12.2026", "Открыть запасы · Рулонная печать ↗",
+  ]);
+  assert.match(arkadyCardCaption(model), /https:\/\/zzz:8673\/roll\?stock=1/u);
+  assert.doesNotMatch(JSON.stringify(model), /private|\.cdr|Файл найден/u);
+});
+
+test("approved notifications use only supported workplace links and keep the native fallback readable", () => {
+  const presentation = layoutNoticePresentation({ ...approvedLayout, departments: ["box", "box"], sources: [
+    { kind: "supply", name: "OZON Москва 1-й магазин" },
+    { kind: "stock", name: "Срочные на 2 этаж" },
+    { kind: "stock", name: "\\\\ZZZ\\private-prod" },
+  ] });
+  assert.equal(presentation.url, "https://zzz:8673/box");
+  assert.deepEqual(presentation.locations, ["Поставка · OZON Москва 1-й магазин", "Запасы · Срочные на 2 этаж"]);
+  const fields = arkadyMessageFields({ presentation });
+  assert.equal(fields.MESSAGE, "Макет готов к печати");
+  assert.equal(fields.ATTACH.BLOCKS[0].GRID[0].VALUE, firstArticle);
+  assert.match(JSON.stringify(fields), /Участок · Бокс/u);
+  assert.equal(fields.ATTACH.BLOCKS.at(-1).GRID[0].LINK, presentation.url);
+  assert.doesNotMatch(JSON.stringify(fields), /private-prod|\.cdr/u);
+  assert.equal(arkadyCardContent({ presentation: { ...presentation, url: "https://zzz:8673/box?article=MT0012.A0318" } }), null);
+});
+
+test("a shared approved notice opens the exact article in the catalog", () => {
+  const presentation = layoutNoticePresentation({ ...approvedLayout, departments: ["box", "roll"] });
+  const url = new URL(presentation.url);
+  assert.equal(url.pathname, "/layouts");
+  assert.equal(url.searchParams.get("view"), "catalog");
+  assert.equal(url.searchParams.get("article"), "MT0012.A0318");
+  assert.equal(url.searchParams.get("task"), '["MT0012.A0318","D"]');
+  assert.equal(presentation.description, "Участки · Бокс · Рулонная печать");
+  assert.ok(arkadyCardContent({ presentation }));
 });
 
 test("long layout card fields stay inside the image with a visible truncation mark", () => {

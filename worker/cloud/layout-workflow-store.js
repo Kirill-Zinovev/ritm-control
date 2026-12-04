@@ -191,11 +191,12 @@ export async function awaitingLayoutLookup(bindings, lines) {
   }
 }
 
-export async function readLayoutEvents(bindings, { limit = 100 } = {}) {
+export async function readLayoutEvents(bindings, { limit = 100, kind, excludeKind } = {}) {
   const db = layoutDb(bindings);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) invalid("Проверьте размер очереди уведомлений.");
   const { results } = await db.prepare(`SELECT payload FROM ritm_layout_events WHERE acknowledged_at IS NULL
-    ORDER BY created_at,rowid LIMIT ?`).bind(limit).all();
+    AND (? IS NULL OR kind=?) AND (? IS NULL OR kind<>?)
+    ORDER BY created_at,rowid LIMIT ?`).bind(kind ?? null, kind ?? null, excludeKind ?? null, excludeKind ?? null, limit).all();
   return results.map(row => JSON.parse(row.payload));
 }
 

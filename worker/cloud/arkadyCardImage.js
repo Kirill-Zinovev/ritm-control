@@ -244,6 +244,11 @@ export function layoutArkadyCard(model, assets) {
     divider(y);
     y += 22;
     y += limitedBlock(model.description, inset, y, contentWidth, 3, "body") + 24;
+    if (model.kind === "approved") {
+      for (const location of model.locations || []) {
+        y += limitedBlock(location, inset, y, contentWidth, 2, "strong", COLORS.ink) + 9;
+      }
+    }
     for (const article of shown) {
       divider(y);
       y += 17;

@@ -19,7 +19,7 @@ async function json(file) {
   return JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
 }
 
-function openDesignerPin(envelope) {
+function openOfficeEnvelope(envelope) {
   if (!envelope) return undefined;
   assert.ok(typeof envelope === "string" && envelope.length <= 8192 && /^[A-Za-z0-9+/]+={0,2}$/u.test(envelope));
   const command = `
@@ -31,16 +31,32 @@ function openDesignerPin(envelope) {
       $cms = New-Object Security.Cryptography.Pkcs.EnvelopedCms
       $cms.Decode([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()))
       $cms.Decrypt([Security.Cryptography.X509Certificates.X509Certificate2Collection]::new($certificate))
-      [Console]::Out.Write([Text.Encoding]::ASCII.GetString($cms.ContentInfo.Content))
+      [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+      [Console]::Out.Write([Text.Encoding]::UTF8.GetString($cms.ContentInfo.Content))
     } finally { $certificate.Dispose() }
   `;
   const executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const opened = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-Command", command], {
     input: envelope, encoding: "utf8", windowsHide: true, timeout: 10000, maxBuffer: 8192,
   });
-  const match = /^ritm-layout-designer-pin:v1:(\d{4})$/u.exec(opened.stdout || "");
-  if (opened.status !== 0 || !match) throw new Error("Не удалось открыть настройку PIN дизайнера.");
+  if (opened.status !== 0 || !opened.stdout) throw new Error("Не удалось открыть защищённую настройку выпуска.");
+  return opened.stdout;
+}
+
+function openDesignerPin(envelope) {
+  const contents = openOfficeEnvelope(envelope);
+  if (contents === undefined) return undefined;
+  const match = /^ritm-layout-designer-pin:v1:(\d{4})$/u.exec(contents);
+  if (!match) throw new Error("Не удалось открыть настройку PIN дизайнера.");
   return match[1];
+}
+
+function openLayoutApprovalRecipients(envelope) {
+  const contents = openOfficeEnvelope(envelope);
+  if (contents === undefined) return undefined;
+  const prefix = "ritm-layout-approval-recipients:v1:";
+  assert.ok(contents.startsWith(prefix) && contents.length <= 2048);
+  return contents.slice(prefix.length);
 }
 
 async function stopServer(server) {
@@ -95,6 +111,7 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assem
   const started = {
     host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion, assemblyVersion,
     catalogPhotoCache:runtime.photoCacheInfo, catalogPhotos, imported, assemblyArchive, catalogRouteReplay,
+    layoutApprovalRecipients:runtime.layoutApprovalRecipients,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
       cutterConfigured:runtime.cutterConfigured,layoutDesignerConfigured:runtime.designerPinConfigured,
       assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
@@ -186,13 +203,18 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     let layoutDesignerPin;
     try { layoutDesignerPin = openDesignerPin(release.layoutDesignerPinEnvelope); }
     catch { console.warn("Не удалось открыть настройку PIN дизайнера. Проверьте конфигурацию выпуска."); }
+    let layoutApprovalRecipientNames;
+    try { layoutApprovalRecipientNames = openLayoutApprovalRecipients(release.layoutApprovalRecipientsEnvelope); }
+    catch { console.warn("Не удалось открыть список получателей готовых макетов."); }
     runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig, layoutDesignerPin,
+      layoutApprovalRecipientNames,
       retiredAssemblyShipmentIds:release.retiredAssemblyShipmentIds,
       assemblyReleaseRoot:assemblyManagerToken ? path.join(packageRoot,"assembly") : undefined,assemblyManagerToken,
       mainProgramRoot:mainVersion === "baseline" ? undefined : path.join(packageRoot,"main"),
       printingReleaseRoot:printingVersion === "baseline" ? undefined : path.join(packageRoot,"printing"), stockSeed,
       cutterEmployee:release.cutterEmployee ?? cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
     layoutDesignerPin = undefined;
+    layoutApprovalRecipientNames = undefined;
     const routes = {main:"/api/runtime", printing:"/api/printing-access", assembly:"/api/access"};
     for (const [app,route] of Object.entries(routes)) {
       const response = await runtime.dispatch(app,new Request(`https://zzz:${ports[app]}${route}`));

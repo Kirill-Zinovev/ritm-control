@@ -6,8 +6,9 @@ import {
 import { listBitrixRecipients, readBitrixRecipient } from './bitrixRecipients.js';
 import { designPeople, isDesignPerson } from './localLayoutWorkflow.js';
 import {
-  cutReminderRecipients, cutReminderRecipientsKey, saveBitrixConfiguration, saveBitrixPreference,
-  validateCutReminderRecipients,
+  cutReminderRecipients, cutReminderRecipientsKey, layoutApprovalRecipientsKey, layoutApprovalRecipientState,
+  saveBitrixConfiguration, saveBitrixPreference, saveLayoutApprovalRecipients,
+  validBitrixChatId, validateCutReminderRecipients, validateLayoutApprovalRecipients,
 } from './bitrixSettings.js';
 
 const prefix = 'local-arkady:';
@@ -16,7 +17,6 @@ const storedKind = 'local-arkady-notification';
 const configKey = 'bitrixNotificationConfig';
 const enabledKey = 'bitrixNotificationsEnabled';
 const activatedAtKey = 'bitrixNotificationsEnabledAt';
-const validChat = /^chat[1-9]\d{0,14}$/;
 
 export function localBitrixBindings(bindings) {
   return { RITM_ASSEMBLY_SYNC_SECRET: bindings.RITM_LOCAL_ARKADY_KEY };
@@ -118,6 +118,93 @@ async function chatHasBot(config, chatId, fetcher) {
     Number(typeof member === 'object' ? member?.id ?? member?.ID ?? member?.userId : member) === botId);
 }
 
+async function requireBitrixChat(config, chatId, fetcher) {
+  let hasBot;
+  try { hasBot = await chatHasBot(config, chatId, fetcher); }
+  catch {
+    throw new CloudError('bitrix_chat_check_failed', 'Не удалось проверить чат в Битрикс24. Повторите сохранение.', 502);
+  }
+  if (!hasBot)
+    throw new CloudError('bitrix_chat_unavailable', 'Битрикс24 не подтвердил участие Аркадия в этом чате. Проверьте ID и участие бота.', 409);
+}
+
+async function verifyLayoutApprovalRecipient(config, id, fetcher) {
+  if (validBitrixChatId(id)) return requireBitrixChat(config, id, fetcher);
+  const person = await readBitrixRecipient(config, id, fetcher);
+  if (person?.id !== id)
+    throw new CloudError('bitrix_recipient_unavailable', 'Выбранный сотрудник недоступен в Битрикс24. Проверьте получателей.', 409);
+}
+
+function normalizedEmployeeName(name) {
+  return name.normalize('NFC').trim().toLocaleLowerCase('ru').replace(/ё/g, 'е').replace(/\s+/gu, ' ');
+}
+
+function initialLayoutApprovalNames(raw) {
+  if (typeof raw !== 'string' || raw.length > 4096) return null;
+  let parsed;
+  try { parsed = JSON.parse(raw); }
+  catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      Object.keys(parsed).some(department => department !== 'box' && department !== 'roll')) return null;
+  const names = { box: [], roll: [] };
+  for (const department of Object.keys(names)) {
+    if (!Object.hasOwn(parsed, department)) continue;
+    const values = parsed[department];
+    if (!Array.isArray(values) || values.length > 8) return null;
+    for (const value of values) {
+      if (typeof value !== 'string' || value.length > 120) return null;
+      const name = normalizedEmployeeName(value);
+      if (!/^[\p{L}\p{M}'’-]+(?: [\p{L}\p{M}'’-]+){1,2}$/u.test(name) || names[department].includes(name)) return null;
+      names[department].push(name);
+    }
+  }
+  return names.box.length || names.roll.length ? names : null;
+}
+
+function directoryEmployeeNames(name) {
+  const normalized = normalizedEmployeeName(name);
+  const [last, first, middle, extra] = normalized.split(' ');
+  if (!first || extra) return [normalized];
+  const names = [normalized, `${last} ${first}`, `${first} ${last}`];
+  if (middle) names.push(`${first} ${middle} ${last}`, `${first} ${last} ${middle}`);
+  return names;
+}
+
+export async function provisionLayoutApprovalRecipients(bindings, store, config, fetcher = fetch) {
+  const raw = bindings.RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES;
+  if (raw === undefined || raw === '') return { state: 'absent' };
+  const local = localBitrixStore(store);
+  if ((await local.readMeta(layoutApprovalRecipientsKey)) !== null) return { state: 'configured' };
+  const names = initialLayoutApprovalNames(raw);
+  if (!names) return { state: 'invalid' };
+  let directory;
+  try { directory = await listBitrixRecipients(config, fetcher); }
+  catch { return { state: 'directory-unavailable' }; }
+  const index = new Map();
+  for (const person of directory) {
+    for (const name of new Set(directoryEmployeeNames(person.name))) {
+      if (!index.has(name)) index.set(name, []);
+      index.get(name).push(person.id);
+    }
+  }
+  const ids = { box: [], roll: [] };
+  const counts = {};
+  for (const department of Object.keys(names)) {
+    for (const name of names[department]) {
+      const matches = index.get(name);
+      if (matches?.length === 1 && !ids[department].includes(matches[0])) ids[department].push(matches[0]);
+    }
+    counts[department] = { requested: names[department].length, confirmed: ids[department].length };
+  }
+  if (Object.values(counts).some(({ requested, confirmed }) => requested !== confirmed)) return { state: 'unresolved', counts };
+  try { await saveLayoutApprovalRecipients(store, ids, null, prefix); }
+  catch (error) {
+    if (error.code === 'bitrix_settings_changed') return { state: 'configured' };
+    throw error;
+  }
+  return { state: 'saved', counts };
+}
+
 async function readSettings(bindings, local) {
   const scope = await local.scope();
   const config = await savedConfig(bindings, scope.meta(configKey));
@@ -125,11 +212,13 @@ async function readSettings(bindings, local) {
   const lastSentAt = events.reduce((last, event) =>
     event.status === 'sent' && typeof event.updatedAt === 'string' && (!last || event.updatedAt > last)
       ? event.updatedAt : last, null);
+  const approvalRecipients = layoutApprovalRecipientState(scope.meta(layoutApprovalRecipientsKey));
   return {
     ok: true, mode: 'local', configured: Boolean(config), enabled: Boolean(config) && scope.meta(enabledKey),
     humorLevel: scope.meta('bitrixHumorLevel') || 'always',
     reminderHumorLevel: scope.meta('bitrixReminderHumorLevel') || 'off',
     cutReminderRecipients: cutReminderRecipients(scope.meta(cutReminderRecipientsKey)),
+    layoutApprovalRecipients: { box: approvalRecipients.box.ids, roll: approvalRecipients.roll.ids },
     chatId: config?.RITM_BITRIX_ROLL_CHAT || '',
     pending: events.filter(event => event.status === 'pending').length,
     uncertain: events.filter(event => ['sending', 'uncertain'].includes(event.status)).length,
@@ -163,16 +252,19 @@ export async function localBitrixSettings(request, bindings, store, { fetcher = 
         throw new CloudError('bitrix_recipient_unavailable', 'Выбранный сотрудник недоступен в Битрикс24. Проверьте получателей.', 409);
     }
     await saveBitrixPreference(store, field, recipients, prefix);
-  } else if (field === 'chatId' && typeof input.chatId === 'string' && validChat.test(input.chatId)) {
+  } else if (field === 'layoutApprovalRecipients') {
+    const recipients = validateLayoutApprovalRecipients(input.layoutApprovalRecipients);
+    const previous = await local.readMeta(layoutApprovalRecipientsKey);
+    const ids = [...new Set([...recipients.box, ...recipients.roll])];
+    if (ids.length) {
+      const config = await localBitrixConfig(bindings, store);
+      await Promise.all(ids.map(id => verifyLayoutApprovalRecipient(config, id, fetcher)));
+    }
+    await saveLayoutApprovalRecipients(store, recipients, previous, prefix);
+  } else if (field === 'chatId' && validBitrixChatId(input.chatId)) {
     const previous = await local.readMeta(configKey);
     const config = requireConfig(await savedConfig(bindings, previous));
-    let hasBot;
-    try { hasBot = await chatHasBot(config, input.chatId, fetcher); }
-    catch {
-      throw new CloudError('bitrix_chat_check_failed', 'Не удалось проверить чат в Битрикс24. Повторите сохранение.', 502);
-    }
-    if (!hasBot)
-      throw new CloudError('bitrix_chat_unavailable', 'Битрикс24 не подтвердил участие Аркадия в этом чате. Проверьте ID и участие бота.', 409);
+    await requireBitrixChat(config, input.chatId, fetcher);
     if (config.RITM_BITRIX_BOX_CHAT === config.RITM_BITRIX_ROLL_CHAT) config.RITM_BITRIX_BOX_CHAT = input.chatId;
     config.RITM_BITRIX_ROLL_CHAT = input.chatId;
     await saveBitrixConfiguration(store, await encryptBitrixConfig(requireLocalKey(bindings), config), previous, prefix);
@@ -195,7 +287,7 @@ export async function localBitrixSetup(request, bindings, store, { fetcher = fet
   if (input?.onlyIfUnconfigured === true && previous != null)
     throw new CloudError('bitrix_already_configured', 'На ZZZ уже сохранено подключение Аркадия.', 409);
   const commonChat = typeof input?.chatId === 'string' ? input.chatId.trim() : '';
-  if (input?.chatId !== undefined && !validChat.test(commonChat))
+  if (input?.chatId !== undefined && !validBitrixChatId(commonChat))
     throw new CloudError('bitrix_chat_invalid', 'Укажите ID общего чата в формате chat12345.', 400);
   const saved = replaceWebhook ? requireConfig(await savedConfig(bindings, previous)) : null;
   const webhook = typeof input?.webhook === 'string' ? input.webhook.trim() : '';

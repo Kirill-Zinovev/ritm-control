@@ -5,16 +5,38 @@ import './arkadySettings.css';
 
 type HumorLevel = 'off' | 'sometimes' | 'always';
 type CutReminderRecipients = { roll: string | null; box: string | null };
+type LayoutApprovalRecipients = { roll: string[]; box: string[] };
+type LayoutApprovalDraft = { employees: LayoutApprovalRecipients; chats: { roll: string; box: string } };
 type BitrixRecipient = { id: string; name: string };
-type Settings = { mode?: 'local'; configured: boolean; enabled: boolean; humorLevel: HumorLevel; chatId: string; pending: number; uncertain: number; lastSentAt: string | null; cutReminderRecipients?: CutReminderRecipients };
+type Settings = { mode?: 'local'; configured: boolean; enabled: boolean; humorLevel: HumorLevel; chatId: string; pending: number; uncertain: number; lastSentAt: string | null; cutReminderRecipients?: CutReminderRecipients; layoutApprovalRecipients?: LayoutApprovalRecipients };
 type ConnectionEditor = 'connection' | 'webhook';
 type RecipientMatches = { designer: number; reviewer: number };
 
 const noCutReminderRecipients: CutReminderRecipients = { roll: null, box: null };
-const cutReminderDepartments = [
+const noLayoutApprovalRecipients: LayoutApprovalRecipients = { roll: [], box: [] };
+const notificationDepartments = [
   { id: 'roll', name: 'Рулонная печать' },
   { id: 'box', name: 'Бокс' },
 ] as const;
+const bitrixChatId = /^chat[1-9]\d{0,14}$/u;
+const maxApprovalRecipients = 8;
+
+function chatIds(value: string) {
+  return value.split(/[\s,;]+/u).filter(Boolean);
+}
+
+function prepareLayoutApprovalRecipients({ employees, chats }: LayoutApprovalDraft): LayoutApprovalRecipients {
+  const recipients: LayoutApprovalRecipients = { roll: [], box: [] };
+  for (const { id, name } of notificationDepartments) {
+    const groups = chatIds(chats[id]);
+    if (groups.some(group => !bitrixChatId.test(group)))
+      throw new Error(`${name}. Укажите ID чатов в формате chat12345.`);
+    recipients[id] = [...new Set([...employees[id], ...groups])];
+    if (recipients[id].length > maxApprovalRecipients)
+      throw new Error(`${name}. Максимум ${maxApprovalRecipients} получателей.`);
+  }
+  return recipients;
+}
 
 function webhookReplacementMessage(matches?: RecipientMatches | null) {
   const saved = 'Новый вебхук Битрикс24 сохранён.';
@@ -39,9 +61,11 @@ export default function ArkadySettings() {
   const [editingChat, setEditingChat] = useState(false);
   const [chatId, setChatId] = useState('');
   const [cutReminderDraft, setCutReminderDraft] = useState<CutReminderRecipients | null>(null);
-  const [cutRecipientDirectory, setCutRecipientDirectory] = useState<BitrixRecipient[] | null>(null);
-  const [cutDirectoryError, setCutDirectoryError] = useState('');
-  const cutDirectoryRequest = useRef<AbortController | null>(null);
+  const [layoutApprovalDraft, setLayoutApprovalDraft] = useState<LayoutApprovalDraft | null>(null);
+  const [layoutApprovalError, setLayoutApprovalError] = useState('');
+  const [recipientDirectory, setRecipientDirectory] = useState<BitrixRecipient[] | null>(null);
+  const [directoryError, setDirectoryError] = useState('');
+  const directoryRequest = useRef<AbortController | null>(null);
   const refreshSequence = useRef(0);
   const canManage = auth.role === 'owner';
   const localMode = settings?.mode === 'local';
@@ -62,7 +86,7 @@ export default function ArkadySettings() {
     catch (cause) { if (sequence === refreshSequence.current) setError(cause instanceof Error ? cause.message : 'Не удалось получить настройки.'); }
   }
   useEffect(() => { if (canManage) void refresh(); }, [canManage]);
-  useEffect(() => () => cutDirectoryRequest.current?.abort(), [canManage]);
+  useEffect(() => () => directoryRequest.current?.abort(), [canManage]);
 
   function openConnectionEditor(editor: ConnectionEditor) {
     setMessage('');
@@ -95,36 +119,38 @@ export default function ArkadySettings() {
     }
   }
 
-  async function loadCutRecipientDirectory() {
-    cutDirectoryRequest.current?.abort();
+  async function loadRecipientDirectory() {
+    directoryRequest.current?.abort();
     const controller = new AbortController();
-    cutDirectoryRequest.current = controller;
-    setCutRecipientDirectory(null);
-    setCutDirectoryError('');
+    directoryRequest.current = controller;
+    setRecipientDirectory(null);
+    setDirectoryError('');
     try {
       const data: { recipients?: BitrixRecipient[] } = await request(
         '/api/production-controls?view=bitrix-recipients', undefined,
         AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
       );
       if (!Array.isArray(data.recipients)) throw new Error('Список сотрудников Битрикс24 недоступен.');
-      if (!controller.signal.aborted) setCutRecipientDirectory(data.recipients);
+      if (!controller.signal.aborted) setRecipientDirectory(data.recipients);
     } catch (cause) {
-      if (!controller.signal.aborted) setCutDirectoryError(cause instanceof Error ? cause.message : 'Не удалось загрузить сотрудников.');
+      if (!controller.signal.aborted) setDirectoryError(cause instanceof Error ? cause.message : 'Не удалось загрузить сотрудников.');
+    } finally {
+      if (directoryRequest.current === controller) directoryRequest.current = null;
     }
   }
   function openCutReminderSettings() {
     setCutReminderDraft({ ...(settings?.cutReminderRecipients ?? noCutReminderRecipients) });
     setMessage('');
     setError('');
-    void loadCutRecipientDirectory();
+    if (!recipientDirectory && !directoryRequest.current) void loadRecipientDirectory();
   }
   function closeCutReminderSettings() {
-    cutDirectoryRequest.current?.abort();
+    if (!layoutApprovalDraft) directoryRequest.current?.abort();
     setCutReminderDraft(null);
   }
   async function saveCutReminderSettings(event: React.FormEvent) {
     event.preventDefault();
-    if (!cutReminderDraft || !cutRecipientDirectory || !settings?.enabled) return;
+    if (!cutReminderDraft || !recipientDirectory || !settings?.enabled) return;
     refreshSequence.current++;
     setBusy(true);
     setMessage('');
@@ -135,6 +161,41 @@ export default function ArkadySettings() {
       setMessage('Получатели напоминаний о порезке сохранены.');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Не удалось сохранить получателей напоминаний.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  function openLayoutApprovalSettings() {
+    const recipients = settings?.layoutApprovalRecipients ?? noLayoutApprovalRecipients;
+    setLayoutApprovalDraft({
+      employees: { roll: recipients.roll.filter(id => !bitrixChatId.test(id)), box: recipients.box.filter(id => !bitrixChatId.test(id)) },
+      chats: { roll: recipients.roll.filter(id => bitrixChatId.test(id)).join(', '), box: recipients.box.filter(id => bitrixChatId.test(id)).join(', ') },
+    });
+    setLayoutApprovalError('');
+    setMessage('');
+    setError('');
+    if (!recipientDirectory && !directoryRequest.current) void loadRecipientDirectory();
+  }
+  function closeLayoutApprovalSettings() {
+    if (!cutReminderDraft) directoryRequest.current?.abort();
+    setLayoutApprovalDraft(null);
+    setLayoutApprovalError('');
+  }
+  async function saveLayoutApprovalSettings(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy || !layoutApprovalDraft || !localMode || !settings?.configured) return;
+    setLayoutApprovalError('');
+    setMessage('');
+    setError('');
+    try {
+      const layoutApprovalRecipients = prepareLayoutApprovalRecipients(layoutApprovalDraft);
+      refreshSequence.current++;
+      setBusy(true);
+      setSettings(await request('/api/bitrix-settings', { layoutApprovalRecipients }, AbortSignal.timeout(30000)));
+      closeLayoutApprovalSettings();
+      setMessage('Получатели уведомлений о готовых макетах сохранены.');
+    } catch (cause) {
+      setLayoutApprovalError(cause instanceof Error ? cause.message : 'Не удалось сохранить получателей макетов.');
     } finally {
       setBusy(false);
     }
@@ -173,9 +234,12 @@ export default function ArkadySettings() {
   if (!canManage) return <section className="panel arkady-panel"><h2>Доступ ограничен</h2><p>Раздел «Аркадий» доступен только владельцу RITM.</p></section>;
   const cutRecipients = settings?.cutReminderRecipients ?? noCutReminderRecipients;
   const cutRemindersAvailable = settings?.configured && settings.enabled;
-  const validCutReminderDraft = cutReminderDraft && cutRecipientDirectory && cutReminderDepartments.every(({ id }) =>
-    !cutReminderDraft[id] || cutRecipientDirectory.some(person => person.id === cutReminderDraft[id]),
+  const validCutReminderDraft = cutReminderDraft && recipientDirectory && notificationDepartments.every(({ id }) =>
+    !cutReminderDraft[id] || recipientDirectory.some(person => person.id === cutReminderDraft[id]),
   );
+  const layoutApprovalRecipients = settings?.layoutApprovalRecipients ?? noLayoutApprovalRecipients;
+  const recipientLabel = (id: string) => bitrixChatId.test(id)
+    ? id : recipientDirectory?.find(person => person.id === id)?.name || `Сотрудник ${id}`;
   return <section className="panel arkady-panel">
     <div className="arkady-heading"><img src="/ritm-chameleon.png" alt="Аркадий" /><div><h2>Аркадий на связи</h2><p>Уведомления о поставках и запасах для печатных участков.</p></div></div>
     {error && <Notice tone="warning">{error}</Notice>}{message && <Notice>{message}</Notice>}
@@ -220,6 +284,74 @@ export default function ArkadySettings() {
       <div className="arkady-row"><div><h3>Автоматические уведомления</h3><p>{settings.enabled ? 'Включены' : 'Отключены'}</p><small>{settings.enabled ? 'Аркадий сообщает о новых заданиях и подтверждённой готовности печати и порезки.' : 'Новые сообщения не создаются. Ранее ожидавшие отправки остаются в очереди.'}</small></div><Button onClick={toggle} disabled={busy || !settings.configured}>{settings.enabled ? 'Отключить' : 'Включить'}</Button></div>
       <div className="arkady-row"><div><h3>Степень юмора</h3><p>Как часто Аркадий добавляет шутки к заданиям.</p><small>Важные данные всегда остаются в сообщении. Уже использованные шутки не повторяются.</small></div><label className="arkady-humor"><span>Частота шуток</span><select value={settings.humorLevel || 'always'} onChange={event => void changeHumor(event.target.value as HumorLevel)} disabled={busy}><option value="off">Без шуток</option><option value="sometimes">Иногда — каждое третье сообщение</option><option value="always">Максимум — в каждом сообщении</option></select></label></div>
       <div className="arkady-row"><div><h3>Готовность печати и порезки</h3><p>Личные сообщения Кириллу Зиновьеву и Алексею Соломонову.</p><small>Напоминания о старте срочных заданий приостановлены.</small></div></div>
+      {localMode && <div className="arkady-row arkady-cut-reminders">
+        <div className="arkady-cut-reminders-info">
+          <h3 id="arkady-layout-approval-title">Получатели уведомлений о готовых макетах</h3>
+          <p>После проверки макета Аркадий напишет сотрудникам и чатам, выбранным для участка.</p>
+          <small>Пустой список отключает отправку уведомлений о макетах для участка.</small>
+        </div>
+        {!layoutApprovalDraft ? <div className="arkady-cut-reminders-summary">
+          {notificationDepartments.map(({ id, name }) => <div key={id}>
+            <span>{name}</span>
+            <span className={`arkady-badge ${layoutApprovalRecipients[id].length > 0 ? 'ok' : ''}`}>
+              {layoutApprovalRecipients[id].length > 0 ? `Получателей: ${layoutApprovalRecipients[id].length}` : 'Выключено'}
+            </span>
+          </div>)}
+          <Button type="button" onClick={openLayoutApprovalSettings} disabled={busy || !settings.configured}>Настроить получателей</Button>
+        </div> : <form className="arkady-layout-recipient-form" aria-labelledby="arkady-layout-approval-title" onSubmit={saveLayoutApprovalSettings}>
+          {directoryError && <Notice tone="warning">{directoryError}</Notice>}
+          {!recipientDirectory && !directoryError && <p role="status">Загружаем сотрудников Битрикс24…</p>}
+          <div className="arkady-layout-recipient-departments">
+            {notificationDepartments.map(({ id, name }) => <fieldset key={id}>
+              <legend>{name}</legend>
+              <label className="arkady-humor" htmlFor={`arkady-layout-employee-${id}`}>
+                <span>Сотрудник</span>
+                <select id={`arkady-layout-employee-${id}`} aria-label={`Добавить сотрудника · ${name}`} value=""
+                  disabled={busy || !recipientDirectory || layoutApprovalDraft.employees[id].length >= maxApprovalRecipients}
+                  onChange={event => {
+                    const selected = event.target.value;
+                    if (!selected) return;
+                    setLayoutApprovalError('');
+                    setLayoutApprovalDraft(draft => draft && { ...draft, employees: { ...draft.employees,
+                      [id]: [...new Set([...draft.employees[id], selected])],
+                    } });
+                  }}>
+                  <option value="">Добавить сотрудника</option>
+                  {recipientDirectory?.map(person => <option key={person.id} value={person.id}
+                    disabled={layoutApprovalDraft.employees[id].includes(person.id)}>{person.name}</option>)}
+                </select>
+              </label>
+              {layoutApprovalDraft.employees[id].length > 0 && <ul className="arkady-layout-recipient-list">
+                {layoutApprovalDraft.employees[id].map(person => <li key={person}>
+                  <span>{recipientLabel(person)}</span>
+                  <Button type="button" disabled={busy} aria-label={`Убрать ${recipientLabel(person)} · ${name}`} onClick={() => {
+                    setLayoutApprovalError('');
+                    setLayoutApprovalDraft(draft => draft && { ...draft, employees: { ...draft.employees,
+                      [id]: draft.employees[id].filter(value => value !== person),
+                    } });
+                  }}>Убрать</Button>
+                </li>)}
+              </ul>}
+              <label className="arkady-humor" htmlFor={`arkady-layout-chat-${id}`}>
+                <span>ID чатов</span>
+                <input id={`arkady-layout-chat-${id}`} aria-label={`ID чатов · ${name}`} placeholder="chat12345, chat67890"
+                  spellCheck={false} autoComplete="off" disabled={busy} value={layoutApprovalDraft.chats[id]} onChange={event => {
+                    const value = event.target.value;
+                    setLayoutApprovalError('');
+                    setLayoutApprovalDraft(draft => draft && { ...draft, chats: { ...draft.chats, [id]: value } });
+                  }}/>
+              </label>
+            </fieldset>)}
+          </div>
+          <small>До {maxApprovalRecipients} получателей на участок. ID чатов разделяйте запятыми.</small>
+          {layoutApprovalError && <div role="alert"><Notice tone="warning">{layoutApprovalError}</Notice></div>}
+          <div className="arkady-chat-actions">
+            <Button kind="primary" disabled={busy}>Сохранить получателей</Button>
+            {directoryError && <Button type="button" disabled={busy} onClick={() => void loadRecipientDirectory()}>Обновить список сотрудников</Button>}
+            <Button type="button" onClick={closeLayoutApprovalSettings} disabled={busy}>Отмена</Button>
+          </div>
+        </form>}
+      </div>}
       <div className="arkady-row arkady-cut-reminders">
         <div className="arkady-cut-reminders-info">
           <h3>Контроль отметок порезки</h3>
@@ -228,7 +360,7 @@ export default function ArkadySettings() {
           {!cutRemindersAvailable && <small>Подключите Битрикс24 и включите автоматические уведомления, чтобы выбрать резчиков.</small>}
         </div>
         {!cutReminderDraft ? <div className="arkady-cut-reminders-summary">
-          {cutReminderDepartments.map(({ id, name }) => <div key={id}>
+          {notificationDepartments.map(({ id, name }) => <div key={id}>
             <span>{name}</span>
             <span className={`arkady-badge ${cutRecipients[id] && cutRemindersAvailable ? 'ok' : ''}`}>
               {!cutRecipients[id] ? 'Выключено' : cutRemindersAvailable ? 'Резчик выбран' : 'На паузе'}
@@ -236,22 +368,22 @@ export default function ArkadySettings() {
           </div>)}
           <Button onClick={openCutReminderSettings} disabled={busy || !cutRemindersAvailable}>Выбрать резчиков</Button>
         </div> : <form className="arkady-cut-reminders-form" onSubmit={saveCutReminderSettings}>
-          {cutDirectoryError && <Notice tone="warning">{cutDirectoryError}</Notice>}
-          {!cutRecipientDirectory && !cutDirectoryError && <p role="status">Загружаем сотрудников Битрикс24…</p>}
-          {cutRecipientDirectory && cutReminderDepartments.map(({ id, name }) => <label key={id} className="arkady-humor">
+          {directoryError && <Notice tone="warning">{directoryError}</Notice>}
+          {!recipientDirectory && !directoryError && <p role="status">Загружаем сотрудников Битрикс24…</p>}
+          {recipientDirectory && notificationDepartments.map(({ id, name }) => <label key={id} className="arkady-humor">
             <span>{name}</span>
             <select value={cutReminderDraft[id] || ''} disabled={busy} onChange={event => {
               const selected = event.target.value || null;
               setCutReminderDraft(draft => draft && { ...draft, [id]: selected });
             }}>
               <option value="">Выключено</option>
-              {cutReminderDraft[id] && !cutRecipientDirectory.some(person => person.id === cutReminderDraft[id]) &&
+              {cutReminderDraft[id] && !recipientDirectory.some(person => person.id === cutReminderDraft[id]) &&
                 <option value={cutReminderDraft[id]} disabled>Сотрудник недоступен</option>}
-              {cutRecipientDirectory.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+              {recipientDirectory.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
             </select>
           </label>)}
           <div className="arkady-chat-actions">
-            {cutDirectoryError ? <Button type="button" onClick={() => void loadCutRecipientDirectory()} disabled={busy}>Повторить</Button> :
+            {directoryError ? <Button type="button" onClick={() => void loadRecipientDirectory()} disabled={busy}>Повторить</Button> :
               <Button kind="primary" disabled={busy || !validCutReminderDraft || !cutRemindersAvailable}>Сохранить получателей</Button>}
             <Button type="button" onClick={closeCutReminderSettings} disabled={busy}>Отмена</Button>
           </div>

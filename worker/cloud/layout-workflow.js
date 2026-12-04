@@ -116,7 +116,7 @@ function checkedPath(result) {
 
 const transitions = {
   handoff: { role: "designer", from: "designer", to: "review", event: "review" },
-  approve: { role: "reviewer", from: "review", to: "approved", event: null },
+  approve: { role: "reviewer", from: "review", to: "approved", event: "approved" },
   return: { role: "reviewer", from: "review", to: "designer", event: "return" },
 };
 
@@ -133,13 +133,15 @@ function taskReader(db, article) {
     FROM ritm_layout_workflow w WHERE article=? AND extension=?`).bind(article, extension).first();
 }
 
-function reviewEvent(db, id, now, article, extension) {
+function transitionEvent(db, id, kind, now, article, extension) {
+  const details = kind === "approved" ? "'rollMultiple',w.roll_multiple,'xeroxMultiple',w.xerox_multiple"
+    : "'comment',w.comment,'filePath',w.file_path";
   return db.prepare(`INSERT INTO ritm_layout_events(id,kind,created_at,payload)
-    SELECT ?,'review',?,json_object('id',?,'kind','review','createdAt',?,'article',w.article,'extension',w.extension,
+    SELECT ?,?,?,json_object('id',?,'kind',?,'createdAt',?,'article',w.article,'extension',w.extension,
       'articles',json_array(json_object('article',w.article,'extension',w.extension)),
-      'sources',json(${sourcesSql}),'comment',w.comment,'filePath',w.file_path)
+      'sources',json(${sourcesSql}),${details})
     FROM ritm_layout_workflow w WHERE w.article=? AND w.extension=? AND w.last_command=?`).bind(
-    id, now, id, now, article, extension, id);
+    id, kind, now, id, kind, now, article, extension, id);
 }
 
 async function handoffResolvedLayout(db, { id, intent, before, readTask, extension, path, roll, xerox, now, person }) {
@@ -187,7 +189,7 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
     db.prepare("DELETE FROM ritm_layout_sources WHERE article=? AND extension=''").bind(article),
     db.prepare("DELETE FROM ritm_layout_workflow WHERE article=? AND extension=''").bind(article),
   );
-  if (transfers) statements.push(reviewEvent(db, id, now, article, extension));
+  if (transfers) statements.push(transitionEvent(db, id, "review", now, article, extension));
   return execute(db, id, intent, statements, async () => {
     const [current, exact] = await Promise.all([readTask(""), readTask(extension)]);
     return current?.status === "designer" && current.revision === before.revision &&
@@ -250,21 +252,12 @@ export async function applyLayoutAction(bindings, input, { actor, findFile } = {
     WHERE article=? AND extension=? AND revision=? AND status=? AND source='manual'`).bind(
     next.status, next.rollMultiple, next.xeroxMultiple, path, next.comment, next.commentBy, now, person.name, id,
     article, extension, revision, transition.from);
-  const statements = [update];
-  if (transition.event === "review") statements.push(reviewEvent(db, id, now, article, extension));
-  if (transition.event === "return") {
-    statements.push(db.prepare(`INSERT INTO ritm_layout_events(id,kind,created_at,payload)
-      SELECT ?,?,?,json_object('id',?,'kind',?,'createdAt',?,'article',w.article,'extension',w.extension,
-        'articles',json_array(json_object('article',w.article,'extension',w.extension)),
-        'sources',json(${sourcesSql}),'comment',w.comment,'filePath',w.file_path)
-      FROM ritm_layout_workflow w WHERE w.article=? AND w.extension=? AND w.last_command=?`).bind(
-      id, transition.event, now, id, transition.event, now, article, extension, id));
-  }
+  const statements = [update, transitionEvent(db, id, transition.event, now, article, extension)];
   // A stale revision yields NULL and the NOT NULL receipt rolls back the batch.
   // Concurrent reuse of a command ID likewise rolls back all preceding writes.
   statements.push(db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result) VALUES(?,?,(
     SELECT ? FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?))`).bind(
-    id, intent, JSON.stringify({ task: next, eventId: transition.event ? id : null }), article, extension, id));
+    id, intent, JSON.stringify({ task: next, eventId: id }), article, extension, id));
   return execute(db, id, intent, statements, async () => {
     const current = await readTask(extension);
     return current?.revision === revision && current.status === transition.from;

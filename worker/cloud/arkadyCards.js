@@ -93,7 +93,60 @@ export function cutMarkReminderPresentation({name, department, articleCount, art
   };
 }
 
+function approvedLayoutContext(event) {
+  const [row] = event.articles || [];
+  const safePart = (value, limit) => typeof value === 'string' && value.length <= limit &&
+    !/[\\\[\]\p{Cc}]|\/\//u.test(value) ? value.trim() : '';
+  const article = safePart(row?.article, 240);
+  const extension = safePart(row?.extension, 48);
+  const departments = [...new Set((event.departments || []).filter(department => Object.hasOwn(labels, department)))];
+  const sources = (event.sources || []).filter(source => source && ['supply', 'stock'].includes(source.kind) &&
+    (!departments.length || !source.department || departments.includes(source.department)));
+  return { article, extension, departments, sources };
+}
+
+function approvedLayoutLink({article, extension, departments, sources}) {
+  if (departments.length === 1) {
+    const [department] = departments;
+    const stock = sources.length > 0 && sources.every(source => source.kind === 'stock');
+    const url = new URL(localDepartmentUrls[department]);
+    if (stock) url.searchParams.set('stock', '1');
+    return { url: url.href, linkLabel: stock ? `Открыть запасы · ${labels[department]}` : `Открыть участок · ${labels[department]}` };
+  }
+  const url = new URL(localLayoutUrl);
+  url.searchParams.set('view', 'catalog');
+  if (article) {
+    url.searchParams.set('article', article);
+    url.searchParams.set('task', JSON.stringify([article, extension]));
+  }
+  return { url: url.href, linkLabel: 'Открыть макет в Печати' };
+}
+
+function approvedLayoutPresentation(event) {
+  const context = approvedLayoutContext(event);
+  const {article, extension, departments, sources} = context;
+  if (!article || event.articles.length !== 1) return null;
+  const subject = extension ? `${article}(${extension})` : article;
+  const locationNames = [...new Set(sources.flatMap(source => {
+    const name = text(source.name, 240);
+    if (!name || /\\\\|\/\//u.test(name)) return [];
+    return [source.kind === 'stock'
+      ? /^Запасы(?:\s|$)/iu.test(name) ? name : `Запасы · ${name}`
+      : `Поставка · ${name}`];
+  }))];
+  const locations = locationNames.slice(0, 3);
+  if (locationNames.length > locations.length) locations.push(`Ещё ${number(locationNames.length - locations.length)} в Печати`);
+  const description = departments.length
+    ? `${departments.length === 1 ? 'Участок' : 'Участки'} · ${departments.map(department => labels[department]).join(' · ')}`
+    : 'Готовый макет доступен в РИТМ Печать.';
+  return {
+    version: 1, type: 'layout', kind: 'approved', heading: 'Макет готов к печати', subject, description,
+    articles: [subject], articleCount: 1, locations, ...approvedLayoutLink(context),
+  };
+}
+
 export function layoutNoticeLink(event) {
+  if (event.kind === 'approved') return approvedLayoutLink(approvedLayoutContext(event));
   const url = new URL(localLayoutUrl);
   if (event.articles.length === 1) {
     const [{ article, extension }] = event.articles;
@@ -109,6 +162,7 @@ export function layoutNoticeLink(event) {
 }
 
 export function layoutNoticePresentation(event) {
+  if (event.kind === 'approved') return approvedLayoutPresentation(event);
   if (!['request', 'review'].includes(event.kind) || !event.articles.length) return null;
   const review = event.kind === 'review';
   const standalone = event.source?.kind === 'standalone';
@@ -142,9 +196,11 @@ export function arkadyCardContent(event) {
   const card=event.presentation;
   const local = event.local === true;
   const delivery = local ? { local } : {};
-  if (card?.version === 1 && card.type === 'layout' && ['request', 'review'].includes(card.kind) &&
+  const localLayout = /^https:\/\/zzz:8673\/layouts(?:\?[^#\[\]\s]+)?$/u.test(card?.url || '');
+  const localWorkplace = /^https:\/\/zzz:8673\/(?:box|roll)(?:\?stock=1)?$/u.test(card?.url || '');
+  if (card?.version === 1 && card.type === 'layout' && ['request', 'review', 'approved'].includes(card.kind) &&
       card.subject && validQuantity(card.articleCount) && Array.isArray(card.articles) &&
-      /^https:\/\/zzz:8673\/layouts(?:\?[^#\[\]\s]+)?$/u.test(card.url || '')) {
+      (localLayout || (card.kind === 'approved' && localWorkplace))) {
     return { ...card, ...delivery };
   }
   if (card?.version === 1 && card.type === 'cut-mark-reminder' && labels[card.department] &&
@@ -209,6 +265,14 @@ export function arkadyCardCaption(model) {
 export function arkadyMessageFields(event) {
   const card = event.presentation;
   const local = event.local === true;
+  if (card?.type === 'layout' && card.kind === 'approved') {
+    const model = arkadyCardContent(event);
+    if (!model) return fallbackFields(event);
+    const blocks = [{GRID: [grid(model.heading, model.subject, 'BLOCK', {WIDTH: 560})]}, {MESSAGE: model.description}];
+    for (const location of model.locations || []) blocks.push({MESSAGE: location});
+    blocks.push(suppliesLink(model.url, model.linkLabel + ' ↗'));
+    return {MESSAGE: model.heading, ATTACH: {ID: 1, COLOR: '#16a34a', BLOCKS: blocks}};
+  }
   if (card?.type === 'cut-mark-reminder') {
     const model = arkadyCardContent(event);
     if (!model) return fallbackFields(event);

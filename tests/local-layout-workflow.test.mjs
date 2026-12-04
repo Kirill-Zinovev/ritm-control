@@ -314,12 +314,19 @@ test("the signed Box session reviews layouts with department attribution and exi
   assert.equal(returnedTask.commentBy, "Бокс");
   assert.equal(returnedTask.updatedBy, "Бокс");
   await handoff(3);
-  const confirmed = await call("box", { ...approval, expectedRevision: 4, xeroxMultiple: 5 });
+  const approvalAfterReturn = { ...approval, expectedRevision: 4, xeroxMultiple: 5 };
+  const confirmed = await call("box", approvalAfterReturn);
   assert.equal(confirmed.status, 200);
-  const confirmedTask = (await confirmed.json()).task;
+  const confirmedResult = await confirmed.json();
+  const confirmedTask = confirmedResult.task;
   assert.equal(confirmedTask.status, "approved");
   assert.equal(confirmedTask.updatedBy, "Бокс");
   assert.equal(confirmedTask.xeroxMultiple, 5);
+  assert.deepEqual(await (await call("box", approvalAfterReturn)).json(), confirmedResult);
+  assert.deepEqual((await readLayoutEvents(bindings)).filter(event => event.kind === "approved"), [{
+    id: confirmedResult.eventId, kind: "approved", createdAt: confirmedTask.approvedAt,
+    ...pair, articles: [pair], sources: [{ ...source, department: "box" }], rollMultiple: null, xeroxMultiple: 5,
+  }]);
   const audit = (await DB.prepare(`SELECT json_extract(intent,'$[1]') AS actor_id FROM ritm_layout_commands
     WHERE json_extract(intent,'$[0]') IN ('approve','return')`).all()).results;
   assert.deepEqual(audit.map(row => row.actor_id), ["printing:box", "printing:box"]);
@@ -492,7 +499,7 @@ test("a standalone task produces a designer request and a checked handoff withou
   assert.equal(approved.task.status, "approved");
   assert.equal((await layoutCatalogMultiplicities(bindings, [pair])).rows[0].rollMultiple, 5);
   await assert.rejects(request(manager, input), { status: 409, code: "layout_already_approved" });
-  assert.equal((await readLayoutEvents(bindings)).length, 2);
+  assert.deepEqual((await readLayoutEvents(bindings)).map(event => event.kind), ["request", "review", "approved"]);
 });
 
 test("the designer transfers a batch with one file lookup and keeps failures individually retryable", async t => {
@@ -785,7 +792,7 @@ test("existing article-only jobs preserve their group and dates when a CDR resol
   const after = await readLayoutWorkflow(bindings, { source, tasksOnly: true });
   assert.deepEqual(after.tasks.map(row => row.extension).sort(), ["", "D"]);
   assert.deepEqual((await readLayoutEvents(bindings)).map(event => [event.kind, event.articles[0].extension]), [
-    ["request", ""], ["review", "D"], ["review", ""],
+    ["request", ""], ["review", "D"], ["review", ""], ["approved", "D"],
   ]);
   assert.equal(await DB.prepare("SELECT count(*) n FROM ritm_layout_workflow WHERE article=?").bind(first).first("n"), 1);
 });

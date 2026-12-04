@@ -71,7 +71,7 @@ import { arkadyWbIntake, arkadyWbIntakeMaxBytes } from "./arkadyWbIntake.js";
 import { ARKADY_COMPLETION_RECIPIENTS, bitrixConfigured, decryptBitrixConfig, drainBitrixNotifications, encryptBitrixConfig, sendBitrixNotification, sendBitrixTaskReminder, sendBitrixCutReminder, completionPraise, retireObsoleteBitrixNotifications } from './bitrixNotifications.js';
 import { cutReminderRecipients, cutReminderRecipientsKey, saveBitrixPreference, saveBitrixConfiguration, validateCutReminderRecipients } from './bitrixSettings.js';
 import { runArkadyCutReminders } from './arkadyCutReminders.js';
-import { localBitrixConfig, localBitrixSettings, localBitrixSetup, localBitrixTestNotification } from './arkadyLocalBitrix.js';
+import { localBitrixConfig, localBitrixSettings, localBitrixSetup, localBitrixTestNotification, provisionLayoutApprovalRecipients } from './arkadyLocalBitrix.js';
 import { runLocalArkady } from './arkadyLocalWatch.js';
 import { listBitrixRecipients, readBitrixRecipient } from './bitrixRecipients.js';
 import { initializeLayoutDesigner, layoutDesignerPrincipal, layoutEmployeeAccess } from './layoutEmployeeAccess.js';
@@ -689,7 +689,15 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       }
       if (url.searchParams.get("action") !== "initialize") throw localRouteUnavailable();
       await initializeLocalLayouts(bindings, await readJson(request, 1500000));
-      return json({ ok: true, designerPinConfigured: await initializeLayoutDesigner(bindings) });
+      const designerPinConfigured = await initializeLayoutDesigner(bindings);
+      let approvalRecipients;
+      if (bindings.RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES) {
+        const store = new CloudStore(bindings.DB);
+        approvalRecipients = await localBitrixConfig(bindings, store)
+          .then(config => provisionLayoutApprovalRecipients(bindings, store, config, fetcher))
+          .catch(() => ({ state: "connection-unavailable" }));
+      }
+      return json({ ok: true, designerPinConfigured, approvalRecipients });
     }
     if (path === "/api/arkady/local-tick" && localProduction) {
       methods(request, ["POST"]);

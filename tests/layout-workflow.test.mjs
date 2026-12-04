@@ -69,20 +69,50 @@ test("Дизайнер подтверждает .cdr, проверяющий в�
   assert.equal(back.task.commentBy, reviewer.actor.name);
   assert.equal(back.task.status, "designer");
   await applyLayoutAction(env, {...handoff, requestId: "resubmit", expectedRevision: 3, rollMultiple: 5}, files);
+  const stock = { kind: "stock", id: "stock:approval", name: "Запасы склад" };
+  await request(env, "link-before-approve", [roll], stock);
   const approval = {...pair, action: "approve", expectedRevision: 4, requestId: "approve", xeroxMultiple: 8};
   await assert.rejects(applyLayoutAction(env, {...approval, xeroxMultiple: 0}, reviewer), {status: 400});
   const done = await applyLayoutAction(env, approval, reviewer);
-  assert.equal(done.eventId, null);
+  assert.equal(done.eventId, "approve");
   assert.deepEqual([done.task.status,done.task.rollMultiple,done.task.xeroxMultiple], ["approved",5,8]);
   const [found, other] = await lookupApprovedLayouts(env, [pair, {...pair, extension: "U3"}]);
   assert.equal(found.approved.filePath, file);
   assert.equal(other.approved, null);
   const outbox = await readLayoutEvents(env);
-  assert.equal(outbox.length, 4);
+  assert.equal(outbox.length, 5);
   const note = outbox.find(e => e.id === "back");
   assert.equal(note.comment, "Увеличить отступ у края");
   assert.equal(note.filePath, file);
   assert.deepEqual(note.sources, [{...source, department: "roll"}]);
+  assert.deepEqual(outbox.find(event => event.kind === "approved"), {
+    id: done.eventId, kind: "approved", createdAt: done.task.approvedAt,
+    ...pair, articles: [pair], sources: [{ ...stock, department: "roll" }, { ...source, department: "roll" }],
+    rollMultiple: 5, xeroxMultiple: 8,
+  });
+  await ackLayoutEvent(env, done.eventId);
+  assert.deepEqual(await applyLayoutAction(env, approval, reviewer), done);
+  assert.equal((await readLayoutEvents(env)).some(event => event.id === done.eventId), false);
+  assert.equal(await env.DB.prepare("SELECT count(*) AS total FROM ritm_layout_events WHERE kind='approved'").first("total"), 1);
+});
+
+test("Сбой записи уведомления оставляет макет на проверке и не сохраняет подтверждение", async t => {
+  const env = await setup(t);
+  await request(env, "new");
+  await applyLayoutAction(env, { ...pair, requestId: "handoff", action: "handoff", expectedRevision: 1 },
+    { ...designer, findFile: async () => ({ found: true, path: file }) });
+  const approval = { ...pair, requestId: "approval", action: "approve", expectedRevision: 2, rollMultiple: 5 };
+  env.DB.db.exec(`CREATE TRIGGER reject_approved_event BEFORE INSERT ON ritm_layout_events
+    WHEN NEW.kind='approved' BEGIN SELECT raise(ABORT,'fixture approval outbox offline'); END`);
+  await assert.rejects(applyLayoutAction(env, approval, reviewer), /fixture approval outbox offline/);
+  const [before] = await lookupApprovedLayouts(env, [pair]);
+  assert.deepEqual([before.task.status, before.task.revision, before.task.rollMultiple], ["review", 2, null]);
+  assert.equal(await env.DB.prepare("SELECT 1 FROM ritm_layout_commands WHERE id='approval'").first(), null);
+  assert.deepEqual((await readLayoutEvents(env)).map(event => event.kind), ["request", "review"]);
+  env.DB.db.exec("DROP TRIGGER reject_approved_event");
+  const accepted = await applyLayoutAction(env, approval, reviewer);
+  assert.equal(accepted.eventId, "approval");
+  assert.equal((await readLayoutEvents(env)).filter(event => event.kind === "approved").length, 1);
 });
 
 test("Поздний импорт не замещает вручную заведённый вариант и возвращает точные или исторические данные", async t => {

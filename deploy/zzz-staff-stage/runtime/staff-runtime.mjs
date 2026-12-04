@@ -433,7 +433,8 @@ function boxRecoveryBindings(recovery) {
 
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
   assemblyReleaseRoot, assemblyManagerToken, stockSeed,
-  retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin, intervalMs = 30_000 }) {
+  retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin,
+  layoutApprovalRecipientNames, intervalMs = 30_000 }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -899,6 +900,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       RITM_LOCAL_ARKADY_KEY: arkadyKey,
       ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: layoutKey }),
       ...(layoutDesignerPinHash && { RITM_LAYOUT_DESIGNER_PIN_HASH: layoutDesignerPinHash }),
+      ...(layoutApprovalRecipientNames && { RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES: layoutApprovalRecipientNames }),
       ...(printingRoute && { RITM_LOCAL_PRINTING_ROUTE_KEY: catalogRouteKey }),
       ...(stockSeed && { RITM_LOCAL_STOCK_SEED: stockSeed }),
       ...(ownerPinConfigured && { RITM_OWNER_USER_IDS: owners.join(","), RITM_OWNER_PIN_KEY: ownerPinKey }),
@@ -910,11 +912,13 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     } });
     await Promise.all([...apps.values()].map(worker => worker.ready));
     let designerPinConfigured = false;
+    let layoutApprovalRecipients;
     if (layoutWorkflowSeed) {
       const result = await layoutService("POST", "?action=initialize", layoutWorkflowSeed);
       const state = await result.json();
       required(result.ok && state.ok, "Не подтверждён перенос реестра макетов.");
       designerPinConfigured = state.designerPinConfigured === true;
+      layoutApprovalRecipients = state.approvalRecipients;
     }
     [printingDb, assemblyDb] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
@@ -978,7 +982,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
     }
     return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, ownerPinConfigured, designerPinConfigured,
-      cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
+      layoutApprovalRecipients, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
     await close();

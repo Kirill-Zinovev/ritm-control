@@ -269,8 +269,13 @@ export async function sendBitrixCutReminder(bindings, recipientId, issue, fetche
   }, fetcher, recipientId, true);
 }
 
-export async function sendBitrixLayoutNotice(bindings, recipientId, notice, fetcher = fetch) {
-  if (!bitrixConfigured(bindings) || !validBitrixRecipient(recipientId) || !notice?.message) return { status: "failed" };
+export async function sendBitrixLayoutNotice(bindings, recipientId, notice, fetcher = fetch, { approvedRecipients = [] } = {}) {
+  if (!bitrixConfigured(bindings) || !notice?.message) return { status: "failed" };
+  const approval = notice.presentation?.type === "layout" && notice.presentation.kind === "approved";
+  const allowedRecipient = approval
+    ? approvedRecipients.includes(recipientId) && (validBitrixRecipient(recipientId) || /^chat[1-9]\d{0,14}$/u.test(recipientId))
+    : validBitrixRecipient(recipientId);
+  if (!allowedRecipient) return { status: "failed" };
   return deliverBitrixNotification({ ...bindings, RITM_BITRIX_LOCAL_MODE: false }, notice, fetcher, recipientId, true);
 }
 

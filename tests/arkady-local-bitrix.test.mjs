@@ -4,9 +4,10 @@ import test from 'node:test';
 import './cloud-env.mjs';
 import { saveOwnerPin } from '../worker/cloud/auth.js';
 import {
-  localBitrixBindings, localBitrixSettings, localBitrixSetup, localBitrixStore,
+  localBitrixBindings, localBitrixSettings, localBitrixSetup, localBitrixStore, provisionLayoutApprovalRecipients,
 } from '../worker/cloud/arkadyLocalBitrix.js';
 import { ARKADY_COMPLETION_RECIPIENTS, decryptBitrixConfig, drainBitrixNotifications } from '../worker/cloud/bitrixNotifications.js';
+import { layoutApprovalRecipientsKey, layoutApprovalRecipientState } from '../worker/cloud/bitrixSettings.js';
 import { cloudApi } from '../worker/cloud/runtime.js';
 import { CloudStore } from '../worker/cloud/store.js';
 import { cloudSchemaStatements } from './helpers/cloud-schema.mjs';
@@ -39,9 +40,173 @@ function fixture(t) {
   const setup = (opts, fields = {}) => localBitrixSetup(
     request('/api/bitrix-setup', { ...credentials, ...fields }), bindings, store, opts || { fetcher },
   );
-  const settings = input => localBitrixSettings(request('/api/bitrix-settings', input), bindings, store, { fetcher });
+  const settings = (input, verify = fetcher) => localBitrixSettings(request('/api/bitrix-settings', input), bindings, store, { fetcher: verify });
   return { store, local, at, advance: () => { now += 1; }, setup, settings, chatReads };
 }
+
+const employee = (id, first = 'Анна', last = 'Тестова', middle = '') => ({
+  ID: id, ACTIVE: true, USER_TYPE: 'employee', NAME: first, LAST_NAME: last, SECOND_NAME: middle,
+});
+
+test('approved layout recipients verify each distinct employee or chat and keep independent activation dates', async t => {
+  const { local, store, at, setup, settings, advance } = fixture(t);
+  const imported = { box: { ids: ['120'], from: at }, roll: { ids: [], from: 0 } };
+  await store.withScope(scope => scope.meta(layoutApprovalRecipientsKey, imported));
+  assert.deepEqual((await settings()).layoutApprovalRecipients, { box: [], roll: [] });
+  const providers = [];
+  const verify = async (target, init) => {
+    assert.ok(target.startsWith(credentials.webhook));
+    assert.equal(init.redirect, 'manual');
+    const body = JSON.parse(init.body);
+    if (target.endsWith('chat.user.list')) {
+      assert.equal(body.BOT_ID, 5768);
+      providers.push('chat' + body.CHAT_ID);
+      return Response.json({ result: [body.CHAT_ID === 57 ? 5768 : 99] });
+    }
+    assert.ok(target.endsWith('user.get'));
+    const id = String(body.filter.ID);
+    providers.push(id);
+    return Response.json({ result: id === '33' ? [employee('999')] : [employee(id)] });
+  };
+  const change = layoutApprovalRecipients => settings({ layoutApprovalRecipients }, verify);
+  await assert.rejects(change({ box: ['11'], roll: [] }), { code: 'bitrix_not_configured' });
+  await setup();
+  await assert.rejects(change({ box: ['11'] }), { code: 'bitrix_setting_invalid' });
+  await assert.rejects(change({ box: ['chat057'], roll: [] }), { code: 'bitrix_setting_invalid' });
+  await assert.rejects(change({ box: Array.from({ length: 9 }, (_, i) => String(i + 100)), roll: [] }), { code: 'bitrix_setting_invalid' });
+  assert.deepEqual(providers, []);
+  assert.deepEqual((await change({ box: ['11', 'chat57', '11'], roll: ['11'] })).layoutApprovalRecipients,
+    { box: ['11', 'chat57'], roll: ['11'] });
+  assert.deepEqual(providers, ['11', 'chat57']);
+  assert.deepEqual(await local.readMeta(layoutApprovalRecipientsKey), {
+    box: { ids: ['11', 'chat57'], from: at }, roll: { ids: ['11'], from: at },
+  });
+  advance();
+  await assert.rejects(change({ box: ['33'], roll: ['11'] }), { code: 'bitrix_recipient_unavailable' });
+  await assert.rejects(change({ box: ['11'], roll: ['chat58'] }), { code: 'bitrix_chat_unavailable' });
+  const unchanged = await local.readMeta(layoutApprovalRecipientsKey);
+  assert.deepEqual(unchanged, { box: { ids: ['11', 'chat57'], from: at }, roll: { ids: ['11'], from: at } });
+  await change({ box: ['chat57', '11'], roll: ['22'] });
+  assert.deepEqual(await local.readMeta(layoutApprovalRecipientsKey), {
+    box: { ids: ['chat57', '11'], from: at }, roll: { ids: ['22'], from: at + 1 },
+  });
+  advance();
+  assert.deepEqual((await change({ box: [], roll: [] })).layoutApprovalRecipients, { box: [], roll: [] });
+  assert.deepEqual(await store.readMeta(layoutApprovalRecipientsKey), imported);
+  assert.deepEqual(layoutApprovalRecipientState({ box: { ids: ['123'], from: -1 }, roll: { ids: ['invalid'], from: at } }),
+    { box: { ids: [], from: 0 }, roll: { ids: [], from: 0 } });
+});
+
+test('approval recipient validation cannot overwrite an owner save made during the provider check', async t => {
+  const { local, setup, settings } = fixture(t);
+  await setup();
+  const entered = Promise.withResolvers();
+  const continueValidation = Promise.withResolvers();
+  const first = settings({ layoutApprovalRecipients: { box: ['11'], roll: [] } }, async () => {
+    entered.resolve();
+    await continueValidation.promise;
+    return Response.json({ result: [employee('11')] });
+  });
+  await entered.promise;
+  await settings({ layoutApprovalRecipients: { box: [], roll: [] } });
+  continueValidation.resolve();
+  await assert.rejects(first, { code: 'bitrix_settings_changed' });
+  assert.deepEqual(await local.readMeta(layoutApprovalRecipientsKey), { box: { ids: [], from: 0 }, roll: { ids: [], from: 0 } });
+});
+
+test('approval provisioning resolves names exactly, requires all matches and honors the saved owner choice', async t => {
+  const { store, local, at, settings } = fixture(t);
+  const config = { RITM_BITRIX_WEBHOOK_URL: credentials.webhook };
+  const input = { box: ['  ПЁТР  Примеров ', 'Тестова Анна'], roll: ['Орлов Иван Сергеевич'] };
+  const people = [employee('11', 'Петр', 'Примеров', 'Алексеевич'), employee('12'), employee('13', 'Иван', 'Орлов', 'Сергеевич')];
+  const provision = (input, roster = people) => provisionLayoutApprovalRecipients({
+    RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES: JSON.stringify(input),
+  }, store, config, async (target, init) => {
+    assert.equal(target, credentials.webhook + 'user.get');
+    assert.deepEqual(JSON.parse(init.body).filter, { ACTIVE: true, USER_TYPE: 'employee' });
+    return Response.json({ result: roster });
+  });
+  assert.deepEqual(await provision({ box: ['Тестова'] }), { state: 'invalid' });
+  assert.deepEqual(await provision(input, [...people, employee('14', 'Анна', 'Тестова', 'Сергеевна')]), {
+    state: 'unresolved', counts: { box: { requested: 2, confirmed: 1 }, roll: { requested: 1, confirmed: 1 } },
+  });
+  assert.equal(await local.readMeta(layoutApprovalRecipientsKey), null);
+  assert.deepEqual(await provision(input), {
+    state: 'saved', counts: { box: { requested: 2, confirmed: 2 }, roll: { requested: 1, confirmed: 1 } },
+  });
+  assert.deepEqual(await local.readMeta(layoutApprovalRecipientsKey), {
+    box: { ids: ['11', '12'], from: at }, roll: { ids: ['13'], from: at },
+  });
+  await settings({ layoutApprovalRecipients: { box: [], roll: [] } });
+  assert.deepEqual(await provisionLayoutApprovalRecipients({ RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES: JSON.stringify(input) },
+    store, config, () => assert.fail('Provisioning must preserve an existing choice without reaching Bitrix')), { state: 'configured' });
+  assert.deepEqual((await settings()).layoutApprovalRecipients, { box: [], roll: [] });
+});
+
+test('signed layout initialization provisions verified approval recipients once without sending messages', async t => {
+  const { local, store, setup } = fixture(t);
+  const key = 'z'.repeat(64);
+  const env = {
+    ...bindings, DB: store.db, RITM_LOCAL_D1_PRODUCTION: 'true', RITM_LOCAL_LAYOUTS: 'true', RITM_LOCAL_LAYOUT_KEY: key,
+    RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES: JSON.stringify({ box: ['Анна Тестова'], roll: ['Иван Орлов'] }),
+  };
+  let directoryReads = 0;
+  const initialize = token => cloudApi(new Request('https://zzz.test/api/layout-workflow-internal?action=initialize', {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
+    body: JSON.stringify({ capturedAt: '2026-12-04T06:24:00Z', rows: [{ article: 'PT0001.A0277', extension: 'CBI', rollMultiple: 5 }] }),
+  }), env, undefined, { fetcher: async (target, init) => {
+    directoryReads++;
+    assert.equal(target, credentials.webhook + 'user.get');
+    assert.deepEqual(JSON.parse(init.body).filter, { ACTIVE: true, USER_TYPE: 'employee' });
+    return Response.json({ result: [employee('15'), employee('16', 'Иван', 'Орлов', 'Сергеевич')] });
+  } });
+  await setup();
+  assert.equal((await initialize()).status, 403);
+  assert.equal((await initialize('x'.repeat(64))).status, 403);
+  assert.equal(await local.readMeta(layoutApprovalRecipientsKey), null);
+  const ready = await initialize(key);
+  assert.equal(ready.status, 200);
+  assert.deepEqual(await ready.json(), {
+    ok: true, designerPinConfigured: false,
+    approvalRecipients: { state: 'saved', counts: { box: { requested: 1, confirmed: 1 }, roll: { requested: 1, confirmed: 1 } } },
+  });
+  const saved = await local.readMeta(layoutApprovalRecipientsKey);
+  assert.deepEqual(saved, { box: { ids: ['15'], from: saved.box.from }, roll: { ids: ['16'], from: saved.box.from } });
+  assert.ok(saved.box.from > 0);
+  const second = await initialize(key);
+  assert.equal(second.status, 200);
+  assert.deepEqual((await second.json()).approvalRecipients, { state: 'configured' });
+  assert.equal(directoryReads, 1);
+  assert.equal((await local.scope()).operations.size, 0);
+});
+
+test('only an authenticated local owner can read and change approval recipients through the settings API', async t => {
+  const { store, setup } = fixture(t);
+  const ownerId = 'layout-approval-owner-fixture';
+  const env = { ...bindings, DB: store.db, RITM_LOCAL_D1_PRODUCTION: 'true', RITM_OWNER_PIN_KEY: 'c'.repeat(64), RITM_OWNER_USER_IDS: ownerId };
+  const account = { username: 'approval-owner', pin: '1469' };
+  const api = (path, body, cookie = '', origin = 'https://zzz.test') => cloudApi(new Request('https://zzz.test' + path, {
+    method: body === undefined ? 'GET' : 'POST', headers: { origin, 'content-type': 'application/json', cookie },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  }), env, undefined, { fetcher: async url => {
+    assert.equal(url, credentials.webhook + 'user.get');
+    return Response.json({ result: [employee('15')] });
+  } });
+  await setup();
+  const path = '/api/bitrix-settings';
+  const input = { layoutApprovalRecipients: { box: [], roll: ['15'] } };
+  assert.equal((await api(path)).status, 401);
+  assert.equal((await api(path, input)).status, 401);
+  await saveOwnerPin(env, ownerId, account);
+  const signedIn = await api('/api/auth/login', account);
+  assert.equal(signedIn.status, 200);
+  const cookie = signedIn.headers.get('set-cookie').split(';', 1)[0];
+  assert.equal((await api(path, input, cookie, 'https://other.test')).status, 403);
+  const saved = await api(path, input, cookie);
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await saved.json()).layoutApprovalRecipients, input.layoutApprovalRecipients);
+  assert.deepEqual((await (await api(path, undefined, cookie)).json()).layoutApprovalRecipients, input.layoutApprovalRecipients);
+});
 
 test('local connection starts disabled and ignores imported cloud configuration and pending messages', async t => {
   const { store, local, at, advance, setup, settings, chatReads } = fixture(t);

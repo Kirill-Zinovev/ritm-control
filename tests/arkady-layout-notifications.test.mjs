@@ -3,8 +3,10 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { arkadyCardCaption, layoutNoticePresentation } from "../worker/cloud/arkadyCards.js";
 import { localBitrixStore } from "../worker/cloud/arkadyLocalBitrix.js";
+import { layoutApprovalRecipientsKey } from "../worker/cloud/bitrixSettings.js";
 import { sendLayoutNotifications } from "../worker/cloud/layoutNotifications.js";
-import { applyLayoutAction, createLayoutRequests, installLayoutWorkflow, readLayoutEvents } from "../worker/cloud/layout-workflow.js";
+import { setLayoutAvailability } from "../worker/cloud/layoutCatalogAvailability.js";
+import { ackLayoutEvent, applyLayoutAction, createLayoutRequests, installLayoutWorkflow, readLayoutEvents } from "../worker/cloud/layout-workflow.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
@@ -43,9 +45,139 @@ async function fixture(t) {
     actor: { id: "designer", role: "designer", name: "Кирилл Хохлов" },
     findFile: async () => ({ found: true, filePath }),
   });
-  const send = (fetcher, ASSETS = assetBinding) => sendLayoutNotifications({ ...bindings, ASSETS }, outbox, config, fetcher);
-  return { bindings, outbox, create, handoff, send };
+  const approve = () => applyLayoutAction(bindings, { action: "approve", requestId: "approve", expectedRevision: 2, ...pair }, {
+    actor: { id: "printing:box", role: "reviewer", name: "Бокс" },
+  });
+  const send = (fetcher, ASSETS = assetBinding, settings = config) => sendLayoutNotifications({ ...bindings, ASSETS }, outbox, settings, fetcher);
+  return { bindings, outbox, create, handoff, approve, send };
 }
+
+async function confirmedForBothDepartments(fixture) {
+  const { bindings, create, handoff, approve } = fixture;
+  await create([{ ...pair, department: "roll" }], { kind: "supply", id: "shipment-1", name: "OZON Москва" });
+  await createLayoutRequests(bindings, { requestId: "stock", source: { kind: "stock", id: "stock-1", name: "Запасы на склад" },
+    rows: [{ ...pair, department: "box" }] }, { actor: { id: "manager", role: "manager" } });
+  await handoff();
+  for (const event of await readLayoutEvents(bindings)) await ackLayoutEvent(bindings, event.id);
+  const { eventId } = await approve();
+  return eventId;
+}
+
+async function setReadyRecipients(outbox, box, roll, from = 1) {
+  await outbox.withScope(scope => scope.meta(layoutApprovalRecipientsKey, {
+    box: { ids: box, from }, roll: { ids: roll, from },
+  }));
+}
+
+test("ready layouts notify only named recipients with locations for their department", async t => {
+  const state = await fixture(t);
+  await setReadyRecipients(state.outbox, ["301", "302"], ["401", "402"]);
+  await confirmedForBothDepartments(state);
+  const sent = [];
+  const fetcher = async (url, init) => {
+    assert.ok(url.endsWith("imbot.message.add"), "Approved messages do not use the personal directory");
+    sent.push(JSON.parse(init.body));
+    return Response.json({ result: 200 + sent.length });
+  };
+  assert.equal(await state.send(fetcher, null), 4);
+  assert.equal(await state.send(fetcher, null), 0);
+  assert.deepEqual(sent.map(row => row.DIALOG_ID), ["301", "302", "401", "402"]);
+  const messages = sent.map(row => row.MESSAGE + JSON.stringify(row.ATTACH || []));
+  for (const box of messages.slice(0, 2)) {
+    assert.match(box, /Бокс/u);
+    assert.match(box, /Запасы на склад/u);
+    assert.doesNotMatch(box, /OZON Москва/u);
+  }
+  for (const roll of messages.slice(2)) {
+    assert.match(roll, /Рулонная печать/u);
+    assert.match(roll, /OZON Москва/u);
+    assert.doesNotMatch(roll, /Запасы на склад/u);
+  }
+  assert.ok(sent.every(row => (row.MESSAGE + JSON.stringify(row.ATTACH || [])).includes("MT0012.A0318")));
+});
+
+test("a recipient selected for both departments gets one message even when delivery is uncertain", async t => {
+  const state = await fixture(t);
+  await setReadyRecipients(state.outbox, ["chat90"], ["chat90"]);
+  const eventId = await confirmedForBothDepartments(state);
+  const sent = [];
+  const fetcher = async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return Response.json({ result: true });
+  };
+  await state.outbox.withScope(scope => scope.meta("bitrixNotificationsEnabled", false));
+  assert.equal(await state.send(fetcher, null), 0);
+  assert.deepEqual(sent, []);
+  await state.outbox.withScope(scope => scope.meta("bitrixNotificationsEnabled", true));
+  assert.equal(await state.send(fetcher, null), 0);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].DIALOG_ID, "chat90");
+  const message = sent[0].MESSAGE + JSON.stringify(sent[0].ATTACH || []);
+  assert.match(message, /Бокс/u);
+  assert.match(message, /Рулонная печать/u);
+  const record = (await state.outbox.scope()).operations.get(`bitrix-notification:layout:${eventId}:approved:chat90`);
+  assert.equal(record.value.status, "uncertain");
+  await state.bindings.DB.prepare("UPDATE ritm_layout_events SET acknowledged_at=NULL WHERE id=?").bind(eventId).run();
+  assert.equal(await state.send(fetcher, null), 0);
+  assert.equal(sent.length, 1);
+});
+
+test("no default chat and no deliveries for approvals preceding recipient configuration", async t => {
+  const state = await fixture(t);
+  const eventId = await confirmedForBothDepartments(state);
+  const fetcher = async () => assert.fail("This event should never contact Bitrix");
+  assert.equal(await state.send(fetcher, null), 0);
+  await state.bindings.DB.prepare("UPDATE ritm_layout_events SET acknowledged_at=NULL WHERE id=?").bind(eventId).run();
+  const [event] = await readLayoutEvents(state.bindings, { kind: "approved" });
+  await setReadyRecipients(state.outbox, ["301"], ["401"], Date.parse(event.createdAt));
+  assert.equal(await state.send(fetcher, null), 0);
+  assert.deepEqual(await readLayoutEvents(state.bindings), []);
+});
+
+test("a layout disabled before Arkady sends does not produce a readiness notice", async t => {
+  const state = await fixture(t);
+  await setReadyRecipients(state.outbox, ["301"], ["401"]);
+  await confirmedForBothDepartments(state);
+  await setLayoutAvailability(state.bindings, { ...pair, disabled: true, reason: "Макет не актуален",
+    expectedAvailabilityRevision: 0 }, { id: "printing:box", name: "Бокс" });
+  assert.equal(await state.send(async () => assert.fail("Disabled layout must not reach Bitrix"), null), 0);
+  assert.deepEqual(await readLayoutEvents(state.bindings), []);
+});
+
+test("a standalone approved layout uses the exact catalog route and waits if the catalog is unavailable", async t => {
+  const state = await fixture(t);
+  await setReadyRecipients(state.outbox, ["301"], ["401"]);
+  const { bindings } = state;
+  bindings.RITM_ASSEMBLY_V2_TARGET_URL = "https://assembly-v2.zinovevkirill234.chatgpt.site";
+  bindings.RITM_ASSEMBLY_V2_FEED_SECRET = "2".repeat(64);
+  await state.create([pair], { kind: "standalone", id: "job-1", name: "Без поставки" });
+  await state.handoff();
+  for (const event of await readLayoutEvents(bindings)) await ackLayoutEvent(bindings, event.id);
+  await state.approve();
+  let catalogOnline = false;
+  const sent = [];
+  const fetcher = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith("/api/ritm/production-catalog")) {
+      assert.deepEqual(body.articles, [pair.article]);
+      if (!catalogOnline) return new Response(null, { status: 503 });
+      return Response.json({ ok: true, entries: body.market === "OZON" ? [
+        { article: pair.article, printExtension: pair.extension, machine: "2-GO" },
+        { article: pair.article, printExtension: "X", machine: "XEROX" },
+        { article: other.article, printExtension: pair.extension, machine: "XEROX" },
+      ] : [] });
+    }
+    assert.ok(url.endsWith("imbot.message.add"));
+    sent.push(body);
+    return Response.json({ result: 501 });
+  };
+  assert.equal(await state.send(fetcher, null), 0);
+  assert.equal((await readLayoutEvents(bindings)).length, 1);
+  catalogOnline = true;
+  assert.equal(await state.send(fetcher, null), 1);
+  assert.deepEqual(sent.map(row => row.DIALOG_ID), ["401"]);
+  assert.deepEqual(await readLayoutEvents(bindings), []);
+});
 
 function assertCaption(caption, label, expectedPair, expectedSource) {
   const matches = /^\[URL=([^\]]+)\]([^\[]+)\[\/URL\]$/u.exec(caption);

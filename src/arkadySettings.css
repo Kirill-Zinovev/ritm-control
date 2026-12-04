@@ -41,8 +41,63 @@
   margin-bottom: 0;
 }
 
+.arkady-layout-recipient-form {
+  display: grid;
+  flex: 1 1 480px;
+  gap: 12px;
+  width: min(100%, 520px);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.arkady-layout-recipient-form .notice { margin-bottom: 0; }
+.arkady-layout-recipient-form small { margin: 0; }
+
+.arkady-layout-recipient-departments {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  align-items: start;
+  gap: 10px;
+}
+
+.arkady-layout-recipient-departments fieldset {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 9px 10px 10px;
+  border: 1px solid #e3eaf2;
+  border-radius: 9px;
+}
+
+.arkady-layout-recipient-departments legend { padding: 0 4px; font-size: 14px; font-weight: 650; }
+.arkady-layout-recipient-departments .arkady-humor { min-width: 0; }
+.arkady-layout-recipient-departments input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #e3eaf2;
+  border-radius: 9px;
+  color: #10213a;
+  background: #fff;
+  font: inherit;
+}
+.arkady-layout-recipient-list { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.arkady-layout-recipient-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: #f6f8fc;
+  overflow-wrap: anywhere;
+}
+.arkady-layout-recipient-list button { flex: none; padding: 4px 7px; }
+
 @media (max-width: 600px) {
-  .arkady-cut-reminders-info {
+  .arkady-cut-reminders-info,
+  .arkady-layout-recipient-form {
     flex: auto;
   }
 }
