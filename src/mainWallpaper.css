@@ -141,6 +141,9 @@
         .header-controls .segments button:not(.selected), .main-theme-trigger) { color: var(--text); }
   & .header-controls .date-control input { background: var(--surface-muted); }
   & .context-bar { background: var(--surface-muted); }
+  & .global-calendar-compact .global-calendar-month { background: var(--surface); }
+  & .wh-detail-section-heading span { color: var(--muted); }
+  & .app :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
   & :is(a.button.secondary, .text-button) { color: var(--palette-link); }
   & .badge.neutral { background: var(--surface-muted); color: var(--muted); }
   & .connection-steps b { background: var(--primary-soft); color: var(--palette-link); }
