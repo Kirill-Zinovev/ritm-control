@@ -104,6 +104,11 @@ test('worker enforces manager permissions on direct URLs and commands; owner set
   const session=await worker.fetch(post(login,{password}),env);assert.equal(session.status,200);
   const cookie=session.headers.get('set-cookie')!.split(';')[0];
   for(const path of ['/api/catalog','/api/catalog/options','/api/state?cartons=all','/api/work-history','/api/warehouse'])assert.equal((await worker.fetch(new Request(origin+path,{headers:{cookie}}),env)).status,200,path);
+  const statusPath=origin+'/api/ritm/status';
+  assert.equal((await worker.fetch(new Request(statusPath),env)).status,401);
+  const status=await worker.fetch(new Request(statusPath,{headers:{cookie}}),env);
+  assert.equal(status.status,200);
+  assert.equal((await status.json()).status,'unconfigured');
   for(const path of [settings,'/api/access/link','/api/legacy/backup','/api/ritm/warehouse'])assert.equal((await worker.fetch(new Request(origin+path,{headers:{cookie}}),env)).status,403,path);
   for(const action of ['employee.create','legacy.restore','legacy.adoptCarton','legacy.references.import','ritm.import','ritm.retire','ritm.carton.dispatch','supply.import'])assert.equal((await worker.fetch(post('/api/command',{action,payload:{},key:crypto.randomUUID()},{cookie}),env)).status,403,action);
   // Allowed actions reach domain validation; no fake production records are created.

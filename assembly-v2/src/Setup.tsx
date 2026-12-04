@@ -5,9 +5,10 @@ import { dateTime, number } from "../shared/model";
 import { unconfirmedStoreArticle } from "../shared/ritm";
 import type { Workspace } from "./useWorkspace";
 import { Button, Field } from "./ui";
-import { WorkplaceLink } from "./Access";
+import { useAccess, WorkplaceLink } from "./Access";
 import { ManagerAccessSettings } from "./ManagerAccess";
 export function Setup({ workspace: w }: { workspace: Workspace }) {
+  const isOwner = useAccess() === "owner";
   const [name, setName] = useState("");
   const [data, setData] = useState<SupplyImport | null>(null);
   const [file, setFile] = useState("");
@@ -80,15 +81,15 @@ export function Setup({ workspace: w }: { workspace: Workspace }) {
         <div>
           <h1>Подключение</h1>
           <p className="muted">
-            Связь с РИТМ, рабочая ссылка и сотрудники.
+            {isOwner ? "Связь с РИТМ, рабочая ссылка и сотрудники." : "Статус передачи поставок и выполненных работ."}
           </p>
         </div>
       </div>
-      <p className="owner-badge"><ShieldCheck size={16}/> Только для владельца</p>
+      {isOwner && <p className="owner-badge"><ShieldCheck size={16}/> Настройки владельца</p>}
       <div className="setup-grid">
-        <ManagerAccessSettings/>
-        <WorkplaceLink />
-        <section className="panel stack setup-employees">
+        {isOwner && <ManagerAccessSettings/>}
+        {isOwner && <WorkplaceLink />}
+        {isOwner && <section className="panel stack setup-employees">
           <h2>Сотрудники</h2>
           <p className="muted">
             Сборщик выбирает своё имя при записи работы. Это учёт выработки;
@@ -122,19 +123,19 @@ export function Setup({ workspace: w }: { workspace: Workspace }) {
                 </li>
               ))}
           </ul>
-        </section>
+        </section>}
         <section className="panel stack setup-connection">
           <h2>Поставки из РИТМ</h2>
           <div className={`callout ${w.ritm?.configured ? '' : 'connection-unavailable'}`} role="status">
             <strong>
-              {w.ritm?.configured
-                ? "Связь включена"
-                : "Автоматическая передача пока не подключена"}
+              {w.ritm
+                ? (w.ritm.configured ? "Связь включена" : "Автоматическая передача пока не подключена")
+                : (w.ritmStatusError ? "Статус обмена недоступен" : "Загружаем статус обмена…")}
             </strong>
             <p>
               {w.ritm?.configured
                 ? "Подтверждённые поставки поступают из РИТМ. Записанная работа сохраняется в RITM Сборка и передаётся обратно в РИТМ."
-                : "Проверьте настройку связи с РИТМ. Сохранённые данные остаются доступны."}
+                : w.ritm && "Проверьте настройку связи с РИТМ. Сохранённые данные остаются доступны."}
             </p>
           </div>
           {w.ritm?.configured ? (
@@ -146,10 +147,11 @@ export function Setup({ workspace: w }: { workspace: Workspace }) {
                 {number(w.ritm.positions)} позиций
               </p>
               <p className="muted">
+                {w.ritm.checkedAt && <>Последняя проверка {dateTime(w.ritm.checkedAt)} МСК.<br /></>}
                 {w.ritm.sourceAt
                   ? `Источник подтверждён ${dateTime(w.ritm.sourceAt)} МСК.`
                   : "Первое подтверждённое чтение ещё не завершено."}{" "}
-                История старой версии переносится с исходными ID и отменами.
+                {isOwner && "История старой версии переносится с исходными ID и отменами."}
               </p>
               {w.ritm.workDelivery ? (
                 <p role="status">
@@ -158,14 +160,14 @@ export function Setup({ workspace: w }: { workspace: Workspace }) {
                   подтверждения: {number(w.ritm.workDelivery.pending || 0)}.
                 </p>
               ) : null}
-              <Button
+              {isOwner && <Button
                 disabled={w.busy || w.ritm.status === "syncing"}
                 onClick={() => void w.syncFromRitm(true)}
               >
                 <RefreshCw size={17}/>{w.ritm.status === "syncing"
                   ? "Получаем поставки…"
                   : "Обновить из РИТМ"}
-              </Button>
+              </Button>}
               {w.ritm.issues.length ? (
                 <details id="ritm-issues" open={location.hash === "#ritm-issues" || undefined}>
                   <summary>Требуют проверки · {w.ritm.issues.length}</summary>
@@ -175,7 +177,7 @@ export function Setup({ workspace: w }: { workspace: Workspace }) {
                       return <li key={n}>
                         <strong>{i.title}</strong>
                         <p>{i.message}</p>
-                        {sku && <Button disabled={w.busy} onClick={() => void confirmPositionStore(i.shipmentId, sku)}>
+                        {isOwner && sku && <Button disabled={w.busy} onClick={() => void confirmPositionStore(i.shipmentId, sku)}>
                           Подтвердить магазин для {sku}
                         </Button>}
                       </li>;
@@ -188,7 +190,13 @@ export function Setup({ workspace: w }: { workspace: Workspace }) {
               ) : null}
             </>
           ) : null}
-          <details className="setup-advanced"><summary>Дополнительно: загрузить поставку из файла</summary>          <p className="muted">
+          {!isOwner && <>
+            {w.ritmStatusError && <p className="field-error" role="alert">{w.ritmStatusError}</p>}
+            <Button disabled={w.ritmStatusLoading} onClick={() => void w.refreshRitmStatus()}>
+              <RefreshCw size={17} />{w.ritmStatusLoading ? "Проверяем статус…" : "Обновить статус"}
+            </Button>
+          </>}
+          {isOwner && <details className="setup-advanced"><summary>Дополнительно: загрузить поставку из файла</summary>          <p className="muted">
             Файл сохраняет ID поставки и каждой позиции, участок, маркетплейс,
             магазин, склад назначения, план и норму короба. Повтор той же версии
             не создаёт дубли.
@@ -249,7 +257,7 @@ export function Setup({ workspace: w }: { workspace: Workspace }) {
               )}
             </pre>
           </details>
-          </details>
+          </details>}
         </section>
       </div>
       {error ? (

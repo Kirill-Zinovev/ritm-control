@@ -24,10 +24,7 @@ const screens = [
 ] as const;
 function canOpenScreen(view: string, role: AccessRole) {
   if (!screens.some(([id]) => id === view)) return false;
-  if (role === "owner") return true;
-  return role === "manager"
-    ? view !== "setup"
-    : ["assembly", "work"].includes(view);
+  return role !== "collector" || ["assembly", "work"].includes(view);
 }
 
 export default function App() {
@@ -42,6 +39,7 @@ function Application() {
   const home = role === "manager" ? "catalog" : "assembly";
   const [requestedView, setRequestedView] = useState(() => new URLSearchParams(location.search).get("view"));
   const view = requestedView && canOpenScreen(requestedView, role) ? requestedView : home;
+  const managerConnection = role === "manager" && view === "setup";
   const w = useWorkspace(view);
   const safely = useDraftNavigation();
   useEffect(() => {
@@ -126,7 +124,7 @@ function Application() {
         </nav>
         {role==='manager' && <Button onClick={()=>safely(()=>{void fetch('/api/access/manager/logout',{method:'POST'}).then(response=>{if(response.ok)location.assign('?view=manager-login')})})}>Выйти</Button>}
       </header>
-      {view !== "learning" && (
+      {view !== "learning" && !managerConnection && (
         <Status error={w.error} notice={w.notice} retry={() => void w.refresh()} />
       )}
       {view === "learning" ? (
@@ -137,6 +135,8 @@ function Application() {
             canOpen={(screen) => canOpenScreen(screen, role)}
           />
         </Suspense>
+      ) : view === "setup" && (managerConnection || w.state) ? (
+        <Setup workspace={w} />
       ) : w.loading && (!w.state || (["cartons","warehouse"].includes(view) && w.state.cartonScope !== "all")) ? (
         <main className="content loading" role="status">
           Загружаем поставки…
@@ -155,8 +155,6 @@ function Application() {
         <WorkHistory workspace={w} />
       ) : view === "warehouse" ? (
         <Warehouse workspace={w} />
-      ) : view === "setup" ? (
-        <Setup workspace={w} />
       ) : view === "catalog" ? (
         <Suspense
           fallback={

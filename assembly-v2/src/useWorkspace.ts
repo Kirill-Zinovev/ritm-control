@@ -29,7 +29,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 export function useWorkspace(view = "all") {
   const role = useAccess();
-  const operational = view !== "learning";
+  const statusOnly = role === "manager" && view === "setup";
+  const operational = view !== "learning" && !statusOnly;
   const cartonScope =
     role === "collector" || view === "assembly" ? "supply" : ["catalog","setup","work"].includes(view) ? "directory" : "all";
   const pollInterval = role === "collector" || view === "assembly" ? 5000 : 30000;
@@ -43,6 +44,8 @@ export function useWorkspace(view = "all") {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [ritm, setRitm] = useState<RitmStatus | null>(null);
+  const [ritmStatusLoading, setRitmStatusLoading] = useState(false);
+  const [ritmStatusError, setRitmStatusError] = useState("");
   const syncingRitm = useRef(false);
   const [supplyId, setSupplyId] = useState<string | null>(() => {
     const fromUrl = new URLSearchParams(location.search).get("supply");
@@ -52,6 +55,28 @@ export function useWorkspace(view = "all") {
       return fromUrl;
     }
   });
+  const refreshRitmStatus = useCallback(async (signal?: AbortSignal) => {
+    setRitmStatusLoading(true);
+    setRitmStatusError("");
+    try {
+      const value = await request<RitmStatus>("/api/ritm/status", {
+        cache: "no-store",
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(22000)]) : undefined,
+      });
+      if (!signal?.aborted) setRitm(value);
+    } catch (e) {
+      if (!signal?.aborted)
+        setRitmStatusError(e instanceof Error ? e.message : "Не удалось получить статус обмена.");
+    } finally {
+      if (!signal?.aborted) setRitmStatusLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    if (!statusOnly) return;
+    const abort = new AbortController();
+    void refreshRitmStatus(abort.signal);
+    return () => abort.abort();
+  }, [statusOnly, refreshRitmStatus]);
   useEffect(() => {
     if (state?.selectedSupplyId)
       try {
@@ -275,6 +300,9 @@ export function useWorkspace(view = "all") {
   };
   return {
     ritm,
+    ritmStatusLoading,
+    ritmStatusError,
+    refreshRitmStatus,
     syncFromRitm,
     state,
     error,
