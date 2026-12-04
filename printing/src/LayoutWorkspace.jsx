@@ -4,6 +4,7 @@ import { LayoutCatalogAvailability, LayoutCatalogState, defaultLayoutDisableReas
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { LayoutEmployeeAccess } from './LayoutEmployeeAccess.jsx';
 import { layoutRequest, layoutTaskLabels } from './layout-status.mjs';
+import { RegisterApprovedLayout } from './RegisterApprovedLayout.jsx';
 import './layout-workspace.css';
 
 const taskTabs = [
@@ -181,6 +182,9 @@ function LayoutDate({value}) {
 }
 
 function LayoutProgress({row}) {
+  if (row.registeredApproved === true) return <ol className="layout-progress" aria-label="Регистрация макета">
+    <li data-state="done"><strong>Добавлено в Боксе</strong><LayoutDate value={row.approvedAt}/></li>
+  </ol>;
   if (row.source === 'import') return null;
   return <ol className="layout-progress" aria-label="Этапы макета">
     {row.createdAt && <li data-state="done">
@@ -428,6 +432,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const [feedback,setFeedback] = useState(null);
   const [standaloneDraft,setStandaloneDraft] = useState(null);
   const [standaloneResult,setStandaloneResult] = useState(null);
+  const [registrationOptions,setRegistrationOptions] = useState(null);
   const results = useRef(null);
   const view = tab === 'catalog' ? 'catalog' : 'tasks';
   const refresh = () => setReload(value => value + 1);
@@ -479,6 +484,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401;
   const creating = standaloneDraft !== null;
+  const registering = registrationOptions !== null && data?.canRegisterApproved !== false;
+  const canRegister = data?.canRegisterApproved === true;
   const chooseHandoff = tab === 'designer' && data?.role === 'designer';
   const chooseDisable = view === 'catalog' && data?.canEditApproved === true && availability !== 'disabled';
   const candidates = chooseHandoff ? visible : chooseDisable ? visible.filter(row => row.status === 'approved' && row.disabled !== true) : empty;
@@ -493,6 +500,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
 
   function refreshEmployee(role) {
     if (role === 'designer' && view === 'tasks' && !params.has('task')) setTab('designer');
+    setRegistrationOptions(null);
     resetList();
     refresh();
   }
@@ -588,6 +596,48 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     refresh();
   }
 
+  async function registerApproved(fields) {
+    if (busy || !registering || !canRegister) throw new Error('Войдите в Бокс, чтобы добавить готовый макет.');
+    setBusy(true);
+    try {
+      const {task} = await layoutRequest({body:{action:'register-approved',...fields}});
+      if (!task?.article) throw new Error('Печать не получила сведения о добавленном макете. Обновите список.');
+      const key = keyFor(task);
+      setRegistrationOptions(null);
+      setTab('catalog');
+      setSourceFilter(null);
+      setSourceKind('');
+      setExtension('');
+      setAvailability('');
+      setSearch(task.article);
+      setSelected(key);
+      setFeedback({message:'Готовый макет добавлен.'});
+      resetList();
+      setSnapshot(value => {
+        if (value?.view !== 'catalog') return value;
+        const index = value.data.rows.findIndex(row => keyFor(row) === key);
+        const rows = [...value.data.rows];
+        if (index >= 0) rows[index] = {...rows[index],...task};
+        else rows.unshift(task);
+        return {...value,data:{...value.data,rows}};
+      });
+      const url = new URL(window.location.href);
+      url.searchParams.set('view','catalog');
+      url.searchParams.set('article',task.article);
+      url.searchParams.set('task',key);
+      url.searchParams.delete('sourceKind');
+      url.searchParams.delete('sourceId');
+      window.history.replaceState(window.history.state,'',url);
+      refresh();
+    } catch (failure) {
+      if (failure.status === 401) {
+        setRegistrationOptions(null);
+        setError(failure);
+      }
+      throw failure;
+    } finally { setBusy(false); }
+  }
+
   function clearSource() {
     setSourceFilter(null);
     setSourceKind('');
@@ -679,8 +729,13 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
       <section className="layout-list" aria-labelledby="layout-title">
         <div className="layout-list-heading">
           <h1 id="layout-title">Макеты</h1>
-          {data?.canCreate === true && <button className="primary" type="button" aria-expanded={creating}
-            aria-controls="layout-create" disabled={creating || busy} onClick={() => openStandalone()}>Создать задание</button>}
+          {(data?.canCreate === true || canRegister) && <div className="layout-heading-actions">
+            {data?.canCreate === true && <button className={canRegister ? 'outline' : 'primary'} type="button" aria-expanded={creating}
+              aria-controls="layout-create" disabled={creating || registering || busy} onClick={() => openStandalone()}>Создать задание</button>}
+            {canRegister && <button className="primary" type="button" aria-expanded={registering} aria-controls="layout-detail"
+              disabled={creating || registering || busy} onClick={() => setRegistrationOptions(Array.isArray(data.registerApprovedOptions)
+                ? data.registerApprovedOptions : empty)}>Добавить готовый макет</button>}
+          </div>}
         </div>
         {creating && data?.canCreate === true && <StandaloneLayoutForm key={standaloneDraft.revision} initialArticles={standaloneDraft.articles}
           onResult={showStandaloneResult} onCancel={() => {
@@ -688,8 +743,6 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           setStandaloneDraft(null);
         }}/>}
         {standaloneResult && <StandaloneLayoutResult result={standaloneResult} onEdit={openStandalone}/>}
-        <SearchField label="Артикул или поставка" placeholder="Артикул, поставка или расширение" maxLength={160} value={search}
-          disabled={busy} onChange={event => { setSearch(event.target.value); resetList(); }}/>
         {sourceFilter && view !== 'catalog' && <div className="layout-source-filter">
           <span>{sourceFilter.name || 'Задания по ссылке'}</span>
           <button type="button" className="outline" disabled={busy} onClick={clearSource}>Показать все задачи</button>
@@ -700,10 +753,14 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           <button type="button" className="outline layout-catalog-tab" aria-pressed={tab === 'catalog'}
             onClick={() => switchTab('catalog')} disabled={busy}>Все макеты</button>
         </div>
-        {data && <LayoutFilters showSources={view !== 'catalog'} sourceKind={sourceKind} extensions={extensions} extension={extension} disabled={busy}
-          onSourceKind={value => { setSourceKind(value); resetList(); }} onExtension={value => { setExtension(value); resetList(); }}
-          availability={availability} onAvailability={value => { setAvailability(value); resetList(); }}
-          onReset={() => { setSourceKind(''); setExtension(''); setAvailability(''); resetList(); }}/>}
+        <div className="layout-search-filters">
+          <SearchField label="Артикул или поставка" placeholder="Артикул, поставка или расширение" maxLength={160} value={search}
+            disabled={busy} onChange={event => { setSearch(event.target.value); resetList(); }}/>
+          {data && <LayoutFilters showSources={view !== 'catalog'} sourceKind={sourceKind} extensions={extensions} extension={extension} disabled={busy}
+            onSourceKind={value => { setSourceKind(value); resetList(); }} onExtension={value => { setExtension(value); resetList(); }}
+            availability={availability} onAvailability={value => { setAvailability(value); resetList(); }}
+            onReset={() => { setSourceKind(''); setExtension(''); setAvailability(''); resetList(); }}/>}
+        </div>
         {candidates.length > 0 && <div className="layout-batch-bar" aria-label={chooseDisable ? 'Выбранные макеты' : 'Выбранные задания'} role="group">
           {(chooseHandoff || batchDisableReason === null) && <button type="button" className="primary"
             disabled={busy || Boolean(error) || !batchRows.length} onClick={chooseDisable ? () => setBatchDisableReason(defaultLayoutDisableReason) : handoffBatch}>
@@ -739,6 +796,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
         </div>
       </section>
       <section className="layout-detail" id="layout-detail" aria-label="Карточка макета">
+        {registering ? <RegisterApprovedLayout options={registrationOptions} isValidArticle={validFilePart} busy={busy}
+          onSave={registerApproved} onCancel={() => setRegistrationOptions(null)}/> : <>
         {feedback && <p className={'notice ' + (feedback.error ? 'error' : 'success')}
           role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
         {current && <fieldset className="layout-detail-fields" disabled={busy || Boolean(error)}>
@@ -747,6 +806,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
             onFileExtension={value => setFileExtensions(previous => new Map(previous).set(revisionKey(current),value))}
             canEditApproved={data.canEditApproved === true}/>
         </fieldset>}
+        </>}
       </section>
     </main>}
   </div>;
