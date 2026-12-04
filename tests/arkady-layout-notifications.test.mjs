@@ -47,7 +47,7 @@ async function fixture(t) {
   return { bindings, outbox, create, handoff, send };
 }
 
-function assertCaption(caption, label, expectedPair) {
+function assertCaption(caption, label, expectedPair, expectedSource) {
   const matches = /^\[URL=([^\]]+)\]([^\[]+)\[\/URL\]$/u.exec(caption);
   assert.ok(matches);
   assert.equal(matches[2], label);
@@ -57,8 +57,9 @@ function assertCaption(caption, label, expectedPair) {
   if (expectedPair) {
     assert.equal(target.searchParams.get("article"), expectedPair.article);
     assert.deepEqual(JSON.parse(target.searchParams.get("task")), [expectedPair.article, expectedPair.extension]);
-  } else {
-    assert.equal(target.search, "");
+  } else if (expectedSource) {
+    assert.equal(target.searchParams.get("sourceKind"), expectedSource.kind);
+    assert.equal(target.searchParams.get("sourceId"), expectedSource.id);
   }
 }
 
@@ -85,7 +86,7 @@ test("the Arkady outbox delivers distinct private layout cards with links to Pri
   assert.deepEqual(sent.map(row => row.dialogId).sort(), ["101", "102"]);
   const designer = sent.find(row => row.dialogId === "101");
   const reviewer = sent.find(row => row.dialogId === "102");
-  assertCaption(designer.fields.message, "Открыть задачи ↗");
+  assertCaption(designer.fields.message, "Открыть задачи ↗", null, { kind: "supply", id: "shipment-1" });
   assertCaption(reviewer.fields.message, "Открыть проверку ↗", pair);
   for (const [index, notice] of sent.entries()) {
     assert.equal(notice.fields.name, "arkady-layout.png");
@@ -104,6 +105,11 @@ test("standalone layout requests and review show only a verified exact CDR name"
   assert.equal(presentation.subject, "Отдельное задание");
   assert.match(presentation.description, /Кирилл.*для этого артикула/u);
   assertCaption(arkadyCardCaption(presentation), "Открыть задачи ↗", pair);
+  const batch = layoutNoticePresentation({ kind: "request",
+    source: { kind: "standalone", id: "batch-1", name: "Без поставки" }, articles: [pair, other] });
+  assert.equal(batch.articleCount, 2);
+  assert.equal(batch.description, "Кирилл, подготовь макеты для этих артикулов.");
+  assertCaption(arkadyCardCaption(batch), "Открыть задачи ↗", null, { kind: "standalone", id: "batch-1" });
   const stock = layoutNoticePresentation({ kind: "request",
     source: { kind: "stock", name: "Запасы на склад" }, articles: [pair] });
   assert.equal(stock.subject, "Запасы на склад");

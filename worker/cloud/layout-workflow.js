@@ -83,7 +83,8 @@ export async function createLayoutRequests(bindings, input, { actor } = {}) {
   const link = db.prepare(`INSERT INTO ritm_layout_sources(article,extension,kind,source_id,name,department,added_command)
     SELECT w.article,w.extension,?,?,?,value->>'$.department',? FROM json_each(?) j
     JOIN ritm_layout_workflow w ON w.article=j.value->>'$.article' AND w.extension=j.value->>'$.extension'
-    WHERE w.source='manual' ON CONFLICT DO NOTHING`).bind(source.kind, source.id, source.name, id, data);
+    WHERE w.source='manual' AND (? <> 'standalone' OR w.status <> 'approved')
+    ON CONFLICT DO NOTHING`).bind(source.kind, source.id, source.name, id, data, source.kind);
   const event = db.prepare(`INSERT INTO ritm_layout_events(id,kind,created_at,payload)
     SELECT ?,'request',?,json_object('id',?,'kind','request','createdAt',?,'source',json(?),
       'articles',json_group_array(json_object('article',article,'extension',extension)),
@@ -184,6 +185,49 @@ export async function applyLayoutAction(bindings, input, { actor, findFile } = {
   });
 }
 
+export async function editApprovedLayoutMultiples(bindings, input, { actor } = {}) {
+  const db = layoutDb(bindings);
+  const manager = requireActor(actor, "manager");
+  const id = field(input?.requestId, 240, "Идентификатор запроса");
+  if (typeof input.extension !== "string" ||
+      !Object.hasOwn(input, "rollMultiple") || !Object.hasOwn(input, "xeroxMultiple"))
+    invalid("Проверьте расширение и кратность макета.");
+  const { article, extension } = layoutPair(input, true);
+  const revision = input.expectedRevision;
+  if (!Number.isSafeInteger(revision) || revision < 1) invalid("Проверьте версию записи.");
+  const roll = multiple(input.rollMultiple, "рулона");
+  const xerox = multiple(input.xeroxMultiple, "Xerox");
+  const intent = JSON.stringify(["edit-approved", manager.id, article, extension, revision, roll, xerox]);
+  if ([roll, xerox].some(value => value > 10_000_000))
+    invalid("Кратность должна быть не больше 10 000 000.");
+  const saved = await receipt(db, id, intent);
+  if (saved) return saved;
+  const readTask = () => db.prepare(`SELECT w.*, ${sourcesSql} AS sources FROM ritm_layout_workflow w
+    WHERE article=? AND extension=?`).bind(article, extension).first();
+  const before = await readTask();
+  if (!before) throw new CloudError("layout_not_found", "Запись макета не найдена.", 404);
+  if (before.status !== "approved" || before.revision !== revision) {
+    const concurrent = await receipt(db, id, intent);
+    if (concurrent) return concurrent;
+    throw conflict();
+  }
+  if (before.roll_multiple === roll && before.xerox_multiple === xerox) return { task: taskFrom(before) };
+  const now = new Date().toISOString();
+  const task = taskFrom({ ...before, revision: revision + 1, roll_multiple: roll, xerox_multiple: xerox,
+    updated_by: manager.name, updated_at: now });
+  const update = db.prepare(`UPDATE ritm_layout_workflow SET roll_multiple=?,xerox_multiple=?,
+    revision=revision+1,updated_by=?,updated_at=?,last_command=?
+    WHERE article=? AND extension=? AND status='approved' AND revision=?`).bind(
+    roll, xerox, manager.name, now, id, article, extension, revision);
+  const record = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result) VALUES(?,?,(
+    SELECT ? FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?))`).bind(
+    id, intent, JSON.stringify({ task }), article, extension, id);
+  return execute(db, id, intent, [update, record], async () => {
+    const current = await readTask();
+    return current?.status === "approved" && current.revision === revision;
+  });
+}
+
 export async function importLayoutRegistry(bindings, { rows }, { actor } = {}) {
   const db = layoutDb(bindings);
   const manager = requireActor(actor, "manager");
@@ -200,7 +244,7 @@ export async function importLayoutRegistry(bindings, { rows }, { actor } = {}) {
         roll_multiple=coalesce(ritm_layout_workflow.roll_multiple,excluded.roll_multiple),
         xerox_multiple=coalesce(ritm_layout_workflow.xerox_multiple,excluded.xerox_multiple),
         revision=revision+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by
-      WHERE ritm_layout_workflow.source='import' AND (
+      WHERE ritm_layout_workflow.source='import' AND ritm_layout_workflow.last_command IS NULL AND (
         (ritm_layout_workflow.roll_multiple IS NULL AND excluded.roll_multiple IS NOT NULL) OR
         (ritm_layout_workflow.xerox_multiple IS NULL AND excluded.xerox_multiple IS NOT NULL))`)
       .bind(time, manager.name, JSON.stringify(entries.slice(start, start + 250))));

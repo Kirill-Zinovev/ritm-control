@@ -99,6 +99,9 @@ export function layoutNoticeLink(event) {
     const [{ article, extension }] = event.articles;
     url.searchParams.set('article', article);
     url.searchParams.set('task', JSON.stringify([article, extension]));
+  } else if (event.source?.id && ['supply', 'stock', 'standalone'].includes(event.source.kind)) {
+    url.searchParams.set('sourceKind', event.source.kind);
+    url.searchParams.set('sourceId', event.source.id);
   }
   const linkLabel = event.kind === 'review' ? 'Открыть проверку'
     : event.kind === 'return' ? 'Открыть замечание' : 'Открыть задачи';
@@ -117,7 +120,7 @@ export function layoutNoticePresentation(event) {
   const canonicalFileName = value => value.normalize('NFC').toLocaleUpperCase('ru-RU');
   const fileName = name && canonicalFileName(name) === canonicalFileName(expected) ? name : '';
   const requestDescription = {
-    standalone: 'Кирилл, подготовь макет для этого артикула.',
+    standalone: skus.length === 1 ? 'Кирилл, подготовь макет для этого артикула.' : 'Кирилл, подготовь макеты для этих артикулов.',
     stock: 'Кирилл, подготовь макеты для заявки на запасы.',
   };
   return {

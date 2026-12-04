@@ -4,7 +4,7 @@ import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
 import { layoutPair } from "./layout-workflow-store.js";
 import {
-  applyLayoutAction, createLayoutRequests, installLayoutWorkflow, importLayoutRegistry,
+  applyLayoutAction, createLayoutRequests, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
   lookupApprovedLayouts, readLayoutWorkflow,
 } from "./layout-workflow.js";
 
@@ -138,11 +138,16 @@ async function findLayoutFile(bindings, { article, extension }) {
   return response.json();
 }
 
-async function createStandaloneLayout(bindings, input, actor) {
+function standalonePair(input) {
   const pair = layoutPair(input);
   const filePart = /^[\p{L}\p{N}._() -]{1,140}$/u;
   if (![pair.article, pair.extension].every(value => filePart.test(value) && !value.includes("..")))
     throw new CloudError("layout_invalid", "Проверьте артикул и расширение для имени файла .cdr.", 400);
+  return pair;
+}
+
+async function createStandaloneLayout(bindings, input, actor) {
+  const pair = standalonePair(input);
   const alreadyApproved = () => new CloudError("layout_already_approved", "Макет для этого артикула и расширения уже подтверждён.", 409);
   const [before] = await lookupApprovedLayouts(bindings, [pair]);
   if (before.approved) throw alreadyApproved();
@@ -159,12 +164,45 @@ async function createStandaloneLayout(bindings, input, actor) {
   return { ok: true, created: result.created === 1, task: current.task };
 }
 
+async function createStandaloneLayoutBatch(bindings, input, actor) {
+  if (!Array.isArray(input.rows) || !input.rows.length)
+    throw new CloudError("layout_invalid", "Добавьте хотя бы один артикул и его расширение.", 400);
+  const rows = new Map(input.rows.map((row, index) => {
+    try {
+      const pair = standalonePair(row);
+      return [pairKey(pair), pair];
+    } catch (error) {
+      if (error?.code === "layout_invalid")
+        throw new CloudError(error.code, `Строка ${index + 1}. ${error.message}`, 400);
+      throw error;
+    }
+  }));
+  const pairs = [...rows.values()];
+  const approvedPairs = states => states.filter(row => row.approved).map(({ article, extension }) => ({ article, extension }));
+  const prior = await lookupApprovedLayouts(bindings, pairs);
+  if (prior.every(row => row.approved))
+    return { ok: true, created: 0, tasks: [], approved: approvedPairs(prior), source: null };
+  const id = idempotencyKey("standalone-batch", actor.id, [...rows.keys()].sort());
+  const source = { id, kind: "standalone", name: "Без поставки" };
+  const { created } = await createLayoutRequests(bindings, {
+    requestId: idempotencyKey("standalone-batch-create", id), source, rows: pairs,
+  }, { actor: { ...actor, role: "manager" } });
+  const state = await lookupApprovedLayouts(bindings, pairs);
+  const tasks = state.filter(row => row.task?.sources
+    .some(link => link.id === source.id && link.kind === source.kind)).map(row => row.task);
+  const attached = new Set(tasks.map(pairKey));
+  const approved = approvedPairs(state).filter(row => !attached.has(pairKey(row)));
+  const newWork = prior.some(row => !row.task && !row.approved);
+  return { ok: true, created: newWork ? created : 0, tasks, approved, source: tasks.length ? source : null };
+}
+
 export async function localLayoutApi({ bindings, store, url, input, principal, printingUrl }) {
   if (!layoutWorkflowEnabled(bindings)) throw unavailable();
   const actor = actorFor(principal);
   const sourceKind = url.searchParams.get("sourceKind");
   const sourceId = url.searchParams.get("sourceId");
-  if (input?.action === "create-standalone") return createStandaloneLayout(bindings, input, actor);
+  if (input?.action === "create-standalone") return Object.hasOwn(input, "rows")
+    ? createStandaloneLayoutBatch(bindings, input, actor) : createStandaloneLayout(bindings, input, actor);
   if (input?.action === "request") {
     await requestSourceLayouts(bindings, store, input.sourceKind, input.sourceId, actor);
     const current = await sourceRows(store, bindings, input.sourceKind, input.sourceId);
@@ -172,6 +210,14 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
   }
   if (input) {
     const requestId = idempotencyKey(actor.id, input.action, input.article, input.extension, input.expectedRevision);
+    if (input.action === "edit-approved") {
+      return {
+        ok: true,
+        ...await editApprovedLayoutMultiples(bindings, { ...input, requestId }, {
+          actor: { ...actor, role: "manager" },
+        }),
+      };
+    }
     if (input.action === "approve" && actor.role === "reviewer") {
       const [current] = await lookupApprovedLayouts(bindings, [input]);
       if (current.task?.status === "review" && current.task.revision === input.expectedRevision) {
@@ -210,6 +256,7 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
   return {
     ...await readLayoutWorkspace(bindings, url, actor.role === "manager" ? "observer" : actor.role),
     canCreate: true,
+    canEditApproved: true,
   };
 }
 
@@ -231,6 +278,9 @@ async function layoutSourceView(bindings, current, printingUrl) {
   if (tasks.length === 1) {
     url.searchParams.set("article", tasks[0].article);
     url.searchParams.set("task", tasks[0].id);
+  } else if (tasks.length > 1) {
+    url.searchParams.set("sourceKind", current.source.kind);
+    url.searchParams.set("sourceId", current.source.id);
   }
   return { ok: true, layoutCheck, tasks, url: url.href };
 }

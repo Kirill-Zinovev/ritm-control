@@ -4,7 +4,8 @@ import { LocalD1 } from "./helpers/d1-sqlite.mjs";
 import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, localLayoutApi,
 } from "../worker/cloud/localLayoutWorkflow.js";
-import { createLayoutRequests, installLayoutWorkflow, readLayoutEvents } from "../worker/cloud/layout-workflow.js";
+import { createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents } from "../worker/cloud/layout-workflow.js";
+import { layoutNoticeLink } from "../worker/cloud/arkadyCards.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
 
 test("the confirmed sheet seed and role-scoped layout actions work in the local app", async t => {
@@ -83,6 +84,7 @@ test("the office-only Box observer route reads the catalog without accepting wri
   assert.equal(data.role, "observer");
   assert.equal(data.access, "box");
   assert.equal(data.canCreate, undefined);
+  assert.equal(data.canEditApproved, undefined);
   assert.deepEqual(data.rows.map(row => [row.article, row.xeroxMultiple]), [["PT0001.A0277", 4]]);
   assert.equal((await cloudApi(new Request(url, { method: "POST", headers }), env)).status, 405);
 });
@@ -134,4 +136,108 @@ test("a standalone task produces a designer request and a checked handoff withou
   assert.equal((await layoutCatalogMultiplicities(bindings, [pair])).rows[0].rollMultiple, 5);
   await assert.rejects(request(manager, input), { status: 409, code: "layout_already_approved" });
   assert.equal((await readLayoutEvents(bindings)).length, 2);
+});
+
+test("a standalone batch groups new work and links pending tasks without repeating notifications", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  await installLayoutWorkflow(DB);
+  const manager = { id: "manager", role: "manager", name: "Руководитель" };
+  const imported = { article: "ZZ0002.A0001", extension: "D" };
+  const approved = { article: "ZZ0002.A0002", extension: "D" };
+  const existing = { article: "ZZ0002.A0003", extension: "D" };
+  const first = { article: "ZZ0002.A0004(OZ)", extension: "D" };
+  const second = { article: "ZZ0002.A0004(OZ)", extension: "CBI" };
+  await importLayoutRegistry(bindings, { rows: [{ article: imported.article }] }, { actor: manager });
+  await createLayoutRequests(bindings, {
+    requestId: "previous-supply", source: { id: "supply-1", kind: "supply", name: "Поставка" },
+    rows: [approved, existing],
+  }, { actor: manager });
+  await DB.prepare("UPDATE ritm_layout_workflow SET status='approved' WHERE article=? AND extension=?")
+    .bind(approved.article, approved.extension).run();
+  const request = (rows, principal = manager) => localLayoutApi({
+    bindings, principal, url: new URL("https://zzz:8671/api/layout-workflow"),
+    input: { action: "create-standalone", rows },
+  });
+  await assert.rejects(request([]), { status: 400 });
+  await assert.rejects(request([first, { article: "НЕ СОЗДАВАТЬ" }]), { status: 400, message: /^Строка 2\./u });
+  await assert.rejects(request([first], { id: "box", role: "box" }), { status: 401 });
+  const rows = [first, existing, imported, second, approved, { ...first, article: first.article.toLowerCase(), extension: "d" }];
+  const batch = await request(rows);
+  assert.equal(batch.created, 2);
+  assert.deepEqual(batch.approved, [imported, approved]);
+  assert.deepEqual(batch.tasks.map(({ article, extension }) => ({ article, extension })), [first, existing, second]);
+  assert.equal(batch.source.kind, "standalone");
+  assert.ok(batch.tasks.every(task => task.sources.some(source => source.id === batch.source.id)));
+  const attached = await DB.prepare("SELECT article,extension FROM ritm_layout_sources WHERE source_id=?").bind(batch.source.id).all();
+  assert.equal(attached.results.length, 3);
+  const events = await readLayoutEvents(bindings);
+  assert.equal(events.length, 2);
+  const notice = events.find(event => event.source.id === batch.source.id);
+  assert.deepEqual(notice.articles, [second, first]);
+  const url = new URL(layoutNoticeLink(notice).url);
+  assert.equal(url.origin + url.pathname, "https://zzz:8673/layouts");
+  assert.equal(url.searchParams.get("sourceKind"), "standalone");
+  assert.equal(url.searchParams.get("sourceId"), batch.source.id);
+  const retry = await request([...rows].reverse());
+  assert.equal(retry.created, 0);
+  assert.equal(retry.source.id, batch.source.id);
+  assert.equal((await readLayoutEvents(bindings)).length, 2);
+  const noWork = await request([approved, imported]);
+  assert.deepEqual(noWork, { ok: true, source: null, tasks: [], created: 0, approved: [approved, imported] });
+
+  const third = { article: "ZZ0002.A0005", extension: "D" };
+  const fourth = { article: "ZZ0002.A0006", extension: "D" };
+  // D1 serializes batches. The SQLite test adapter shares a single connection.
+  const transact = DB.batch.bind(DB);
+  let idle = Promise.resolve();
+  DB.batch = statements => {
+    const result = idle.then(() => transact(statements));
+    idle = result.then(() => undefined, () => undefined);
+    return result;
+  };
+  const [a, b] = await Promise.all([
+    request([third, fourth]), request([third], { ...manager, id: "second-manager" }),
+  ]);
+  assert.equal(a.created + b.created, 2);
+  assert.equal(a.tasks.length + b.tasks.length, 3);
+  const newEvents = (await readLayoutEvents(bindings)).filter(event => [a.source.id, b.source.id].includes(event.source.id));
+  assert.equal(newEvents.flatMap(event => event.articles).length, 2);
+});
+
+test("editing approved registry numbers is exact, audited and independent of the notification queue", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  await installLayoutWorkflow(DB);
+  const principal = { id: "manager", role: "manager", name: "Руководитель", displayName: "Руководитель" };
+  const article = "AS0010.A4897";
+  const legacy = { article, extension: "", rollMultiple: 15, xeroxMultiple: 8 };
+  const variant = { article, extension: "CBI", rollMultiple: 10 };
+  const seed = { rows: [legacy, variant] };
+  await importLayoutRegistry(bindings, seed, { actor: principal });
+  const url = new URL("https://zzz:8671/api/layout-workflow?view=catalog");
+  const request = (input, actor = principal) => localLayoutApi({ bindings, url, input, principal: actor });
+  const edit = { action: "edit-approved", article, extension: "", expectedRevision: 1, rollMultiple: 20, xeroxMultiple: null };
+  assert.equal((await request()).canEditApproved, true);
+  await assert.rejects(request(edit, { id: "box", role: "box" }), { status: 401 });
+  await assert.rejects(request({ ...edit, extension: undefined }), { status: 400 });
+  await assert.rejects(request({ ...edit, rollMultiple: 10_000_001 }), { status: 400 });
+  await assert.rejects(request({ ...edit, extension: "D" }), { status: 404 });
+  const updated = await request(edit);
+  assert.equal(updated.task.status, "approved");
+  assert.equal(updated.task.source, "import");
+  assert.equal(updated.task.revision, 2);
+  assert.equal(updated.task.updatedBy, principal.name);
+  assert.equal(updated.task.rollMultiple, 20);
+  assert.equal(updated.task.xeroxMultiple, null);
+  assert.deepEqual(await request(edit), updated);
+  await assert.rejects(request({ ...edit, rollMultiple: 22 }, { ...principal, id: "second" }), { status: 409 });
+  await importLayoutRegistry(bindings, seed, { actor: principal });
+  const values = await layoutCatalogMultiplicities(bindings, [{ article, extension: "D" }, variant]);
+  assert.deepEqual(values.rows.map(row => [row.extension, row.rollMultiple, row.xeroxMultiple]), [
+    ["D", 20, null], ["CBI", 10, null],
+  ]);
+  assert.deepEqual(await readLayoutEvents(bindings), []);
 });
