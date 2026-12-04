@@ -71,6 +71,11 @@
 .layout-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .layout-tabs button[aria-pressed="true"] { border-color: var(--selected-line); background: var(--selected); color: var(--selected-ink); }
 .layout-catalog-tab { margin-inline-start: 5px; }
+.layout-filters, .layout-batch-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+.layout-batch-bar { align-items: center; }
+.layout-filters label { display: grid; gap: 4px; min-width: 0; max-width: 100%; color: var(--muted); font-size: .9rem; }
+.layout-filters select { max-width: 100%; }
+.layout-batch-result ul { max-height: min(18dvh, 170px); overflow: auto; }
 .layout-registry {
   width: 100%;
   table-layout: fixed;
@@ -88,8 +93,11 @@
 }
 .layout-registry th,
 .layout-registry td { padding: 10px 12px; overflow-wrap: anywhere; }
-.layout-registry th:first-child { width: 44%; border-start-start-radius: var(--radius); }
+.layout-registry th.layout-article-cell { width: 44%; }
+.layout-registry th:first-child { border-start-start-radius: var(--radius); }
 .layout-registry th:last-child { width: 25%; border-start-end-radius: var(--radius); }
+.layout-registry .layout-select-cell { width: 34px; padding-inline: 5px; text-align: center; }
+.layout-select-cell input { vertical-align: middle; }
 .layout-registry td { border-bottom: 1px solid var(--line); }
 .layout-registry tr.active td { background: var(--selected); }
 .layout-registry tr.active td:first-child { border-start-start-radius: var(--radius); border-end-start-radius: var(--radius); }
@@ -107,6 +115,7 @@
   background: transparent;
 }
 .layout-product small { display: block; color: var(--muted); }
+.layout-product .layout-state { margin-top: 3px; }
 .layout-product strong, .layout-detail-heading h2 { user-select: text; }
 .layout-product .photo { width: 56px; height: 62px; flex: none; }
 .layout-more { margin-block: 12px 3px; }
@@ -210,6 +219,9 @@
 .layout-approved dd { margin: 4px 0 0; font-weight: 700; }
 .layout-approved-edit { gap: 12px; }
 .layout-edit-approved-button { justify-self: start; }
+.layout-availability, .layout-availability form, .layout-availability label { display: grid; min-width: 0; gap: 8px; }
+.layout-availability { justify-items: start; overflow-wrap: anywhere; }
+.layout-availability form { width: 100%; }
 .layout-review textarea {
   min-height: 84px;
   max-width: 100%;

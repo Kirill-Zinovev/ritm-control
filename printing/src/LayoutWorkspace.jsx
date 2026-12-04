@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ProductPhoto } from './BatchWork.jsx';
+import { LayoutCatalogAvailability, LayoutCatalogState } from './LayoutCatalogAvailability.jsx';
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
+import { LayoutEmployeeAccess } from './LayoutEmployeeAccess.jsx';
 import { layoutRequest, layoutTaskLabels } from './layout-status.mjs';
 import './layout-workspace.css';
 
@@ -12,13 +14,17 @@ const taskTabs = [
 ];
 const PAGE_SIZE = 60;
 const departmentLabel = {box:'Бокс',roll:'Рулонная печать'};
+const layoutSourceKinds = {supply:'Поставки',stock:'Запасы',standalone:'Без поставки'};
 const empty = [];
 const searchable = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('ru');
 const sources = row => (row.sources || []).map(source => source.name).filter(Boolean).join(' · ');
 const displayExtension = row => row.extension || row.catalogExtension || '';
+const extensionChoice = row => displayExtension(row) ? `code:${displayExtension(row)}` : 'unspecified';
 const caption = row => [departmentLabel[row.department] || row.department,
-  displayExtension(row) || (row.source === 'manual' ? 'Расширение не указано' : '')].filter(Boolean).join(' · ');
+  displayExtension(row) || 'Расширение не указано'].filter(Boolean).join(' · ');
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
+const pairKey = row => JSON.stringify([row.article,row.extension || '']);
+const revisionKey = row => JSON.stringify([keyFor(row),row.revision]);
 const sourceMatches = (row, group) => row.sources?.some(source => source.kind === group.kind && source.id === group.id);
 const validFilePart = value => /^[\p{L}\p{N}._() -]+$/u.test(value) && !value.includes('..');
 const layoutDate = new Intl.DateTimeFormat('ru-RU', {
@@ -65,12 +71,6 @@ function standaloneSummary(created, taskCount, approvedCount, skippedCount) {
   ].filter(Boolean).join(' · ');
 }
 
-function mainEntrance() {
-  const url = new URL('/',window.location.href);
-  url.port = '8671';
-  return url.href;
-}
-
 function LayoutState({status}) {
   return <span className={'layout-state '+(layoutTaskLabels[status] ? status : '')}>{layoutTaskLabels[status] || 'Не проверено'}</span>;
 }
@@ -95,21 +95,35 @@ function CopyLayoutArticle({article}) {
   </>;
 }
 
-function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision}) {
+function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch}) {
+  const all = useRef(null);
+  const selectable = Math.min(rows.length,PAGE_SIZE);
+  useEffect(() => {
+    if (all.current) all.current.indeterminate = batch?.count > 0 && batch.count < selectable;
+  },[batch?.count,selectable]);
   return <table className="layout-registry">
     <thead><tr>
-      <th scope="col">Артикул</th>
+      {batch && <th scope="col" className="layout-select-cell">
+        <input ref={all} type="checkbox" aria-label={rows.length > PAGE_SIZE ? `Выбрать до ${PAGE_SIZE} показанных заданий` : 'Выбрать все показанные задания'}
+          disabled={batch.disabled} checked={batch.count === selectable} onChange={event => batch.onSelectAll(event.target.checked)}/>
+      </th>}
+      <th scope="col" className="layout-article-cell">Артикул</th>
       <th scope="col">{catalog ? 'Рулонная печать' : 'Поставка или запасы'}</th>
       <th scope="col">{catalog ? 'Xerox' : 'Статус'}</th>
     </tr></thead>
     <tbody>{rows.map(row => {
       const key = keyFor(row);
       return <tr key={key} className={selected === key ? 'active' : undefined}>
+        {batch && <td className="layout-select-cell"><input type="checkbox" checked={batch.keys.has(key)}
+          disabled={batch.disabled || (batch.count >= PAGE_SIZE && !batch.keys.has(key))}
+          aria-label={`Выбрать ${row.article}${displayExtension(row) ? ` · ${displayExtension(row)}` : ''}`}
+          onChange={event => batch.onToggle(key,event.target.checked)}/></td>}
         <td><div className="layout-article-actions">
           <button className="layout-product" type="button" onClick={() => onSelect(key)}
             aria-pressed={selected === key} aria-controls="layout-detail">
             <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
-            <span><strong>{row.article}</strong>{caption(row) && <small>{caption(row)}</small>}</span>
+            <span><strong>{row.article}</strong><small>{caption(row)}</small>
+              {catalog && <LayoutCatalogState row={row}/>}</span>
           </button>
           <CopyLayoutArticle article={row.article}/>
         </div></td>
@@ -118,6 +132,44 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision}) {
       </tr>;
     })}</tbody>
   </table>;
+}
+
+function LayoutFilters({showSources,sourceKind,onSourceKind,extensions,extension,onExtension,availability,onAvailability,onReset,disabled}) {
+  return <div className="layout-filters" aria-label="Фильтры макетов" role="group">
+    {showSources && <label>Источник<select aria-label="Источник" value={sourceKind} onChange={event => onSourceKind(event.target.value)} disabled={disabled}>
+      <option value="">Все источники</option>
+      {Object.entries(layoutSourceKinds).map(([kind,label]) => <option key={kind} value={kind}>{label}</option>)}
+    </select></label>}
+    <label>Расширение печати<select aria-label="Расширение печати" value={extension} onChange={event => onExtension(event.target.value)} disabled={disabled}>
+      <option value="">Все расширения</option>
+      {extensions.map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+    </select></label>
+    {!showSources && <label>Статус макета<select aria-label="Статус макета" value={availability} onChange={event => onAvailability(event.target.value)} disabled={disabled}>
+      <option value="">Все статусы</option>
+      <option value="enabled">Действующие</option>
+      <option value="disabled">Отключённые</option>
+    </select></label>}
+    {(extension || (showSources ? sourceKind : availability)) &&
+      <button className="outline" type="button" disabled={disabled} onClick={onReset}>Сбросить фильтры</button>}
+  </div>;
+}
+
+function BatchHandoffResult({outcome,onOpen}) {
+  if (!outcome) return null;
+  if (outcome.error) return <p className="notice error layout-create-result" role="alert">{outcome.error}</p>;
+  const {sent,reused,failures} = outcome;
+  const summary = [sent > 0 && `Передано на проверку ${sent}`,reused > 0 && `Уже обработано ${reused}`,
+    failures.length > 0 && `Требуют внимания ${failures.length}`].filter(Boolean).join(' · ');
+  return <div className="notice layout-create-result layout-batch-result">
+    <p role="status">{summary}.</p>
+    {failures.length > 0 && <details open>
+      <summary>Задания, которые нужно проверить</summary>
+      <ul>{failures.map(({row,message}) => <li key={keyFor(row)}>
+        <button className="link" type="button" onClick={() => onOpen(keyFor(row))}>{row.article}</button>
+        {displayExtension(row) && ` · ${displayExtension(row)}`} · {message}
+      </li>)}</ul>
+    </details>}
+  </div>;
 }
 
 function LayoutDate({value}) {
@@ -191,16 +243,16 @@ function ApprovedLayoutMultiples({row, editable, onUpdate}) {
   </>;
 }
 
-function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision}) {
+function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision, fileExtension, onFileExtension, batchActive}) {
   const [roll,setRoll] = useState(row.rollMultiple ?? '');
   const [xerox,setXerox] = useState(row.xeroxMultiple ?? '');
   const [comment,setComment] = useState('');
   const [copied,setCopied] = useState('');
-  const [fileExtension,setFileExtension] = useState('');
   const designer = role === 'designer' && row.status === 'designer';
   const reviewer = role === 'reviewer' && row.status === 'review';
   const multiple = (value) => value === '' ? undefined : Number(value);
   const file = row.fileName || row.filePath?.split(/[\\/]/).at(-1);
+  const handoffLabel = batchActive ? 'Передать этот макет на проверку' : 'Передать на проверку';
 
   async function copyPath() {
     try {
@@ -221,8 +273,8 @@ function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision}) {
       <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} loading="eager" retryRevision={photoRevision}/>
       <div>
         <div className="layout-article-actions"><h2>{row.article}</h2><CopyLayoutArticle article={row.article}/></div>
-        {caption(row) && <p className="quiet">{caption(row)}</p>}
-        <LayoutState status={row.status}/>
+        <p className="quiet">{caption(row)}</p>
+        {row.status === 'approved' && row.disabled === true ? <LayoutCatalogState row={row}/> : <LayoutState status={row.status}/>}
       </div>
     </div>
     {file && <div className="layout-file">
@@ -238,17 +290,17 @@ function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision}) {
     </div>}
     {designer && (row.extension
       ? <button type="button" className="primary layout-handoff"
-        onClick={() => void onUpdate(row,'handoff')}>Передать на проверку</button>
+        onClick={() => void onUpdate(row,'handoff')}>{handoffLabel}</button>
       : <form className="layout-handoff-fields" onSubmit={event => {
         event.preventDefault();
         const extension = fileExtension.trim();
         void onUpdate(row,'handoff',extension ? {fileExtension:extension} : {});
       }}>
         <label>Расширение макета
-          <input value={fileExtension} onChange={event => setFileExtension(event.target.value)} maxLength={48}
+          <input value={fileExtension} onChange={event => onFileExtension(event.target.value)} maxLength={48}
             autoComplete="off" spellCheck={false} placeholder="Укажите, если файлов несколько"/>
         </label>
-        <button type="submit" className="primary layout-handoff">Передать на проверку</button>
+        <button type="submit" className="primary layout-handoff">{handoffLabel}</button>
       </form>)}
     {reviewer && <form className="layout-review" onSubmit={review}>
       <fieldset>
@@ -261,28 +313,25 @@ function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision}) {
         onClick={() => void onUpdate(row,'return',{comment:comment.trim()})}>Вернуть на доработку</button>
       <button className="primary" type="submit">Подтвердить макет</button>
     </form>}
-    {row.status === 'approved' && <ApprovedLayoutMultiples row={row} editable={canEditApproved} onUpdate={onUpdate}/>}
+    {row.status === 'approved' && <>
+      <ApprovedLayoutMultiples row={row} editable={canEditApproved} onUpdate={onUpdate}/>
+      {(canEditApproved || row.disabled === true) && <LayoutCatalogAvailability
+        key={row.availabilityRevision ?? 0} row={row} editable={canEditApproved} onUpdate={onUpdate}/>}
+    </>}
   </>;
-}
-
-function MainSignInLink() {
-  return <a className="outline" href={mainEntrance()} target="_blank" rel="noopener noreferrer">Войти в главный РИТМ</a>;
 }
 
 function LayoutSignIn({boxSignIn,onRefresh}) {
   return <main className="layout-sign-in">
     <h1>Макеты</h1>
-    <p>Введите PIN Бокса, чтобы посмотреть макеты и их статусы.</p>
+    <LayoutEmployeeAccess onRefresh={onRefresh} initialOpen/>
+    <p>Введите PIN Бокса для доступа к каталогу макетов.</p>
     {boxSignIn}
-    <p>Для работы с задачами войдите в главный РИТМ.</p>
-    <div>
-      <MainSignInLink/>
-      <button className="outline" type="button" onClick={onRefresh}>Проверить вход</button>
-    </div>
   </main>;
 }
 
 const standaloneSkipReasons = {
+  disabled:'Макет отключён. Его можно включить во вкладке «Все макеты».',
   disallowed:'Для этого расширения задание дизайнеру не требуется.',
   extension_unresolved:'Укажите расширение во второй колонке.',
   extension_required:'Для нового артикула добавьте расширение во второй колонке или в скобках.',
@@ -354,6 +403,12 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     const id = params.get('sourceId');
     return kind && id ? {kind,id} : null;
   });
+  const [sourceKind,setSourceKind] = useState('');
+  const [extension,setExtension] = useState('');
+  const [availability,setAvailability] = useState('');
+  const [batchKeys,setBatchKeys] = useState(() => new Set());
+  const [fileExtensions,setFileExtensions] = useState(() => new Map());
+  const [batchOutcome,setBatchOutcome] = useState(null);
   const [limit,setLimit] = useState(PAGE_SIZE);
   const [snapshot,setSnapshot] = useState(null);
   const [reload,setReload] = useState(0);
@@ -367,7 +422,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const refresh = () => setReload(value => value + 1);
   useEffect(() => {
     if (results.current) results.current.scrollTop = 0;
-  },[search,tab,sourceFilter]);
+  },[search,tab,sourceFilter,sourceKind,extension,availability]);
   useEffect(() => {
     let active;
     const load = () => {
@@ -395,16 +450,81 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
 
   const data = snapshot?.view === view ? snapshot.data : null;
   const rows = data?.rows || empty;
+  const extensions = useMemo(() => {
+    const options = new Map(rows.map(row => [extensionChoice(row),displayExtension(row) || 'Расширение не указано']));
+    if (extension && !options.has(extension)) options.set(extension,extension === 'unspecified' ? 'Расширение не указано' : extension.slice(5));
+    return [...options].sort((a,b) => a[1].localeCompare(b[1],'ru',{numeric:true}));
+  },[rows,extension]);
   const matching = useMemo(() => {
     const query = searchable(search);
     return rows.filter(row => (tab === 'catalog' || tab === 'all' || row.status === tab) &&
       (tab === 'catalog' || !sourceFilter || sourceMatches(row, sourceFilter)) &&
+      (tab === 'catalog' || !sourceKind || row.sources?.some(source => source.kind === sourceKind)) &&
+      (!extension || extensionChoice(row) === extension) &&
+      (tab !== 'catalog' || !availability || (row.disabled === true) === (availability === 'disabled')) &&
       (!query || searchable([row.article,displayExtension(row),sources(row)].join(' ')).includes(query)));
-  },[rows,search,tab,sourceFilter]);
+  },[rows,search,tab,sourceFilter,sourceKind,extension,availability]);
   const visible = matching.slice(0,limit);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401;
   const creating = standaloneDraft !== null;
+  const batchMode = tab === 'designer' && data?.role === 'designer';
+  const batchRows = batchMode ? visible.filter(row => batchKeys.has(keyFor(row))) : empty;
+
+  function resetList() {
+    setLimit(PAGE_SIZE);
+    setBatchKeys(new Set());
+    setBatchOutcome(null);
+  }
+
+  function refreshEmployee() {
+    resetList();
+    refresh();
+  }
+
+  function toggleBatch(key, checked) {
+    setBatchKeys(previous => {
+      const next = new Set(visible.map(keyFor).filter(id => previous.has(id)));
+      if (!checked) next.delete(key);
+      else if (next.size < PAGE_SIZE) next.add(key);
+      return next;
+    });
+  }
+
+  function selectVisible(checked) {
+    const keys = batchRows.map(keyFor);
+    setBatchKeys(checked ? new Set([...new Set([...keys,...visible.map(keyFor)])].slice(0,PAGE_SIZE)) : new Set());
+  }
+
+  async function handoffBatch() {
+    if (busy || error || !batchRows.length || batchRows.length > PAGE_SIZE) return;
+    setBusy(true);
+    setFeedback(null);
+    setBatchOutcome(null);
+    try {
+      const requestRows = batchRows.map(row => {
+        const fileExtension = !row.extension && (fileExtensions.get(revisionKey(row))?.trim() || row.catalogExtension);
+        return {article:row.article,extension:row.extension || '',expectedRevision:row.revision,
+          ...(fileExtension ? {fileExtension} : {})};
+      });
+      const result = await layoutRequest({body:{action:'handoff-batch',rows:requestRows}});
+      if (!Array.isArray(result.rows)) throw new Error('Печать не получила результаты передачи. Обновите список заданий.');
+      const byPair = new Map(result.rows.map(row => [pairKey(row),row]));
+      const outcome = {sent:0,reused:0,failures:[]};
+      for (const row of batchRows) {
+        const answer = byPair.get(pairKey(row));
+        if (answer?.ok === true) outcome[answer.reused ? 'reused' : 'sent']++;
+        else outcome.failures.push({row,message:answer?.message || 'Статус передачи неизвестен. Обновите список заданий.'});
+      }
+      setBatchOutcome(outcome);
+      setBatchKeys(new Set(outcome.failures.map(({row}) => keyFor(row))));
+      refresh();
+    } catch (failure) {
+      setBatchOutcome({error:failure.message});
+      if (failure.status === 401) setError(failure);
+      else refresh();
+    } finally { setBusy(false); }
+  }
 
   function openStandalone(articles = '') {
     setStandaloneResult(null);
@@ -417,15 +537,18 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     const {tasks,source} = result;
     setStandaloneDraft(null);
     setTab('all');
+    setSourceKind('');
+    setExtension('');
     setSourceFilter(tasks.length > 1 ? source : null);
     setSearch(tasks.length === 1 ? tasks[0].article : '');
     setSelected(keyFor(tasks[0]));
-    setLimit(PAGE_SIZE);
+    resetList();
     refresh();
   }
 
   function clearSource() {
     setSourceFilter(null);
+    setSourceKind('');
     setSearch('');
     switchTab('all');
     const url = new URL(window.location.href);
@@ -438,14 +561,23 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
     setBusy(true);
     setFeedback(null);
     try {
-      const {task,reused} = await layoutRequest({body:{action,article:row.article,extension:row.extension || '',expectedRevision:row.revision,...changes}});
-      if (task && (action === 'edit-approved' || action === 'handoff')) {
+      const {task,reused} = await layoutRequest({body:{action,article:row.article,extension:row.extension || '',
+        ...(action !== 'set-availability' ? {expectedRevision:row.revision} : {}),...changes}});
+      if (task && action === 'set-availability') {
+        setSnapshot(value => {
+          if (value?.view !== view) return value;
+          const rows = value.data.rows.map(entry => keyFor(entry) === keyFor(row) ? {...entry,...task} : entry);
+          return {...value,data:{...value.data,rows}};
+        });
+      } else if (task && (action === 'edit-approved' || action === 'handoff')) {
         const oldKey = keyFor(row), nextKey = keyFor(task);
         const catalogRecord = action === 'handoff' && task.source === 'import';
         setSelected(nextKey);
         if (catalogRecord) setTab('catalog');
         else if (action === 'handoff' && tab !== 'all' && tab !== task.status) setTab('all');
         if (sourceFilter && !sourceMatches(task, sourceFilter)) setSourceFilter(null);
+        if (sourceKind && !task.sources?.some(source => source.kind === sourceKind)) setSourceKind('');
+        if (extension && extensionChoice(task) !== extension) setExtension('');
         if (oldKey !== nextKey || catalogRecord) {
           setSearch(task.article);
           const url = new URL(window.location.href);
@@ -471,7 +603,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
         });
       }
       const notices = {handoff:'Макет передан на проверку.',return:'Макет возвращён Кириллу.',approve:'Макет подтверждён.',
-        'edit-approved':'Кратность сохранена.'};
+        'edit-approved':'Кратность сохранена.', 'set-availability':changes.disabled ? 'Макет отключён.' : 'Макет снова доступен.'};
       const existing = {review:'Макет уже на проверке.',approved:'Макет уже подтверждён.'};
       setFeedback({message:(action === 'handoff' && reused && existing[task?.status]) || notices[action]});
       refresh();
@@ -489,16 +621,17 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   function switchTab(next) {
     setTab(next);
     setSelected('');
-    setLimit(PAGE_SIZE);
+    resetList();
     setFeedback(null);
     setError(null);
   }
 
   return <div className="print-main layout-workspace">
-    <PrintingHeader title="Макеты">{themeControl}{data?.access === 'box' && !login && <MainSignInLink/>}
+    <PrintingHeader title="Макеты">{themeControl}
+      {data && !login && <LayoutEmployeeAccess onRefresh={refreshEmployee} currentRole={data.role}/>}
       <a className="outline" href="/">Сменить участок</a>
     </PrintingHeader>
-    {login ? <LayoutSignIn boxSignIn={boxSignIn} onRefresh={refresh}/> : <main className="layout-workspace-main">
+    {login ? <LayoutSignIn boxSignIn={boxSignIn} onRefresh={refreshEmployee}/> : <main className="layout-workspace-main">
       <section className="layout-list" aria-labelledby="layout-title">
         <div className="layout-list-heading">
           <h1 id="layout-title">Макеты</h1>
@@ -511,11 +644,11 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           setStandaloneDraft(null);
         }}/>}
         {standaloneResult && <StandaloneLayoutResult result={standaloneResult} onEdit={openStandalone}/>}
-        <SearchField label="Артикул или поставка" maxLength={160} value={search}
-          onChange={event => { setSearch(event.target.value); setLimit(PAGE_SIZE); }}/>
+        <SearchField label="Артикул или поставка" placeholder="Артикул, поставка или расширение" maxLength={160} value={search}
+          disabled={busy} onChange={event => { setSearch(event.target.value); resetList(); }}/>
         {sourceFilter && view !== 'catalog' && <div className="layout-source-filter">
           <span>{sourceFilter.name || 'Задания по ссылке'}</span>
-          <button type="button" className="outline" onClick={clearSource}>Показать все задачи</button>
+          <button type="button" className="outline" disabled={busy} onClick={clearSource}>Показать все задачи</button>
         </div>}
         <div className="layout-tabs" role="group" aria-label="Список макетов">
           {taskTabs.map(([key,label]) => <button key={key} type="button" className="outline"
@@ -523,16 +656,30 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           <button type="button" className="outline layout-catalog-tab" aria-pressed={tab === 'catalog'}
             onClick={() => switchTab('catalog')} disabled={busy}>Все макеты</button>
         </div>
+        {data && <LayoutFilters showSources={view !== 'catalog'} sourceKind={sourceKind} extensions={extensions} extension={extension} disabled={busy}
+          onSourceKind={value => { setSourceKind(value); resetList(); }} onExtension={value => { setExtension(value); resetList(); }}
+          availability={availability} onAvailability={value => { setAvailability(value); resetList(); }}
+          onReset={() => { setSourceKind(''); setExtension(''); setAvailability(''); resetList(); }}/>}
+        {batchMode && visible.length > 0 && <div className="layout-batch-bar" aria-label="Выбранные задания" role="group">
+          <button type="button" className="primary" disabled={busy || Boolean(error) || !batchRows.length} onClick={handoffBatch}>
+            {busy ? 'Подождите…' : 'Передать выбранные на проверку'}
+          </button>
+          <small className="quiet" role="status">Выбрано {batchRows.length} из {visible.length} показанных{visible.length > PAGE_SIZE && ` · До ${PAGE_SIZE} за раз`}</small>
+          {batchRows.length > 0 && <button type="button" className="link" disabled={busy} onClick={() => selectVisible(false)}>Снять выбор</button>}
+        </div>}
+        {batchMode && <BatchHandoffResult outcome={batchOutcome} onOpen={setSelected}/>}
         <div className="layout-results" ref={results} role="region" aria-label="Список артикулов"
           tabIndex={visible.length ? 0 : undefined}>
           {error && <p className="notice error" role="alert">{error.message} <button type="button" className="link" onClick={refresh}>Повторить</button></p>}
           {!error && !data && <p className="notice" role="status">Загружаем макеты…</p>}
-          {data && !matching.length && <p className="notice">{search ? 'По этому запросу макетов нет.' : 'В этом списке пока нет макетов.'}</p>}
+          {data && !matching.length && <p className="notice">{search || extension || (view === 'catalog' ? availability : sourceKind)
+            ? 'По этому запросу макетов нет.' : 'В этом списке пока нет макетов.'}</p>}
           {visible.length > 0 && <LayoutRegistry rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
-            photoRevision={snapshot.photoRevision}
+            photoRevision={snapshot.photoRevision} batch={batchMode ? {keys:batchKeys,count:batchRows.length,disabled:busy || Boolean(error),
+              onToggle:toggleBatch,onSelectAll:selectVisible} : null}
             onSelect={key => { setSelected(key); setFeedback(null); }}/>}
           {matching.length > visible.length && <button type="button" className="outline layout-more"
-            onClick={() => setLimit(value => value + PAGE_SIZE)}>Показать ещё</button>}
+            disabled={busy} onClick={() => setLimit(value => value + PAGE_SIZE)}>Показать ещё</button>}
         </div>
       </section>
       <section className="layout-detail" id="layout-detail" aria-label="Карточка макета">
@@ -540,6 +687,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
         {current && <fieldset className="layout-detail-fields" disabled={busy || Boolean(error)}>
           <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={snapshot.photoRevision}
+            batchActive={batchRows.length > 0} fileExtension={fileExtensions.get(revisionKey(current)) || ''}
+            onFileExtension={value => setFileExtensions(previous => new Map(previous).set(revisionKey(current),value))}
             canEditApproved={data.canEditApproved === true}/>
         </fieldset>}
       </section>

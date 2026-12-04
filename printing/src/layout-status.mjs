@@ -2,6 +2,7 @@ export const layoutTaskLabels = Object.freeze({
   designer: 'У дизайнера',
   review: 'На проверке',
   approved: 'Макет готов',
+  disabled: 'Макет отключён',
 });
 
 const layoutOwners = {designer:'Кирилл Хохлов',review:'Константин Быков'};
@@ -15,7 +16,7 @@ export function exactLayoutIndex(rows, supplyId) {
   for (const row of rows) {
     if (!row?.article || !Object.hasOwn(layoutTaskLabels,row.status)) continue;
     const matchesScope = row.sources?.some(source => source.printingIds?.includes(supplyId));
-    if (row.status !== 'approved' && !matchesScope) continue;
+    if (row.status !== 'approved' && row.status !== 'disabled' && !matchesScope) continue;
     index.set(layoutKey(row),row);
   }
   return index;
@@ -25,7 +26,7 @@ export function layoutTaskFor(row, index) {
   const exact = index.get(layoutKey(row));
   if (exact) return exact;
   const historical = index.get(layoutKey({...row,extension:''}));
-  return historical?.status === 'approved' ? historical : undefined;
+  return ['approved','disabled'].includes(historical?.status) ? historical : undefined;
 }
 
 export function requiredLayoutExtensions(value) {
@@ -35,10 +36,10 @@ export function requiredLayoutExtensions(value) {
 
 export function withQueueLayout(row, {index, requiredExtensions}) {
   const extension = normalize(row.extension);
-  if (requiredExtensions && row.catalogMissing !== true && extension && !requiredExtensions.has(extension)) {
+  const task = layoutTaskFor(row,index);
+  if (task?.status !== 'disabled' && requiredExtensions && row.catalogMissing !== true && extension && !requiredExtensions.has(extension)) {
     return {...row,layoutTask:undefined,layoutCheckPending:false,layout:row.layout === 'available' ? 'available' : 'not-required'};
   }
-  const task = layoutTaskFor(row,index);
   return task ? {...row,layoutTask:task} : row;
 }
 
@@ -55,6 +56,8 @@ export function layoutOwner(row) {
 
 export function layoutBlockReason(row) {
   const {status} = row.layoutTask || {};
+  if (status === 'disabled' && !(row.taken > 0 || row.printed > 0 || row.rolls?.length))
+    return row.layoutTask.disabledReason ? `Макет отключён · ${row.layoutTask.disabledReason}` : 'Макет отключён.';
   if (Object.hasOwn(layoutOwners,status))
     return `${layoutTaskLabels[status]} · ${layoutOwners[status]}. Работа доступна после проверки макета.`;
   if (!status && row.layoutCheckPending === true) return 'Нет макета. Ожидается проверка.';
