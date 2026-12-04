@@ -11,6 +11,7 @@ const banner = 'https://ritm-erp.zinovevkirill234.chatgpt.site/images/arkady-not
 const suppliesUrl = 'https://ritm-erp.zinovevkirill234.chatgpt.site/?page=supplies';
 const localSuppliesUrl = 'https://zzz:8671/?page=supplies';
 const localDepartmentUrls = {roll: 'https://zzz:8673/roll', box: 'https://zzz:8673/box'};
+const localLayoutUrl = 'https://zzz:8673/layouts';
 const suppliesLinkTitle = 'Открыть поставки в RITM';
 const taskCheckLabels = {
   production: 'Печать и порезка ещё не завершены.',
@@ -92,6 +93,44 @@ export function cutMarkReminderPresentation({name, department, articleCount, art
   };
 }
 
+export function layoutNoticeLink(event) {
+  const url = new URL(localLayoutUrl);
+  if (event.articles.length === 1) {
+    const [{ article, extension }] = event.articles;
+    url.searchParams.set('article', article);
+    url.searchParams.set('task', JSON.stringify([article, extension]));
+  }
+  const linkLabel = event.kind === 'review' ? 'Открыть проверку'
+    : event.kind === 'return' ? 'Открыть замечание' : 'Открыть задачи';
+  return { url: url.href, linkLabel };
+}
+
+export function layoutNoticePresentation(event) {
+  if (!['request', 'review'].includes(event.kind) || !event.articles.length) return null;
+  const review = event.kind === 'review';
+  const standalone = event.source?.kind === 'standalone';
+  const skus = event.articles.map(({ article, extension }) => `${text(article, 240)}(${text(extension, 48)})`);
+  const name = review && typeof event.filePath === 'string' && event.filePath.startsWith('\\\\')
+    ? event.filePath.split('\\').at(-1) : '';
+  const [{ article, extension }] = event.articles;
+  const expected = `${article}(${extension}).cdr`;
+  const canonicalFileName = value => value.normalize('NFC').toLocaleUpperCase('ru-RU');
+  const fileName = name && canonicalFileName(name) === canonicalFileName(expected) ? name : '';
+  const requestDescription = {
+    standalone: 'Кирилл, подготовь макет для этого артикула.',
+    stock: 'Кирилл, подготовь макеты для заявки на запасы.',
+  };
+  return {
+    version: 1, type: 'layout', kind: event.kind,
+    heading: review ? 'Макет на проверке' : 'Нужны макеты',
+    subject: review ? skus[0] : standalone ? 'Отдельное задание' : text(event.source?.name, 300),
+    description: review ? 'Кирилл передал макет на проверку.'
+      : requestDescription[event.source?.kind] || 'Кирилл, подготовь макеты для поставки.',
+    articles: skus, articleCount: skus.length, fileName: fileName || null,
+    ...layoutNoticeLink(event),
+  };
+}
+
 // Shared readable content for the PNG and its clickable source links.
 // The durable event owns readiness and membership; rendering never re-queries
 // production data or consumes another joke/praise sequence.
@@ -99,6 +138,11 @@ export function arkadyCardContent(event) {
   const card=event.presentation;
   const local = event.local === true;
   const delivery = local ? { local } : {};
+  if (card?.version === 1 && card.type === 'layout' && ['request', 'review'].includes(card.kind) &&
+      card.subject && validQuantity(card.articleCount) && Array.isArray(card.articles) &&
+      /^https:\/\/zzz:8673\/layouts(?:\?[^#\[\]\s]+)?$/u.test(card.url || '')) {
+    return { ...card, ...delivery };
+  }
   if (card?.version === 1 && card.type === 'cut-mark-reminder' && labels[card.department] &&
       validQuantity(card.articleCount) && Array.isArray(card.articles)) {
     const remaining = card.articleCount - card.articles.length;
@@ -138,6 +182,7 @@ export function arkadyCardContent(event) {
 }
 
 export function arkadyCardCaption(model) {
+  if (model.type === 'layout') return suppliesCaption(model.url, model.linkLabel);
   if (model.local === true) {
     const links = localAssignmentLinks(model);
     return links.length

@@ -1,26 +1,29 @@
 import { bitrixConfigured, sendBitrixLayoutNotice } from "./bitrixNotifications.js";
+import { layoutNoticeLink, layoutNoticePresentation } from "./arkadyCards.js";
 import { listBitrixRecipients } from "./bitrixRecipients.js";
 import { ackLayoutEvent, readLayoutEvents } from "./layout-workflow.js";
 import { designPeople, isDesignPerson, layoutWorkflowEnabled, reconcileLayoutIntake } from "./localLayoutWorkflow.js";
 
 const text = (value, limit = 160) => String(value ?? "").replace(/[\[\]\u0000-\u0008\u000b-\u001f]/gu, "").slice(0, limit);
 
-function messageFor(event, role) {
-  const firstName = designPeople[role].split(" ")[0];
-  const link = new URL("https://zzz:8673/layouts");
-  if (event.articles.length === 1) link.searchParams.set("article", event.articles[0].article);
-  const articles = event.articles.map(({ article, extension }) => `${text(article)}(${text(extension, 48)})`);
-  const linkLabel = event.kind === "review" ? "Открыть проверку" : event.kind === "return" ? "Открыть замечание" : "Открыть задачи";
-  const action = `[URL=${link.href}]${linkLabel}[/URL]`;
-  if (event.kind === "review") {
-    return `[B]Макет на проверке[/B]\n${firstName}, Кирилл передал ${articles[0]}. Файл .cdr найден. Путь указан в карточке.\n\n${action}`;
+function layoutNotice(event) {
+  const presentation = layoutNoticePresentation(event);
+  const { url, linkLabel } = presentation || layoutNoticeLink(event);
+  const action = `[URL=${url}]${linkLabel}[/URL]`;
+  if (!presentation) {
+    const [row] = event.articles;
+    const item = `${text(row.article, 240)}(${text(row.extension, 48)})`;
+    return { message: `[B]Макет возвращён на доработку[/B]\nКирилл, Константин Быков вернул ${item}.\n${text(event.comment, 2000)}\n\n${action}` };
   }
-  if (event.kind === "return") {
-    return `[B]Макет возвращён на доработку[/B]\n${firstName}, Константин Быков вернул ${articles[0]}.\n${text(event.comment, 2000)}\n\n${action}`;
+  const { heading, subject, description, articles, fileName } = presentation;
+  let detail = "Проверьте файл в карточке.";
+  if (event.kind === "request") {
+    detail = articles.slice(0, 60).map(article => `• ${article}`).join("\n");
+    if (articles.length > 60) detail += `\nИ ещё ${articles.length - 60} в списке задач.`;
+  } else if (fileName) {
+    detail = `${text(fileName, 300)} · Файл найден`;
   }
-  const list = articles.slice(0, 60).map(article => `• ${article}`).join("\n");
-  const extra = articles.length > 60 ? `\nИ ещё ${articles.length - 60} в списке задач.` : "";
-  return `[B]Нужны макеты[/B]\n${firstName}, ${text(event.source?.name)} · ${articles.length} поз.\n${list}${extra}\n\n${action}`;
+  return { presentation, message: `[B]${heading}[/B]\n${subject}\n${description}\n${detail}\n\n${action}` };
 }
 
 export async function runLayoutIntake(bindings, store) {
@@ -41,6 +44,7 @@ export async function sendLayoutNotifications(bindings, outbox, config, fetcher)
     const role = event.kind === "review" ? "reviewer" : "designer";
     const recipient = recipients.get(role);
     if (!recipient) continue;
+    const notice = layoutNotice(event);
     const id = "layout:" + event.id;
     const reserved = await outbox.withScope(scope => {
       if (scope.meta("bitrixNotificationsEnabled") !== true) return "disabled";
@@ -52,7 +56,7 @@ export async function sendLayoutNotifications(bindings, outbox, config, fetcher)
     }, { waitMs: 1200 });
     if (reserved === "disabled") break;
     if (reserved === "ready") {
-      const delivery = await sendBitrixLayoutNotice(config, recipient, messageFor(event, role), fetcher);
+      const delivery = await sendBitrixLayoutNotice({ ...config, ASSETS: bindings.ASSETS }, recipient, notice, fetcher);
       await outbox.withScope(scope => scope.putOperation("bitrix-notification", {
         id, department: "roll", createdAt: event.createdAt, ...delivery,
       }), { waitMs: 1200 });

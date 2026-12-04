@@ -11,6 +11,8 @@ const WIDTH = 1000,
   MAX_ROWS = 16;
 const SUPPLY_ART_HEIGHT = 400;
 const SUPPLY_ART_PATH = "/images/arkady-supply-hero-v1.bin";
+const LAYOUT_FILE_TINT = "#edf4fc";
+const MAX_LAYOUT_ARTICLES = 8;
 const COLORS = {
   ink: "#14213a",
   muted: "#50627a",
@@ -200,6 +202,78 @@ export function layoutArkadyCard(model, assets) {
     commands.push({ kind: "rect", x, y: top, width, height, color, radius });
   const icon = (name, x, top, color) =>
     commands.push({ kind: "icon", name, x, y: top, color });
+  if (model.type === "layout") {
+    const inset = 64;
+    const contentWidth = WIDTH - inset * 2;
+    const divider = top => rect(inset, top, contentWidth, 2, "#dce6f3");
+    const limitedBlock = (value, x, top, width, maxLines, style, color) => {
+      const font = assets.fonts[style];
+      const rows = wrap(cleanGlyphText(value, assets), font, width);
+      if (rows.length > maxLines) {
+        rows.length = maxLines;
+        const last = Array.from(rows.at(-1));
+        while (last.length && measure(last.join("") + "…", font) > width) last.pop();
+        rows[rows.length - 1] = last.join("").trimEnd() + "…";
+      }
+      const step = Math.ceil(font.size * 1.32);
+      rows.forEach((row, i) => text(row, x, top + i * step, style, color));
+      return rows.length * step;
+    };
+    const header = { kind: "rect", x: 0, y: 0, width: WIDTH, height: 0, color: "#152b3e" };
+    commands.push(header);
+    commands.push({ kind: "bitmap", name: "branch", x: WIDTH - 291, y: -7, scale: 0.94, opacity: 0.62, transparentBackdrop: true });
+    text("RITM", inset, 36, "brand", "#ffffff");
+    text("/", inset + measure("RITM ", assets.fonts.brand), 36, "brand", "#10b5a7");
+    icon("cube", inset, 145, "#ffffff");
+    header.height = 135 + limitedBlock(model.heading, inset + 73, 135, contentWidth - 73, 2, "heading", "#ffffff") + 37;
+
+    y = header.height + 29;
+    const request = model.kind === "request";
+    const shown = request ? model.articles.slice(0, MAX_LAYOUT_ARTICLES) : [];
+    const hiddenRows = request ? Math.max(0, model.articleCount - shown.length) : 0;
+    if (request) {
+      const count = plural(model.articleCount);
+      const badgeWidth = Math.ceil(measure(count, assets.fonts.small)) + 44;
+      const badgeX = WIDTH - inset - badgeWidth;
+      rect(badgeX, y + 3, badgeWidth, 43, "#dceafb", 12);
+      text(count, badgeX + 22, y + 5, "small", "#173e76");
+      y += limitedBlock(model.subject, inset, y, badgeX - inset - 30, 3, "total") + 13;
+    } else {
+      y += limitedBlock(model.subject, inset, y, contentWidth, 3, "total") + 13;
+    }
+    divider(y);
+    y += 22;
+    y += limitedBlock(model.description, inset, y, contentWidth, 3, "body") + 24;
+    for (const article of shown) {
+      divider(y);
+      y += 17;
+      icon("cube", inset + 2, y + 1, COLORS.box);
+      y += Math.max(56, limitedBlock(article, inset + 69, y + 2, contentWidth - 69, 2, "strong") + 7);
+    }
+    if (hiddenRows) {
+      divider(y);
+      y += 17;
+      y += limitedBlock(`Ещё ${plural(hiddenRows)} в списке задач`, inset, y, contentWidth, 2, "small", COLORS.muted) + 10;
+    }
+    if (!request && model.fileName) {
+      const panelTop = y;
+      const panel = { kind: "rect", x: inset, y, width: contentWidth, height: 0, color: LAYOUT_FILE_TINT, radius: 21 };
+      commands.push(panel);
+      icon("document", inset + 33, y + 37, COLORS.ink);
+      y += 22;
+      y += limitedBlock(model.fileName, inset + 120, y, contentWidth - 147, 3, "strong") + 5;
+      icon("file-verified", inset + 120, y + 6, "#168237");
+      text("Файл найден", inset + 161, y + 1, "small", "#168237");
+      y += 55;
+      panel.height = y - panelTop;
+    }
+    y += 17;
+    divider(y);
+    y += 18;
+    y += limitedBlock(`${model.linkLabel} ↗`, inset, y, contentWidth, 2, "body", "#075bb9") + 19;
+    if (y > MAX_HEIGHT) throw Error("card_layout_too_tall");
+    return { width: WIDTH, height: y, commands, lines, hiddenRows, shownRows: [shown.length] };
+  }
   if (premiumSupply(model)) {
     const inset = 50;
     const heroTextWidth = 495;
@@ -543,11 +617,15 @@ function paint(layout, assets) {
       for (let dy = 0; dy < Math.round(raster.height * scale); dy++)
         for (let dx = 0; dx < Math.round(raster.width * scale); dx++) {
           const index = raster.offset + (Math.floor(dy / scale) * raster.width + Math.floor(dx / scale)) * 4;
+          const color = assets.bytes.subarray(index, index + 3);
+          // The olive artwork has a near-neutral background intended for white cards.
+          const backdrop = command.transparentBackdrop
+            ? Math.max(0, Math.min(1, (color[1] - color[2] - 8) / 26)) : 1;
           pixel(
             x + dx,
             y + dy,
-            assets.bytes.subarray(index, index + 3),
-            assets.bytes[index + 3],
+            color,
+            assets.bytes[index + 3] * (command.opacity ?? 1) * backdrop,
           );
         }
     } else if (command.kind === "supply-art") {
@@ -595,6 +673,16 @@ function paint(layout, assets) {
         line(x + 10, y + 22, x + 16, y + 26, color, 2);
         line(x + 16, y + 26, x + 22, y + 25, color, 2);
         line(x + 22, y + 25, x + 26, y + 21, color, 2);
+      } else if (name === "document") {
+        for (const [a, b, c, d] of [
+          [0, 0, 35, 0], [35, 0, 57, 22], [57, 22, 57, 67], [57, 67, 0, 67],
+          [0, 67, 0, 0], [35, 0, 35, 22], [35, 22, 57, 22],
+        ]) line(x + a, y + b, x + c, y + d, color, 3.5);
+      } else if (name === "file-verified") {
+        disc(x + 16, y + 16, 16, color);
+        disc(x + 16, y + 16, 13, rgb(LAYOUT_FILE_TINT));
+        line(x + 9, y + 16, x + 14, y + 21, color, 2.8);
+        line(x + 14, y + 21, x + 23, y + 11, color, 2.8);
       } else if (name === "roll") {
         for (let i = 0; i < 42; i++) {
           const angle = (i * Math.PI) / 20;

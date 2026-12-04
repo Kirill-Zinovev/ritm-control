@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { arkadyCardCaption, layoutNoticePresentation } from "../worker/cloud/arkadyCards.js";
+import { localBitrixStore } from "../worker/cloud/arkadyLocalBitrix.js";
+import { sendLayoutNotifications } from "../worker/cloud/layoutNotifications.js";
+import { applyLayoutAction, createLayoutRequests, installLayoutWorkflow, readLayoutEvents } from "../worker/cloud/layout-workflow.js";
+import { CloudStore } from "../worker/cloud/store.js";
+import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
+import { LocalD1 } from "./helpers/d1-sqlite.mjs";
+
+const config = {
+  RITM_BITRIX_WEBHOOK_URL: "https://kaleidoskop.bitrix24.ru/rest/1/testfixture/",
+  RITM_BITRIX_BOT_ID: "23", RITM_BITRIX_BOT_TOKEN: "synthetic-token",
+  RITM_BITRIX_BOX_CHAT: "chat10", RITM_BITRIX_ROLL_CHAT: "chat10",
+};
+const users = [
+  { ID: "101", NAME: "Кирилл", LAST_NAME: "Хохлов", ACTIVE: true, USER_TYPE: "employee" },
+  { ID: "102", NAME: "Константин", LAST_NAME: "Быков", ACTIVE: true, USER_TYPE: "employee" },
+];
+const pair = { article: "MT0012.A0318", extension: "D" };
+const other = { article: "DM0042.A0614", extension: "CBI" };
+const filePath = String.raw`\\ZZZ\печать\Бокс\MT0012.A0318(D).cdr`;
+const assetBinding = {
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    assert.match(path, /^\/images\/arkady-render-assets-v1\.(json|bin)$/u);
+    return new Response(await readFile(new URL("../public" + path, import.meta.url)));
+  },
+};
+
+async function fixture(t) {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  DB.db.exec(cloudSchemaStatements().join(";\n"));
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  const outbox = localBitrixStore(new CloudStore(DB));
+  await outbox.withScope(scope => scope.meta("bitrixNotificationsEnabled", true));
+  const create = (rows, source = { kind: "supply", id: "shipment-1", name: "OZON Москва" }) =>
+    createLayoutRequests(bindings, { requestId: "create", source, rows }, { actor: { id: "manager", role: "manager" } });
+  const handoff = () => applyLayoutAction(bindings, { action: "handoff", requestId: "handoff", expectedRevision: 1, ...pair }, {
+    actor: { id: "designer", role: "designer", name: "Кирилл Хохлов" },
+    findFile: async () => ({ found: true, filePath }),
+  });
+  const send = (fetcher, ASSETS = assetBinding) => sendLayoutNotifications({ ...bindings, ASSETS }, outbox, config, fetcher);
+  return { bindings, outbox, create, handoff, send };
+}
+
+function assertCaption(caption, label, expectedPair) {
+  const matches = /^\[URL=([^\]]+)\]([^\[]+)\[\/URL\]$/u.exec(caption);
+  assert.ok(matches);
+  assert.equal(matches[2], label);
+  const target = new URL(matches[1]);
+  assert.equal(target.origin, "https://zzz:8673");
+  assert.equal(target.pathname, "/layouts");
+  if (expectedPair) {
+    assert.equal(target.searchParams.get("article"), expectedPair.article);
+    assert.deepEqual(JSON.parse(target.searchParams.get("task")), [expectedPair.article, expectedPair.extension]);
+  } else {
+    assert.equal(target.search, "");
+  }
+}
+
+test("the Arkady outbox delivers distinct private layout cards with links to Printing", async t => {
+  const { bindings, outbox, create, handoff, send } = await fixture(t);
+  await create([pair, other]);
+  await handoff();
+  const sent = [], updated = [];
+  const fetcher = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith("user.get")) return Response.json({ result: users });
+    if (url.endsWith("File.upload")) {
+      sent.push(body);
+      return Response.json({ result: { messageId: sent.length, dialogId: body.dialogId, file: { id: 8 } } });
+    }
+    if (url.endsWith("Chat.Message.update")) {
+      updated.push(body);
+      return Response.json({ result: true });
+    }
+    return Response.json({ error: "Unexpected test request" }, { status: 500 });
+  };
+  assert.equal(await send(fetcher), 2);
+  assert.equal(await send(fetcher), 0);
+  assert.deepEqual(sent.map(row => row.dialogId).sort(), ["101", "102"]);
+  const designer = sent.find(row => row.dialogId === "101");
+  const reviewer = sent.find(row => row.dialogId === "102");
+  assertCaption(designer.fields.message, "Открыть задачи ↗");
+  assertCaption(reviewer.fields.message, "Открыть проверку ↗", pair);
+  for (const [index, notice] of sent.entries()) {
+    assert.equal(notice.fields.name, "arkady-layout.png");
+    assert.equal(Buffer.from(notice.fields.content, "base64").subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.deepEqual(updated.find(row => row.messageId === index + 1).fields, { message: notice.fields.message, urlPreview: "N" });
+  }
+  assert.deepEqual(await readLayoutEvents(bindings), []);
+  const entries = [...(await outbox.scope()).operations.values()];
+  assert.equal(entries.length, 2);
+  assert.ok(entries.every(({ value }) => value.id.startsWith("layout:") && value.status === "sent"));
+});
+
+test("standalone layout requests and review show only a verified exact CDR name", () => {
+  const presentation = layoutNoticePresentation({ kind: "request",
+    source: { kind: "standalone", name: "Без поставки" }, articles: [pair] });
+  assert.equal(presentation.subject, "Отдельное задание");
+  assert.match(presentation.description, /Кирилл.*для этого артикула/u);
+  assertCaption(arkadyCardCaption(presentation), "Открыть задачи ↗", pair);
+  const stock = layoutNoticePresentation({ kind: "request",
+    source: { kind: "stock", name: "Запасы на склад" }, articles: [pair] });
+  assert.equal(stock.subject, "Запасы на склад");
+  assert.equal(stock.description, "Кирилл, подготовь макеты для заявки на запасы.");
+
+  const request = { kind: "review", articles: [pair], filePath };
+  const review = layoutNoticePresentation(request);
+  assert.equal(review.subject, "MT0012.A0318(D)");
+  assert.equal(review.fileName, "MT0012.A0318(D).cdr");
+  assert.equal(layoutNoticePresentation({ ...request, filePath: filePath.replace("(D)", "(CBI)") }).fileName, null);
+});
+
+test("layout notifications fall back before a send and never resend an ambiguous upload", async t => {
+  const { bindings, outbox, create, handoff, send } = await fixture(t);
+  await create([pair], { kind: "standalone", id: "standalone-1", name: "Без поставки" });
+  let uploadCalls = 0, textCalls = 0;
+  const sentText = [];
+  const fetcher = async (url, init) => {
+    if (url.endsWith("user.get")) return Response.json({ result: users });
+    if (url.endsWith("File.upload")) {
+      uploadCalls++;
+      return Response.json({ result: true });
+    }
+    if (url.endsWith("message.add")) {
+      textCalls++;
+      sentText.push(JSON.parse(init.body));
+      return Response.json({ result: 50 + textCalls });
+    }
+    return Response.json({ error: "Unexpected test request" }, { status: 500 });
+  };
+  const brokenAssets = { fetch: async () => new Response(null, { status: 404 }) };
+  assert.equal(await send(fetcher, brokenAssets), 1);
+  assert.equal(uploadCalls, 0);
+  assert.equal(textCalls, 1);
+  assert.equal(sentText[0].DIALOG_ID, "101");
+  assert.match(sentText[0].MESSAGE, /Нужны макеты.*Отдельное задание.*Открыть задачи/su);
+  assert.match(sentText[0].MESSAGE, /https:\/\/zzz:8673\/layouts\?article=MT0012.A0318&task=/u);
+  await handoff();
+  assert.equal(await send(fetcher), 0);
+  assert.equal(await send(fetcher), 0);
+  assert.equal(uploadCalls, 1);
+  assert.equal(textCalls, 1);
+  const state = await outbox.scope();
+  assert.equal(state.operations.get("bitrix-notification:layout:handoff").value.status, "uncertain");
+  await applyLayoutAction(bindings, { action: "return", requestId: "return", expectedRevision: 2, ...pair, comment: "Поправь размер." }, {
+    actor: { id: "reviewer", role: "reviewer", name: "Константин Быков" },
+  });
+  assert.equal(await send(fetcher), 1);
+  assert.equal(uploadCalls, 1);
+  assert.equal(textCalls, 2);
+  assert.equal(sentText[1].DIALOG_ID, "101");
+  assert.match(sentText[1].MESSAGE, /Поправь размер\./u);
+  assert.match(sentText[1].MESSAGE, /Открыть замечание/u);
+});

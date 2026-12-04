@@ -39,7 +39,7 @@ function department(value) {
 }
 
 function cleanSource(source) {
-  if (!["supply", "stock"].includes(source?.kind)) invalid("Укажите источник задания.");
+  if (!["supply", "stock", "standalone"].includes(source?.kind)) invalid("Укажите источник задания.");
   const section = department(source.department);
   return { id: field(source.id, 240, "Источник"), kind: source.kind, name: field(source.name, 300, "Название"),
     ...(section && { department: section }) };

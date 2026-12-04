@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { CloudError } from "./access.js";
 import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
+import { layoutPair } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, installLayoutWorkflow, importLayoutRegistry,
   lookupApprovedLayouts, readLayoutWorkflow,
@@ -137,11 +138,33 @@ async function findLayoutFile(bindings, { article, extension }) {
   return response.json();
 }
 
+async function createStandaloneLayout(bindings, input, actor) {
+  const pair = layoutPair(input);
+  const filePart = /^[\p{L}\p{N}._() -]{1,140}$/u;
+  if (![pair.article, pair.extension].every(value => filePart.test(value) && !value.includes("..")))
+    throw new CloudError("layout_invalid", "Проверьте артикул и расширение для имени файла .cdr.", 400);
+  const alreadyApproved = () => new CloudError("layout_already_approved", "Макет для этого артикула и расширения уже подтверждён.", 409);
+  const [before] = await lookupApprovedLayouts(bindings, [pair]);
+  if (before.approved) throw alreadyApproved();
+  if (before.task) return { ok: true, created: false, task: before.task };
+  const id = idempotencyKey("standalone", pair.article, pair.extension);
+  const result = await createLayoutRequests(bindings, {
+    requestId: idempotencyKey("standalone-create", actor.id, id),
+    source: { id, kind: "standalone", name: "Без поставки" },
+    rows: [pair],
+  }, { actor: { ...actor, role: "manager" } });
+  const [current] = await lookupApprovedLayouts(bindings, [pair]);
+  if (current.approved) throw alreadyApproved();
+  if (!current.task) throw unavailable();
+  return { ok: true, created: result.created === 1, task: current.task };
+}
+
 export async function localLayoutApi({ bindings, store, url, input, principal, printingUrl }) {
   if (!layoutWorkflowEnabled(bindings)) throw unavailable();
   const actor = actorFor(principal);
   const sourceKind = url.searchParams.get("sourceKind");
   const sourceId = url.searchParams.get("sourceId");
+  if (input?.action === "create-standalone") return createStandaloneLayout(bindings, input, actor);
   if (input?.action === "request") {
     await requestSourceLayouts(bindings, store, input.sourceKind, input.sourceId, actor);
     const current = await sourceRows(store, bindings, input.sourceKind, input.sourceId);
@@ -156,6 +179,7 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
         if (file.found !== true || canonical(file.path) !== canonical(current.task.filePath))
           throw new CloudError("layout_file_changed", "Файл изменился или исчез. Верните макет Кириллу на доработку.", 409);
         for (const source of current.task.sources) {
+          if (source.kind === "standalone") continue;
           let entry;
           try { entry = await sourceRows(store, bindings, source.kind, source.id); }
           catch (error) {
@@ -183,7 +207,10 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
     const current = await sourceRows(store, bindings, sourceKind, sourceId);
     return layoutSourceView(bindings, current, printingUrl);
   }
-  return readLayoutWorkspace(bindings, url, actor.role === "manager" ? "observer" : actor.role);
+  return {
+    ...await readLayoutWorkspace(bindings, url, actor.role === "manager" ? "observer" : actor.role),
+    canCreate: true,
+  };
 }
 
 export async function readLayoutWorkspace(bindings, url, role) {
@@ -201,7 +228,10 @@ export async function readLayoutWorkspace(bindings, url, role) {
 async function layoutSourceView(bindings, current, printingUrl) {
   const { tasks, ...layoutCheck } = await checkLayoutRows(bindings, current.rows, current.source);
   const url = new URL("/layouts", printingUrl);
-  if (tasks.length === 1) url.searchParams.set("article", tasks[0].article);
+  if (tasks.length === 1) {
+    url.searchParams.set("article", tasks[0].article);
+    url.searchParams.set("task", tasks[0].id);
+  }
   return { ok: true, layoutCheck, tasks, url: url.href };
 }
 

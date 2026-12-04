@@ -269,9 +269,9 @@ export async function sendBitrixCutReminder(bindings, recipientId, issue, fetche
   }, fetcher, recipientId, true);
 }
 
-export async function sendBitrixLayoutNotice(bindings, recipientId, message, fetcher = fetch) {
-  if (!bitrixConfigured(bindings) || !validBitrixRecipient(recipientId) || !message) return { status: "failed" };
-  return deliverBitrixNotification({ ...bindings, RITM_BITRIX_LOCAL_MODE: false }, { message }, fetcher, recipientId, true);
+export async function sendBitrixLayoutNotice(bindings, recipientId, notice, fetcher = fetch) {
+  if (!bitrixConfigured(bindings) || !validBitrixRecipient(recipientId) || !notice?.message) return { status: "failed" };
+  return deliverBitrixNotification({ ...bindings, RITM_BITRIX_LOCAL_MODE: false }, notice, fetcher, recipientId, true);
 }
 
 async function deliverBitrixNotification(bindings, event, fetcher, dialogId, requireReceipt = false) {
@@ -302,7 +302,7 @@ async function deliverBitrixNotification(bindings, event, fetcher, dialogId, req
         // File.upload has no urlPreview option. Update only the acknowledged
         // message to remove the large Sheets unfurl, preserving image + caption.
         // A cosmetic update failure must never turn an accepted send into a retry.
-        if(card.model.local||['task-reminder','cut-mark-reminder'].includes(card.model.type)||card.model.sections.some(section=>section.url))try {
+        if(card.model.local||['task-reminder','cut-mark-reminder','layout'].includes(card.model.type)||card.model.sections.some(section=>section.url))try {
           const update=await fetcher(`${bindings.RITM_BITRIX_WEBHOOK_URL}imbot.v2.Chat.Message.update`,{
             method:'POST',redirect:'manual',signal:AbortSignal.timeout(3000),
             headers:{'content-type':'application/json'},
