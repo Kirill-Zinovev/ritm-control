@@ -183,10 +183,14 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
     const current = await sourceRows(store, bindings, sourceKind, sourceId);
     return layoutSourceView(bindings, current, printingUrl);
   }
+  return readLayoutWorkspace(bindings, url, actor.role === "manager" ? "observer" : actor.role);
+}
+
+export async function readLayoutWorkspace(bindings, url, role) {
   const view = url.searchParams.get("view");
   const { tasks, catalog } = await readLayoutWorkflow(bindings, { search: url.searchParams.get("q") || "" });
   return {
-    ok: true, role: actor.role === "manager" ? "observer" : actor.role,
+    ok: true, role,
     rows: (view === "catalog" ? catalog : tasks).map(row => ({
       ...row, status: row.status || "approved",
       photoUrl: "/api/printing-layouts?view=photo&article=" + encodeURIComponent(row.article),

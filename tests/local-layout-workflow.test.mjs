@@ -3,6 +3,7 @@ import test from "node:test";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
 import { checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, localLayoutApi } from "../worker/cloud/localLayoutWorkflow.js";
 import { createLayoutRequests, installLayoutWorkflow, readLayoutEvents } from "../worker/cloud/layout-workflow.js";
+import { cloudApi } from "../worker/cloud/runtime.js";
 
 test("the confirmed sheet seed and role-scoped layout actions work in the local app", async t => {
   const db = new LocalD1();
@@ -62,4 +63,23 @@ test("layout tables remain gated on the local deployment", async t => {
   await installLayoutWorkflow(DB);
   const preview = { lines: [] };
   assert.equal(await checkLayoutPreview({ DB }, preview), preview);
+});
+
+test("the office-only Box observer route reads the catalog without accepting writes", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await DB.prepare("CREATE TABLE cloud_state(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)").run();
+  const env = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: "a".repeat(32) };
+  await initializeLocalLayouts(env, { capturedAt: "2026-12-04T06:24:00Z",
+    rows: [{ article: "PT0001.A0277", xeroxMultiple: 4 }] });
+  const url = "https://zzz:8671/api/layout-workflow-internal?action=box-observer&view=catalog&q=PT0001";
+  assert.equal((await cloudApi(new Request(url), env)).status, 403);
+  const headers = { authorization: `Bearer ${env.RITM_LOCAL_LAYOUT_KEY}`, "content-type": "application/json" };
+  const response = await cloudApi(new Request(url, { headers }), env);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.role, "observer");
+  assert.equal(data.access, "box");
+  assert.deepEqual(data.rows.map(row => [row.article, row.xeroxMultiple]), [["PT0001.A0277", 4]]);
+  assert.equal((await cloudApi(new Request(url, { method: "POST", headers }), env)).status, 405);
 });

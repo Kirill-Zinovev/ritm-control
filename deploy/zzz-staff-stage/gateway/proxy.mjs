@@ -88,6 +88,8 @@ export function staffHandler({app, origin, dispatch}) {
         url.searchParams.get("view") !== "status";
       const cookies = requestCookies(designSession ? "main" : app, req.headers.cookie);
       if (cookies) headers.set("cookie",cookies);
+      const layoutPrintingCookie = designSession && req.method === "GET"
+        ? requestCookies("printing", req.headers.cookie) : "";
       if (assemblyOperatorAction) {
         const access = await dispatch(app,new Request(new URL("/api/access",origin),{headers}),req.socket.remoteAddress);
         if (!access.ok || !["collector","manager","owner"].includes((await access.json()).role)) return error(res,401,"Войдите в РИТМ Сборку.");
@@ -99,7 +101,8 @@ export function staffHandler({app, origin, dispatch}) {
         try { options = JSON.parse(body); } catch { return error(res,400,"Параметры обновления некорректны."); }
         if (!options || Object.keys(options).join(",") !== "force" || typeof options.force !== "boolean") return error(res,400,"Параметры обновления некорректны.");
       }
-      const upstream = await dispatch(app, new Request(url, {method:req.method,headers,body,redirect:"manual"}), req.socket.remoteAddress);
+      const upstream = await dispatch(app, new Request(url, {method:req.method,headers,body,redirect:"manual"}),
+        req.socket.remoteAddress, layoutPrintingCookie);
       const output = {"cache-control":"no-store", "referrer-policy":"same-origin", "x-content-type-options":"nosniff",
         "content-security-policy":policy, "x-frame-options":"DENY"};
       for (const name of responseHeaders) if (upstream.headers.has(name)) output[name] = upstream.headers.get(name);

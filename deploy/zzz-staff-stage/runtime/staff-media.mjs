@@ -284,8 +284,11 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     if (app === "printing") return ["/api/printing-workspace","/api/printing-cutter"].includes(u.pathname);
     return app === "assembly" && /^\/api\/(?:state|positions|warehouse|work-history|cartons|shipments)(?:\/|$)/.test(u.pathname);
   }
-  async function layoutPhoto(req, article) {
-    if (typeof article !== "string" || !article.trim() || article.length > 140 || !await imageRole("main", req))
+  async function layoutPhoto(req, article, printingRequest) {
+    if (typeof article !== "string" || !article.trim() || article.length > 140)
+      return new Response(null, { status: 404, headers: localHeader });
+    const mainRole = await imageRole("main", req);
+    if (!mainRole && (!printingRequest || await imageRole("printing", printingRequest) !== "box"))
       return new Response(null, { status: 404, headers: localHeader });
     refresh();
     return serve(layoutPhotos.get(normalizeSku(article)), req);

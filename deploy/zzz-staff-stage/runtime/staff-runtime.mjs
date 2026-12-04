@@ -210,6 +210,53 @@ export async function printingReleaseBindings(printingReleaseRoot) {
 // Older package checks import this name directly.
 export { printingReleaseBindings as printingLayoutBindings };
 
+async function printingSession(fetchWorker, url, cookie) {
+  const response = await fetchWorker("printing", new Request(new URL("/api/printing-access", url), {
+    headers: { cookie: cookie || "" },
+  }));
+  return response.ok ? response.json() : null;
+}
+
+export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie, {
+  fetchWorker, layoutService, media, reconcilePrintingLayoutFormats,
+}) {
+  const url = new URL(req.url);
+  const view = url.searchParams.get("view");
+  if (view === "status") {
+    if (req.method !== "GET") return Response.json({ ok: false }, { status: 405 });
+    const current = await printingSession(fetchWorker, url, headers.get("cookie"));
+    if (!["roll", "box", "cutter"].includes(current?.department))
+      return Response.json({ message: "Войдите в участок Печати." }, { status: 401 });
+    return layoutService("GET");
+  }
+  if (!["GET", "POST"].includes(req.method)) return Response.json({ ok: false }, { status: 405 });
+  const target = new URL("https://zzz:8671/api/layout-workflow");
+  target.search = url.search;
+  if (view === "photo") {
+    if (req.method !== "GET") return new Response(null, { status: 405 });
+    const printingRequest = layoutPrintingCookie
+      ? new Request(url, { headers: { cookie: layoutPrintingCookie } }) : undefined;
+    return media.layoutPhoto(new Request(target, { headers }), url.searchParams.get("article"), printingRequest);
+  }
+  if (req.method === "POST") {
+    if (headers.get("origin") !== url.origin) return Response.json({ ok: false }, { status: 403 });
+    headers.set("origin", target.origin);
+  }
+  const wire = { method: req.method, headers, ...(req.method === "POST" && { body: await req.arrayBuffer() }) };
+  let response = await fetchWorker("main", new Request(target, wire));
+  if (req.method === "GET" && response.status === 401 && layoutPrintingCookie &&
+      (await printingSession(fetchWorker, url, layoutPrintingCookie))?.department === "box") {
+    await response.body?.cancel();
+    const query = new URLSearchParams({ action: "box-observer", view: view || "", q: url.searchParams.get("q") || "" });
+    response = await layoutService("GET", "?" + query);
+  }
+  if (req.method === "POST" && response.ok) {
+    const { task } = await response.clone().json().catch(() => ({}));
+    if (task?.status === "approved") await reconcilePrintingLayoutFormats().catch(() => undefined);
+  }
+  return media.decorate("printing", req, response);
+}
+
 function layoutRegistryBindings(layoutRegistry) {
   if (layoutRegistry === undefined) return {};
   const error = "Некорректный реестр макетов рулонной печати.";
@@ -364,42 +411,6 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     } catch { return Response.json({ ok: false }, { status: 503 }); }
   }
 
-  async function printingSession(url, headers) {
-    const response = await fetchWorker("printing", new Request(new URL("/api/printing-access", url), {
-      headers: { cookie: headers.get("cookie") || "" },
-    }));
-    return response.ok ? response.json() : null;
-  }
-
-  async function printingLayoutApi(req, headers, url) {
-    if (!layoutWorkflowSeed) return Response.json({ message: "Реестр макетов пока недоступен." }, { status: 503 });
-    if (url.searchParams.get("view") === "status") {
-      if (req.method !== "GET") return Response.json({ ok: false }, { status: 405 });
-      const current = await printingSession(url, headers);
-      if (!["roll", "box", "cutter"].includes(current?.department))
-        return Response.json({ message: "Войдите в участок Печати." }, { status: 401 });
-      return layoutService("GET");
-    }
-    if (!["GET", "POST"].includes(req.method)) return Response.json({ ok: false }, { status: 405 });
-    const target = new URL("https://zzz:8671/api/layout-workflow");
-    target.search = url.search;
-    if (url.searchParams.get("view") === "photo") {
-      if (req.method !== "GET") return new Response(null, { status: 405 });
-      return media.layoutPhoto(new Request(target, { headers }), url.searchParams.get("article"));
-    }
-    if (req.method === "POST") {
-      if (headers.get("origin") !== url.origin) return Response.json({ ok: false }, { status: 403 });
-      headers.set("origin", target.origin);
-    }
-    const wire = { method: req.method, headers, ...(req.method === "POST" && { body: await req.arrayBuffer() }) };
-    const response = await fetchWorker("main", new Request(target, wire));
-    if (req.method === "POST" && response.ok) {
-      const { task } = await response.clone().json().catch(() => ({}));
-      if (task?.status === "approved") await reconcilePrintingLayoutFormats().catch(() => undefined);
-    }
-    return media.decorate("printing", req, response);
-  }
-
   async function guardPrintingLayout(req, headers, url) {
     if (!layoutWorkflowSeed || !printingDb) return null;
     let input;
@@ -418,7 +429,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     }, { status: 503 });
     try {
       if (headers.get("origin") !== url.origin) return null;
-      const session = await printingSession(url, headers);
+      const session = await printingSession(fetchWorker, url, headers.get("cookie"));
       if (session?.department !== input.department) return null;
       const response = await layoutService("GET");
       if (!response.ok) return unavailable();
@@ -777,7 +788,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     else void sync();
     timer = setInterval(() => void sync(), intervalMs);
     timer.unref();
-    async function dispatch(app, req, remoteAddress) {
+    async function dispatch(app, req, remoteAddress, layoutPrintingCookie) {
       if (closed || !apps.has(app)) return new Response(null, { status: 503 });
       const url = new URL(req.url);
       if ((app === "main" && (url.pathname === arkadyTickPath || url.pathname === catalogRouteTickPath || url.pathname === layoutInternalPath ||
@@ -788,7 +799,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const safe = new Headers();
       for (const [key, value] of req.headers) if (browserHeaders.has(key)) safe.set(key, value);
       if (typeof remoteAddress === "string" && isIP(remoteAddress)) safe.set("cf-connecting-ip", remoteAddress);
-      if (app === "printing" && url.pathname === "/api/printing-layouts") return printingLayoutApi(req, safe, url);
+      if (app === "printing" && url.pathname === "/api/printing-layouts") {
+        return layoutWorkflowSeed ? forwardPrintingLayouts(req, safe, layoutPrintingCookie, {
+          fetchWorker, layoutService, media, reconcilePrintingLayoutFormats,
+        }) : Response.json({ message: "Реестр макетов пока недоступен." }, { status: 503 });
+      }
       if (app === "printing" && url.pathname === "/api/printing-write" && req.method === "POST") {
         const guarded = await guardPrintingLayout(req, safe, url);
         if (guarded) return guarded;

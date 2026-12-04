@@ -15,7 +15,7 @@ const cookie = "__Host-ritm-print-d1=fixture-only";
 const origin = "https://zzz:8673";
 const rowId = "123::ritm-01234567-89ab-cdef-abcd-0123456789ab-42:15";
 
-async function fixture(t,{cache=true,fetchSource,role="manager"}={}) {
+async function fixture(t,{cache=true,fetchSource,role="manager",department="box"}={}) {
   const root = await mkdtemp(path.join(os.tmpdir(),"ritm-staff-photo-test-"));
   const files = [], dirs = [];
   let media;
@@ -77,7 +77,7 @@ async function fixture(t,{cache=true,fetchSource,role="manager"}={}) {
   media = await staffMedia({stageRoot:root,filenames,key:Buffer.alloc(32,3),fetchSource,
     getBucket:async()=>({get:async key=>key==="catalog/images/"+hash(other) ? {size:png.length,arrayBuffer:async()=>png} : null}),
     fetchWorker:async app=>Response.json(app === "main" ? {authorized:true,role:"manager"} :
-      app === "assembly" ? {role} : {department:"box"})});
+      app === "assembly" ? {role} : {department})});
   async function rows(articles,supply="spb") {
     const request = new Request(origin+"/api/printing-workspace?supply="+supply,{headers:{cookie}});
     const rows = articles.map(article=>({article,id:rowId,photo:""}));
@@ -109,6 +109,18 @@ test("the local printing workspace hides links to imported sheet rows",async t =
   const response = await media.decorate("printing",request,Response.json({rows:[row]}));
   const {url,...expected} = row;
   assert.deepEqual((await response.json()).rows,[expected]);
+});
+
+test("a layout image can be read with a valid Box session", async t => {
+  const { media } = await fixture(t);
+  const roll = await fixture(t, { department: "roll" });
+  const main = new Request("https://zzz:8671/api/layout-workflow?view=photo");
+  const printing = new Request(origin + "/api/printing-layouts?view=photo", { headers: { cookie } });
+  assert.equal((await media.layoutPhoto(main, "WB_ONLY")).status, 404);
+  assert.equal((await roll.media.layoutPhoto(main, "WB_ONLY", printing)).status, 404);
+  const response = await media.layoutPhoto(main, "WB_ONLY", printing);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
 });
 
 test("cached image verifies bytes, source parameter, session and HEAD",async t => {

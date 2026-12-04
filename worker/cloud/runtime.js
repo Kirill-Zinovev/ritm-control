@@ -32,7 +32,7 @@ import { runLocalCatalogRouteTick, validLocalCatalogRouteReplay } from "./localC
 import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
 import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, layoutWorkflowEnabled,
-  localLayoutApi, requestSourceLayouts,
+  localLayoutApi, readLayoutWorkspace, requestSourceLayouts,
 } from "./localLayoutWorkflow.js";
 import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory } from "./localStocks.js";
 import { localPrintingRevision } from "./local-printing-state.mjs";
@@ -657,6 +657,10 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     if (path === "/api/layout-workflow-internal") {
       if (!layoutWorkflowEnabled(bindings)) throw localRouteUnavailable();
       requireMaintenance(request, bindings, "RITM_LOCAL_LAYOUT_KEY");
+      if (url.searchParams.get("action") === "box-observer") {
+        methods(request, ["GET"]);
+        return json({ ...await readLayoutWorkspace(bindings, url, "observer"), access: "box" });
+      }
       if (request.method === "GET") return json(await layoutPrintingStatuses(bindings, new CloudStore(bindings.DB)));
       methods(request, ["POST"]);
       if (url.searchParams.get("action") === "catalog") {
