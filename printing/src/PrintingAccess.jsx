@@ -1,17 +1,13 @@
-import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { App } from './App.jsx';
 import { CutterWorkspace } from './CutterWorkspace.jsx';
 import { LayoutWorkspace } from './LayoutWorkspace.jsx';
+import { PrintingTheme } from './PrintingTheme.jsx';
 import { isPrintingDepartment, printingDepartments, printingPinDigits, printingPinLength } from './printing-departments.mjs';
 
 const accessUrl = '/api/printing-access';
 const accessChangeKey = 'ritm-printing-session-change';
-const themeKey = 'ritm-printing-theme';
 const maxTimeout = 2 ** 31 - 1;
-
-function darkThemeSaved() {
-  try { return localStorage.getItem(themeKey) === 'dark'; } catch { return false; }
-}
 
 function notifyOtherTabs() {
   try { localStorage.setItem(accessChangeKey,crypto.randomUUID()); } catch { /* The next request checks the session. */ }
@@ -50,25 +46,7 @@ export function PrintingAccess() {
   const [error,setError] = useState('');
   const [workspaceError,setWorkspaceError] = useState('');
   const [reload,setReload] = useState(0);
-  const [dark,setDark] = useState(darkThemeSaved);
-  useLayoutEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; },[dark]);
-
   useEffect(() => {
-    function syncTheme(event) {
-      if (event.key === themeKey || event.key == null) setDark(darkThemeSaved());
-    }
-    window.addEventListener('storage',syncTheme);
-    return () => window.removeEventListener('storage',syncTheme);
-  },[]);
-
-  function toggleTheme() {
-    const next = !dark;
-    setDark(next);
-    try { localStorage.setItem(themeKey,next ? 'dark' : 'light'); } catch { /* Keep the current tab's theme. */ }
-  }
-
-  useEffect(() => {
-    if (layouts) return;
     const controller = new AbortController();
     requestAccess(null,controller.signal).then(setAccess).catch(failure => {
       if (!controller.signal.aborted) setError(failure.message);
@@ -154,9 +132,7 @@ export function PrintingAccess() {
     }
   }
 
-  const themeControl = <button className="outline theme-toggle" type="button" aria-pressed={dark} onClick={toggleTheme}>
-    <span className="theme-symbol" aria-hidden="true">{dark ? '☀' : '☾'}</span> Тёмная тема
-  </button>;
+  const themeControl = <PrintingTheme configured={access ? access.themeConfigured === true : null} requestAccess={requestAccess}/>;
   if (layouts) return <LayoutWorkspace themeControl={themeControl} accessRevision={reload}
     boxSignIn={<PinSignIn label="PIN Бокса" onSubmit={submit} busy={busy} error={error}/>}/>;
   if (department && access?.department === department && (department !== 'cutter' || access.cutterConfigured)) {
