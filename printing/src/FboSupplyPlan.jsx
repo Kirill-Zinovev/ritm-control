@@ -14,11 +14,13 @@ function verifiedPlan(data,supplyId) {
   return data;
 }
 
-function Balance({planned, actual}) {
+function Balance({planned, actual, compact = false}) {
   if (planned == null) return '—';
   const left = planned - actual;
-  return left >= 0 ? <strong className="fbo-plan-balance">{showAmount(left)} лист.</strong> :
-    <strong className="fbo-plan-overspent">Перерасход {showAmount(-left)} лист.</strong>;
+  if (left < 0) return <strong className="fbo-plan-overspent">
+    {compact ? showAmount(-left) : `Перерасход ${showAmount(-left)} лист.`}
+  </strong>;
+  return <strong className="fbo-plan-balance">{showAmount(left)}{!compact && ' лист.'}</strong>;
 }
 
 export function FboSupplyPlan({supplyId, canEdit, refreshVersion, onSessionExpired}) {
@@ -93,35 +95,50 @@ export function FboSupplyPlan({supplyId, canEdit, refreshVersion, onSessionExpir
   return <section className="fbo-supply-plan" aria-labelledby="fbo-supply-plan-heading" aria-busy={loading || saving}>
     <div className="fbo-supply-plan-heading">
       <h2 id="fbo-supply-plan-heading">Листы по поставке</h2>
+      {data && !draft && <div className="fbo-plan-summary" aria-label="Листы по материалам">
+        {fboMaterials.map(({key,label}) => {
+          const planned = data.plan?.[key];
+          const actual = data.actual[key];
+          return <div className="fbo-plan-material" key={key}>
+            <h3>{label}</h3>
+            <dl>
+              <div><dt>План FBO</dt><dd>{planned == null ? '—' : showAmount(planned)}</dd></div>
+              <div><dt title="Факт из дневных записей FBO">Факт</dt><dd>{showAmount(actual)}</dd></div>
+              <div><dt>{planned != null && actual > planned ? 'Перерасход' : 'Остаток'}</dt>
+                <dd><Balance planned={planned} actual={actual} compact/></dd></div>
+            </dl>
+          </div>;
+        })}
+      </div>}
       {canEdit && data && !draft && <button className="outline" type="button" disabled={loading || feedback?.kind === 'load'}
         onClick={edit}>{data.plan ? 'Изменить план' : 'Задать план'}</button>}
     </div>
-    {data && <form onSubmit={save}>
+    {data && draft && <form onSubmit={save}>
       <div className="fbs-sheet-table-frame">
         <table className="fbs-sheet-table fbo-plan-table" aria-label="Листы по материалам">
           <thead><tr><th scope="col">Материал</th><th scope="col">План FBO</th>
             <th scope="col">Факт по поставке</th><th scope="col">Остаток плана</th></tr></thead>
           <tbody>{fboMaterials.map(({key,label}) => <tr key={key}>
             <th scope="row">{label}</th>
-            <td>{draft ? <input type="text" inputMode="numeric" pattern="[0-9]*" placeholder="0"
+            <td><input type="text" inputMode="numeric" pattern="[0-9]*" placeholder="0"
               aria-label={`${label}, план FBO`} aria-invalid={values[key] === null} value={draft[key]}
               disabled={saving || loading || !canEdit} onChange={event => {
                 setDraft({...draft,[key]:event.target.value});
                 if (!conflict) setFeedback(null);
-              }}/> : data.plan ? <>{showAmount(data.plan[key])} лист.</> : '—'}</td>
+              }}/></td>
             <td>{showAmount(data.actual[key])} лист.</td>
             <td><Balance planned={data.plan?.[key]} actual={data.actual[key]}/></td>
           </tr>)}</tbody>
         </table>
       </div>
       <div className="fbo-supply-plan-footer">
-        <small className="quiet">Факт из дневных записей FBO{draft && ' · Остаток по сохранённому плану'}</small>
-        {draft && <div className="fbs-sheet-actions">
+        <small className="quiet">Факт из дневных записей FBO · Остаток по сохранённому плану</small>
+        <div className="fbs-sheet-actions">
           <button className="outline" type="button" onClick={cancel} disabled={loading || saving}>Отмена</button>
           <button className="primary" type="submit" disabled={loading || saving || invalid || !changed || conflict || !canEdit}>
             {saving ? 'Сохраняем…' : 'Сохранить план'}
           </button>
-        </div>}
+        </div>
       </div>
     </form>}
     {loading && !data && <p className="quiet" role="status">Загружаем листы поставки…</p>}
