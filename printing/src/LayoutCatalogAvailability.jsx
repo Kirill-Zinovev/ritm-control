@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-const defaultReason = 'Макет не актуален';
+export const defaultLayoutDisableReason = 'Макет не актуален';
 
 export function LayoutCatalogState({row}) {
   return row.disabled === true
@@ -27,7 +27,7 @@ export function LayoutCatalogAvailability({row, editable, onUpdate}) {
     {editable && (disabled
       ? <button type="button" className="outline" onClick={() => void save(false)}>Включить макет</button>
       : reason === null
-        ? <button type="button" className="outline" onClick={() => setReason(defaultReason)}>Отключить макет</button>
+        ? <button type="button" className="outline" onClick={() => setReason(defaultLayoutDisableReason)}>Отключить макет</button>
         : <form onSubmit={event => {
           event.preventDefault();
           if (reason.trim()) void save(true);

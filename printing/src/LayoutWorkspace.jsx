@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ProductPhoto } from './BatchWork.jsx';
-import { LayoutCatalogAvailability, LayoutCatalogState } from './LayoutCatalogAvailability.jsx';
+import { LayoutCatalogAvailability, LayoutCatalogState, defaultLayoutDisableReason } from './LayoutCatalogAvailability.jsx';
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { LayoutEmployeeAccess } from './LayoutEmployeeAccess.jsx';
 import { layoutRequest, layoutTaskLabels } from './layout-status.mjs';
@@ -97,14 +97,16 @@ function CopyLayoutArticle({article}) {
 
 function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch}) {
   const all = useRef(null);
-  const selectable = Math.min(rows.length,PAGE_SIZE);
+  const selectable = Math.min(batch?.eligible.size ?? 0,PAGE_SIZE);
+  const visibleNoun = catalog ? 'доступные макеты' : 'показанные задания';
   useEffect(() => {
     if (all.current) all.current.indeterminate = batch?.count > 0 && batch.count < selectable;
   },[batch?.count,selectable]);
   return <table className="layout-registry">
     <thead><tr>
       {batch && <th scope="col" className="layout-select-cell">
-        <input ref={all} type="checkbox" aria-label={rows.length > PAGE_SIZE ? `Выбрать до ${PAGE_SIZE} показанных заданий` : 'Выбрать все показанные задания'}
+        <input ref={all} type="checkbox" aria-label={batch.eligible.size > PAGE_SIZE
+          ? `Выбрать до ${PAGE_SIZE} ${catalog ? 'доступных макетов' : 'показанных заданий'}` : `Выбрать все ${visibleNoun}`}
           disabled={batch.disabled} checked={batch.count === selectable} onChange={event => batch.onSelectAll(event.target.checked)}/>
       </th>}
       <th scope="col" className="layout-article-cell">Артикул</th>
@@ -114,10 +116,10 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
     <tbody>{rows.map(row => {
       const key = keyFor(row);
       return <tr key={key} className={selected === key ? 'active' : undefined}>
-        {batch && <td className="layout-select-cell"><input type="checkbox" checked={batch.keys.has(key)}
+        {batch && <td className="layout-select-cell">{batch.eligible.has(key) && <input type="checkbox" checked={batch.keys.has(key)}
           disabled={batch.disabled || (batch.count >= PAGE_SIZE && !batch.keys.has(key))}
           aria-label={`Выбрать ${row.article}${displayExtension(row) ? ` · ${displayExtension(row)}` : ''}`}
-          onChange={event => batch.onToggle(key,event.target.checked)}/></td>}
+          onChange={event => batch.onToggle(key,event.target.checked)}/>}</td>}
         <td><div className="layout-article-actions">
           <button className="layout-product" type="button" onClick={() => onSelect(key)}
             aria-pressed={selected === key} aria-controls="layout-detail">
@@ -154,16 +156,17 @@ function LayoutFilters({showSources,sourceKind,onSourceKind,extensions,extension
   </div>;
 }
 
-function BatchHandoffResult({outcome,onOpen}) {
+function LayoutBatchResult({outcome,onOpen}) {
   if (!outcome) return null;
   if (outcome.error) return <p className="notice error layout-create-result" role="alert">{outcome.error}</p>;
-  const {sent,reused,failures} = outcome;
-  const summary = [sent > 0 && `Передано на проверку ${sent}`,reused > 0 && `Уже обработано ${reused}`,
+  const {mode,done,reused,failures} = outcome;
+  const summary = [done > 0 && (mode === 'disable' ? `Отключено макетов ${done}` : `Передано на проверку ${done}`),
+    reused > 0 && `Уже обработано ${reused}`,
     failures.length > 0 && `Требуют внимания ${failures.length}`].filter(Boolean).join(' · ');
   return <div className="notice layout-create-result layout-batch-result">
     <p role="status">{summary}.</p>
     {failures.length > 0 && <details open>
-      <summary>Задания, которые нужно проверить</summary>
+      <summary>{mode === 'disable' ? 'Макеты, которые нужно проверить' : 'Задания, которые нужно проверить'}</summary>
       <ul>{failures.map(({row,message}) => <li key={keyFor(row)}>
         <button className="link" type="button" onClick={() => onOpen(keyFor(row))}>{row.article}</button>
         {displayExtension(row) && ` · ${displayExtension(row)}`} · {message}
@@ -321,12 +324,19 @@ function LayoutDetail({row, role, canEditApproved, onUpdate, photoRevision, file
   </>;
 }
 
-function LayoutSignIn({boxSignIn,onRefresh}) {
+function LayoutSignIn({boxSignIn,onRefresh,onChooseReviewer}) {
+  const [entry,setEntry] = useState('');
   return <main className="layout-sign-in">
     <h1>Макеты</h1>
-    <LayoutEmployeeAccess onRefresh={onRefresh} initialOpen/>
-    <p>Введите PIN Бокса для доступа к каталогу макетов.</p>
-    {boxSignIn}
+    <div className="layout-entry-options" role="group" aria-label="Вход в макеты">
+      <button className="outline" type="button" aria-pressed={entry === 'designer'} onClick={() => setEntry('designer')}>Дизайнер</button>
+      <button className="outline" type="button" aria-pressed={entry === 'reviewer'} onClick={() => {
+        setEntry('reviewer');
+        onChooseReviewer();
+      }}>Проверяющий</button>
+    </div>
+    {entry === 'designer' && <LayoutEmployeeAccess onRefresh={onRefresh} inline onCancel={() => setEntry('')}/>}
+    {entry === 'reviewer' && boxSignIn}
   </main>;
 }
 
@@ -409,6 +419,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const [batchKeys,setBatchKeys] = useState(() => new Set());
   const [fileExtensions,setFileExtensions] = useState(() => new Map());
   const [batchOutcome,setBatchOutcome] = useState(null);
+  const [batchDisableReason,setBatchDisableReason] = useState(null);
   const [limit,setLimit] = useState(PAGE_SIZE);
   const [snapshot,setSnapshot] = useState(null);
   const [reload,setReload] = useState(0);
@@ -468,53 +479,66 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401;
   const creating = standaloneDraft !== null;
-  const batchMode = tab === 'designer' && data?.role === 'designer';
-  const batchRows = batchMode ? visible.filter(row => batchKeys.has(keyFor(row))) : empty;
+  const chooseHandoff = tab === 'designer' && data?.role === 'designer';
+  const chooseDisable = view === 'catalog' && data?.canEditApproved === true && availability !== 'disabled';
+  const candidates = chooseHandoff ? visible : chooseDisable ? visible.filter(row => row.status === 'approved' && row.disabled !== true) : empty;
+  const batchRows = candidates.filter(row => batchKeys.has(keyFor(row)));
 
   function resetList() {
     setLimit(PAGE_SIZE);
     setBatchKeys(new Set());
     setBatchOutcome(null);
+    setBatchDisableReason(null);
   }
 
-  function refreshEmployee() {
+  function refreshEmployee(role) {
+    if (role === 'designer' && view === 'tasks' && !params.has('task')) setTab('designer');
     resetList();
     refresh();
   }
 
   function toggleBatch(key, checked) {
     setBatchKeys(previous => {
-      const next = new Set(visible.map(keyFor).filter(id => previous.has(id)));
+      const next = new Set(candidates.map(keyFor).filter(id => previous.has(id)));
       if (!checked) next.delete(key);
       else if (next.size < PAGE_SIZE) next.add(key);
       return next;
     });
+    if (!checked && batchRows.length === 1) setBatchDisableReason(null);
   }
 
   function selectVisible(checked) {
     const keys = batchRows.map(keyFor);
-    setBatchKeys(checked ? new Set([...new Set([...keys,...visible.map(keyFor)])].slice(0,PAGE_SIZE)) : new Set());
+    setBatchKeys(checked ? new Set([...new Set([...keys,...candidates.map(keyFor)])].slice(0,PAGE_SIZE)) : new Set());
+    if (!checked) setBatchDisableReason(null);
   }
 
-  async function handoffBatch() {
+  async function runBatch(mode, body) {
     if (busy || error || !batchRows.length || batchRows.length > PAGE_SIZE) return;
     setBusy(true);
     setFeedback(null);
     setBatchOutcome(null);
     try {
-      const requestRows = batchRows.map(row => {
-        const fileExtension = !row.extension && (fileExtensions.get(revisionKey(row))?.trim() || row.catalogExtension);
-        return {article:row.article,extension:row.extension || '',expectedRevision:row.revision,
-          ...(fileExtension ? {fileExtension} : {})};
-      });
-      const result = await layoutRequest({body:{action:'handoff-batch',rows:requestRows}});
-      if (!Array.isArray(result.rows)) throw new Error('Печать не получила результаты передачи. Обновите список заданий.');
-      const byPair = new Map(result.rows.map(row => [pairKey(row),row]));
-      const outcome = {sent:0,reused:0,failures:[]};
+      const result = await layoutRequest({body});
+      const answers = mode === 'disable' ? result.results : result.rows;
+      if (!Array.isArray(answers)) throw new Error('Печать не получила результат. Обновите список макетов.');
+      const byPair = new Map(answers.map(row => [pairKey(row),row]));
+      const outcome = {mode,done:0,reused:0,failures:[]};
       for (const row of batchRows) {
         const answer = byPair.get(pairKey(row));
-        if (answer?.ok === true) outcome[answer.reused ? 'reused' : 'sent']++;
-        else outcome.failures.push({row,message:answer?.message || 'Статус передачи неизвестен. Обновите список заданий.'});
+        if (answer?.ok === true) outcome[answer.reused ? 'reused' : 'done']++;
+        else outcome.failures.push({row,message:answer?.message || 'Результат по макету неизвестен.'});
+      }
+      if (mode === 'disable') {
+        setSnapshot(value => {
+          if (value?.view !== view) return value;
+          const rows = value.data.rows.map(row => {
+            const answer = byPair.get(pairKey(row));
+            return answer?.ok === true && answer.task ? {...row,...answer.task} : row;
+          });
+          return {...value,data:{...value.data,rows}};
+        });
+        if (!outcome.failures.length) setBatchDisableReason(null);
       }
       setBatchOutcome(outcome);
       setBatchKeys(new Set(outcome.failures.map(({row}) => keyFor(row))));
@@ -524,6 +548,24 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
       if (failure.status === 401) setError(failure);
       else refresh();
     } finally { setBusy(false); }
+  }
+
+  function handoffBatch() {
+    const rows = batchRows.map(row => {
+      const fileExtension = !row.extension && (fileExtensions.get(revisionKey(row))?.trim() || row.catalogExtension);
+      return {article:row.article,extension:row.extension || '',expectedRevision:row.revision,
+        ...(fileExtension ? {fileExtension} : {})};
+    });
+    void runBatch('handoff',{action:'handoff-batch',rows});
+  }
+
+  function disableBatch(event) {
+    event.preventDefault();
+    const reason = batchDisableReason?.trim();
+    if (!reason) return;
+    const rows = batchRows.map(row => ({article:row.article,extension:row.extension || '',
+      expectedAvailabilityRevision:row.availabilityRevision ?? 0}));
+    void runBatch('disable',{action:'set-availability-batch',disabled:true,reason,rows});
   }
 
   function openStandalone(articles = '') {
@@ -631,7 +673,9 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
       {data && !login && <LayoutEmployeeAccess onRefresh={refreshEmployee} currentRole={data.role}/>}
       <a className="outline" href="/">Сменить участок</a>
     </PrintingHeader>
-    {login ? <LayoutSignIn boxSignIn={boxSignIn} onRefresh={refreshEmployee}/> : <main className="layout-workspace-main">
+    {login ? <LayoutSignIn boxSignIn={boxSignIn} onRefresh={refreshEmployee} onChooseReviewer={() => {
+      if (view === 'tasks' && !params.has('task')) setTab('review');
+    }}/> : <main className="layout-workspace-main">
       <section className="layout-list" aria-labelledby="layout-title">
         <div className="layout-list-heading">
           <h1 id="layout-title">Макеты</h1>
@@ -660,14 +704,25 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           onSourceKind={value => { setSourceKind(value); resetList(); }} onExtension={value => { setExtension(value); resetList(); }}
           availability={availability} onAvailability={value => { setAvailability(value); resetList(); }}
           onReset={() => { setSourceKind(''); setExtension(''); setAvailability(''); resetList(); }}/>}
-        {batchMode && visible.length > 0 && <div className="layout-batch-bar" aria-label="Выбранные задания" role="group">
-          <button type="button" className="primary" disabled={busy || Boolean(error) || !batchRows.length} onClick={handoffBatch}>
-            {busy ? 'Подождите…' : 'Передать выбранные на проверку'}
-          </button>
-          <small className="quiet" role="status">Выбрано {batchRows.length} из {visible.length} показанных{visible.length > PAGE_SIZE && ` · До ${PAGE_SIZE} за раз`}</small>
+        {candidates.length > 0 && <div className="layout-batch-bar" aria-label={chooseDisable ? 'Выбранные макеты' : 'Выбранные задания'} role="group">
+          {(chooseHandoff || batchDisableReason === null) && <button type="button" className="primary"
+            disabled={busy || Boolean(error) || !batchRows.length} onClick={chooseDisable ? () => setBatchDisableReason(defaultLayoutDisableReason) : handoffBatch}>
+            {chooseDisable ? 'Отключить выбранные' : busy ? 'Подождите…' : 'Передать выбранные на проверку'}
+          </button>}
+          <small className="quiet" role="status">Выбрано {batchRows.length} из {candidates.length} {chooseDisable ? 'доступных' : 'показанных'}{candidates.length > PAGE_SIZE && ` · До ${PAGE_SIZE} за раз`}</small>
           {batchRows.length > 0 && <button type="button" className="link" disabled={busy} onClick={() => selectVisible(false)}>Снять выбор</button>}
         </div>}
-        {batchMode && <BatchHandoffResult outcome={batchOutcome} onOpen={setSelected}/>}
+        {chooseDisable && batchRows.length > 0 && batchDisableReason !== null && <form className="layout-batch-disable" onSubmit={disableBatch}>
+          <label>Причина отключения выбранных макетов<input autoFocus required maxLength={240} value={batchDisableReason} disabled={busy}
+            onChange={event => setBatchDisableReason(event.target.value)}/></label>
+          <div className="layout-create-actions">
+            <button type="submit" className="primary" disabled={busy || Boolean(error) || !batchDisableReason.trim()}>
+              {busy ? 'Отключаем…' : `Отключить макеты (${batchRows.length})`}
+            </button>
+            <button type="button" className="outline" disabled={busy} onClick={() => setBatchDisableReason(null)}>Отмена</button>
+          </div>
+        </form>}
+        {(chooseHandoff || chooseDisable) && <LayoutBatchResult outcome={batchOutcome} onOpen={setSelected}/>}
         <div className="layout-results" ref={results} role="region" aria-label="Список артикулов"
           tabIndex={visible.length ? 0 : undefined}>
           {error && <p className="notice error" role="alert">{error.message} <button type="button" className="link" onClick={refresh}>Повторить</button></p>}
@@ -675,7 +730,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           {data && !matching.length && <p className="notice">{search || extension || (view === 'catalog' ? availability : sourceKind)
             ? 'По этому запросу макетов нет.' : 'В этом списке пока нет макетов.'}</p>}
           {visible.length > 0 && <LayoutRegistry rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
-            photoRevision={snapshot.photoRevision} batch={batchMode ? {keys:batchKeys,count:batchRows.length,disabled:busy || Boolean(error),
+            photoRevision={snapshot.photoRevision} batch={candidates.length > 0 ? {keys:batchKeys,count:batchRows.length,
+              eligible:new Set(candidates.map(keyFor)),disabled:busy || Boolean(error),
               onToggle:toggleBatch,onSelectAll:selectVisible} : null}
             onSelect={key => { setSelected(key); setFeedback(null); }}/>}
           {matching.length > visible.length && <button type="button" className="outline layout-more"
@@ -687,7 +743,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
           role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
         {current && <fieldset className="layout-detail-fields" disabled={busy || Boolean(error)}>
           <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={snapshot.photoRevision}
-            batchActive={batchRows.length > 0} fileExtension={fileExtensions.get(revisionKey(current)) || ''}
+            batchActive={chooseHandoff && batchRows.length > 0} fileExtension={fileExtensions.get(revisionKey(current)) || ''}
             onFileExtension={value => setFileExtensions(previous => new Map(previous).set(revisionKey(current),value))}
             canEditApproved={data.canEditApproved === true}/>
         </fieldset>}

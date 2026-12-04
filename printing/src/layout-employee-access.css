@@ -1,5 +1,6 @@
 .layout-employee-access { position: relative; }
-.layout-employee-access.inline .layout-employee-form { width: 100%; }
+.layout-sign-in > .layout-employee-access.inline { display: grid; justify-items: start; gap: 8px; margin-block-start: 12px; }
+.layout-employee-access.inline .layout-employee-form { width: min(250px, 100%); }
 .layout-employee-form {
   display: grid;
   gap: 10px;
@@ -14,7 +15,7 @@
   position: absolute;
   z-index: 20;
   inset: calc(100% + 6px) 0 auto auto;
-  width: min(290px, calc(100vw - 28px));
+  width: min(250px, calc(100vw - 28px));
   box-shadow: var(--shadow);
 }
 .layout-employee-form label { display: grid; gap: 4px; }

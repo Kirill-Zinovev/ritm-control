@@ -73,6 +73,9 @@
 .layout-catalog-tab { margin-inline-start: 5px; }
 .layout-filters, .layout-batch-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
 .layout-batch-bar { align-items: center; }
+.layout-batch-disable { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; }
+.layout-batch-disable label { display: grid; flex: 1 1 240px; min-width: 0; gap: 4px; }
+.layout-batch-disable input { width: 100%; }
 .layout-filters label { display: grid; gap: 4px; min-width: 0; max-width: 100%; color: var(--muted); font-size: .9rem; }
 .layout-filters select { max-width: 100%; }
 .layout-batch-result ul { max-height: min(18dvh, 170px); overflow: auto; }
@@ -236,9 +239,9 @@
 .layout-review button,
 .layout-handoff { white-space: normal; }
 .layout-sign-in { width: min(100%, 470px); margin: clamp(30px, 10vh, 105px) auto; padding: 0 var(--gutter); }
-.layout-sign-in p { margin: 14px 0 20px; }
-.layout-sign-in .access-form { margin-block-end: 24px; }
-.layout-sign-in > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.layout-sign-in .access-form { margin: 12px 0 24px; }
+.layout-entry-options { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 14px; }
+.layout-entry-options button[aria-pressed="true"] { border-color: var(--selected-line); background: var(--selected); color: var(--selected-ink); }
 
 @media (min-width: 1001px) and (min-height: 700px) {
   body:has(.layout-workspace-main) { overflow: hidden; }
