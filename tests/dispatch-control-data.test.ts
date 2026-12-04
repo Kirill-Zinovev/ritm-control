@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   buildDispatchPositions,
   buildDispatchRows,
+  buildSentDispatchRows,
   dispatchSupplyIds,
   type DispatchFact,
   type DispatchPosition,
@@ -34,6 +35,25 @@ const fact: DispatchFact = {
   sent: 50,
   cartons: [],
 };
+
+test("keeps the send dates of individual cartons separate from the unfinished balance", () => {
+  const actual = {
+    ...fact,
+    destination: "OZON Москва 26.11 (1 магазин)",
+    sentCartons: [
+      { id: "b1", label: "1мос1", qty: 30, sentAt: "2026-12-01T22:15:00.000Z" },
+      { id: "b2", label: "1мос2", qty: 20, sentAt: "2026-12-03T11:50:00.000Z" },
+    ],
+  };
+  const [shipped] = buildSentDispatchRows([actual]);
+  const [remaining] = buildDispatchRows([position], [actual]);
+  assert.equal(shipped.isSent, true);
+  assert.notEqual(shipped.key, remaining.key);
+  assert.equal(shipped.direction, remaining.direction);
+  assert.equal(shipped.sent, 50);
+  assert.equal(remaining.remaining, 70);
+  assert.deepEqual(shipped.cartons.map(({ sentAt }) => sentAt), actual.sentCartons.map(({ sentAt }) => sentAt));
+});
 
 test("deducts sent units only, keeping partially cut, packed and boxed units in the dispatch balance", () => {
   const [row] = buildDispatchRows(

@@ -22,6 +22,8 @@ const largeReport = () => new CloudError(
 const boundedString = (value, max) => typeof value === "string" && value.length <= max;
 const requiredString = (value, max) => boundedString(value, max) && value.trim().length > 0;
 const validQuantity = (value) => Number.isSafeInteger(value) && value >= 0;
+const validSentAt = (value) => requiredString(value, 40) &&
+  /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) && Number.isFinite(Date.parse(value));
 
 function validCarton(carton) {
   return requiredString(carton?.id, 240) && requiredString(carton.label, 240) &&
@@ -53,7 +55,11 @@ function verifiedRows(rows, requested) {
         new Set(sentCartons.map(box => box.id)).size !== sentCartons.length ||
         (sent !== null && sentCartons.reduce((sum, box) => sum + box.qty, 0) > sent)) throw invalidReport();
     return { supplyId, ...(supplyTitle === undefined ? {} : { supplyTitle }), positionId, sku, department, market, store, destination, plan, packed, sent, cartons,
-      ...(row.sentCartons !== undefined && {sentCartons: sentCartons.map(({ id, label, qty }) => ({ id, label, qty }))}) };
+      ...(row.sentCartons !== undefined && {
+        sentCartons: sentCartons.map(({ id, label, qty, sentAt }) => ({
+          id, label, qty, ...(validSentAt(sentAt) && { sentAt }),
+        })),
+      }) };
   });
 }
 

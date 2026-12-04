@@ -18,7 +18,8 @@ export type DispatchControlRow = {
   remaining: number | null;
   stage: DispatchStage | null;
   location: string;
-  cartons: { label: string; quantity: number }[];
+  cartons: { id?: string; label: string; quantity: number; sentAt?: string }[];
+  isSent?: true;
   issue?: string;
   workQty: number;
   plannedQty: number;
@@ -47,16 +48,25 @@ export type DispatchFact = {
     state: "open" | "closed";
     prepared: boolean;
   }[];
-  sentCartons?: { id: string; label: string; qty: number }[];
+  sentCartons?: { id: string; label: string; qty: number; sentAt?: string }[];
 };
 
 export function buildSentDispatchRows(facts: DispatchFact[]): DispatchControlRow[] {
+  const directions = new Map<string, string>();
   return facts.flatMap(fact => {
-    const cartons = (fact.sentCartons ?? []).map(box => ({ label: box.label, quantity: box.qty }));
+    const cartons = (fact.sentCartons ?? []).map(({ id, label, qty, sentAt }) => ({
+      id, label, quantity: qty, sentAt,
+    }));
     if (!cartons.length) return [];
+    let direction = directions.get(fact.supplyId);
+    if (!direction) {
+      direction = dispatchDirection(fact.supplyId, fact.destination || fact.supplyTitle || fact.supplyId);
+      directions.set(fact.supplyId, direction);
+    }
     return [{
-      key: JSON.stringify([fact.supplyId, fact.market, fact.store, fact.positionId]),
-      direction: fact.destination || fact.supplyTitle || fact.supplyId,
+      key: JSON.stringify(["sent", fact.supplyId, fact.market, fact.store, fact.positionId]),
+      isSent: true,
+      direction,
       supplyId: fact.supplyId, supplyName: fact.supplyTitle || fact.supplyId,
       store: displayStore(normalizeStore(fact.store)), market: fact.market,
       article: normalizeArticle(fact.sku), plan: fact.plan,
@@ -384,6 +394,15 @@ function mergeRow(row: DispatchControlRow, next: DispatchControlRow) {
   }
 }
 
+function dispatchDirection(id: string, destination: string) {
+  const parsed = buildSupplyDirections([
+    { id, name: destination, orders: [], missingPositions: 0, lock: "unknown" },
+  ])[0]?.city;
+  if (parsed && parsed !== destination) return parsed;
+  const aliases = additionalCities.filter(([, pattern]) => pattern.test(destination));
+  return aliases.length === 1 ? aliases[0][0] : destination;
+}
+
 export function buildDispatchRows(
   positions: DispatchPosition[],
   input: DispatchFact[],
@@ -426,26 +445,7 @@ export function buildDispatchRows(
   );
   for (const [id, pos] of supplied) {
     const destination = destinations.get(id) || pos.supplyName;
-    const parsed = buildSupplyDirections([
-      {
-        id,
-        name: destination,
-        orders: [],
-        missingPositions: 0,
-        lock: "unknown",
-      },
-    ])[0]?.city;
-    const aliases = additionalCities.filter(([, pattern]) =>
-      pattern.test(destination),
-    );
-    directions.set(
-      id,
-      parsed && parsed !== destination
-        ? parsed
-        : aliases.length === 1
-          ? aliases[0][0]
-          : destination,
-    );
+    directions.set(id, dispatchDirection(id, destination));
   }
 
   const rows = new Map<string, DispatchControlRow>();

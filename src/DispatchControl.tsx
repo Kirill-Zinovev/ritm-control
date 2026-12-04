@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Workbook } from "exceljs";
 import {
   ArrowSquareOut,
   ArrowsClockwise,
+  CaretDown,
   Clock3,
   Cube,
   DownloadSimple,
@@ -40,10 +42,22 @@ const stages = {
   { label: string; detail: string; Icon: typeof Printer; order: number }
 >;
 const stageKeys = Object.keys(stages) as DispatchStage[];
+type StageFilter = DispatchStage | "sent";
+const stageOptions: StageFilter[] = ["sent", ...stageKeys];
+const stageLabel = (stage: StageFilter) =>
+  stage === "sent" ? "Отправка" : stages[stage].label;
 
 const moscowTime = new Intl.DateTimeFormat("ru-RU", {
   day: "2-digit",
   month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "Europe/Moscow",
+});
+const departureTime = new Intl.DateTimeFormat("ru-RU", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
   hour: "2-digit",
   minute: "2-digit",
   timeZone: "Europe/Moscow",
@@ -57,6 +71,10 @@ const count = (value: number, forms: [string, string, string]) =>
 const quantityLabel = (value: number) => `${num(value)} шт.`;
 const storeLabel = (store: string) =>
   /^\d+$/.test(store) ? `Магазин ${store}` : store || "Магазин не подтверждён";
+const departureLabel = (sentAt?: string) =>
+  sentAt && Number.isFinite(Date.parse(sentAt))
+    ? departureTime.format(new Date(sentAt))
+    : "Дата не указана";
 
 function options(values: Iterable<readonly [string, string]>, current: string) {
   const available = new Map(values);
@@ -121,19 +139,126 @@ function DispatchMetric({ label, amount }: { label: string; amount: string }) {
   );
 }
 
-async function exportExcel(
+function DispatchStageFilter({
+  value,
+  onChange,
+}: {
+  value: StageFilter[];
+  onChange: (value: StageFilter[]) => void;
+}) {
+  const details = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    function dismissOutside(event: Event) {
+      if (
+        details.current?.open &&
+        !details.current.contains(event.target as Node)
+      ) {
+        details.current.open = false;
+      }
+    }
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("focusin", dismissOutside);
+    };
+  }, []);
+
+  return (
+    <details
+      ref={details}
+      className="dispatch-control-stage-filter"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && event.currentTarget.open) {
+          event.stopPropagation();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector("summary")?.focus();
+        }
+      }}
+    >
+      <summary>
+        <span>
+          {value.length === 0
+            ? "Все этапы"
+            : value.length === 1
+              ? stageLabel(value[0])
+              : `Этапы · ${value.length}`}
+        </span>
+        <CaretDown size={16} aria-hidden="true" />
+      </summary>
+      <div
+        className="dispatch-control-stage-options"
+        role="group"
+        aria-label="Этапы"
+      >
+        <button
+          type="button"
+          aria-pressed={value.length === 0}
+          onClick={() => onChange([])}
+        >
+          Все этапы
+        </button>
+        {stageOptions.map((stage) => (
+          <label key={stage}>
+            <input
+              type="checkbox"
+              checked={value.includes(stage)}
+              onChange={(event) =>
+                onChange(
+                  event.target.checked
+                    ? [...value, stage]
+                    : value.filter((item) => item !== stage),
+                )
+              }
+            />
+            {stageLabel(stage)}
+          </label>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function DepartureDates({ row }: { row: DispatchControlRow }) {
+  if (!row.isSent) return "—";
+  return (
+    <ul className="dispatch-control-departure-dates">
+      {row.cartons.map((carton) => (
+        <li key={carton.id}>
+          {row.cartons.length > 1 && <span>{carton.label} · </span>}
+          {carton.sentAt ? (
+            <time dateTime={carton.sentAt}>
+              {departureLabel(carton.sentAt)}
+            </time>
+          ) : (
+            departureLabel()
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+type ExportSnapshot = {
+  direction: string;
+  checked: string;
+  stale: boolean;
+  includeSent: boolean;
+  includeRemaining: boolean;
+};
+
+function addDispatchSheet(
+  workbook: Workbook,
   rows: DispatchControlRow[],
-  snapshot: { direction: string; checked: string; stale: boolean; shipped: boolean },
+  { checked, stale }: ExportSnapshot,
+  shipped: boolean,
 ) {
-  const [{ default: ExcelJS }, { downloadWorkbook }] = await Promise.all([
-    import("exceljs"),
-    import("./warehouseExcel"),
-  ]);
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = "РИТМ";
-  const sheet = workbook.addWorksheet(snapshot.shipped ? "Отправленные артикулы" : "Неотправленные артикулы", {
-    views: [{ state: "frozen", ySplit: 1 }],
-  });
+  const sheet = workbook.addWorksheet(
+    shipped ? "Отправленные артикулы" : "Неотправленные артикулы",
+    {
+      views: [{ state: "frozen", ySplit: 1 }],
+    },
+  );
   const columns = [
     { header: "Артикул", key: "article", width: 21 },
     { header: "Направление", key: "direction", width: 22 },
@@ -154,8 +279,21 @@ async function exportExcel(
     { header: "Примечание", key: "note", width: 45 },
     { header: "Обновлено (МСК)", key: "checked", width: 22 },
   ];
-  sheet.columns = snapshot.shipped
-    ? columns.filter(column => ["article", "direction", "supply", "store", "sent", "cartons", "checked"].includes(column.key))
+  sheet.columns = shipped
+    ? [
+        ...columns.filter((column) =>
+          [
+            "article",
+            "direction",
+            "supply",
+            "store",
+            "sent",
+            "cartons",
+          ].includes(column.key),
+        ),
+        { header: "Дата отправки (МСК)", key: "departure", width: 38 },
+        { header: "Обновлено (МСК)", key: "checked", width: 22 },
+      ]
     : columns;
   for (const row of rows) {
     sheet.addRow({
@@ -171,6 +309,11 @@ async function exportExcel(
       cartons: row.cartons
         .map((carton) => `${carton.label} — ${quantityLabel(carton.quantity)}`)
         .join("; "),
+      ...(shipped && {
+        departure: row.cartons
+          .map((carton) => `${carton.label} · ${departureLabel(carton.sentAt)}`)
+          .join("\n"),
+      }),
       work: row.remaining === null ? null : row.workQty,
       planned: row.remaining === null ? null : row.plannedQty,
       print: row.remaining === null ? null : row.printQty,
@@ -179,11 +322,11 @@ async function exportExcel(
       ready: row.remaining === null ? null : row.readyQty,
       note: [
         row.issue || (row.remaining === null ? "Нет данных об остатке." : ""),
-        snapshot.stale ? "Данные могли измениться после обновления." : "",
+        stale ? "Данные могли измениться после обновления." : "",
       ]
         .filter(Boolean)
         .join(" "),
-      checked: snapshot.checked,
+      checked,
     });
   }
   sheet.getColumn("article").numFmt = "@";
@@ -197,17 +340,53 @@ async function exportExcel(
     };
     cell.alignment = { vertical: "middle" };
   });
-  for (const key of snapshot.shipped ? ["supply", "cartons"] : ["supply", "location", "cartons", "note"]) {
+  for (const key of shipped
+    ? ["supply", "cartons", "departure"]
+    : ["supply", "location", "cartons", "note"]) {
     sheet.getColumn(key).alignment = { vertical: "top", wrapText: true };
   }
   sheet.autoFilter = {
     from: { row: 1, column: 1 },
     to: { row: sheet.rowCount, column: sheet.columnCount },
   };
+}
+
+async function exportExcel(
+  rows: DispatchControlRow[],
+  snapshot: ExportSnapshot,
+) {
+  const [{ default: ExcelJS }, { downloadWorkbook }] = await Promise.all([
+    import("exceljs"),
+    import("./warehouseExcel"),
+  ]);
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "РИТМ";
+  if (snapshot.includeRemaining) {
+    addDispatchSheet(
+      workbook,
+      rows.filter((row) => !row.isSent),
+      snapshot,
+      false,
+    );
+  }
+  if (snapshot.includeSent) {
+    addDispatchSheet(
+      workbook,
+      rows.filter((row) => row.isSent),
+      snapshot,
+      true,
+    );
+  }
   const direction = snapshot.direction.replace(/[<>:"/\\|?*]/g, "").trim();
+  const category =
+    snapshot.includeSent && snapshot.includeRemaining
+      ? "контроль-отгрузки"
+      : snapshot.includeSent
+        ? "отправленные"
+        : "неотправленные";
   await downloadWorkbook(
     workbook,
-    `РИТМ-${snapshot.shipped ? "отправленные" : "неотправленные"}-${direction || "все-направления"}.xlsx`,
+    `РИТМ-${category}-${direction || "все-направления"}.xlsx`,
   );
 }
 
@@ -222,17 +401,37 @@ export function DispatchControl({
   productionError: string;
   initialSupply: string;
 }) {
-  const { rows: remainingRows, sentRows, loading, error, updatedAt, stale, reload, historyUrl } =
-    useDispatchControl(live);
+  const {
+    rows: remainingRows,
+    sentRows,
+    loading,
+    error,
+    updatedAt,
+    stale,
+    reload,
+    historyUrl,
+  } = useDispatchControl(live);
   const [direction, setDirection] = useState(all);
   const [supply, setSupply] = useState(() =>
     initialSupplyFilter(initialSupply),
   );
   const [store, setStore] = useState(all);
   const [query, setQuery] = useState("");
-  const [stage, setStage] = useState<DispatchStage | "sent" | "">(all);
-  const shipped = stage === "sent";
-  const rows = shipped ? sentRows : remainingRows;
+  const [selectedStages, setSelectedStages] = useState<StageFilter[]>([]);
+  const includeSent = selectedStages.includes("sent");
+  const includeRemaining =
+    !selectedStages.length || selectedStages.some((stage) => stage !== "sent");
+  const shipped = includeSent && !includeRemaining;
+  const mixed = includeSent && includeRemaining;
+  const rows = useMemo(
+    () =>
+      mixed
+        ? [...remainingRows, ...sentRows]
+        : shipped
+          ? sentRows
+          : remainingRows,
+    [mixed, shipped, remainingRows, sentRows],
+  );
   const [limit, setLimit] = useState(pageSize);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -252,7 +451,10 @@ export function DispatchControl({
         (row) =>
           row.remaining !== 0 &&
           (!store || row.store === store) &&
-          (!stage || shipped || row.stage === stage) &&
+          (!selectedStages.length ||
+            (row.isSent
+              ? includeSent
+              : row.stage !== null && selectedStages.includes(row.stage))) &&
           (!search ||
             normalize(
               `${row.article} ${row.cartons.map((carton) => carton.label).join(" ")}`,
@@ -266,10 +468,12 @@ export function DispatchControl({
           compare(left.article, right.article) ||
           compare(left.supplyName, right.supplyName),
       );
-  }, [forSupply, query, shipped, stage, store]);
+  }, [forSupply, includeSent, query, selectedStages, store]);
   const totals = visible.reduce(
     (values, row) => {
-      if (row.remaining === null) {
+      if (row.isSent) {
+        values.sent += row.sent ?? 0;
+      } else if (row.remaining === null) {
         values.incomplete = true;
       } else {
         values.remaining += row.remaining;
@@ -280,6 +484,7 @@ export function DispatchControl({
       return values;
     },
     {
+      sent: 0,
       remaining: 0,
       work: 0,
       ready: 0,
@@ -301,13 +506,24 @@ export function DispatchControl({
         ? `≥ ${quantityLabel(value)}`
         : "—"
       : quantityLabel(value);
+  const title = mixed
+    ? "Позиции по этапам"
+    : shipped
+      ? "Отправлено"
+      : "Не отправлено";
 
   async function download() {
     if (!visible.length || !checked || exporting) return;
     setExporting(true);
     setExportError("");
     try {
-      await exportExcel(visible, { direction, checked, stale: hasPrevious, shipped });
+      await exportExcel(visible, {
+        direction,
+        checked,
+        stale: hasPrevious,
+        includeSent,
+        includeRemaining,
+      });
     } catch {
       setExportError("Не удалось скачать Excel. Попробуйте ещё раз.");
     } finally {
@@ -320,12 +536,15 @@ export function DispatchControl({
     setSupply(all);
     setStore(all);
     setQuery("");
-    setStage(all);
+    setSelectedStages([]);
     setLimit(pageSize);
   }
 
   return (
-    <section className={`dispatch-control${shipped ? " is-shipped" : ""}`} aria-label="Контроль отгрузки">
+    <section
+      className={`dispatch-control${shipped ? " is-shipped" : mixed ? " is-mixed" : ""}`}
+      aria-label="Контроль отгрузки"
+    >
       <div
         className="dispatch-control-filters"
         role="group"
@@ -428,20 +647,28 @@ export function DispatchControl({
         className="dispatch-control-summary"
         aria-label="Итоги отгрузки по текущим фильтрам"
       >
-        {shipped ? <DispatchMetric label="Отправлено" amount={label(visible.reduce((sum, row) => sum + (row.sent ?? 0), 0), !checked)} /> : <>
-        <DispatchMetric
-          label="Осталось отправить"
-          amount={label(totals.remaining)}
-        />
-        <DispatchMetric
-          label="В работе"
-          amount={label(totals.work, incomplete || totals.stageIncomplete)}
-        />
-        <DispatchMetric
-          label="Готово к отправке"
-          amount={label(totals.ready, incomplete || totals.stageIncomplete)}
-        />
-        </>}
+        {includeRemaining && (
+          <>
+            <DispatchMetric
+              label="Осталось отправить"
+              amount={label(totals.remaining)}
+            />
+            <DispatchMetric
+              label="В работе"
+              amount={label(totals.work, incomplete || totals.stageIncomplete)}
+            />
+            <DispatchMetric
+              label="Готово к отправке"
+              amount={label(totals.ready, incomplete || totals.stageIncomplete)}
+            />
+          </>
+        )}
+        {includeSent && (
+          <DispatchMetric
+            label="Отправлено"
+            amount={label(totals.sent, !checked)}
+          />
+        )}
         <div className="dispatch-control-source">
           <span>
             {pending
@@ -465,7 +692,7 @@ export function DispatchControl({
       <div className="dispatch-control-panel">
         <div className="dispatch-control-heading">
           <div className="dispatch-control-title">
-            <h2>{shipped ? "Отправлено" : "Не отправлено"}</h2>
+            <h2>{title}</h2>
             <span>
               {count(visible.length, ["позиция", "позиции", "позиций"])}
             </span>
@@ -488,35 +715,26 @@ export function DispatchControl({
                 }}
               />
             </label>
-            <select
-              aria-label="Этап"
-              value={stage}
-              onChange={(event) => {
-                const next = event.target.value as DispatchStage | "sent" | "";
-                if ((next === "sent") !== shipped) {
-                  setDirection(all);
-                  setSupply(all);
-                  setStore(all);
-                }
-                setStage(next);
+            <DispatchStageFilter
+              value={selectedStages}
+              onChange={(next) => {
+                setSelectedStages(next);
                 setLimit(pageSize);
               }}
-            >
-              <option value={all}>Все этапы</option>
-              <option value="sent">Отправка</option>
-              {Object.entries(stages).map(([value, item]) => (
-                <option key={value} value={value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
+            />
           </div>
         </div>
         {visible.length ? (
           <div
             className="dispatch-control-scroll"
             role="region"
-            aria-label={shipped ? "Подтверждённые отправки" : "Таблица остатков к отгрузке"}
+            aria-label={
+              mixed
+                ? "Таблица по этапам отгрузки"
+                : shipped
+                  ? "Подтверждённые отправки"
+                  : "Таблица остатков к отгрузке"
+            }
             tabIndex={0}
           >
             <table className="dispatch-control-table">
@@ -524,10 +742,19 @@ export function DispatchControl({
                 <tr>
                   <th scope="col">Артикул</th>
                   <th scope="col">Поставка</th>
-                  <th scope="col">{shipped ? "Отправлено, шт." : "Отправлено / план"}</th>
+                  <th scope="col">
+                    {shipped ? "Отправлено, шт." : "Отправлено / план"}
+                  </th>
                   {!shipped && <th scope="col">Осталось</th>}
                   <th scope="col">Этап</th>
-                  <th scope="col">{shipped ? "Отправленные короба" : "Где сейчас"}</th>
+                  <th scope="col">
+                    {mixed
+                      ? "Где сейчас / короба"
+                      : shipped
+                        ? "Отправленные короба"
+                        : "Где сейчас"}
+                  </th>
+                  {includeSent && <th scope="col">Дата отправки (МСК)</th>}
                 </tr>
               </thead>
               <tbody>
@@ -539,37 +766,46 @@ export function DispatchControl({
                       <small>{storeLabel(row.store)}</small>
                     </td>
                     <td className="dispatch-control-sent">
-                      {shipped && row.sent !== null ? (
+                      {row.isSent && row.sent !== null ? (
                         <strong className="dispatch-control-shipped-quantity">
                           {quantityLabel(row.sent)}
                         </strong>
                       ) : (
-                        <>{row.sent === null ? "—" : num(row.sent)} / {num(row.plan)}</>
+                        <>
+                          {row.sent === null ? "—" : num(row.sent)} /{" "}
+                          {num(row.plan)}
+                        </>
                       )}
                     </td>
-                    {!shipped && <td className="dispatch-control-remaining">
-                      {row.remaining === null ? (
-                        <small>Нет данных</small>
-                      ) : (
-                        <strong>{quantityLabel(row.remaining)}</strong>
-                      )}
-                    </td>}
+                    {!shipped && (
+                      <td className="dispatch-control-remaining">
+                        {row.isSent ? (
+                          "—"
+                        ) : row.remaining === null ? (
+                          <small>Нет данных</small>
+                        ) : (
+                          <strong>{quantityLabel(row.remaining)}</strong>
+                        )}
+                      </td>
+                    )}
                     <td>
-                      {shipped ? (
+                      {row.isSent ? (
                         <span className="dispatch-control-stage is-sent">
                           <Truck size={15} aria-hidden="true" />
                           Отправлено
                         </span>
-                      ) : <StageCell row={row} />}
+                      ) : (
+                        <StageCell row={row} />
+                      )}
                     </td>
                     <td className="dispatch-control-location">
-                      {shipped ? (
+                      {row.isSent ? (
                         <ul
                           className="dispatch-control-shipped-cartons"
                           aria-label="Короба и количество по артикулу"
                         >
                           {row.cartons.map((carton) => (
-                            <li key={carton.label}>
+                            <li key={carton.id}>
                               <Cube size={14} aria-hidden="true" />
                               <span>{carton.label}</span>
                               <strong>{quantityLabel(carton.quantity)}</strong>
@@ -595,6 +831,11 @@ export function DispatchControl({
                         </>
                       )}
                     </td>
+                    {includeSent && (
+                      <td>
+                        <DepartureDates row={row} />
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -607,17 +848,26 @@ export function DispatchControl({
                 ? "Загружаем отгрузки…"
                 : !checked
                   ? "Данные об отгрузке пока недоступны"
-                  : shipped ? "По этим фильтрам подтверждённых отправок нет" : "По этим фильтрам неотправленных позиций нет"}
+                  : mixed
+                    ? "По этим фильтрам позиций нет"
+                    : shipped
+                      ? "По этим фильтрам подтверждённых отправок нет"
+                      : "По этим фильтрам неотправленных позиций нет"}
             </strong>
-            {checked && (direction || supply || store || query || stage) && (
-              <button
-                type="button"
-                className="button secondary"
-                onClick={resetFilters}
-              >
-                Сбросить фильтры
-              </button>
-            )}
+            {checked &&
+              (direction ||
+                supply ||
+                store ||
+                query ||
+                selectedStages.length > 0) && (
+                <button
+                  type="button"
+                  className="button secondary"
+                  onClick={resetFilters}
+                >
+                  Сбросить фильтры
+                </button>
+              )}
           </div>
         )}
         <div className="dispatch-control-footer">

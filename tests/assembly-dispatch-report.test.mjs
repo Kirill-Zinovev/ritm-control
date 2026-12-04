@@ -46,6 +46,20 @@ test("dispatch report calls the existing signed Assembly channel for exact suppl
   assert.deepEqual(value.rows, [{ ...row, sent: null }]);
 });
 
+test("dispatch report passes through a confirmed date for each sent carton and supports older reports", async () => {
+  const confirmed = { id: "left", label: "1мос1", qty: 20, sentAt: "2026-12-02T10:38:00+03:00" };
+  const legacy = { id: "old", label: "1мос2", qty: 20 };
+  const unknownDate = { id: "unknown", label: "1мос3", qty: 10 };
+  const sourceRow = {
+    ...row,
+    sentCartons: [confirmed, legacy, { ...unknownDate, sentAt: "2026-12-02T10:38:00" }],
+  };
+  const result = await readAssemblyDispatchReport(body, bindings, {
+    fetcher: async () => Response.json(reply({ rows: [sourceRow] })),
+  });
+  assert.deepEqual(result.rows[0].sentCartons, [confirmed, legacy, unknownDate]);
+});
+
 test("dispatch report fails closed on stale, unknown, out-of-scope and oversized upstream responses", async () => {
   for (const [response, code] of [
     [new Response("Unavailable", { status: 503 }), "production_dispatch_unavailable"],
