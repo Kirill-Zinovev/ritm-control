@@ -70,7 +70,7 @@ export async function ensureAuthSchema(db) {
   await ready;
 }
 
-function encode64url(bytes) {
+export function encode64url(bytes) {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -86,7 +86,7 @@ async function sha256(value) {
   return encode64url(new Uint8Array(await crypto.subtle.digest("SHA-256", textEncoder.encode(value))));
 }
 
-function randomBytes(length) {
+export function randomBytes(length) {
   return crypto.getRandomValues(new Uint8Array(length));
 }
 

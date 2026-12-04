@@ -1,6 +1,7 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { hexToBytes } from "@noble/hashes/utils.js";
 import { CloudError } from "./access.js";
-import { assertSameOrigin } from "./auth.js";
+import { assertSameOrigin, encode64url, randomBytes } from "./auth.js";
 import { designPeople } from "./localLayoutWorkflow.js";
 
 export const layoutDesignerCookie = "__Host-ritm_layout_designer";
@@ -30,8 +31,11 @@ export async function initializeLayoutDesigner({ DB, RITM_LAYOUT_DESIGNER_PIN_HA
   return Boolean(await configuredHash(DB));
 }
 
-function pinHash(key, pin) {
-  return createHmac("sha256", key).update("layout-designer-pin:v1:" + pin).digest("hex");
+async function verifyPin(key, hash, pin) {
+  const encoder = new TextEncoder();
+  const signatureKey = await crypto.subtle.importKey("raw", encoder.encode(key),
+    { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  return crypto.subtle.verify("HMAC", signatureKey, hexToBytes(hash), encoder.encode("layout-designer-pin:v1:" + pin));
 }
 
 function tokenHash(hash, token) {
@@ -97,9 +101,8 @@ export async function layoutEmployeeAccess(request, bindings, action, now = Date
   const input = await request.json().catch(() => null);
   if (typeof input?.pin !== "string" || !pinPattern.test(input.pin)) throw pinInvalid();
   const bucket = await reserveAttempt(DB, request.headers.get("cf-connecting-ip"), now);
-  const candidate = pinHash(bindings.RITM_LOCAL_LAYOUT_KEY, input.pin);
-  if (!timingSafeEqual(Buffer.from(hash, "hex"), Buffer.from(candidate, "hex"))) throw pinInvalid();
-  const token = randomBytes(32).toString("base64url");
+  if (!await verifyPin(bindings.RITM_LOCAL_LAYOUT_KEY, hash, input.pin)) throw pinInvalid();
+  const token = encode64url(randomBytes(32));
   await DB.batch([
     DB.prepare("DELETE FROM ritm_layout_designer_sessions WHERE expires_at<=?").bind(now),
     DB.prepare("INSERT INTO ritm_layout_designer_sessions(token_hash,expires_at) VALUES(?,?)").bind(tokenHash(hash, token), now + sessionMs),
