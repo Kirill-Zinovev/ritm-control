@@ -105,6 +105,48 @@ test('local setup verifies and saves the chosen common chat without using the pr
   assert.doesNotMatch(JSON.stringify(state) + JSON.stringify(saved), /fictional/);
 });
 
+test('replacing the local webhook preserves chat, activation and the pending notifications', async t => {
+  const { store, local, at, setup, settings } = fixture(t);
+  await setup(undefined, { chatId: 'chat45210' });
+  await settings({ enabled: true });
+  const event = { id: 'layout:fixture', status: 'pending', department: 'roll' };
+  await local.withScope(scope => scope.putOperation('bitrix-notification', event));
+  const replacement = 'https://kaleidoskop.bitrix24.ru/rest/1/fixtureWebhookToken2/';
+  const replace = fetcher => localBitrixSetup(request('/api/bitrix-setup', {
+    action: 'replace-webhook', webhook: replacement,
+  }), bindings, store, { fetcher });
+  const prior = await local.readMeta('bitrixNotificationConfig');
+  await assert.rejects(replace(async () => Response.json({ result: [1] })), { code: 'bitrix_connection_failed' });
+  assert.deepEqual(await local.readMeta('bitrixNotificationConfig'), prior);
+  await assert.rejects(localBitrixSetup(request('/api/bitrix-setup', {
+    action: 'replace-webhook', webhook: replacement, chatId: 'chat1',
+  }), bindings, store, { fetcher: () => assert.fail('Unexpected provider request') }), { code: 'bitrix_webhook_invalid' });
+
+  const calls = [];
+  const result = await replace(async (target, init) => {
+    assert.ok(target.startsWith(replacement));
+    calls.push(target.slice(replacement.length));
+    assert.equal(init.redirect, 'manual');
+    if (target.endsWith('chat.user.list')) {
+      assert.deepEqual(JSON.parse(init.body), { BOT_ID: 5768, CLIENT_ID: credentials.clientId, CHAT_ID: 45210 });
+      return Response.json({ result: [5768] });
+    }
+    return Response.json({ result: [
+      { ID: '11', ACTIVE: true, USER_TYPE: 'employee', NAME: 'Кирилл', LAST_NAME: 'Хохлов' },
+      { ID: '12', ACTIVE: true, USER_TYPE: 'employee', NAME: 'Константин', LAST_NAME: 'Быков' },
+    ] });
+  });
+  assert.deepEqual(calls, ['imbot.chat.user.list', 'user.get']);
+  assert.deepEqual(result, { ok: true, mode: 'local', configured: true, recipientMatches: { designer: 1, reviewer: 1 } });
+  const saved = await local.readMeta('bitrixNotificationConfig');
+  assert.deepEqual(await decryptBitrixConfig(localBitrixBindings(bindings), saved), {
+    ...await decryptBitrixConfig(localBitrixBindings(bindings), prior), RITM_BITRIX_WEBHOOK_URL: replacement,
+  });
+  assert.equal(await local.readMeta('bitrixNotificationsEnabled'), true);
+  assert.equal(await local.readMeta('bitrixNotificationsEnabledAt'), at);
+  assert.equal((await local.scope()).operations.get('bitrix-notification:' + event.id).value.status, 'pending');
+});
+
 test('existing delivery claims and checkpoints only the isolated local outbox', async t => {
   const { store, local, setup, settings } = fixture(t);
   const id = 'production:local:shared', cloudId = 'production:cloud:shared';

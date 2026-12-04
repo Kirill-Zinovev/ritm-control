@@ -7,6 +7,8 @@ type HumorLevel = 'off' | 'sometimes' | 'always';
 type CutReminderRecipients = { roll: string | null; box: string | null };
 type BitrixRecipient = { id: string; name: string };
 type Settings = { mode?: 'local'; configured: boolean; enabled: boolean; humorLevel: HumorLevel; chatId: string; pending: number; uncertain: number; lastSentAt: string | null; cutReminderRecipients?: CutReminderRecipients };
+type ConnectionEditor = 'connection' | 'webhook';
+type RecipientMatches = { designer: number; reviewer: number };
 
 const noCutReminderRecipients: CutReminderRecipients = { roll: null, box: null };
 const cutReminderDepartments = [
@@ -14,13 +16,26 @@ const cutReminderDepartments = [
   { id: 'box', name: 'Бокс' },
 ] as const;
 
+function webhookReplacementMessage(matches?: RecipientMatches | null) {
+  const saved = 'Новый вебхук Битрикс24 сохранён.';
+  if (!matches) return `${saved} Проверка доступа к списку сотрудников пока недоступна.`;
+  if (matches.designer === 1 && matches.reviewer === 1)
+    return `${saved} Аркадий нашёл дизайнера и проверяющего.`;
+  const unresolved = [
+    { name: 'Кирилл Хохлов', count: matches.designer },
+    { name: 'Константин Быков', count: matches.reviewer },
+  ].filter(({ count }) => count !== 1).map(({ name, count }) =>
+    `${name} · ${count === 0 ? 'совпадений нет' : 'несколько совпадений'}`);
+  return `${saved} Проверьте получателей в Битрикс24. ${unresolved.join('. ')}.`;
+}
+
 export default function ArkadySettings() {
   const auth = useCloudAuth();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [editingConnection, setEditingConnection] = useState(false);
+  const [editingConnection, setEditingConnection] = useState<ConnectionEditor | null>(null);
   const [editingChat, setEditingChat] = useState(false);
   const [chatId, setChatId] = useState('');
   const [cutReminderDraft, setCutReminderDraft] = useState<CutReminderRecipients | null>(null);
@@ -30,6 +45,7 @@ export default function ArkadySettings() {
   const refreshSequence = useRef(0);
   const canManage = auth.role === 'owner';
   const localMode = settings?.mode === 'local';
+  const replacingWebhook = editingConnection === 'webhook';
   async function request(path: string, body?: object, signal?: AbortSignal) {
     const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal, ...(body ? { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(body) } : {}) });
     const result = await response.json().catch(() => null);
@@ -48,6 +64,12 @@ export default function ArkadySettings() {
   useEffect(() => { if (canManage) void refresh(); }, [canManage]);
   useEffect(() => () => cutDirectoryRequest.current?.abort(), [canManage]);
 
+  function openConnectionEditor(editor: ConnectionEditor) {
+    setMessage('');
+    setError('');
+    setEditingConnection(editor);
+  }
+
   async function saveLocalConnection(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -56,14 +78,15 @@ export default function ArkadySettings() {
     setMessage('');
     setError('');
     try {
-      await request('/api/bitrix-setup', {
-        webhook: String(fields.get('webhook') ?? '').trim(),
+      const webhook = String(fields.get('webhook') ?? '').trim();
+      const current: { recipientMatches?: RecipientMatches | null } = await request('/api/bitrix-setup', replacingWebhook ? { action: 'replace-webhook', webhook } : {
+        webhook,
         clientId: String(fields.get('clientId') ?? '').trim(),
         chatId: String(fields.get('chatId') ?? '').trim(),
-      }, AbortSignal.timeout(20000));
+      }, AbortSignal.timeout(replacingWebhook ? 35000 : 20000));
       form.reset();
-      setEditingConnection(false);
-      setMessage('Подключение Битрикс24 для ZZZ сохранено.');
+      setEditingConnection(null);
+      setMessage(replacingWebhook ? webhookReplacementMessage(current.recipientMatches) : 'Подключение Битрикс24 для ZZZ сохранено.');
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Не удалось сохранить подключение.');
@@ -159,20 +182,37 @@ export default function ArkadySettings() {
     {!settings ? (
       error ? <Button onClick={() => void refresh()}>Повторить</Button> : <p role="status">Загружаем настройки…</p>
     ) : <>
-      <div className="arkady-row"><div><h3>Подключение к Битрикс24</h3><p>{settings.configured ? 'Настройки подключения сохранены.' : 'Подключение не настроено или недоступно.'}</p><small>Последняя подтверждённая отправка: {settings.lastSentAt ? new Date(settings.lastSentAt).toLocaleString('ru-RU', {timeZone:'Europe/Moscow'}) : 'пока нет данных'}.</small></div><span className={`arkady-badge ${settings.configured ? 'ok' : ''}`}>{settings.configured ? 'Настроено' : 'Не настроено'}</span></div>
+      <div className="arkady-row">
+        <div>
+          <h3>Подключение к Битрикс24</h3>
+          <p>{settings.configured ? 'Настройки подключения сохранены.' : 'Подключение не настроено или недоступно.'}</p>
+          <small>Последняя подтверждённая отправка: {settings.lastSentAt ? new Date(settings.lastSentAt).toLocaleString('ru-RU', {timeZone:'Europe/Moscow'}) : 'пока нет данных'}.</small>
+        </div>
+        <div className="arkady-chat-actions">
+          <span className={`arkady-badge ${settings.configured ? 'ok' : ''}`}>{settings.configured ? 'Настроено' : 'Не настроено'}</span>
+          {localMode && settings.configured && !editingConnection && (
+            <Button onClick={() => openConnectionEditor('webhook')} disabled={busy}>Заменить вебхук</Button>
+          )}
+        </div>
+      </div>
       {localMode && (!settings.configured || editingConnection) && <div className="arkady-row">
         <div>
-          <h3>Подключение на ZZZ</h3>
-          <p>Аркадий проверит своё участие в указанном общем чате и сохранит подключение в зашифрованном виде.</p>
-          <form className="arkady-chat-form" onSubmit={saveLocalConnection} autoComplete="off">
-            <label htmlFor="arkady-local-webhook">Адрес подключения Битрикс24</label>
-            <input id="arkady-local-webhook" name="webhook" type="password" autoComplete="off" disabled={busy} required />
-            <label htmlFor="arkady-local-token">Код бота CLIENT_ID</label>
-            <input id="arkady-local-token" name="clientId" type="password" autoComplete="off" disabled={busy} required />
-            <label htmlFor="arkady-local-chat">ID общего чата Битрикс24</label>
-            <input id="arkady-local-chat" name="chatId" placeholder="Например, chat12345" pattern="chat[1-9][0-9]{0,14}" maxLength={19} spellCheck={false} disabled={busy} required />
-            <Button kind="primary" disabled={busy}>Подключить</Button>
-            {settings.configured && <Button type="button" onClick={() => setEditingConnection(false)} disabled={busy}>Отмена</Button>}
+          <h3>{replacingWebhook ? 'Замена вебхука на ZZZ' : 'Подключение на ZZZ'}</h3>
+          <p id="arkady-webhook-help">{replacingWebhook
+            ? 'Вставьте новый адрес прямо в это поле. Код бота и настройки чатов сохранятся.'
+            : 'Аркадий проверит своё участие в указанном общем чате и сохранит подключение в зашифрованном виде.'}</p>
+          <form className="arkady-chat-form" key={editingConnection ?? 'initial'} onSubmit={saveLocalConnection} autoComplete="off" aria-busy={busy}>
+            <label htmlFor="arkady-local-webhook">{replacingWebhook ? 'Новый адрес вебхука Битрикс24' : 'Адрес подключения Битрикс24'}</label>
+            <input id="arkady-local-webhook" name="webhook" type="password" autoComplete="off" autoCapitalize="none"
+              spellCheck={false} aria-describedby="arkady-webhook-help" disabled={busy} required />
+            {!replacingWebhook && <>
+              <label htmlFor="arkady-local-token">Код бота CLIENT_ID</label>
+              <input id="arkady-local-token" name="clientId" type="password" autoComplete="off" disabled={busy} required />
+              <label htmlFor="arkady-local-chat">ID общего чата Битрикс24</label>
+              <input id="arkady-local-chat" name="chatId" placeholder="Например, chat12345" pattern="chat[1-9][0-9]{0,14}" maxLength={19} spellCheck={false} disabled={busy} required />
+            </>}
+            <Button kind="primary" disabled={busy}>{replacingWebhook ? 'Проверить и сохранить' : 'Подключить'}</Button>
+            {settings.configured && <Button type="button" onClick={() => setEditingConnection(null)} disabled={busy}>Отмена</Button>}
           </form>
         </div>
       </div>}
@@ -220,7 +260,7 @@ export default function ArkadySettings() {
       <div className="arkady-row"><div><h3>Состояние отправки</h3><p>Ожидают: {settings.pending} · Не подтверждены: {settings.uncertain}</p><small>Неподтверждённые сообщения автоматически не повторяются, чтобы избежать дублей.</small></div><Button onClick={() => void refresh()} disabled={busy}>Обновить</Button></div>
       <div className="arkady-actions">
         <Button kind="primary" onClick={sendTest} disabled={busy || !settings.configured}>Отправить тест в личку Кириллу</Button>
-        {localMode ? (settings.configured && !editingConnection && <Button onClick={() => setEditingConnection(true)} disabled={busy}>Изменить подключение</Button>) :
+        {localMode ? (settings.configured && !editingConnection && <Button onClick={() => openConnectionEditor('connection')} disabled={busy}>Изменить подключение</Button>) :
           <a href="/bitrix-setup" target="_blank" rel="noreferrer">Подключение и аватар ↗</a>}
       </div>
     </>}

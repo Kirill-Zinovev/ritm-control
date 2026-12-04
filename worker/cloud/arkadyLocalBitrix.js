@@ -3,7 +3,8 @@ import { assignmentPresentation } from './arkadyCards.js';
 import {
   ARKADY_COMPLETION_RECIPIENTS, bitrixConfigured, decryptBitrixConfig, encryptBitrixConfig, sendBitrixNotification,
 } from './bitrixNotifications.js';
-import { readBitrixRecipient } from './bitrixRecipients.js';
+import { listBitrixRecipients, readBitrixRecipient } from './bitrixRecipients.js';
+import { designPeople, isDesignPerson } from './localLayoutWorkflow.js';
 import {
   cutReminderRecipients, cutReminderRecipientsKey, saveBitrixConfiguration, saveBitrixPreference,
   validateCutReminderRecipients,
@@ -188,19 +189,25 @@ export async function localBitrixSetup(request, bindings, store, { fetcher = fet
   const cryptoBindings = requireLocalKey(bindings);
   const input = await readJson(request, 4096);
   const previous = await localBitrixStore(store).readMeta(configKey);
+  const replaceWebhook = input?.action === 'replace-webhook';
+  if (replaceWebhook && (Object.keys(input).some(key => key !== 'action' && key !== 'webhook') || typeof input.webhook !== 'string'))
+    throw new CloudError('bitrix_webhook_invalid', 'Укажите новый адрес входящего вебхука.', 400);
   if (input?.onlyIfUnconfigured === true && previous != null)
     throw new CloudError('bitrix_already_configured', 'На ZZZ уже сохранено подключение Аркадия.', 409);
   const commonChat = typeof input?.chatId === 'string' ? input.chatId.trim() : '';
   if (input?.chatId !== undefined && !validChat.test(commonChat))
     throw new CloudError('bitrix_chat_invalid', 'Укажите ID общего чата в формате chat12345.', 400);
-  const value = {
-    RITM_BITRIX_WEBHOOK_URL: typeof input?.webhook === 'string' ? input.webhook.trim() : '',
+  const saved = replaceWebhook ? requireConfig(await savedConfig(bindings, previous)) : null;
+  const webhook = typeof input?.webhook === 'string' ? input.webhook.trim() : '';
+  const value = saved ? { ...saved, RITM_BITRIX_WEBHOOK_URL: webhook } : {
+    RITM_BITRIX_WEBHOOK_URL: webhook,
     RITM_BITRIX_BOT_TOKEN: typeof input?.clientId === 'string' ? input.clientId.trim() : '',
     RITM_BITRIX_BOT_ID: '5768',
     RITM_BITRIX_BOX_CHAT: commonChat || 'chat37626',
     RITM_BITRIX_ROLL_CHAT: commonChat || 'chat37628',
   };
-  if (!bitrixConfigured(value)) throw new CloudError('bitrix_config_invalid', 'Проверьте адрес подключения и код бота.', 400);
+  if (!bitrixConfigured(value) || new URL(webhook).port)
+    throw new CloudError('bitrix_config_invalid', replaceWebhook ? 'Проверьте адрес входящего вебхука.' : 'Проверьте адрес подключения и код бота.', 400);
   try {
     for (const chat of new Set([value.RITM_BITRIX_BOX_CHAT, value.RITM_BITRIX_ROLL_CHAT])) {
       if (!await chatHasBot(value, chat, fetcher)) throw new Error('Rejected');
@@ -211,6 +218,9 @@ export async function localBitrixSetup(request, bindings, store, { fetcher = fet
       : 'Битрикс24 не подтвердил доступ бота к обоим чатам. Проверьте данные подключения.';
     throw new CloudError('bitrix_connection_failed', message, 409);
   }
+  const directory = replaceWebhook ? await listBitrixRecipients(value, fetcher).catch(() => null) : null;
   await saveBitrixConfiguration(store, await encryptBitrixConfig(cryptoBindings, value), previous, prefix);
-  return { ok: true, mode: 'local', configured: true };
+  const recipientMatches = directory && Object.fromEntries(Object.keys(designPeople).map(role =>
+    [role, directory.filter(person => isDesignPerson(person.name, role)).length]));
+  return { ok: true, mode: 'local', configured: true, ...(replaceWebhook && { recipientMatches }) };
 }
