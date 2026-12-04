@@ -325,6 +325,12 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
   if (req.method === "POST") {
     try { update = JSON.parse(new TextDecoder().decode(wire.body)); } catch { /* Upstream handles invalid data. */ }
   }
+  const review = ["approve", "return"].includes(update?.action);
+  const signedCatalogRequest = (department) => {
+    const query = new URLSearchParams({ action: "printing-catalog", department,
+      view: view || "", q: url.searchParams.get("q") || "" });
+    return layoutService(req.method, "?" + query, update);
+  };
   let response;
   if (designCookie && (req.method === "GET" || update)) {
     const query = new URLSearchParams(target.search);
@@ -332,16 +338,25 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
     response = await layoutService(req.method, "?" + query, update, designCookie);
   } else {
     response = await fetchWorker("main", new Request(target, wire));
+    if (response.ok && req.method === "GET" && layoutPrintingCookie && headers.has("cookie")) {
+      const current = await printingSession(fetchWorker, url, layoutPrintingCookie);
+      if (current?.department === "box") {
+        const workspace = await response.clone().json().catch(() => null);
+        if (workspace?.role === "observer") {
+          await response.body?.cancel();
+          response = Response.json({ ...workspace, role: "reviewer", canReview: true });
+        }
+      }
+    }
   }
-  if (response.status === 401 && layoutPrintingCookie) {
-    const review = ["approve", "return"].includes(update?.action);
+  const nativeRoleDenied = !designCookie && review && layoutPrintingCookie && response.status === 403 &&
+    (await response.clone().json().catch(() => null))?.error === "layout_role";
+  if ((response.status === 401 || nativeRoleDenied) && layoutPrintingCookie) {
     if (req.method === "GET" || review || ["edit-approved", "set-availability", "set-availability-batch"].includes(update?.action)) {
       const current = await printingSession(fetchWorker, url, layoutPrintingCookie);
       if (["box", "roll", "cutter"].includes(current?.department) && (!review || current.department === "box")) {
         await response.body?.cancel();
-        const query = new URLSearchParams({ action: "printing-catalog", department: current.department,
-          view: view || "", q: url.searchParams.get("q") || "" });
-        response = await layoutService(req.method, "?" + query, update);
+        response = await signedCatalogRequest(current.department);
       }
     }
   }

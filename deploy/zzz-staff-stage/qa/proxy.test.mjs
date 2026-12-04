@@ -111,6 +111,8 @@ test("the Box FBS/FBO tab forwards authenticated requests through the real gatew
 test("Printing departments can edit the catalog and only Box can review layouts", async t => {
   const mainCookie = "__Host-ritm_session=reviewer";
   const main = "__Host-zzz-stage-main-ritm_session=reviewer";
+  const managerCookie = "__Host-ritm_session=manager";
+  const manager = "__Host-zzz-stage-main-ritm_session=manager";
   const printCookie = department => "__Host-zzz-stage-printing-ritm-print-d1=" + department;
   const departments = ["box", "roll", "cutter"];
   const workerActions = [], calls = [];
@@ -124,8 +126,11 @@ test("Printing departments can edit the catalog and only Box can review layouts"
         return Response.json({ department: department ?? null });
       }
       assert.equal(app, "main");
-      assert.ok(cookie === null || cookie === mainCookie);
+      assert.ok(cookie === null || cookie === mainCookie || cookie === managerCookie);
       if (!cookie) return new Response(null, { status: 401 });
+      if (cookie === managerCookie) return req.method === "GET"
+        ? Response.json({ ok: true, role: "observer", canCreate: true })
+        : Response.json({ ok: false, error: "layout_role" }, { status: 403 });
       if (req.method === "POST") {
         assert.equal(req.headers.get("origin"), "https://zzz:8671");
         workerActions.push((await req.json()).action);
@@ -191,6 +196,12 @@ test("Printing departments can edit the catalog and only Box can review layouts"
   assert.equal((await call(endpoint, "POST", { ...headers, ...both }, '{"action":"approve"}')).status, 200);
   assert.deepEqual(workerActions, ["approve"]);
   assert.equal(calls.length, 17);
+  const managerAndBox = { cookie: manager + "; " + printCookie("box") };
+  assert.deepEqual(JSON.parse((await call(endpoint, "GET", managerAndBox)).body),
+    { ok: true, role: "reviewer", canCreate: true, canReview: true });
+  assert.equal((await call(endpoint, "POST", { ...headers, ...managerAndBox }, '{"action":"return"}')).status, 200);
+  assert.deepEqual(calls.at(-1), { method: "POST", action: "printing-catalog", department: "box",
+    view: "", q: "", payload: { action: "return" } });
 });
 
 test("layout employee authentication uses its own cookie and retains the Printing origin check", async t => {
