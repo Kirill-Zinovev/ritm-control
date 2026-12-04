@@ -36,6 +36,13 @@ const tables = [
   `CREATE INDEX IF NOT EXISTS ritm_layout_approval_dates ON ritm_layout_commands(
     json_extract(result,'$.task.article'),json_extract(result,'$.task.extension'),json_extract(result,'$.task.updatedAt') DESC)
     WHERE json_extract(intent,'$[0]')='approve'`,
+  `CREATE TABLE IF NOT EXISTS ritm_layout_deletions (
+    article TEXT NOT NULL, extension TEXT NOT NULL, revision INTEGER NOT NULL,
+    command_id TEXT NOT NULL UNIQUE, deleted_at TEXT NOT NULL, deleted_by TEXT NOT NULL, snapshot TEXT NOT NULL,
+    PRIMARY KEY(article,extension,revision))`,
+  `CREATE TABLE IF NOT EXISTS ritm_layout_deleted_event_rows (
+    event_id TEXT NOT NULL, article TEXT NOT NULL, extension TEXT NOT NULL,
+    PRIMARY KEY(event_id,article,extension))`,
 ];
 
 export async function installLayoutWorkflow(db) {
@@ -103,6 +110,9 @@ export const sourcesSql = `(SELECT json_group_array(json_patch(json_object(
   (SELECT s.* FROM ritm_layout_sources s WHERE s.article=w.article AND s.extension=w.extension
   ORDER BY kind,source_id,department) s)`;
 
+export const deletedLayoutRevisionSql = (article, extension) => `coalesce((SELECT max(d.revision)
+  FROM ritm_layout_deletions d WHERE d.article=${article} AND d.extension=${extension}),0)`;
+
 // Imported cards carry no recorded job milestones. For active workflow cards,
 // use receipts so corrections never replace dates from the original actions.
 export const workflowDatesSql = `CASE WHEN w.source='manual' THEN (
@@ -111,12 +121,15 @@ export const workflowDatesSql = `CASE WHEN w.source='manual' THEN (
 CASE WHEN w.source='manual' THEN (
   SELECT e.created_at FROM ritm_layout_events e WHERE e.kind='review'
     AND json_extract(e.payload,'$.article')=w.article AND json_extract(e.payload,'$.extension')=w.extension
+    AND NOT EXISTS (SELECT 1 FROM ritm_layout_deleted_event_rows d
+      WHERE d.event_id=e.id AND d.article=w.article AND d.extension=w.extension)
   ORDER BY e.created_at DESC LIMIT 1
 ) END AS handed_off_at,
 CASE WHEN w.source='manual' AND w.status='approved' THEN coalesce((
   SELECT json_extract(c.result,'$.task.updatedAt') FROM ritm_layout_commands c
   WHERE json_extract(c.intent,'$[0]')='approve'
     AND json_extract(c.result,'$.task.article')=w.article AND json_extract(c.result,'$.task.extension')=w.extension
+    AND json_extract(c.result,'$.task.revision')>${deletedLayoutRevisionSql("w.article", "w.extension")}
   ORDER BY json_extract(c.result,'$.task.updatedAt') DESC LIMIT 1
 ),(SELECT json_extract(c.result,'$.task.approvedAt') FROM ritm_layout_commands c
    WHERE c.id=w.created_command AND json_extract(c.intent,'$[0]')='register-approved')) END AS approved_at,
@@ -153,16 +166,19 @@ export async function lookupApprovedLayouts(bindings, pairs) {
   const keys = pairs.map(row => layoutPair(row, true));
   const { results } = await db.prepare(`WITH keys AS (
     SELECT key idx,value->>'$.article' article,value->>'$.extension' extension FROM json_each(?))
-    SELECT w.*,k.idx,${sourcesSql} AS sources,${workflowDatesSql},${layoutAvailabilityFields} FROM keys k LEFT JOIN ritm_layout_workflow w ON
+    SELECT w.*,k.idx,${deletedLayoutRevisionSql("k.article", "k.extension")} AS deleted_revision,
+      ${sourcesSql} AS sources,${workflowDatesSql},${layoutAvailabilityFields} FROM keys k LEFT JOIN ritm_layout_workflow w ON
     w.article=k.article AND w.extension=coalesce(
       (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension=k.extension),
-      (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension='' AND e.status='approved'))
+      (SELECT e.extension FROM ritm_layout_workflow e WHERE e.article=k.article AND e.extension='' AND e.status='approved'
+        AND ${deletedLayoutRevisionSql("k.article", "k.extension")}=0))
     ${layoutAvailabilityJoin}
     ORDER BY k.idx`).bind(JSON.stringify(keys)).all();
   return results.map(row => {
     const item = row.article == null ? null : taskFrom(row);
     return { ...keys[row.idx], task: item?.source === "manual" ? item : null,
       approved: item?.status === "approved" && !item.disabled ? item : null,
+      ...(row.deleted_revision > 0 && { deletedRevision: row.deleted_revision }),
       ...(item?.disabled && { disabled: item }) };
   });
 }
@@ -194,10 +210,22 @@ export async function awaitingLayoutLookup(bindings, lines) {
 export async function readLayoutEvents(bindings, { limit = 100, kind, excludeKind } = {}) {
   const db = layoutDb(bindings);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) invalid("Проверьте размер очереди уведомлений.");
-  const { results } = await db.prepare(`SELECT payload FROM ritm_layout_events WHERE acknowledged_at IS NULL
-    AND (? IS NULL OR kind=?) AND (? IS NULL OR kind<>?)
-    ORDER BY created_at,rowid LIMIT ?`).bind(kind ?? null, kind ?? null, excludeKind ?? null, excludeKind ?? null, limit).all();
-  return results.map(row => JSON.parse(row.payload));
+  const { results } = await db.prepare(`WITH queue AS (
+    SELECT e.payload, e.created_at, e.rowid AS queue_order,
+      CASE WHEN EXISTS (SELECT 1 FROM ritm_layout_deleted_event_rows d WHERE d.event_id=e.id) THEN (
+        SELECT json_group_array(json(a.value)) FROM json_each(e.payload,'$.articles') a WHERE NOT EXISTS (
+          SELECT 1 FROM ritm_layout_deleted_event_rows d WHERE d.event_id=e.id
+            AND d.article=a.value->>'$.article' AND d.extension=a.value->>'$.extension'
+        )
+      ) END AS active_articles
+    FROM ritm_layout_events e WHERE e.acknowledged_at IS NULL
+      AND (? IS NULL OR e.kind=?) AND (? IS NULL OR e.kind<>?))
+    SELECT payload,active_articles FROM queue WHERE active_articles IS NULL OR json_array_length(active_articles)>0
+    ORDER BY created_at,queue_order LIMIT ?`).bind(kind ?? null, kind ?? null, excludeKind ?? null, excludeKind ?? null, limit).all();
+  return results.map(({ payload, active_articles }) => {
+    const event = JSON.parse(payload);
+    return active_articles === null ? event : { ...event, articles: JSON.parse(active_articles) };
+  });
 }
 
 export async function ackLayoutEvent(bindings, eventId) {

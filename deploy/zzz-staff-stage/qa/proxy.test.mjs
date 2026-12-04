@@ -141,7 +141,7 @@ test("Printing departments can edit the catalog and only Box can review layouts"
     layoutService(method, query, payload) {
       const { action, department, view, q } = Object.fromEntries(new URLSearchParams(query));
       calls.push({ method, action, department, view, q, payload });
-      if (view === "capabilities") return Response.json({ ok: true, canRegisterApproved: true, registerApprovedOptions });
+      if (view === "capabilities") return Response.json({ ok: true, canDeleteLayout: true, canRegisterApproved: true, registerApprovedOptions });
       if (view === "register-options") return Response.json({
         ok: true, article: new URLSearchParams(query).get("article"), options: [{ extension: "CP", unit: "roll" }],
       });
@@ -198,14 +198,14 @@ test("Printing departments can edit the catalog and only Box can review layouts"
   assert.deepEqual(calls[0], { method: "GET", action: "printing-catalog", department: "box", view: "catalog", q: "AA01", payload: undefined });
   const both = { cookie: printCookie("box") + "; " + main };
   assert.deepEqual(JSON.parse((await call(endpoint, "GET", both)).body),
-    { ok: true, role: "reviewer", canRegisterApproved: true, registerApprovedOptions });
+    { ok: true, role: "reviewer", canDeleteLayout: true, canRegisterApproved: true, registerApprovedOptions });
   assert.equal((await call(endpoint, "POST", { ...headers, ...both, origin: "https://zzz:8671" }, '{"action":"approve"}')).status, 403);
   assert.equal((await call(endpoint, "POST", { ...headers, ...both }, '{"action":"approve"}')).status, 200);
   assert.deepEqual(workerActions, ["approve"]);
   assert.equal(calls.length, 18);
   const managerAndBox = { cookie: manager + "; " + printCookie("box") };
   assert.deepEqual(JSON.parse((await call(endpoint, "GET", managerAndBox)).body),
-    { ok: true, role: "reviewer", canCreate: true, canReview: true, canRegisterApproved: true, registerApprovedOptions });
+    { ok: true, role: "reviewer", canCreate: true, canReview: true, canDeleteLayout: true, canRegisterApproved: true, registerApprovedOptions });
   assert.equal((await call(endpoint, "POST", { ...headers, ...managerAndBox }, '{"action":"return"}')).status, 200);
   assert.deepEqual(calls.at(-1), { method: "POST", action: "printing-catalog", department: "box",
     view: "", q: "", payload: { action: "return" } });
@@ -224,6 +224,17 @@ test("Printing departments can edit the catalog and only Box can review layouts"
   assert.deepEqual(calls.at(-1), { method: "POST", action: "printing-catalog", department: "box",
     view: "", q: "", payload: register });
   assert.equal(reconciliations, 5);
+
+  const deletion = { action: "delete-layout", article: "AA01", extension: "CP", expectedRevision: 7 };
+  const beforeDeletionCalls = calls.length;
+  for (const cookie of [undefined, manager, printCookie("roll"), printCookie("cutter")]) {
+    const response = await call(endpoint, "POST", { ...headers, ...(cookie && { cookie }) }, JSON.stringify(deletion));
+    assert.ok([401, 403].includes(response.status));
+  }
+  assert.equal(calls.length, beforeDeletionCalls);
+  assert.equal((await call(endpoint, "POST", { ...headers, ...managerAndBox }, JSON.stringify(deletion))).status, 200);
+  assert.deepEqual(calls.at(-1), { method: "POST", action: "printing-catalog", department: "box",
+    view: "", q: "", payload: deletion });
 });
 
 test("layout employee authentication uses its own cookie and retains the Printing origin check", async t => {

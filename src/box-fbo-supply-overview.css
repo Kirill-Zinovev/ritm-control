@@ -79,16 +79,16 @@
 .fbo-supply-article-table table { min-width: 340px; }
 .fbo-supply-article-table th, .fbo-supply-article-table td { padding: 9px; }
 
-:root[data-ritm-theme="dark"] .fbo-supply-card { background: var(--surface-muted); }
-:root[data-ritm-theme="dark"] .fbo-supply-material progress {
+:root[data-ritm-theme^="dark"] .fbo-supply-card { background: var(--surface-muted); }
+:root[data-ritm-theme^="dark"] .fbo-supply-material progress {
   --fbo-progress-color: var(--focus-ring);
   --fbo-progress-track: var(--primary-soft);
 }
-:root[data-ritm-theme="dark"] .fbo-supply-material--pet progress {
+:root[data-ritm-theme^="dark"] .fbo-supply-material--pet progress {
   --fbo-progress-color: var(--success);
   --fbo-progress-track: var(--success-bg);
 }
-:root[data-ritm-theme="dark"] .fbo-supply-overage { color: var(--danger); }
+:root[data-ritm-theme^="dark"] .fbo-supply-overage { color: var(--danger); }
 
 @media (max-width: 1050px) {
   .fbo-supply-strip { grid-template-columns: 1fr auto; }

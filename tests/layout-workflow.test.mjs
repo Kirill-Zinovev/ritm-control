@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
-import { ackLayoutEvent, applyLayoutAction, createLayoutRequests, importLayoutRegistry, installLayoutWorkflow,
-  lookupApprovedLayouts, readLayoutEvents, readLayoutWorkflow } from "../worker/cloud/layout-workflow.js";
+import { ackLayoutEvent, applyLayoutAction, createLayoutRequests, deleteLayoutEntry, importLayoutRegistry, installLayoutWorkflow,
+  lookupApprovedLayouts, readLayoutEvents, readLayoutWorkflow, registerApprovedLayout } from "../worker/cloud/layout-workflow.js";
+import { setLayoutAvailability } from "../worker/cloud/layoutCatalogAvailability.js";
 
 const source = { kind: "supply", id: "shipment:01", name: "ОЗОН Москва" };
 const pair = { article: "AB0001.A0179", extension: "CBI" };
@@ -113,6 +114,70 @@ test("Сбой записи уведомления оставляет макет
   const accepted = await applyLayoutAction(env, approval, reviewer);
   assert.equal(accepted.eventId, "approval");
   assert.equal((await readLayoutEvents(env)).filter(event => event.kind === "approved").length, 1);
+});
+
+test("Проверяющий удаляет только точную пару и сохраняет историю, источники и остальные уведомления", async t => {
+  const env = await setup(t);
+  const neighbor = { ...pair, extension: "D" };
+  await request(env, "mixed-request", [roll, { ...neighbor, department: "box" }]);
+  await importLayoutRegistry(env, { rows: [{ article: pair.article, rollMultiple: 10 }] }, manager);
+  await applyLayoutAction(env, { ...pair, action: "handoff", expectedRevision: 1, requestId: "before-delete-review" },
+    { ...designer, findFile: async () => ({ found: true, path: file }) });
+  await applyLayoutAction(env, { ...pair, action: "approve", expectedRevision: 2, requestId: "before-delete-approval", rollMultiple: 5 }, reviewer);
+  await setLayoutAvailability(env, { ...pair, expectedAvailabilityRevision: 0, disabled: true, reason: "QA причина" }, reviewer.actor);
+  const remove = { ...pair, requestId: "delete-one", expectedRevision: 3 };
+  await assert.rejects(deleteLayoutEntry(env, remove, manager), { status: 403 });
+  await assert.rejects(deleteLayoutEntry(env, { ...remove, extension: undefined }, reviewer), { status: 400 });
+  await assert.rejects(deleteLayoutEntry(env, { ...remove, expectedRevision: 2 }, reviewer), { status: 409 });
+  const eventHistory = (await env.DB.prepare("SELECT id,payload,acknowledged_at FROM ritm_layout_events ORDER BY id").all()).results;
+  const deleted = { ...pair, deleted: true };
+  assert.deepEqual(await Promise.all([deleteLayoutEntry(env, remove, reviewer), deleteLayoutEntry(env, remove, reviewer)]), [deleted, deleted]);
+  const archived = await env.DB.prepare("SELECT snapshot,deleted_by FROM ritm_layout_deletions WHERE command_id=?").bind(remove.requestId).first();
+  assert.equal(archived.deleted_by, reviewer.actor.name);
+  const history = JSON.parse(archived.snapshot);
+  assert.equal(history.filePath, file);
+  assert.equal(history.rollMultiple, 5);
+  assert.deepEqual(history.sources, [{ ...source, department: "roll" }]);
+  assert.deepEqual(history.availability.map(row => [row.revision, row.disabled, row.reason]), [[1, 1, "QA причина"]]);
+  assert.deepEqual((await env.DB.prepare("SELECT id,payload,acknowledged_at FROM ritm_layout_events ORDER BY id").all()).results, eventHistory);
+  assert.deepEqual((await readLayoutEvents(env)).map(event => [event.id, event.articles]), [["mixed-request", [neighbor]]]);
+  assert.deepEqual((await readLayoutWorkflow(env)).tasks.map(row => row.extension), [neighbor.extension]);
+  const [removed, legacy] = await lookupApprovedLayouts(env, [pair, { ...pair, extension: "" }]);
+  assert.deepEqual([removed.task, removed.approved, removed.deletedRevision], [null, null, 3]);
+  assert.equal(legacy.approved.rollMultiple, 10);
+  assert.equal((await importLayoutRegistry(env, { rows: [{ ...pair, rollMultiple: 17 }] }, manager)).changed, 0);
+
+  const { task } = await registerApprovedLayout(env, { ...pair, rollMultiple: 8 }, reviewer);
+  assert.equal(task.revision, 4);
+  assert.equal(task.filePath, null);
+  assert.equal(task.registeredApproved, true);
+  assert.deepEqual(await deleteLayoutEntry(env, remove, reviewer), deleted);
+  await assert.rejects(deleteLayoutEntry(env, { ...remove, requestId: "stale-delete" }, reviewer), { status: 409 });
+  assert.equal((await lookupApprovedLayouts(env, [pair]))[0].approved.revision, 4);
+  assert.deepEqual((await readLayoutEvents(env)).map(event => event.articles), [[neighbor]]);
+});
+
+test("Ошибка удаления откатывает архив, квитанцию и очередь, а старый автоматический запрос макет не воскрешает", async t => {
+  const env = await setup(t);
+  await request(env, "original-request");
+  const removal = { ...pair, requestId: "delete-after-fault", expectedRevision: 1 };
+  env.DB.db.exec(`CREATE TRIGGER reject_layout_delete BEFORE DELETE ON ritm_layout_workflow
+    BEGIN SELECT raise(ABORT,'fixture delete unavailable'); END`);
+  await assert.rejects(deleteLayoutEntry(env, removal, reviewer), /fixture delete unavailable/);
+  assert.equal((await readLayoutWorkflow(env)).tasks.length, 1);
+  assert.equal((await readLayoutEvents(env)).length, 1);
+  assert.equal(await env.DB.prepare("SELECT 1 FROM ritm_layout_deletions").first(), null);
+  assert.equal(await env.DB.prepare("SELECT 1 FROM ritm_layout_commands WHERE id=?").bind(removal.requestId).first(), null);
+  env.DB.db.exec("DROP TRIGGER reject_layout_delete");
+  await deleteLayoutEntry(env, removal, reviewer);
+  const old = await createLayoutRequests(env, { requestId: "automatic-retry", source, rows: [roll] },
+    { ...manager, queuedAt: "2000-01-01T00:00:00.000Z" });
+  assert.deepEqual(old, { created: 0, linked: 0, eventId: null });
+  assert.equal((await readLayoutWorkflow(env)).tasks.length, 0);
+  await request(env, "new-after-delete");
+  const [created] = (await readLayoutWorkflow(env)).tasks;
+  assert.deepEqual([created.revision, created.handedOffAt, created.approvedAt], [2, null, null]);
+  assert.deepEqual((await readLayoutEvents(env)).map(event => event.id), ["new-after-delete"]);
 });
 
 test("Поздний импорт не замещает вручную заведённый вариант и возвращает точные или исторические данные", async t => {

@@ -1,6 +1,6 @@
 import { CloudError } from "./access.js";
 import { printExtensionPattern } from "../../shared/productionRouting.js";
-import { field, invalid, layoutDb, layoutPair, multiple, sourcesSql, taskFrom, workflowDatesSql } from "./layout-workflow-store.js";
+import { deletedLayoutRevisionSql, field, invalid, layoutDb, layoutPair, multiple, sourcesSql, taskFrom, workflowDatesSql } from "./layout-workflow-store.js";
 export { installLayoutWorkflow, readLayoutWorkflow, lookupApprovedLayouts, readLayoutEvents, ackLayoutEvent } from "./layout-workflow-store.js";
 
 function requireActor(actor, role) {
@@ -60,7 +60,7 @@ function uniqueRows(entries, limit, normalize) {
   return [...unique.entries()].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([,row]) => row);
 }
 
-export async function createLayoutRequests(bindings, input, { actor } = {}) {
+export async function createLayoutRequests(bindings, input, { actor, queuedAt = null } = {}) {
   const db = layoutDb(bindings);
   const manager = requireActor(actor, "manager");
   const id = field(input?.requestId, 240, "Идентификатор запроса");
@@ -78,15 +78,21 @@ export async function createLayoutRequests(bindings, input, { actor } = {}) {
   // same variant retain their own links, including when a request is retried.
   const create = db.prepare(`INSERT INTO ritm_layout_workflow
     (article,extension,status,source,revision,updated_at,updated_by,created_command,last_command)
-    SELECT DISTINCT value->>'$.article',value->>'$.extension','designer','manual',1,?,?,?,?
+    SELECT DISTINCT value->>'$.article',value->>'$.extension','designer','manual',
+      ${deletedLayoutRevisionSql("j.value->>'$.article'", "j.value->>'$.extension'")}+1,?,?,?,?
     FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM ritm_layout_workflow w
-      WHERE w.article=j.value->>'$.article' AND w.extension='' AND w.status='approved')
-    ON CONFLICT(article,extension) DO NOTHING`).bind(now, manager.name, id, id, data);
+      WHERE w.article=j.value->>'$.article' AND w.extension='' AND w.status='approved'
+        AND ${deletedLayoutRevisionSql("j.value->>'$.article'", "j.value->>'$.extension'")}=0)
+      AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM ritm_layout_deletions d WHERE d.article=j.value->>'$.article'
+        AND d.extension=j.value->>'$.extension' AND d.deleted_at>=?))
+    ON CONFLICT(article,extension) DO NOTHING`).bind(now, manager.name, id, id, data, queuedAt, queuedAt);
   const link = db.prepare(`INSERT INTO ritm_layout_sources(article,extension,kind,source_id,name,department,added_command)
     SELECT w.article,w.extension,?,?,?,value->>'$.department',? FROM json_each(?) j
     JOIN ritm_layout_workflow w ON w.article=j.value->>'$.article' AND w.extension=j.value->>'$.extension'
     WHERE w.source='manual' AND (? <> 'standalone' OR w.status <> 'approved')
-    ON CONFLICT DO NOTHING`).bind(source.kind, source.id, source.name, id, data, source.kind);
+      AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM ritm_layout_deletions d WHERE d.article=w.article
+        AND d.extension=w.extension AND d.deleted_at>=?))
+    ON CONFLICT DO NOTHING`).bind(source.kind, source.id, source.name, id, data, source.kind, queuedAt, queuedAt);
   const event = db.prepare(`INSERT INTO ritm_layout_events(id,kind,created_at,payload)
     SELECT ?,'request',?,json_object('id',?,'kind','request','createdAt',?,'source',json(?),
       'articles',json_group_array(json_object('article',article,'extension',extension)),
@@ -133,6 +139,51 @@ function taskReader(db, article) {
     FROM ritm_layout_workflow w WHERE article=? AND extension=?`).bind(article, extension).first();
 }
 
+export async function deleteLayoutEntry(bindings, input, { actor } = {}) {
+  const db = layoutDb(bindings);
+  const reviewer = requireActor(actor, "reviewer");
+  const id = field(input?.requestId, 240, "Идентификатор запроса");
+  const revision = input.expectedRevision;
+  if (typeof input.extension !== "string" || !Number.isSafeInteger(revision) || revision < 1)
+    invalid("Проверьте расширение и версию записи.");
+  const { article, extension } = layoutPair(input, true);
+  const intent = JSON.stringify(["delete-layout", reviewer.id, article, extension, revision]);
+  const saved = await receipt(db, id, intent);
+  if (saved) return saved;
+  const readTask = () => taskReader(db, article)(extension);
+  const before = await readTask();
+  if (!before) {
+    const concurrent = await receipt(db, id, intent);
+    if (concurrent) return concurrent;
+    throw new CloudError("layout_not_found", "Запись макета не найдена. Обновите список.", 404);
+  }
+  if (before.revision !== revision) throw conflict();
+
+  const availableHistory = `(SELECT json_group_array(json_object('revision',a.revision,'disabled',a.disabled,
+    'reason',a.reason,'changedAt',a.changed_at,'changedBy',a.changed_by,'changedActorId',a.changed_actor_id))
+    FROM (SELECT * FROM ritm_layout_availability WHERE article=w.article AND extension=w.extension ORDER BY revision) a)`;
+  // Source links can grow without a workflow revision change. Snapshot the links
+  // and availability history inside the transaction that removes the live pair.
+  const snapshot = { ...taskFrom(before), createdCommand: before.created_command, lastCommand: before.last_command };
+  const archive = db.prepare(`INSERT INTO ritm_layout_deletions(article,extension,revision,command_id,deleted_at,deleted_by,snapshot)
+    SELECT w.article,w.extension,w.revision,?,?,?,json_set(?, '$.sources', json(${sourcesSql}),
+      '$.availability', json(${availableHistory}))
+    FROM ritm_layout_workflow w WHERE w.article=? AND w.extension=? AND w.revision=?`)
+    .bind(id, new Date().toISOString(), reviewer.name, JSON.stringify(snapshot), article, extension, revision);
+  const result = { deleted: true, article, extension };
+  const record = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result) VALUES(?,?,(
+    SELECT ? FROM ritm_layout_deletions WHERE command_id=?))`).bind(id, intent, JSON.stringify(result), id);
+  const retire = db.prepare(`INSERT OR IGNORE INTO ritm_layout_deleted_event_rows(event_id,article,extension)
+    SELECT e.id,a.value->>'$.article',a.value->>'$.extension' FROM ritm_layout_workflow w
+    JOIN ritm_layout_events e ON true JOIN json_each(e.payload,'$.articles') a ON true
+    WHERE w.article=? AND w.extension=? AND w.revision=? AND a.value->>'$.article'=w.article
+      AND (a.value->>'$.extension'=w.extension OR (e.id=w.created_command AND a.value->>'$.extension'=''))`)
+    .bind(article, extension, revision);
+  const remove = ["ritm_layout_availability", "ritm_layout_sources", "ritm_layout_workflow"].map(table =>
+    db.prepare(`DELETE FROM ${table} WHERE article=? AND extension=?`).bind(article, extension));
+  return execute(db, id, intent, [archive, record, retire, ...remove], async () => (await readTask())?.revision === revision);
+}
+
 function transitionEvent(db, id, kind, now, article, extension) {
   const details = kind === "approved" ? "'rollMultiple',w.roll_multiple,'xeroxMultiple',w.xerox_multiple"
     : "'comment',w.comment,'filePath',w.file_path";
@@ -148,21 +199,24 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
   const { article } = before;
   const target = await readTask(extension);
   const base = target || before;
+  const readPast = async () => (await db.prepare(`SELECT ${deletedLayoutRevisionSql("?", "?")} AS revision`)
+    .bind(article, extension).first()).revision;
+  const past = target ? 0 : await readPast();
   const transfers = !target || target.status === "designer";
   const sources = new Map([...taskFrom(before).sources, ...taskFrom(base).sources]
     .map(source => [JSON.stringify([source.kind, source.id, source.department || ""]), source]));
   const joined = [...sources.keys()].sort().map(key => sources.get(key));
   const row = { ...base, sources: JSON.stringify(joined) };
   if (transfers) Object.assign(row, {
-    extension, status: "review", revision: base.revision + 1,
+    extension, status: "review", revision: Math.max(base.revision, past) + 1,
     roll_multiple: roll ?? base.roll_multiple, xerox_multiple: xerox ?? base.xerox_multiple,
     file_path: path, handed_off_at: now, updated_at: now, updated_by: person.name,
   });
   const result = { task: taskFrom(row), eventId: transfers ? id : null, ...(transfers ? {} : { reused: true }) };
   const targetSql = target
     ? "EXISTS (SELECT 1 FROM ritm_layout_workflow WHERE article=? AND extension=? AND status=? AND revision=?)"
-    : "NOT EXISTS (SELECT 1 FROM ritm_layout_workflow WHERE article=? AND extension=?)";
-  const targetArgs = target ? [article, extension, target.status, target.revision] : [article, extension];
+    : `NOT EXISTS (SELECT 1 FROM ritm_layout_workflow WHERE article=? AND extension=?) AND ${deletedLayoutRevisionSql("?", "?")}=?`;
+  const targetArgs = target ? [article, extension, target.status, target.revision] : [article, extension, article, extension, past];
   // The receipt reserves both row versions. A failed reserve aborts the entire rename.
   const reserve = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result)
     VALUES(?,?,(SELECT ? WHERE EXISTS (SELECT 1 FROM ritm_layout_workflow
@@ -193,7 +247,7 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
   return execute(db, id, intent, statements, async () => {
     const [current, exact] = await Promise.all([readTask(""), readTask(extension)]);
     return current?.status === "designer" && current.revision === before.revision &&
-      (target ? exact?.revision === target.revision && exact?.status === target.status : !exact);
+      (target ? exact?.revision === target.revision && exact?.status === target.status : !exact && await readPast() === past);
   });
 }
 
@@ -324,18 +378,20 @@ export async function registerApprovedLayout(bindings, input, { actor } = {}) {
     roll_multiple: roll, xerox_multiple: xerox, file_path: null, comment: null, comment_by: null,
     approved_at: now, updated_at: now, updated_by: reviewer.name, registered_approved: 1 });
   const intent = JSON.stringify(["register-approved", reviewer.id, article, extension, roll, xerox]);
-  const existing = "SELECT status FROM ritm_layout_workflow WHERE article=? AND extension IN (?,'')";
+  const existing = `SELECT status FROM ritm_layout_workflow WHERE article=? AND
+    (extension=? OR (extension='' AND ${deletedLayoutRevisionSql("?", "?")}=0))`;
+  const existingArgs = [article, extension, article, extension];
   const create = db.prepare(`INSERT INTO ritm_layout_workflow
     (article,extension,status,source,revision,roll_multiple,xerox_multiple,updated_at,updated_by,created_command,last_command)
-    SELECT ?,?,'approved','manual',1,?,?,?,?,?,? WHERE NOT EXISTS (${existing})`)
-    .bind(article, extension, roll, xerox, now, reviewer.name, id, id, article, extension);
+    SELECT ?,?,'approved','manual',${deletedLayoutRevisionSql("?", "?")}+1,?,?,?,?,?,? WHERE NOT EXISTS (${existing})`)
+    .bind(article, extension, article, extension, roll, xerox, now, reviewer.name, id, id, ...existingArgs);
   const record = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result)
-    SELECT ?,?,? FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?`)
+    SELECT ?,?,json_set(?, '$.task.revision', revision) FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?`)
     .bind(id, intent, JSON.stringify({ task }), article, extension, id);
   const [created] = await db.batch([create, record]);
-  if (created.meta.changes === 1) return { task };
+  if (created.meta.changes === 1) return receipt(db, id, intent);
 
-  const { results } = await db.prepare(existing).bind(article, extension).all();
+  const { results } = await db.prepare(existing).bind(...existingArgs).all();
   if (results.some(row => row.status !== "approved"))
     throw new CloudError("layout_active_task", "По этому макету уже есть незавершённое задание. Завершите проверку в нём.", 409);
   if (results.length)
@@ -354,7 +410,8 @@ export async function importLayoutRegistry(bindings, { rows }, { actor } = {}) {
     statements.push(db.prepare(`INSERT INTO ritm_layout_workflow
       (article,extension,status,source,revision,roll_multiple,xerox_multiple,updated_at,updated_by)
       SELECT value->>'$.article',value->>'$.extension','approved','import',1,
-        value->>'$.rollMultiple',value->>'$.xeroxMultiple',?,? FROM json_each(?) WHERE true
+        value->>'$.rollMultiple',value->>'$.xeroxMultiple',?,? FROM json_each(?) j
+      WHERE ${deletedLayoutRevisionSql("j.value->>'$.article'", "j.value->>'$.extension'")}=0
       ON CONFLICT(article,extension) DO UPDATE SET
         roll_multiple=coalesce(ritm_layout_workflow.roll_multiple,excluded.roll_multiple),
         xerox_multiple=coalesce(ritm_layout_workflow.xerox_multiple,excluded.xerox_multiple),

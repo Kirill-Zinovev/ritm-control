@@ -325,7 +325,7 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
   if (req.method === "POST") {
     try { update = JSON.parse(new TextDecoder().decode(wire.body)); } catch { /* Upstream handles invalid data. */ }
   }
-  const review = ["approve", "return"].includes(update?.action);
+  const review = ["approve", "return", "delete-layout"].includes(update?.action);
   const registration = update?.action === "register-approved" ||
     (req.method === "GET" && ["capabilities", "register-options"].includes(view));
   const signedCatalogRequest = (department, catalogView = view) => {
@@ -360,6 +360,7 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
             ...(workspace.role === "observer" && { role: "reviewer", canReview: true }),
             ...(capabilities?.canRegisterApproved === true && { canRegisterApproved: true,
               registerApprovedOptions: capabilities.registerApprovedOptions }),
+            ...(capabilities?.canDeleteLayout === true && { canDeleteLayout: true }),
           });
         }
       }

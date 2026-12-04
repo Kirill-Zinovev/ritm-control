@@ -9,7 +9,7 @@ import { readLocalStockLists } from "./localStocks.js";
 import { handoffLayoutBatch } from "./layoutBatchReview.js";
 import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, layoutPair } from "./layout-workflow-store.js";
 import {
-  applyLayoutAction, createLayoutRequests, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
+  applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
   lookupApprovedLayouts, readLayoutWorkflow, registerApprovedLayout,
 } from "./layout-workflow.js";
 
@@ -118,17 +118,25 @@ function idempotencyKey(...values) {
 const layoutActionId = (actor, input) =>
   idempotencyKey(actor.id, input.action, input.article, input.extension, input.expectedRevision);
 
-export async function requestSourceLayouts(bindings, store, kind, id, actor) {
+const layoutRequestKeys = (pairs, states) => {
+  const deleted = new Map(states.filter(row => row.deletedRevision > 0).map(row => [pairKey(row), row.deletedRevision]));
+  return pairs.map(pair => {
+    const revision = deleted.get(pairKey(pair));
+    return revision ? JSON.stringify([pair.article, pair.extension, revision]) : pairKey(pair);
+  }).sort();
+};
+
+export async function requestSourceLayouts(bindings, store, kind, id, actor, { queuedAt } = {}) {
   const { source, rows } = await sourceRows(store, bindings, kind, id);
   const candidates = rowsFor(rows);
-  const disabled = new Set((await lookupApprovedLayouts(bindings, candidates))
-    .filter(row => row.disabled).map(pairKey));
+  const states = await lookupApprovedLayouts(bindings, candidates);
+  const disabled = new Set(states.filter(row => row.disabled).map(pairKey));
   const needs = candidates.filter(row => !disabled.has(pairKey(row)));
   if (!needs.length) return;
   await createLayoutRequests(bindings, {
-    requestId: idempotencyKey(actor.id, source.kind, source.id, needs.map(pairKey).sort()),
+    requestId: idempotencyKey(actor.id, source.kind, source.id, layoutRequestKeys(needs, states)),
     source, rows: needs,
-  }, { actor: { ...actor, role: "manager" } });
+  }, { actor: { ...actor, role: "manager" }, queuedAt });
 }
 
 export async function reconcileLayoutIntake(bindings, store) {
@@ -137,7 +145,11 @@ export async function reconcileLayoutIntake(bindings, store) {
   const done = [];
   for (const row of pending) {
     try {
-      await requestSourceLayouts(bindings, store, row.sourceKind, row.sourceId, { id: "local-layout-intake", name: "РИТМ" });
+      const saved = await store.db.prepare("SELECT created_at FROM cloud_operations WHERE kind='layout-intake' AND id=?")
+        .bind(row.id).first();
+      if (!saved) continue;
+      await requestSourceLayouts(bindings, store, row.sourceKind, row.sourceId, { id: "local-layout-intake", name: "РИТМ" },
+        { queuedAt: saved.created_at });
       done.push(row);
     } catch (error) {
       if (error?.code === "layout_source_missing") done.push(row);
@@ -247,7 +259,7 @@ async function createStandaloneLayout(bindings, input, actor, fetcher) {
   if (before.task) return { ok: true, created: false, task: before.task };
   const id = idempotencyKey("standalone", pair.article, pair.extension);
   const result = await createLayoutRequests(bindings, {
-    requestId: idempotencyKey("standalone-create", actor.id, id),
+    requestId: idempotencyKey("standalone-create", actor.id, id, ...(before.deletedRevision ? [before.deletedRevision] : [])),
     source: { id, kind: "standalone", name: "Без поставки" },
     rows: [pair],
   }, { actor: { ...actor, role: "manager" } });
@@ -299,7 +311,7 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
       approved: approvedPairs(prior).filter(pair => !attachedBefore.has(pairKey(pair))), skipped,
       source: existing.length ? source : null };
   const { created } = await createLayoutRequests(bindings, {
-    requestId: idempotencyKey("standalone-batch-create", id, pairs.map(pairKey).sort()), source, rows: pairs,
+    requestId: idempotencyKey("standalone-batch-create", id, layoutRequestKeys(pairs, prior)), source, rows: pairs,
   }, { actor: { ...actor, role: "manager" } });
   const state = await lookupApprovedLayouts(bindings, pairs);
   const tasks = state.filter(row => row.task?.sources
@@ -323,6 +335,11 @@ async function editLayoutCatalog(bindings, input, actor) {
 }
 
 async function applyLocalLayoutAction(bindings, store, input, actor) {
+  if (input.action === "delete-layout") {
+    const pair = layoutPair(input, true);
+    const requestId = layoutActionId(actor, { ...input, ...pair });
+    return { ok: true, ...await deleteLayoutEntry(bindings, { ...input, requestId }, { actor }) };
+  }
   if (input.action === "approve" && actor.role === "reviewer") {
     const [current] = await lookupApprovedLayouts(bindings, [input]);
     if (current.task?.status === "review" && current.task.revision === input.expectedRevision) {
@@ -361,10 +378,10 @@ export async function printingLayoutCatalog({ bindings, store, url, input, fetch
     throw new CloudError("layout_employee_required", "Войдите на участок Печати.", 403);
   const canReview = department === "box";
   const actor = { id: "printing:" + department, name: printCatalogEditors[department], role: canReview ? "reviewer" : "observer" };
-  const capabilities = { canRegisterApproved: canReview,
+  const capabilities = { canRegisterApproved: canReview, canDeleteLayout: canReview,
     ...(canReview && { registerApprovedOptions }) };
   if (input) {
-    if (canReview && ["approve", "return"].includes(input.action)) return applyLocalLayoutAction(bindings, store, input, actor);
+    if (canReview && ["approve", "return", "delete-layout"].includes(input.action)) return applyLocalLayoutAction(bindings, store, input, actor);
     if (canReview && input.action === "register-approved")
       return { ok: true, ...await registerApprovedLayout(bindings, input, { actor }) };
     return editLayoutCatalog(bindings, input, actor);
@@ -410,6 +427,7 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
     ...await readLayoutWorkspace(bindings, url, actor.role === "manager" ? "observer" : actor.role, fetcher),
     canCreate: true,
     canEditApproved: true,
+    canDeleteLayout: actor.role === "reviewer",
   };
 }
 

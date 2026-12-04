@@ -24,6 +24,74 @@
   --palette-glow: #253957;
 }
 
+:root[data-ritm-theme="dark-graphite"], .main-theme-preview[data-palette="dark-graphite"] {
+  --palette-canvas: #121417;
+  --palette-nav: #171a1e;
+  --palette-paper: #20252b;
+  --palette-paper-muted: #282e35;
+  --palette-paper-hover: #303841;
+  --palette-ink: #f0f3f5;
+  --palette-muted: #c1cbd2;
+  --palette-accent: #516170;
+  --palette-accent-hover: #415160;
+  --palette-link: #d2e0eb;
+  --palette-selected: #313f4b;
+  --palette-line: #3c4651;
+  --palette-line-strong: #71808e;
+  --palette-glow: #303b40;
+}
+
+:root[data-ritm-theme="dark-pine"], .main-theme-preview[data-palette="dark-pine"] {
+  --palette-canvas: #0e1e1b;
+  --palette-nav: #122722;
+  --palette-paper: #19342e;
+  --palette-paper-muted: #224039;
+  --palette-paper-hover: #2c4d43;
+  --palette-ink: #eefbf2;
+  --palette-muted: #badecd;
+  --palette-accent: #23694f;
+  --palette-accent-hover: #1a5944;
+  --palette-link: #a0ebc1;
+  --palette-selected: #294c3e;
+  --palette-line: #355b4e;
+  --palette-line-strong: #5f927e;
+  --palette-glow: #294b41;
+}
+
+:root[data-ritm-theme="dark-plum"], .main-theme-preview[data-palette="dark-plum"] {
+  --palette-canvas: #211729;
+  --palette-nav: #291e35;
+  --palette-paper: #342744;
+  --palette-paper-muted: #3e3150;
+  --palette-paper-hover: #4a3a60;
+  --palette-ink: #fbf3ff;
+  --palette-muted: #e0cce9;
+  --palette-accent: #6b468c;
+  --palette-accent-hover: #5a3978;
+  --palette-link: #e3bdf5;
+  --palette-selected: #503762;
+  --palette-line: #564469;
+  --palette-line-strong: #88709b;
+  --palette-glow: #4d365d;
+}
+
+:root[data-ritm-theme="dark-copper"], .main-theme-preview[data-palette="dark-copper"] {
+  --palette-canvas: #221a17;
+  --palette-nav: #2b211d;
+  --palette-paper: #392b25;
+  --palette-paper-muted: #44342c;
+  --palette-paper-hover: #504035;
+  --palette-ink: #fff4ea;
+  --palette-muted: #e7d0bc;
+  --palette-accent: #805133;
+  --palette-accent-hover: #69402a;
+  --palette-link: #ffd0a5;
+  --palette-selected: #5a4032;
+  --palette-line: #604d43;
+  --palette-line-strong: #987866;
+  --palette-glow: #50382e;
+}
+
 :root[data-ritm-theme="blue"], .main-theme-preview[data-palette="blue"] {
   --palette-canvas: #d7e9fd;
   --palette-nav: #f0f7ff;
@@ -115,7 +183,7 @@
   --page-background: radial-gradient(ellipse at 72% 0, var(--palette-glow), transparent 63%), var(--bg);
 }
 
-:root[data-ritm-theme="dark"] {
+:root[data-ritm-theme^="dark"] {
   color-scheme: dark;
   --success: #8ce2b3;
   --success-bg: #1c3e36;
@@ -156,7 +224,7 @@
   & :is(.box-fbs-fbo, .box-fbs-totals > div) { background: var(--surface); }
 }
 
-:root[data-ritm-theme="dark"] {
+:root[data-ritm-theme^="dark"] {
   & a:not(.button, .wordmark, .nav-link) { color: var(--palette-link); }
   & .nav-link.active::before { background: var(--palette-link); }
   & .button.danger:not(:disabled) { color: white; background: #a93648; border-color: #a93648; }
@@ -243,7 +311,7 @@
   }
 }
 
-:root[data-ritm-theme="dark"] .assembly-analytics {
+:root[data-ritm-theme^="dark"] .assembly-analytics {
   --assembly-blue: var(--palette-link);
   --assembly-blue-soft: var(--primary-soft);
   --assembly-green: var(--success);
@@ -422,21 +490,21 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--ritm-theme-wallpaper) center / cover no-repeat;
-  opacity: .8;
+  background: var(--ritm-theme-wallpaper) center right / cover no-repeat;
 }
 :root[data-ritm-wallpaper] .ritm-backdrop::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(
-    to bottom,
-    color-mix(in srgb, var(--bg) 88%, transparent),
-    color-mix(in srgb, var(--bg) 69%, transparent) 190px,
-    color-mix(in srgb, var(--bg) 42%, transparent) 100%
-  );
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--bg) 82%, transparent), transparent 260px),
+    linear-gradient(90deg, color-mix(in srgb, var(--bg) 70%, transparent),
+      color-mix(in srgb, var(--bg) 34%, transparent) 63%, color-mix(in srgb, var(--bg) 18%, transparent));
 }
 :root[data-ritm-wallpaper] .ritm-backdrop > svg { visibility: hidden; }
+:root[data-ritm-wallpaper] .app--atmosphere::after,
+:root[data-ritm-wallpaper] .app--atmosphere .sidebar-footer::before { display: none; }
+:root[data-ritm-wallpaper] .app--atmosphere .page-header { padding-inline-end: 0; }
 
 @media (max-width: 600px) {
   .modal-content.main-theme-dialog { inset-inline-end: 16px; }

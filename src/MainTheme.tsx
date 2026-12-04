@@ -13,6 +13,10 @@ const themes = {
   warm: "Тёплая",
   plum: "Сливовая",
   contrast: "Контрастная",
+  "dark-graphite": "Графитовая",
+  "dark-pine": "Тёмная хвоя",
+  "dark-plum": "Тёмная слива",
+  "dark-copper": "Тёмная медь",
 } as const;
 const wallpapers = {
   none: "Без дополнительного фона",

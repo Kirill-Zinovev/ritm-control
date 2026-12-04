@@ -359,6 +359,56 @@ test("batch deactivation is available to Main and signed Printing catalog sessio
   assert.equal(results[1].task.disabledReason, "Устаревший файл");
 });
 
+test("only the reviewer can delete an exact layout and the same standalone request starts a new revision", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: "a".repeat(32) };
+  const origin = "https://zzz:8671";
+  const manager = { id: "manager", role: "owner", displayName: "Владелец QA" };
+  const reviewer = { id: "qc", role: "manager", displayName: "Константин Быков" };
+  const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
+  const main = (principal, input) => localLayoutApi({ bindings, principal, input, url: new URL("/api/layout-workflow", origin) });
+  const signed = (department, input, authorized = true) => cloudApi(new Request(
+    `${origin}/api/layout-workflow-internal?action=printing-catalog&department=${department}`, {
+      method: input ? "POST" : "GET",
+      headers: { "content-type": "application/json", ...(authorized && { authorization: `Bearer ${bindings.RITM_LOCAL_LAYOUT_KEY}` }) },
+      ...(input && { body: JSON.stringify(input) }),
+    }), bindings);
+  const pair = { article: "QA0001.A0001", extension: "CBI" };
+  const create = { ...pair, action: "create-standalone" };
+  assert.equal((await main(manager, create)).task.revision, 1);
+  assert.equal((await main(manager)).canDeleteLayout, false);
+  assert.equal((await main(reviewer)).canDeleteLayout, true);
+  assert.equal((await (await signed("box")).json()).canDeleteLayout, true);
+  const remove = { ...pair, action: "delete-layout", expectedRevision: 1 };
+  await assert.rejects(main(manager, remove), { status: 403 });
+  await assert.rejects(main(designer, remove), { status: 403 });
+  for (const scope of ["roll", "cutter"]) {
+    assert.equal((await (await signed(scope)).json()).canDeleteLayout, false);
+    assert.equal((await signed(scope, { ...remove, department: "box" })).status, 403);
+  }
+  assert.equal((await signed("box", remove, false)).status, 403);
+  const removed = await signed("box", remove);
+  assert.equal(removed.status, 200);
+  assert.deepEqual(await removed.json(), { ok: true, deleted: true, ...pair });
+  assert.equal((await main(manager)).rows.length, 0);
+  assert.deepEqual(await readLayoutEvents(bindings), []);
+  const recreated = await main(manager, create);
+  assert.equal(recreated.created, true);
+  assert.equal(recreated.task.revision, 2);
+  assert.equal((await main(manager, create)).created, false);
+  assert.deepEqual(await (await signed("box", remove)).json(), { ok: true, deleted: true, ...pair });
+  assert.equal((await main(manager)).rows[0].revision, 2);
+  assert.deepEqual((await readLayoutEvents(bindings)).map(event => event.articles), [[pair]]);
+
+  const legacy = { article: "QA0001.A0002", extension: "" };
+  await importLayoutRegistry(bindings, { rows: [{ ...legacy, rollMultiple: 5 }] }, { actor: { ...manager, role: "manager" } });
+  await assert.rejects(main(reviewer, { article: legacy.article, action: "delete-layout", expectedRevision: 1 }), { status: 400 });
+  assert.deepEqual(await main(reviewer, { ...legacy, action: "delete-layout", expectedRevision: 1 }), { ok: true, deleted: true, ...legacy });
+  assert.equal((await readLayoutWorkflow(bindings)).catalog.length, 0);
+});
+
 test("Box registers an already ready design with catalog suggestions and a review audit, without creating work or notifications", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());
