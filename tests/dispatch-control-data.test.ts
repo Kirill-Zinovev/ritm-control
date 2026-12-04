@@ -4,7 +4,9 @@ import {
   buildDispatchPositions,
   buildDispatchRows,
   buildSentDispatchRows,
+  dispatchExportRows,
   dispatchSupplyIds,
+  matchesDispatchStages,
   type DispatchFact,
   type DispatchPosition,
 } from "../src/dispatchControlData";
@@ -40,6 +42,9 @@ test("keeps the send dates of individual cartons separate from the unfinished ba
   const actual = {
     ...fact,
     destination: "OZON Москва 26.11 (1 магазин)",
+    cartons: [
+      { id: "b3", label: "1мос3", qty: 15, state: "closed" as const, prepared: true },
+    ],
     sentCartons: [
       { id: "b1", label: "1мос1", qty: 30, sentAt: "2026-12-01T22:15:00.000Z" },
       { id: "b2", label: "1мос2", qty: 20, sentAt: "2026-12-03T11:50:00.000Z" },
@@ -53,6 +58,11 @@ test("keeps the send dates of individual cartons separate from the unfinished ba
   assert.equal(shipped.sent, 50);
   assert.equal(remaining.remaining, 70);
   assert.deepEqual(shipped.cartons.map(({ sentAt }) => sentAt), actual.sentCartons.map(({ sentAt }) => sentAt));
+  const [unconfirmed] = buildDispatchRows([position], []);
+  const filtered = [remaining, shipped, unconfirmed];
+  assert.deepEqual(dispatchExportRows(filtered, false), [remaining]);
+  assert.deepEqual(dispatchExportRows(filtered, true), [shipped]);
+  assert.deepEqual(remaining.cartons.map(({ label }) => label), ["1мос3"]);
 });
 
 test("deducts sent units only, keeping partially cut, packed and boxed units in the dispatch balance", () => {
@@ -84,6 +94,9 @@ test("deducts sent units only, keeping partially cut, packed and boxed units in 
   assert.equal(row.cutQty, 35);
   assert.equal(row.packQty, 20);
   assert.equal(row.direction, "Москва");
+  assert.equal(matchesDispatchStages(row, ["ready"]), true);
+  assert.equal(matchesDispatchStages(row, ["print", "pack"]), true);
+  assert.equal(matchesDispatchStages(row, ["planned", "print"]), false);
 });
 
 test("keeps known closed cartons ready and removes positions entirely sent", () => {

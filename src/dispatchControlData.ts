@@ -29,6 +29,27 @@ export type DispatchControlRow = {
   readyQty: number;
 };
 
+export function dispatchStageQuantities(row: DispatchControlRow): Record<DispatchStage, number> {
+  return {
+    planned: row.plannedQty,
+    print: row.printQty,
+    cut: row.cutQty,
+    pack: row.packQty,
+    ready: row.readyQty,
+  };
+}
+
+export function matchesDispatchStages(row: DispatchControlRow, selected: readonly DispatchStage[]) {
+  const amounts = dispatchStageQuantities(row);
+  return selected.some((stage) => stage === row.stage || amounts[stage] > 0);
+}
+
+export function dispatchExportRows(rows: DispatchControlRow[], shipped: boolean) {
+  return rows.filter((row) =>
+    shipped ? row.isSent === true : !row.isSent && (row.remaining ?? 0) > 0,
+  );
+}
+
 export type DispatchFact = {
   supplyId: string;
   supplyTitle?: string;

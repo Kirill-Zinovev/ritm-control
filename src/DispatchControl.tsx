@@ -15,7 +15,13 @@ import {
 } from "./icons";
 import type { LivePrinting } from "./livePrinting";
 import { num } from "./model";
-import type { DispatchControlRow, DispatchStage } from "./dispatchControlData";
+import {
+  dispatchExportRows,
+  dispatchStageQuantities,
+  matchesDispatchStages,
+  type DispatchControlRow,
+  type DispatchStage,
+} from "./dispatchControlData";
 import { useDispatchControl } from "./useDispatchControl";
 import "./dispatchControl.css";
 
@@ -43,9 +49,9 @@ const stages = {
 >;
 const stageKeys = Object.keys(stages) as DispatchStage[];
 type StageFilter = DispatchStage | "sent";
-const stageOptions: StageFilter[] = ["sent", ...stageKeys];
+const stageOptions: StageFilter[] = [...stageKeys, "sent"];
 const stageLabel = (stage: StageFilter) =>
-  stage === "sent" ? "Отправка" : stages[stage].label;
+  stage === "sent" ? "Отправлено" : stages[stage].label;
 
 const moscowTime = new Intl.DateTimeFormat("ru-RU", {
   day: "2-digit",
@@ -93,20 +99,10 @@ function initialSupplyFilter(selection: string) {
     : selection.replace(/^shipment:/, "");
 }
 
-function stageAmounts(row: DispatchControlRow) {
-  return {
-    planned: row.plannedQty,
-    print: row.printQty,
-    cut: row.cutQty,
-    pack: row.packQty,
-    ready: row.readyQty,
-  };
-}
-
 function StageCell({ row }: { row: DispatchControlRow }) {
   if (!row.stage) return <span aria-label="Нет данных об этапе">—</span>;
   const { Icon, label } = stages[row.stage];
-  const quantities = stageAmounts(row);
+  const quantities = dispatchStageQuantities(row);
   const parts = stageKeys.filter((stage) => quantities[stage] > 0);
   return (
     <div className="dispatch-control-stage-cell">
@@ -243,8 +239,7 @@ type ExportSnapshot = {
   direction: string;
   checked: string;
   stale: boolean;
-  includeSent: boolean;
-  includeRemaining: boolean;
+  shipped: boolean;
 };
 
 function addDispatchSheet(
@@ -361,29 +356,9 @@ async function exportExcel(
   ]);
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "РИТМ";
-  if (snapshot.includeRemaining) {
-    addDispatchSheet(
-      workbook,
-      rows.filter((row) => !row.isSent),
-      snapshot,
-      false,
-    );
-  }
-  if (snapshot.includeSent) {
-    addDispatchSheet(
-      workbook,
-      rows.filter((row) => row.isSent),
-      snapshot,
-      true,
-    );
-  }
+  addDispatchSheet(workbook, rows, snapshot, snapshot.shipped);
   const direction = snapshot.direction.replace(/[<>:"/\\|?*]/g, "").trim();
-  const category =
-    snapshot.includeSent && snapshot.includeRemaining
-      ? "контроль-отгрузки"
-      : snapshot.includeSent
-        ? "отправленные"
-        : "неотправленные";
+  const category = snapshot.shipped ? "отправленные" : "неотправленные";
   await downloadWorkbook(
     workbook,
     `РИТМ-${category}-${direction || "все-направления"}.xlsx`,
@@ -446,6 +421,7 @@ export function DispatchControl({
   );
   const visible = useMemo(() => {
     const search = normalize(query);
+    const remainingStages = selectedStages.filter((stage) => stage !== "sent");
     return forSupply
       .filter(
         (row) =>
@@ -454,7 +430,7 @@ export function DispatchControl({
           (!selectedStages.length ||
             (row.isSent
               ? includeSent
-              : row.stage !== null && selectedStages.includes(row.stage))) &&
+              : matchesDispatchStages(row, remainingStages))) &&
           (!search ||
             normalize(
               `${row.article} ${row.cartons.map((carton) => carton.label).join(" ")}`,
@@ -469,6 +445,10 @@ export function DispatchControl({
           compare(left.supplyName, right.supplyName),
       );
   }, [forSupply, includeSent, query, selectedStages, store]);
+  const exportRows = dispatchExportRows(visible, shipped);
+  const unconfirmedCount = shipped
+    ? 0
+    : visible.filter((row) => !row.isSent && row.remaining === null).length;
   const totals = visible.reduce(
     (values, row) => {
       if (row.isSent) {
@@ -513,16 +493,15 @@ export function DispatchControl({
       : "Не отправлено";
 
   async function download() {
-    if (!visible.length || !checked || exporting) return;
+    if (!exportRows.length || !checked || exporting) return;
     setExporting(true);
     setExportError("");
     try {
-      await exportExcel(visible, {
+      await exportExcel(exportRows, {
         direction,
         checked,
         stale: hasPrevious,
-        includeSent,
-        includeRemaining,
+        shipped,
       });
     } catch {
       setExportError("Не удалось скачать Excel. Попробуйте ещё раз.");
@@ -611,13 +590,16 @@ export function DispatchControl({
           <button
             type="button"
             className="button primary dispatch-control-download"
-            disabled={!visible.length || !checked || exporting}
+            disabled={!exportRows.length || !checked || exporting}
             onClick={() => void download()}
           >
             <DownloadSimple size={19} aria-hidden="true" />
             <span>
               {exporting ? "Готовим файл…" : "Скачать Excel"}
-              <small>По текущим фильтрам</small>
+              <small>
+                {shipped ? "Отправлено" : "Не отправлено"} ·{" "}
+                {count(exportRows.length, ["позиция", "позиции", "позиций"])}
+              </small>
             </span>
           </button>
         </div>
@@ -641,6 +623,12 @@ export function DispatchControl({
       {exportError && (
         <p className="production-alert" role="alert">
           {exportError}
+        </p>
+      )}
+      {!shipped && checked && unconfirmedCount > 0 && (
+        <p className="dispatch-control-export-note">
+          Перед выгрузкой нужно сверить остаток по{" "}
+          {num(unconfirmedCount)} поз.
         </p>
       )}
       <dl

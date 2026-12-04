@@ -115,6 +115,13 @@
   font-weight: 500;
 }
 
+.dispatch-control-export-note {
+  margin: 0;
+  padding-inline: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .dispatch-control .production-alert {
   align-items: center;
   flex-wrap: wrap;
@@ -598,6 +605,7 @@
   .dispatch-control .dispatch-control-download {
     width: 100%;
     min-width: 0;
+    white-space: normal;
   }
 }
 
