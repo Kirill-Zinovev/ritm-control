@@ -64,7 +64,7 @@ export function recalculateStockReadiness({department, planPieces, xerox=false, 
 
 // Pure preview: caller must re-read and compare fingerprint immediately before
 // writing. No source rows, work history or readiness flags are changed here.
-export function planStockAddition({ destination, lines, catalog, existing, awaitingLayout }) {
+export function planStockAddition({ destination, lines, catalog, existing, awaitingLayout, manualRoutes }) {
   if (!['warehouse', 'urgent'].includes(destination)) throw new Error('Выберите назначение запасов.');
   if (!Array.isArray(lines) || !lines.length || lines.length > 500) throw new Error('Добавьте от 1 до 500 артикулов.');
   const combined = new Map();
@@ -90,7 +90,7 @@ export function planStockAddition({ destination, lines, catalog, existing, await
     }
   }
   // Stocks are OZON-only: an absent OZON machine must not silently use WB.
-  const routed = Array.isArray(catalog) ? routeAssemblyCatalogLines([...combined.values()], catalog, 'OZON', {stock:true, awaitingLayout}) : routeSupplyLines([...combined.values()], 'OZON', {
+  const routed = Array.isArray(catalog) ? routeAssemblyCatalogLines([...combined.values()], catalog, 'OZON', {stock:true, awaitingLayout, manualRoutes}) : routeSupplyLines([...combined.values()], 'OZON', {
     ...catalog, WB: [['Артикул', 'Вид станка по умолчанию']],
   });
   const changes = routed.map(line => {

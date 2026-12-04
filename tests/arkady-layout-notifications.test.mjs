@@ -99,6 +99,28 @@ test("the Arkady outbox delivers distinct private layout cards with links to Pri
   assert.ok(entries.every(({ value }) => value.id.startsWith("layout:") && value.status === "sent"));
 });
 
+test("Arkady skips old out-of-scope requests and keeps explicitly routed new products", async t => {
+  const { bindings, create, send } = await fixture(t);
+  const legacy = { article: "NI0026.A4745", extension: "U3" };
+  const newProduct = { article: "TEST-NEW", extension: "DTF", catalogMissing: true, department: "box" };
+  await create([legacy, newProduct]);
+  const sent = [];
+  const fetcher = async (url, init) => {
+    if (url.endsWith("user.get")) return Response.json({ result: users });
+    if (url.endsWith("message.add")) {
+      sent.push(JSON.parse(init.body));
+      return Response.json({ result: 7 });
+    }
+    throw new Error("Unexpected test request");
+  };
+  const unavailableAssets = { fetch: async () => new Response(null, { status: 404 }) };
+  assert.equal(await send(fetcher, unavailableAssets), 1);
+  assert.equal(sent.length, 1);
+  assert.match(JSON.stringify(sent[0]), /TEST-NEW/u);
+  assert.doesNotMatch(JSON.stringify(sent[0]), /NI0026\.A4745/u);
+  assert.deepEqual(await readLayoutEvents(bindings), []);
+});
+
 test("standalone layout requests and review show only a verified exact CDR name", () => {
   const presentation = layoutNoticePresentation({ kind: "request",
     source: { kind: "standalone", name: "Без поставки" }, articles: [pair] });

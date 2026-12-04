@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { DEPARTMENTS, ProductionSupplyService, routeAssemblyCatalogLines, shipmentMarketplace } from "../../agent/productionSupplies.js";
+import { DEPARTMENTS, ProductionSupplyService, normalizeMissingCatalogRoutes, requireMissingCatalogRoutes, routeAssemblyCatalogLines, shipmentMarketplace } from "../../agent/productionSupplies.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { importedRetirementTargets, productionShipmentId } from "./importedSupplyRetirement.js";
@@ -63,6 +63,16 @@ class LocalSupplyPlan extends ProductionSupplyService {
     this.fetcher = fetcher;
   }
 
+  normalize(input) {
+    const { manualRoutes, ...request } = input || {};
+    const result = super.normalize(request);
+    if (this.bindings.RITM_LOCAL_LAYOUTS !== "true" && manualRoutes !== undefined)
+      throw new CloudError("missing_catalog_route_unavailable", "Ручной выбор доступен при подключённом участке «Макеты».", 409);
+    const routes = normalizeMissingCatalogRoutes(manualRoutes, result.payload.lines);
+    if (routes.length) result.payload.manualRoutes = routes;
+    return result;
+  }
+
   async routedLines(payload) {
     const market = shipmentMarketplace(payload.name);
     if (!market) throw new CloudError("supply_marketplace_unknown", "Укажите в названии поставки OZON или WB.", 400);
@@ -70,9 +80,10 @@ class LocalSupplyPlan extends ProductionSupplyService {
       this.bindings, market, payload.lines.map(line => line.article), this.fetcher,
       { includePhotos: true, includeProductDetails: true },
     );
-    const details = routeAssemblyCatalogLines(payload.lines, entries, payload.name, { stock: true });
+    const manualRoutes = this.bindings.RITM_LOCAL_LAYOUTS === "true" ? payload.manualRoutes || [] : undefined;
+    const details = routeAssemblyCatalogLines(payload.lines, entries, payload.name, { stock: true, manualRoutes });
     const awaitingLayout = await awaitingLayoutLookup(this.bindings, details);
-    return routeAssemblyCatalogLines(payload.lines, entries, payload.name, { awaitingLayout }).map((line, index) => ({
+    return routeAssemblyCatalogLines(payload.lines, entries, payload.name, { awaitingLayout, manualRoutes }).map((line, index) => ({
       ...line,
       ...details[index].stockDetails,
       sheetsInProduct: details[index].sheetsPerUnit || null,
@@ -165,6 +176,7 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
       throw new CloudError("local_production_name_conflict", "Поставка с таким названием уже есть.", 409);
     }
     const lines = await plan.confirmRouting(payload, preview, decisions);
+    requireMissingCatalogRoutes(lines);
     const active = departments.filter(department => lines.some(line => line.department === department));
     const parts = productionParts(active, scope);
     const revision = Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1);
@@ -266,11 +278,12 @@ function localOrder(operation, part, line, index) {
     printingSupplyId: `${part.documentId}:${part.sheetId}`,
     printingPositionId: `${part.sheetId}::${rawUid}:${index + 5}`,
     rawUid, uid: `${part.sheetId}::${rawUid}`, row: index + 5, article: line.article, quantity: line.quantity,
-    machine: line.machine, machineSource: "catalog", sourceMachine: line.machine, extension: line.extension,
+    machine: line.machine, machineSource: line.catalogMissing ? "manual" : "catalog", sourceMachine: line.machine, extension: line.extension,
     productName: line.name || "", photoUrl: line.photoUrl, workspaceLayout: "unknown", workspaceTaken: 0,
     widthM: widthM || null, heightM: heightM || null, sheetsInProduct: line.sheetsInProduct,
     multiplicity: line.rollMultiplicity ?? line.xeroxMultiplicity ?? null,
     ...(line.layoutCheckPending === true && { layoutCheckPending: true }),
+    ...(line.catalogMissing === true && { catalogMissing: true }),
     ...(line.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
     shop: line.store, shopCatalogStatus: line.store ? "matched" : "missing",
     plannedArea: areaKnown ? widthM * heightM * line.sheetsInProduct * line.quantity : 0, areaKnown,

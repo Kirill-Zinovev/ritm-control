@@ -3,10 +3,17 @@ import test from "node:test";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
 import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, localLayoutApi,
+  requestSourceLayouts,
 } from "../worker/cloud/localLayoutWorkflow.js";
-import { createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents } from "../worker/cloud/layout-workflow.js";
+import { createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents, readLayoutWorkflow } from "../worker/cloud/layout-workflow.js";
 import { layoutNoticeLink } from "../worker/cloud/arkadyCards.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
+
+const assemblyCatalog = {
+  RITM_ASSEMBLY_V2_TARGET_URL: "https://assembly-v2.zinovevkirill234.chatgpt.site",
+  RITM_ASSEMBLY_V2_FEED_SECRET: "4".repeat(64),
+};
+const emptyCatalog = async () => Response.json({ ok: true, entries: [] });
 
 test("the confirmed sheet seed and role-scoped layout actions work in the local app", async t => {
   const db = new LocalD1();
@@ -66,6 +73,73 @@ test("layout tables remain gated on the local deployment", async t => {
   await installLayoutWorkflow(DB);
   const preview = { lines: [] };
   assert.equal(await checkLayoutPreview({ DB }, preview), preview);
+});
+
+test("previews and supply requests share the layout extension policy", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  const candidate = (number, extension, extra = {}) => ({
+    article: `ZZ0001.A${String(number).padStart(4, "0")}`, extension, department: "box", ...extra,
+  });
+  const eligible = ["CB", "CBI", "CP", "CPB", "D", "G", "XPA"].map((extension, index) => candidate(index + 1, extension));
+  const missingCard = candidate(8, "U5", { department: "roll", catalogMissing: true });
+  const lines = [...eligible, missingCard, candidate(9, "U3"), candidate(10, "X"), candidate(11, "XPA2"),
+    candidate(12, ""), candidate(13, "CBI", { action: "skip" }), candidate(14, "CBI", { department: "unknown" })];
+  const pairs = rows => rows.map(({ article, extension }) => ({ article, extension }));
+  const preview = await checkLayoutPreview(bindings, { lines });
+  assert.equal(preview.layoutCheck.status, "available");
+  assert.deepEqual(pairs(preview.layoutCheck.missing), pairs([...eligible, missingCard]));
+  assert.deepEqual(await readLayoutEvents(bindings), []);
+
+  const id = "f1827382-97f6-4d4a-924a-618da31b8fce";
+  const supply = { id: `RITM-SUPPLY-${id}`, name: "OZON Москва", parts: [] };
+  const store = { localProductionScope: async () => ({ operations: new Map([[id, {
+    kind: "local-production-supply", value: { id, supply, lines },
+  }]]), meta: () => null }) };
+  await requestSourceLayouts(bindings, store, "supply", supply.id, { id: "manager", name: "Руководитель" });
+  const events = await readLayoutEvents(bindings);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].source.id, supply.id);
+  assert.deepEqual(events[0].articles, pairs([...eligible, missingCard]));
+  const linked = await DB.prepare("SELECT department, source_id FROM ritm_layout_sources WHERE article=? AND extension=?")
+    .bind(missingCard.article, missingCard.extension).first();
+  assert.equal(linked.department, "roll");
+  assert.equal(linked.source_id, supply.id);
+});
+
+test("existing out-of-scope tasks disappear from active views while missing-card requests retain their source", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  const manager = { id: "manager", role: "manager" };
+  const oldSupply = { id: "old-supply", kind: "supply", name: "Предыдущая поставка" };
+  const currentSupply = { id: "current-supply", kind: "supply", name: "Поставка с новым артикулом" };
+  const excluded = { article: "ZZ0066.A0001", extension: "U3", department: "box" };
+  const exception = { article: "ZZ0066.A0002", extension: "U3", department: "box" };
+  const allowed = { article: "ZZ0066.A0003", extension: "CBI", department: "roll" };
+  await createLayoutRequests(bindings, { requestId: "old", source: oldSupply, rows: [excluded, exception, allowed] }, { actor: manager });
+  await createLayoutRequests(bindings, { requestId: "confirmed-missing-card", source: currentSupply,
+    rows: [{ ...exception, catalogMissing: true }] }, { actor: manager });
+  const supply = (source, sheetId) => ({ kind: "local-production-supply", value: { supply: {
+    ...source, parts: [{ documentId: "printing", sheetId }],
+  } } });
+  const store = { localProductionScope: async () => ({ operations: new Map([
+    [oldSupply.id, supply(oldSupply, 100)], [currentSupply.id, supply(currentSupply, 101)],
+  ]), meta: () => null }) };
+
+  const workspace = await localLayoutApi({ bindings, principal: manager, url: new URL("https://zzz:8671/api/layout-workflow") });
+  assert.deepEqual(workspace.rows.map(row => row.article).sort(), [exception.article, allowed.article]);
+  const printing = await layoutPrintingStatuses(bindings, store);
+  assert.deepEqual([...printing.requiredExtensions].sort(), ["CB", "CBI", "CP", "CPB", "D", "G", "XPA"]);
+  assert.deepEqual(printing.rows.map(row => row.article).sort(), [exception.article, allowed.article]);
+  assert.deepEqual(printing.rows.find(row => row.article === exception.article).sources.map(({ id, printingIds }) => ({ id, printingIds })),
+    [{ id: currentSupply.id, printingIds: ["printing:101"] }]);
+  const history = await readLayoutWorkflow(bindings, { source: oldSupply, tasksOnly: true });
+  assert.deepEqual(history.tasks.map(row => row.article).sort(), [excluded.article, exception.article, allowed.article]);
+  assert.equal((await readLayoutEvents(bindings)).length, 1);
 });
 
 test("the office-only Box observer route reads the catalog without accepting writes", async t => {
@@ -166,6 +240,7 @@ test("a standalone batch groups new work and links pending tasks without repeati
   const rows = [first, existing, imported, second, approved, { ...first, article: first.article.toLowerCase(), extension: "d" }];
   const batch = await request(rows);
   assert.equal(batch.created, 2);
+  assert.deepEqual(batch.skipped, []);
   assert.deepEqual(batch.approved, [imported, approved]);
   assert.deepEqual(batch.tasks.map(({ article, extension }) => ({ article, extension })), [first, existing, second]);
   assert.equal(batch.source.kind, "standalone");
@@ -185,7 +260,7 @@ test("a standalone batch groups new work and links pending tasks without repeati
   assert.equal(retry.source.id, batch.source.id);
   assert.equal((await readLayoutEvents(bindings)).length, 2);
   const noWork = await request([approved, imported]);
-  assert.deepEqual(noWork, { ok: true, source: null, tasks: [], created: 0, approved: [approved, imported] });
+  assert.deepEqual(noWork, { ok: true, source: null, tasks: [], created: 0, approved: [approved, imported], skipped: [] });
 
   const third = { article: "ZZ0002.A0005", extension: "D" };
   const fourth = { article: "ZZ0002.A0006", extension: "D" };
@@ -204,6 +279,67 @@ test("a standalone batch groups new work and links pending tasks without repeati
   assert.equal(a.tasks.length + b.tasks.length, 3);
   const newEvents = (await readLayoutEvents(bindings)).filter(event => [a.source.id, b.source.id].includes(event.source.id));
   assert.equal(newEvents.flatMap(event => event.articles).length, 2);
+});
+
+test("standalone requests use confirmed catalog extensions and skip only ineligible known cards", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", ...assemblyCatalog };
+  const principal = { id: "manager", role: "manager" };
+  const article = suffix => `ZZ0070.A${suffix}`;
+  const explicit = { article: article("0001"), extension: "CPB" };
+  const resolved = { article: article("0002"), extension: "CBI" };
+  const wrong = { article: article("0003"), extension: "UD" };
+  const noExtension = { article: article("0004"), extension: "" };
+  const conflicting = { article: article("0005"), extension: "" };
+  const unlisted = { article: article("0006"), extension: "" };
+  const unlistedWithExtension = { article: article("0007"), extension: "MU" };
+  const resolvedDisallowed = { article: article("0008"), extension: "" };
+  const codes = { WB: [[resolved.article, "cbi"], [wrong.article, "CBI"], [noExtension.article, ""],
+    [conflicting.article, "D"], [resolvedDisallowed.article, "U3"]],
+    OZON: [[resolved.article, "CBI"], [conflicting.article, "G"]] };
+  const seen = new Map();
+  const fetcher = async (target, init) => {
+    assert.equal(target, assemblyCatalog.RITM_ASSEMBLY_V2_TARGET_URL + "/api/ritm/production-catalog");
+    assert.equal(init.method, "POST");
+    const { market, articles } = JSON.parse(init.body);
+    seen.set(market, articles);
+    return Response.json({ ok: true, entries: codes[market].filter(([key]) => articles.includes(key))
+      .map(([article, printExtension]) => ({ article, printExtension })) });
+  };
+  const request = input => localLayoutApi({ bindings, fetcher, principal, url: new URL("https://zzz:8671/api/layout-workflow"),
+    input: { action: "create-standalone", ...input } });
+  const batch = await request({ rows: [explicit, { article: resolved.article }, wrong, noExtension, conflicting,
+    unlisted, unlistedWithExtension, resolvedDisallowed] });
+  assert.equal(batch.created, 3);
+  assert.deepEqual([...seen.keys()].sort(), ["OZON", "WB"]);
+  for (const examined of seen.values()) {
+    assert.deepEqual([...examined].sort(), [resolved, wrong, noExtension, conflicting, unlisted, unlistedWithExtension, resolvedDisallowed]
+      .map(row => row.article).sort());
+  }
+  assert.deepEqual(batch.tasks.map(row => row.article).sort(), [explicit, resolved, unlistedWithExtension].map(row => row.article));
+  assert.equal(batch.tasks.find(row => row.article === resolved.article).extension, "CBI");
+  assert.equal(batch.tasks.find(row => row.article === unlistedWithExtension.article).extension, "MU");
+  const skipped = batch.skipped.map(({ article, reason }) => [article, reason]);
+  assert.deepEqual(skipped, [[wrong.article, "disallowed"], [noExtension.article, "extension_unresolved"],
+    [conflicting.article, "extension_unresolved"], [unlisted.article, "extension_required"], [resolvedDisallowed.article, "disallowed"]]);
+  const events = await readLayoutEvents(bindings);
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].articles.map(row => row.article).sort(), batch.tasks.map(row => row.article).sort());
+
+  const single = await request(wrong);
+  assert.deepEqual({ ok: single.ok, created: single.created, task: single.task }, { ok: true, created: false, task: null });
+  assert.equal(single.skipped[0].reason, "disallowed");
+  const singleNew = await request(unlisted);
+  assert.equal(singleNew.task, null);
+  assert.equal(singleNew.skipped[0].reason, "extension_required");
+  const allSkipped = await request({ rows: [wrong, noExtension, unlisted] });
+  assert.equal(allSkipped.source, null);
+  assert.equal(allSkipped.created, 0);
+  assert.deepEqual(allSkipped.tasks, []);
+  assert.equal(allSkipped.skipped.length, 3);
+  assert.equal((await readLayoutEvents(bindings)).length, 1);
 });
 
 test("editing approved registry numbers is exact, audited and independent of the notification queue", async t => {
@@ -242,7 +378,7 @@ test("editing approved registry numbers is exact, audited and independent of the
   assert.deepEqual(await readLayoutEvents(bindings), []);
 });
 
-test("article-only jobs preserve their group and dates when a CDR resolves the exact variant", async t => {
+test("existing article-only jobs preserve their group and dates when a CDR resolves the exact variant", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());
   await installLayoutWorkflow(DB);
@@ -251,6 +387,7 @@ test("article-only jobs preserve their group and dates when a CDR resolves the e
   const roots = String.raw`\\ZZZ\печать\Бокс\!НОВЫЙ FBO`;
   const prefix = roots + "\\";
   const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    ...assemblyCatalog,
     RITM_LOCAL_LAYOUT_FILES: { fetch: async (_url, init) => {
       const { article, extension } = JSON.parse(init.body);
       if (article === first && !extension) return Response.json({ found: false, ambiguous: true });
@@ -262,11 +399,12 @@ test("article-only jobs preserve their group and dates when a CDR resolves the e
   const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
   const reviewer = { id: "review", role: "manager", displayName: "Константин Быков" };
   const request = (principal, input) => localLayoutApi({
-    bindings, principal, url: new URL("https://zzz:8671/api/layout-workflow"), input,
+    bindings, principal, url: new URL("https://zzz:8671/api/layout-workflow"), input, fetcher: emptyCatalog,
   });
-  const create = { action: "create-standalone", rows: [{ article: first }, { article: second, extension: "" }] };
-  const batch = await request(manager, create);
-  assert.equal(batch.created, 2);
+  const source = { id: "legacy-group", kind: "standalone", name: "Без поставки" };
+  const legacyRows = [{ article: first }, { article: second, extension: "" }];
+  await createLayoutRequests(bindings, { requestId: "legacy-group-create", source, rows: legacyRows }, { actor: manager });
+  const batch = await readLayoutWorkflow(bindings, { source, tasksOnly: true });
   assert.deepEqual(batch.tasks.map(row => row.extension), ["", ""]);
   const opened = batch.tasks.find(row => row.article === first);
   assert.ok(opened.createdAt);
@@ -278,7 +416,7 @@ test("article-only jobs preserve their group and dates when a CDR resolves the e
   assert.equal(sent.task.status, "review");
   assert.equal(sent.task.createdAt, opened.createdAt);
   assert.ok(sent.task.handedOffAt >= opened.createdAt);
-  assert.equal(sent.task.sources[0].id, batch.source.id);
+  assert.equal(sent.task.sources[0].id, source.id);
   assert.equal((await request(designer, { ...handoff, fileExtension: "d" })).eventId, sent.eventId);
   const bare = await request(designer, { ...handoff, article: second });
   assert.equal(bare.task.fileName, second + ".cdr");
@@ -287,10 +425,8 @@ test("article-only jobs preserve their group and dates when a CDR resolves the e
     action: "approve", article: first, extension: "D", expectedRevision: sent.task.revision, rollMultiple: 5,
   });
   assert.ok(accepted.task.approvedAt >= sent.task.handedOffAt);
-  const retry = await request(manager, { action: "create-standalone", rows: [{ article: second }, { article: first }] });
-  assert.equal(retry.created, 0);
-  assert.equal(retry.source.id, batch.source.id);
-  assert.deepEqual(retry.tasks.map(row => row.extension).sort(), ["", "D"]);
+  const after = await readLayoutWorkflow(bindings, { source, tasksOnly: true });
+  assert.deepEqual(after.tasks.map(row => row.extension).sort(), ["", "D"]);
   assert.deepEqual((await readLayoutEvents(bindings)).map(event => [event.kind, event.articles[0].extension]), [
     ["request", ""], ["review", "D"], ["review", ""],
   ]);
@@ -304,15 +440,18 @@ test("a resolved article links to an existing review and creates no duplicate no
   const article = "GI0001.A0018";
   const path = String.raw`\\ZZZ\печать\Бокс\GI0001.A0018(D).cdr`;
   const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    ...assemblyCatalog,
     RITM_LOCAL_LAYOUT_FILES: { fetch: async () => Response.json({ found: true, extension: "D", path }) } };
   const auth = {
     manager: { id: "manager", role: "manager" },
     designer: { id: "designer", role: "manager", displayName: "Кирилл Хохлов" },
   };
   const request = (actor, input) => localLayoutApi({
-    bindings, url: new URL("https://zzz:8671/api/layout-workflow"), principal: auth[actor], input,
+    bindings, url: new URL("https://zzz:8671/api/layout-workflow"), principal: auth[actor], input, fetcher: emptyCatalog,
   });
-  const generic = await request("manager", { action: "create-standalone", rows: [{ article }] });
+  const generic = { id: "legacy-article-only", kind: "standalone", name: "Без поставки" };
+  await createLayoutRequests(bindings, { requestId: "legacy-article-create", source: generic, rows: [{ article }] },
+    { actor: auth.manager });
   const exact = await request("manager", { action: "create-standalone", rows: [{ article, extension: "D" }] });
   const handoff = { action: "handoff", article, expectedRevision: 1 };
   await request("designer", { ...handoff, extension: "D" });
@@ -320,6 +459,6 @@ test("a resolved article links to an existing review and creates no duplicate no
   assert.equal(merged.reused, true);
   assert.equal(merged.task.status, "review");
   assert.equal(merged.eventId, null);
-  assert.deepEqual(merged.task.sources.map(source => source.id).sort(), [generic.source.id, exact.source.id].sort());
+  assert.deepEqual(merged.task.sources.map(source => source.id).sort(), [generic.id, exact.source.id].sort());
   assert.equal((await readLayoutEvents(bindings)).filter(event => event.kind === "review").length, 1);
 });

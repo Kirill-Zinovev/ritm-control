@@ -3,7 +3,23 @@ import { createServer, request } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
 import { staffHandler } from "../gateway/proxy.mjs";
-import { forwardPrintingLayouts } from "../runtime/staff-runtime.mjs";
+import { forwardPrintingLayouts, printingLayoutBlock } from "../runtime/staff-runtime.mjs";
+
+test("the Printing gate waives legacy layout status only for out-of-policy catalog rows", () => {
+  const requiredExtensions = new Set(["CB", "CBI", "CP", "CPB", "D", "G", "XPA"]);
+  const options = { printed: 0, status: "designer", approved: new Set(), requiredExtensions };
+  const stale = { article: "ZZ0001.A0001", layoutCheckPending: true, taken: 0 };
+  for (const extension of ["U3", "MU", "UD", "DTF", "L"]) {
+    assert.equal(printingLayoutBlock({ ...stale, extension }, options), null);
+    assert.equal(printingLayoutBlock({ ...stale, extension }, { ...options, status: undefined }), null);
+    assert.equal(printingLayoutBlock({ ...stale, extension, catalogMissing: true }, options).error, "layout_pending");
+  }
+  assert.equal(printingLayoutBlock({ ...stale, extension: " cbi " }, options).error, "layout_pending");
+  assert.equal(printingLayoutBlock({ ...stale, extension: "U3" }, { ...options, requiredExtensions: null }).error, "layout_pending");
+  assert.equal(printingLayoutBlock({ ...stale, extension: "U3", layoutMultiplicityPending: true }, options).error,
+    "layout_print_format_pending");
+  assert.equal(printingLayoutBlock({ ...stale, extension: "CBI", taken: 12 }, options), null);
+});
 
 async function openGateway(t,app,port,dispatch) {
   const host = "zzz:" + port;

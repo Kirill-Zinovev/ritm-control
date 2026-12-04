@@ -8,6 +8,7 @@ import { supplyMarketplace } from "./liveSupplyMarketplace";
 import { num } from "./model";
 import { Button } from "./ui";
 import { LayoutPreview, type LayoutCheck } from "./LayoutWorkflow";
+import { MissingCatalogRoute, type CatalogRouteChange } from "./MissingCatalogRoute";
 
 export type RoundingDirection = "down" | "up";
 type Department = "roll" | "box";
@@ -19,6 +20,7 @@ type RoundingChoice = {
 
 export type RoutingLine = {
   article: string;
+  catalogMissing?: boolean;
   extension?: string | null;
   quantity: number;
   machine: string;
@@ -42,7 +44,7 @@ export type RoutingPreview = {
 };
 
 type ReviewLine = RoutingLine & { plannedQuantity: number };
-export type SupplyReviewFilter = "all" | Department | "skipped" | "rounding";
+export type SupplyReviewFilter = "all" | Department | "skipped" | "rounding" | "routing";
 
 export function needsSupplyRounding(line: RoutingLine) {
   return Boolean(line.rounding && !line.roundingDirection);
@@ -213,6 +215,7 @@ export function SupplyRoutingReview({
   onFilterChange,
   onChoose,
   onRecheck,
+  onCatalogRoute,
 }: {
   name: string;
   lines: ReviewLine[];
@@ -223,11 +226,13 @@ export function SupplyRoutingReview({
   onFilterChange: (filter: SupplyReviewFilter) => void;
   onChoose: (article: string, direction: RoundingDirection) => void;
   onRecheck: () => void;
+  onCatalogRoute: (choice: CatalogRouteChange) => void;
 }) {
   const { localProduction } = useCloudAuth();
   const [expanded, setExpanded] = useState(false);
   const skipped = lines.filter(isSkipped);
   const pendingLines = lines.filter(needsSupplyRounding);
+  const missingRoutes = lines.filter(line => line.catalogMissing && !line.department);
   const totals = DEPARTMENTS.map((department) => {
     const planned = lines.filter(
       (line) => line.department === department.id && !isSkipped(line),
@@ -247,6 +252,9 @@ export function SupplyRoutingReview({
   );
   const filters = [
     { id: "all", label: "Все", count: lines.length },
+    ...(missingRoutes.length
+      ? [{ id: "routing", label: "Выбрать участок", count: missingRoutes.length } as const]
+      : []),
     ...(pendingLines.length
       ? [{ id: "rounding", label: "Нужно округлить", count: pendingLines.length } as const]
       : []),
@@ -257,7 +265,7 @@ export function SupplyRoutingReview({
     })),
     { id: "skipped", label: "Пропуск", count: skipped.length },
   ] as const;
-  const visibleLines = filter === "rounding" ? pendingLines : lines.filter(
+  const visibleLines = filter === "routing" ? missingRoutes : filter === "rounding" ? pendingLines : lines.filter(
     (line) => filter === "all" ||
       (filter === "skipped" ? isSkipped(line) : line.department === filter && !isSkipped(line)),
   );
@@ -330,6 +338,23 @@ export function SupplyRoutingReview({
             </thead>
             <tbody>
               {displayedLines.map((line, index) => {
+                if (line.catalogMissing && localProduction) return (
+                  <tr key={`${line.article}:${index}`} className="supply-review-skip">
+                    <td colSpan={5}>
+                      <article className="supply-review-issue">
+                        <div className="supply-review-issue-head">
+                          <span><strong>{line.article}</strong><small>{num(line.quantity)} шт.</small></span>
+                        </div>
+                        <p>Нет карточки в справочнике. Задание уйдёт на выбранный участок и в «Макеты».</p>
+                        <MissingCatalogRoute article={line.article} disabled={disabled} onChange={onCatalogRoute}
+                          key={`${line.machine}:${line.extension}`}
+                          selected={line.department && line.extension
+                            ? { article: line.article, department: line.department, machine: line.machine, extension: line.extension }
+                            : undefined} />
+                      </article>
+                    </td>
+                  </tr>
+                );
                 const skip = isSkipped(line);
                 const guidance =
                   skip || line.rollIssue || line.xeroxIssue

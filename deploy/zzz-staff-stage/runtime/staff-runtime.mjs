@@ -31,6 +31,7 @@ const bitrixMethods = new Set([
 const hexKey = /^[a-f0-9]{64}$/;
 const sha = value => createHash("sha256").update(value).digest("hex");
 const hmac = (key, value) => createHmac("sha256", key).update(value).digest("hex");
+const canonical = value => String(value ?? "").trim().normalize("NFC").toLocaleUpperCase("ru-RU");
 const supplyId = /^RITM-SUPPLY-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const legacySupplyId = /^RITM-(?:ROLL|BOX)-\d{1,15}$/;
 const catalogReads = new Set(["/api/catalog", "/api/catalog/entry", "/api/catalog/photo", "/api/catalog/media", "/api/labels/file", "/api/labels/image"]);
@@ -73,6 +74,31 @@ export async function forwardStaffBitrixRequest(app, req, fetcher = fetch) {
     // Transport errors can include the webhook URL. Keep it inside the gateway.
     return new Response(null, { status: 502 });
   }
+}
+
+export function printingLayoutBlock(row, { printed, status, approved, requiredExtensions }) {
+  if (row.taken || printed || row.rolls?.length) return null;
+  const extension = canonical(row.extension);
+  const needsLayout = !requiredExtensions || requiredExtensions.has(extension) || row.catalogMissing === true;
+  const article = canonical(row.article);
+  const unconfirmed = status ? status !== "approved" : row.layoutCheckPending === true &&
+    !approved.has(JSON.stringify([article, extension])) && !approved.has(JSON.stringify([article, ""]));
+  if (needsLayout && unconfirmed) {
+    return {
+      error: "layout_pending",
+      message: status === "designer" ? "Макет у дизайнера. Позиция станет доступна после проверки."
+        : status === "review" ? "Макет на проверке. Позиция станет доступна после подтверждения."
+        : "Ожидается задача на макет. Обновите список после подтверждения.",
+    };
+  }
+  if (row.layoutMultiplicityPending === true) {
+    return {
+      error: "layout_print_format_pending",
+      message: row.layoutMultiplicityReason ||
+        "Уточните кратность и согласуйте количество с менеджером, если оно не делится по макету.",
+    };
+  }
+  return null;
 }
 
 function required(condition, message) {
@@ -448,7 +474,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       if (session?.department !== input.department) return null;
       const response = await layoutService("GET");
       if (!response.ok) return unavailable();
-      const { rows } = await response.json();
+      const { rows, requiredExtensions } = await response.json();
+      const allowedExtensions = Array.isArray(requiredExtensions) && requiredExtensions.length &&
+          requiredExtensions.every(value => typeof value === "string" && canonical(value))
+        ? new Set(requiredExtensions.map(canonical)) : null;
       const scoped = rows.filter(row => row.sources?.some(source => source.printingIds.includes(input.supplyId)));
       const keys = new Map(scoped.map(row => [JSON.stringify([row.article, row.extension]), row.status]));
       const approved = new Set(rows.filter(row => row.status === "approved")
@@ -456,23 +485,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const positions = await printingDb.prepare(`SELECT payload,printed FROM printing_positions
         WHERE supply_id=? AND row_id IN (SELECT value FROM json_each(?))`)
         .bind(input.supplyId, JSON.stringify(gated.map(item => item.rowId))).all();
-      const canonical = value => String(value ?? "").trim().normalize("NFC").toLocaleUpperCase("ru-RU");
       for (const { payload, printed } of positions.results) {
         const row = JSON.parse(payload);
         const key = JSON.stringify([canonical(row.article), canonical(row.extension)]);
-        const status = keys.get(key);
-        const layoutUnconfirmed = status ? status !== "approved" : row.layoutCheckPending === true &&
-          !approved.has(key) && !approved.has(JSON.stringify([canonical(row.article), ""]));
-        if (layoutUnconfirmed && !row.taken && !printed && !row.rolls?.length) {
-          return Response.json({ rejected: true, error: "layout_pending",
-            message: status === "designer" ? "Макет у дизайнера. Позиция станет доступна после проверки."
-              : status === "review" ? "Макет на проверке. Позиция станет доступна после подтверждения."
-              : "Ожидается задача на макет. Обновите список после подтверждения.", }, { status: 409 });
-        }
-        if (row.layoutMultiplicityPending === true && !printed && !row.taken && !row.rolls?.length)
-          return Response.json({ rejected: true, error: "layout_print_format_pending",
-            message: row.layoutMultiplicityReason ||
-              "Уточните кратность и согласуйте количество с менеджером, если оно не делится по макету.", }, { status: 409 });
+        const blocked = printingLayoutBlock(row, { printed, status: keys.get(key), approved, requiredExtensions: allowedExtensions });
+        if (blocked) return Response.json({ rejected: true, ...blocked }, { status: 409 });
       }
       return null;
     } catch { return unavailable(); }
@@ -491,7 +508,6 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     const response = await layoutService("GET");
     if (!response.ok) return;
     const { rows } = await response.json();
-    const canonical = value => String(value ?? "").trim().normalize("NFC").toLocaleUpperCase("ru-RU");
     const byKeys = new Map(rows.filter(row => row.status === "approved" && row.extension)
       .map(row => [JSON.stringify([row.article, row.extension]), row]));
     const updates = [];

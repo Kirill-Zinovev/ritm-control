@@ -11,11 +11,21 @@ import { formatRows, grouped, status } from "./workspace-data.mjs";
 import { rollCutAvailable, shipmentOrderFacts, summarizeShipment } from "./shipment-progress.mjs";
 import { validSupplyId } from "./workspace-write.mjs";
 import { projectLayoutMultiplicities } from "./layout-multiplicity.mjs";
+import { isDesignExtension } from "../layout-workflow-store.js";
 
 const managed = /^RITM-SUPPLY-[a-f0-9-]{36}$/i;
 const sheetRow = ({ sheetId, row }) => `${sheetId}:${row}`;
 const positive = value => Number.isFinite(value) && value > 0;
 const stockLists = new Map([["Запасы склад", "warehouse"], ["Срочные 2 этаж", "urgent"]]);
+
+function layoutStatusFields(order, extension) {
+  const catalogMissing = order.catalogMissing === true;
+  return {
+    ...(order.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
+    ...(order.layoutCheckPending === true && { layoutCheckPending: catalogMissing || isDesignExtension(extension) }),
+    ...(catalogMissing && { catalogMissing: true }),
+  };
+}
 
 function confirmedGroups(feed, snapshot, department, since) {
   const confirmed = new Map();
@@ -76,8 +86,7 @@ function workspaceRows({ group, positions }) {
       : "";
     const projected = {
       ...row,
-      ...(order.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
-      ...(order.layoutCheckPending === true && { layoutCheckPending: true }),
+      ...layoutStatusFields(order, row.extension),
       photo: position.photoUrl || "",
       layout: order.workspaceLayout || "unknown",
       material: order.workspaceMaterial || row.material,
@@ -113,8 +122,7 @@ function stockRows(group) {
       ? order.plannedArea / row.plan : null;
     const projected = {
       ...row, id: order.rawUid, rawUid: order.rawUid, row: order.row,
-      ...(order.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
-      ...(order.layoutCheckPending === true && { layoutCheckPending: true }),
+      ...layoutStatusFields(order, row.extension),
       layout: order.workspaceLayout || "unknown", material: order.workspaceMaterial || row.material,
       store: order.shop || "", storeStatus: order.shopCatalogStatus || "missing", areaPerPiece,
       size: positive(order.widthM) && positive(order.heightM)

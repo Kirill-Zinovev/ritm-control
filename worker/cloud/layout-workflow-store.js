@@ -1,5 +1,12 @@
 import { CloudError } from "./access.js";
 
+export const designExtensions = Object.freeze(["CB", "CBI", "CP", "CPB", "D", "G", "XPA"]);
+
+export const isDesignExtension = extension => designExtensions.includes(String(extension ?? "").trim().toUpperCase());
+export const isDesignSource = (extension, source) => isDesignExtension(extension) || source.catalogMissing === true ||
+  (!extension && source.kind === "standalone");
+export const isDesignTask = task => task.sources.some(source => isDesignSource(task.extension, source));
+
 const tables = [
   `CREATE TABLE IF NOT EXISTS ritm_layout_workflow (
     article TEXT NOT NULL, extension TEXT NOT NULL,
@@ -83,10 +90,15 @@ export function taskFrom(row) {
   };
 }
 
-export const sourcesSql = `(SELECT json_group_array(json_object(
-  'id',source_id,'kind',kind,'name',name,'department',nullif(department,''))) FROM
+export const sourcesSql = `(SELECT json_group_array(json_patch(json_object(
+  'id',source_id,'kind',kind,'name',name,'department',nullif(department,'')), CASE WHEN EXISTS (
+    SELECT 1 FROM ritm_layout_commands c JOIN json_each(c.intent,'$[3]') j ON true
+    WHERE c.id=added_command AND j.value->>'$.article'=s.article AND j.value->>'$.department'=s.department
+      AND ((j.value->>'$.extension'=s.extension AND j.value->>'$.catalogMissing'=1)
+        OR (s.kind='standalone' AND j.value->>'$.extension'=''))
+  ) THEN '{"catalogMissing":true}' ELSE '{}' END)) FROM
   (SELECT s.* FROM ritm_layout_sources s WHERE s.article=w.article AND s.extension=w.extension
-  ORDER BY kind,source_id,department))`;
+  ORDER BY kind,source_id,department) s)`;
 
 // Imported cards carry no recorded job milestones. For active workflow cards,
 // use receipts so corrections never replace dates from the original actions.
@@ -159,7 +171,7 @@ export async function lookupStandaloneCandidates(bindings, articles) {
 
 export async function awaitingLayoutLookup(bindings, lines) {
   if (bindings.RITM_LOCAL_LAYOUTS !== "true" || bindings.RITM_LOCAL_D1_PRODUCTION !== "true") return undefined;
-  const pairs = lines.filter(row => row.article && row.extension && row.department);
+  const pairs = lines.filter(row => row.article && isDesignExtension(row.extension) && row.department);
   const key = row => JSON.stringify(layoutPair(row, true));
   try {
     const states = await lookupApprovedLayouts(bindings, pairs);

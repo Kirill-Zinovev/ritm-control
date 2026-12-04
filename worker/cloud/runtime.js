@@ -910,7 +910,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         const printingUrl = new URL(url.origin);
         printingUrl.port = "8673";
         const input = request.method === "POST" ? await readJson(request, 8192) : undefined;
-        return json(await localLayoutApi({ bindings, store, url, input, principal, printingUrl }));
+        return json(await localLayoutApi({ bindings, store, url, input, principal, printingUrl, fetcher }));
       }
       if (warehouseRoutes.has(path)) return await warehouseApi(request, url, bindings, store, principal, { fetcher, local: true });
       if (path === "/api/production-planning") {

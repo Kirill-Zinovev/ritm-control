@@ -1,5 +1,5 @@
 import {validateDeadlines} from '../shared/productionPlanning.js';
-import {xeroxExtensionIssue} from '../shared/productionRouting.js';
+import {printExtensionPattern, productionMachines, xeroxExtensionIssue} from '../shared/productionRouting.js';
 import { createHash, randomUUID } from "node:crypto";
 import {
   RollSupplySheetsWriter,
@@ -76,9 +76,9 @@ export function machineDepartment(machine) {
     .trim()
     .toUpperCase()
     .replace(/\s+/gu, " ");
-  if (["2-GO", "УФ", "УФ БЕЛ.", "УФ. БЕЛ", "УФ БЕЛЫЙ", "УФ ДВУСТОРОННИЙ"].includes(key))
+  if (productionMachines.roll.includes(key) || ["УФ БЕЛ.", "УФ. БЕЛ"].includes(key))
     return "roll";
-  if (["УФ ПЛАНШЕТ", "DTF", "XEROX"].includes(key)) return "box";
+  if (productionMachines.box.includes(key)) return "box";
   return null;
 }
 
@@ -86,7 +86,35 @@ export function shipmentMarketplace(name) {
   return marketplaceForSupply(name) || null;
 }
 
-export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, awaitingLayout} = {}) {
+const routingArticleKey = article => article.trim().normalize("NFC").toUpperCase();
+
+export function normalizeMissingCatalogRoutes(routes, lines) {
+  if (routes === undefined) return [];
+  const invalid = () => fail("missing_catalog_route_invalid", "Проверьте участок, станок и расширение печати для артикула без карточки.", 400);
+  if (!Array.isArray(routes) || routes.length > lines.length) invalid();
+  const articles = new Set(lines.map(line => routingArticleKey(line.article)));
+  const result = new Map();
+  for (const route of routes) {
+    const article = typeof route?.article === "string" ? routingArticleKey(route.article) : "";
+    const extension = typeof route?.extension === "string" ? route.extension.trim().toUpperCase() : "";
+    if (!articles.has(article) || result.has(article) || /[\\/<>:"|?*#\u0000-\u001f\u007f-\u009f]/u.test(article) ||
+        Object.keys(route).sort().join(",") !== "article,department,extension,machine" ||
+        typeof route.department !== "string" || !Object.hasOwn(productionMachines, route.department) ||
+        !productionMachines[route.department].includes(route.machine) || !printExtensionPattern.test(extension)) invalid();
+    const issue = xeroxExtensionIssue(route.department, route.machine, extension);
+    if (issue) fail("missing_catalog_route_invalid", issue, 400);
+    result.set(article, { article, department: route.department, machine: route.machine, extension });
+  }
+  return [...result.values()].sort((a, b) => a.article.localeCompare(b.article));
+}
+
+export function requireMissingCatalogRoutes(lines) {
+  const pending = lines.find(line => line.catalogMissing && !line.department);
+  if (pending)
+    fail("missing_catalog_route_required", `Укажите участок, станок и расширение для «${pending.article}» или уберите его из списка.`);
+}
+
+export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, awaitingLayout, manualRoutes} = {}) {
   const selectedShop = supplyCatalogShop(name);
   const index = new Map();
   for (const entry of entries) {
@@ -94,12 +122,24 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, 
     matches.push(entry);
     index.set(entry.article, matches);
   }
+  const choices = new Map((manualRoutes || []).map(route => [route.article, route]));
   const validValue = value => typeof value === "string" && !value.trim().startsWith("#") ? value.trim() : "";
   const unique = (entries, key) => new Set(entries.map(entry => validValue(entry[key])));
   return lines.map(line => {
-    const candidates = index.get(line.article.trim().normalize("NFC").toUpperCase()) || [];
+    const key = routingArticleKey(line.article);
+    const candidates = index.get(key) || [];
+    const manual = choices.get(key);
+    if (manual && candidates.length)
+      fail("production_routing_changed", `В справочнике появилась карточка «${line.article}». Проверьте распределение заново.`);
     const matches = selectSupplyCatalogEntries(candidates, selectedShop);
     const skip = issue => ({ ...line, machine: "", department: null, issue });
+    if (!candidates.length && manualRoutes) {
+      if (manual) {
+        return { ...line, department: manual.department, machine: manual.machine,
+          extension: manual.extension, store: selectedShop, issue: null, catalogMissing: true, layoutCheckPending: true };
+      }
+      return { ...skip("В справочнике нет карточки артикула."), catalogMissing: true };
+    }
     if (!matches.length) return skip(selectedShop
       ? "Артикул не найден в справочнике РИТМ Сборки для указанного магазина"
       : "Артикул не найден в справочнике РИТМ Сборки");

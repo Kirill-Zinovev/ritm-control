@@ -1,0 +1,16 @@
+.missing-catalog-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.missing-catalog-route .field {
+  flex: 1 1 10rem;
+  min-width: 0;
+  max-width: 15rem;
+}
+
+.missing-catalog-route select {
+  width: 100%;
+}

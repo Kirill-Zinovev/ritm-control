@@ -8,11 +8,13 @@ import StockRoutingPreview, { type RoundingDirection, type StockChange as Change
 import { useCloudAuth } from './CloudAuth';
 import { localPrintingDepartmentUrls } from './localRitmLinks';
 import { LayoutWorkflowCard, type LayoutCheck } from './LayoutWorkflow';
+import { catalogRoutes, type CatalogRoute, type CatalogRouteChange } from './MissingCatalogRoute';
 import './stockWorkspace.css';
 
 type Destination = 'warehouse' | 'urgent';
 type Preview = { fingerprint: string; changes: Change[]; layoutCheck?: LayoutCheck };
-type Pending = { operationId:string; input:{destination:Destination;lines:SupplyImportLine[]; rounding?:{article:string;direction:RoundingDirection}[]}; expectedFingerprint:string };
+type StockInput = { destination:Destination; lines:SupplyImportLine[]; manualRoutes?:CatalogRoute[] };
+type Pending = { operationId:string; input:StockInput & { rounding?:{article:string;direction:RoundingDirection}[] }; expectedFingerprint:string };
 type RecoveryStep = {department:'roll'|'box';status:string;plan?:{entries?:SupplyImportLine[]}};
 type RecoveryOperation = {status:string;message?:string;steps?:RecoveryStep[];batchName?:string};
 type RecoveryResult = {operation?:RecoveryOperation;notSaved?:boolean;message?:string};
@@ -49,7 +51,7 @@ export default function StockWorkspace(){
   const [historyRevision,setHistoryRevision]=useState(0);
   const [savedLayoutSource,setSavedLayoutSource]=useState<string | null>(null);
   const [articleSearch, setArticleSearch] = useState('');
-  const [checkedInput,setCheckedInput]=useState<{destination:Destination;lines:SupplyImportLine[]}|null>(null);
+  const [checkedInput,setCheckedInput]=useState<StockInput|null>(null);
   const [rounding, setRounding] = useState(() => new Map<string, RoundingDirection>());
   const [checkIssue, setCheckIssue] = useState('');
   const routeStage = useRef<HTMLDivElement>(null);
@@ -61,6 +63,7 @@ export default function StockWorkspace(){
     setRounding(previous => new Map(previous).set(article, direction));
   }
   const roundingPending = needsRounding.some(row => !choiceFor(row));
+  const routingPending = preview?.changes.some(row => row.catalogMissing && !row.department);
   const additions = (preview?.changes || []).reduce((total, row) => total + (row.action === 'skip' ? 0 :
     row.rounding ? choiceFor(row)?.quantity ?? 0 : row.quantity), 0);
   function clearPreview() {
@@ -71,15 +74,26 @@ export default function StockWorkspace(){
   }
   const changeInput=(value:string)=>{setText(value);clearPreview();setMessage('');};
   async function importFile(file:File|undefined){if(!file)return;setBusy(true);try{const lines=await parseSupplyWorkbook(await file.arrayBuffer());changeInput(lines.map(line=>`${line.article}; ${line.quantity}`).join('\n'));}catch(error){setMessage(error instanceof Error?error.message:'Не удалось прочитать файл.');}finally{setBusy(false);}}
-  async function check() {
+  async function check(catalogRoute?: CatalogRouteChange) {
     setBusy(true);
     setMessage('');
-    clearPreview();
+    if (catalogRoute) setCheckIssue('');
+    else clearPreview();
     try {
-      const input = { destination, lines: parseLines(text) };
+      const input: StockInput = { destination, lines: parseLines(text),
+        ...(localProduction && catalogRoutes(preview?.changes ?? [], catalogRoute)) };
       const result = await request<{preview:Preview}>('/api/stocks/preview', input);
       setCheckedInput(input);
       setPreview(result.preview);
+      if (catalogRoute && preview) {
+        const previous = new Map(preview.changes.map(row => [row.article, row]));
+        setRounding(prior => new Map(result.preview.changes.flatMap(row => {
+          const direction = prior.get(row.article), original = previous.get(row.article);
+          return direction && row.rounding && row.department === original?.department && row.machine === original.machine &&
+              JSON.stringify(row.rounding.choices) === JSON.stringify(original.rounding?.choices)
+            ? [[row.article, direction] as const] : [];
+        })));
+      }
     } catch (error) {
       setCheckIssue(error instanceof Error ? error.message : 'Не удалось проверить список. Повторите проверку.');
     } finally {
@@ -115,7 +129,7 @@ export default function StockWorkspace(){
     setCheckIssue('Позиция убрана из списка. Проверьте оставшиеся артикулы ещё раз.');
   }
   async function save(){
-    if(!pending&&(!preview||!checkedInput||roundingPending||!additions))return;
+    if(!pending&&(!preview||!checkedInput||roundingPending||routingPending||!additions))return;
     const decisions = needsRounding.flatMap(row => {
       const choice = choiceFor(row);
       return choice ? [{article:row.article,direction:choice.direction}] : [];
@@ -164,6 +178,7 @@ export default function StockWorkspace(){
     {checkIssue && <div className="stock-check-feedback" role="status"><Notice tone="warning">{displayStockMessage(checkIssue)}</Notice></div>}
     </div>
     {localProduction ? preview && <StockRoutingPreview key={preview.fingerprint} changes={preview.changes} layoutCheck={preview.layoutCheck} stage={routeStage} form={routeForm}
+      onCatalogRoute={choice => void check(choice)}
       choiceFor={choiceFor} onChoose={chooseRounding} onEdit={editDraft} onRemove={removeDraft} onSave={()=>void save()} busy={busy} pending={!!pending} />
     : <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.</p>
       <div className="stock-workspace-links">

@@ -1,7 +1,8 @@
 import { bitrixConfigured, sendBitrixLayoutNotice } from "./bitrixNotifications.js";
 import { layoutNoticeLink, layoutNoticePresentation } from "./arkadyCards.js";
 import { listBitrixRecipients } from "./bitrixRecipients.js";
-import { ackLayoutEvent, readLayoutEvents } from "./layout-workflow.js";
+import { ackLayoutEvent, readLayoutEvents, readLayoutWorkflow } from "./layout-workflow.js";
+import { isDesignExtension, isDesignSource } from "./layout-workflow-store.js";
 import { designPeople, isDesignPerson, layoutWorkflowEnabled, reconcileLayoutIntake } from "./localLayoutWorkflow.js";
 
 const text = (value, limit = 160) => String(value ?? "").replace(/[\[\]\u0000-\u0008\u000b-\u001f]/gu, "").slice(0, limit);
@@ -34,13 +35,28 @@ export async function sendLayoutNotifications(bindings, outbox, config, fetcher)
   if (!layoutWorkflowEnabled(bindings) || !bitrixConfigured(config)) return 0;
   const events = await readLayoutEvents(bindings, { limit: 12 });
   if (!events.length) return 0;
+  const pairKey = ({ article, extension }) => JSON.stringify([article, extension]);
+  const review = events.some(event => event.articles.some(row => !isDesignExtension(row.extension)));
+  const { tasks } = review ? await readLayoutWorkflow(bindings, { tasksOnly: true }) : { tasks: [] };
+  const sources = new Map(tasks.map(task => [pairKey(task), task.sources]));
+  const eligible = [];
+  for (const event of events) {
+    const articles = event.articles.filter(row => {
+      if (isDesignExtension(row.extension) || (!row.extension && event.source?.kind === "standalone")) return true;
+      return sources.get(pairKey(row))?.some(source => isDesignSource(row.extension, source) &&
+        (event.kind !== "request" || (source.kind === event.source?.kind && source.id === event.source?.id)));
+    });
+    if (articles.length) eligible.push({ ...event, articles });
+    else await ackLayoutEvent(bindings, event.id);
+  }
+  if (!eligible.length) return 0;
   const directory = await listBitrixRecipients(config, fetcher);
   const recipients = new Map(Object.keys(designPeople).flatMap(role => {
     const matches = directory.filter(person => isDesignPerson(person.name, role));
     return matches.length === 1 ? [[role, matches[0].id]] : [];
   }));
   let sent = 0;
-  for (const event of events) {
+  for (const event of eligible) {
     const role = event.kind === "review" ? "reviewer" : "designer";
     const recipient = recipients.get(role);
     if (!recipient) continue;

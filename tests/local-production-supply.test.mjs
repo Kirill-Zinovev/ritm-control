@@ -140,6 +140,78 @@ test("the session describes office production without changing its authenticatio
   assert.deepEqual(outbound, []);
 });
 
+test("supply and stock previews bind a manager's machine to a confirmed missing catalog card", async t => {
+  const { db, api, ownerRequest, signed, catalog } = setup(t);
+  const layout = { DB: db, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  await initializeLocalLayouts(layout, { capturedAt: "2026-12-04T06:24:00Z", rows: [{ article: catalog[0].article }] });
+  catalog[0].rollMultiplicity = "2";
+  const absent = catalog.pop();
+  const manual = { article: absent.article, department: "box", machine: "XEROX", extension: "za" };
+  const open = (path, input) => api(ownerRequest(path, input), layout);
+  const previewSupply = input => open("/api/roll-supplies/preview", input);
+  const saveSupply = input => open("/api/roll-supplies", input);
+  const previewStock = input => open("/api/stocks/preview", input);
+  const saveStock = (input, preview, operationId = randomUUID()) => open("/api/stocks", {
+    operationId, input, expectedFingerprint: preview.fingerprint,
+  });
+  const input = { destination: "warehouse", lines: base.lines };
+
+  const { preview: initialSupply } = await body(await previewSupply(base));
+  assert.equal(initialSupply.lines[1].catalogMissing, true);
+  assert.equal(initialSupply.lines[1].department, null);
+  assert.equal((await body(await saveSupply({ ...base, previewId: initialSupply.id }), 409)).error, "missing_catalog_route_required");
+  assert.equal((await body(await previewSupply({ ...base, manualRoutes: [{ ...manual, department: "roll" }] }), 400)).error,
+    "missing_catalog_route_invalid");
+  assert.equal((await body(await previewSupply({ ...base, manualRoutes: [{ ...manual, extension: "" }] }), 400)).error,
+    "missing_catalog_route_invalid");
+  assert.equal((await body(await previewSupply({ ...base, manualRoutes: [{ ...manual, article: catalog[0].article }] }), 409)).error,
+    "production_routing_changed");
+
+  const routedSupply = { ...base, manualRoutes: [manual] };
+  const { preview: finalSupply } = await body(await previewSupply(routedSupply));
+  const routed = finalSupply.lines[1];
+  assert.deepEqual([routed.machine, routed.department, routed.extension, routed.catalogMissing, routed.layoutCheckPending],
+    ["XEROX", "box", "ZA", true, true]);
+  assert.equal(routed.sheetsInProduct, null);
+  assert.equal((await body(await saveSupply({ ...routedSupply, previewId: initialSupply.id }), 409)).error, "production_preview_required");
+
+  const { preview: initialStock } = await body(await previewStock(input));
+  assert.equal((await body(await saveStock(input, initialStock))).notSaved, true);
+  const routedStock = { ...input, manualRoutes: [{ ...manual, department: "roll", machine: "2-GO" }] };
+  const { preview: finalStock } = await body(await previewStock(routedStock));
+  assert.equal(finalStock.changes[1].action, "insert");
+  assert.equal((await body(await saveStock(routedStock, initialStock))).notSaved, true);
+
+  catalog.push(absent);
+  assert.equal((await body(await saveSupply({ ...routedSupply, previewId: finalSupply.id }), 409)).error, "production_routing_changed");
+  assert.equal((await body(await saveStock(routedStock, finalStock))).notSaved, true);
+  catalog.pop();
+
+  const savedSupply = await body(await saveSupply({ ...routedSupply, previewId: finalSupply.id }));
+  const stockId = randomUUID();
+  const savedStock = await body(await saveStock(routedStock, finalStock, stockId));
+  assert.equal(savedSupply.operation.status, "verified");
+  assert.equal(savedStock.operation.status, "verified");
+  const { rows } = await layoutPrintingStatuses(layout, new CloudStore(db));
+  const task = rows.find(row => row.article === absent.article);
+  assert.deepEqual(task.sources.map(source => source.kind).sort(), ["stock", "supply"]);
+  const boxSupply = task.sources.find(source => source.kind === "supply").printingIds.find(id => id.includes("BOX_PRINTING"));
+  const stockSupply = `ritm-stock-${stockId}:1`;
+  for (const [prefix, id, machine] of [
+    [`/api/printing-workspace-feed?department=box&since=${importAt}`, boxSupply, "XEROX"],
+    ["/api/printing-workspace-feed?department=roll&stock=1", stockSupply, "2-GO"],
+  ]) {
+    const list = await body(await signed(prefix, feedSecret, layout));
+    const detail = await body(await signed(prefix + `&supply=${id}&revision=${list.sourceRevision}`, feedSecret, layout));
+    const item = detail.rows.find(row => row.article === absent.article);
+    assert.deepEqual([item.plan, item.machine, item.catalogMissing, item.layoutCheckPending],
+      [base.lines[1].quantity, machine, true, true]);
+    assert.equal(item.extension, "ZA");
+    assert.equal(item.sheetsInProduct, null);
+    assert.equal(item.multiplicity, null);
+  }
+});
+
 test("local Arkady reports delivery availability without using the imported Bitrix queue", async t => {
   const { db, api, ownerRequest, open, outbound } = setup(t);
   const store = new CloudStore(db);
@@ -160,6 +232,39 @@ test("local Arkady reports delivery availability without using the imported Bitr
   assert.equal(await store.readMeta("bitrixNotificationsEnabled"), true);
   assert.deepEqual((await store.scope()).operations.get("bitrix-notification:hosted-event").value, queued);
   assert.deepEqual(outbound, []);
+});
+
+test("the signed feeds clear stale layout checks for an existing U3 supply and stock row", async t => {
+  const { db, open, signed, catalog } = setup(t);
+  catalog[0].rollMultiplicity = "2";
+  const store = new CloudStore(db);
+  const { preview } = await body(await open("/api/roll-supplies/preview", base));
+  const { operation: supply } = await body(await open("/api/roll-supplies", { ...base, previewId: preview.id }));
+  const input = { destination: "warehouse", lines: base.lines };
+  const stock = await body(await open("/api/stocks/preview", input));
+  const stockId = randomUUID();
+  await body(await open("/api/stocks", { operationId: stockId, expectedFingerprint: stock.preview.fingerprint, input }));
+  await store.withScope(scope => {
+    const operation = scope.operations.get(`local-production-supply:${supply.id}`).value;
+    operation.lines.find(row => row.extension === "U3").layoutCheckPending = true;
+    scope.putOperation("local-production-supply", operation);
+    const state = scope.meta("localStockState");
+    const batch = state.lists.find(list => list.batchId === stockId && list.department === "box");
+    batch.orders.find(row => row.extension === "U3").layoutCheckPending = true;
+    scope.meta("localStockState", state);
+  });
+  for (const [prefix, find] of [
+    [`/api/printing-workspace-feed?department=box&since=${importAt}`, group => group.shipmentId === supply.shipmentId],
+    ["/api/printing-workspace-feed?department=box&stock=1", group => group.id === `ritm-stock-${stockId}:2`],
+  ]) {
+    const list = await body(await signed(prefix));
+    const id = list.supplies.find(find).id;
+    const detail = await body(await signed(prefix + `&supply=${id}&revision=${list.sourceRevision}`));
+    const item = detail.rows.find(row => row.extension === "U3");
+    assert.equal(item.layoutCheckPending, false);
+    assert.equal(item.plan, base.lines[1].quantity);
+    assert.deepEqual([item.taken, item.printed, item.cut], [0, 0, 0]);
+  }
 });
 
 test("local stock requests keep their own plans and progress even when their articles are identical", async t => {

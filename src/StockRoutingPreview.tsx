@@ -5,6 +5,7 @@ import { localAssemblyUrl } from "./localRitmLinks";
 import type { SupplyImportLine } from "./supplySpreadsheet";
 import { Button } from "./ui";
 import { LayoutPreview, type LayoutCheck } from "./LayoutWorkflow";
+import { MissingCatalogRoute, type CatalogRouteChange } from "./MissingCatalogRoute";
 
 type Department = "box" | "roll";
 export type RoundingDirection = "down" | "up";
@@ -15,6 +16,8 @@ export type RoundingChoice = {
   sheets?: number;
 };
 export type StockChange = SupplyImportLine & {
+  catalogMissing?: boolean;
+  extension?: string | null;
   department: Department | null;
   action: "insert" | "increase" | "skip";
   previousQuantity?: number;
@@ -64,14 +67,15 @@ function correction(issue: string) {
   return "Проверьте карточку товара Ozon в справочнике и повторите проверку.";
 }
 
-function StockIssue({ row, disabled, onEdit, onRemove }: {
+function StockIssue({ row, disabled, onEdit, onRemove, onCatalogRoute }: {
   row: StockChange;
   disabled: boolean;
   onEdit: (article: string, field?: "article" | "quantity") => void;
   onRemove: (article: string) => void;
+  onCatalogRoute: (choice: CatalogRouteChange) => void;
 }) {
   const issue = row.issue || "Не удалось определить участок.";
-  const unknown = /артикул не найден/i.test(issue);
+  const unknown = row.catalogMissing || /артикул не найден/i.test(issue);
   // Stock requests are Ozon-only and do not have a store selector.
   const reason = /^Укажите кратность рулонной/i.test(issue)
     ? "Не указана кратность рулонной печати."
@@ -83,7 +87,12 @@ function StockIssue({ row, disabled, onEdit, onRemove }: {
         <strong>{row.article}</strong><span>{format(row.quantity)} шт.</span>
       </div>
       <p><strong>{reason}</strong></p>
-      <p>{correction(issue)}</p>
+      {row.catalogMissing ? (
+        <>
+          <p>Задание уйдёт на выбранный участок и в «Макеты».</p>
+          <MissingCatalogRoute article={row.article} disabled={disabled} onChange={onCatalogRoute} />
+        </>
+      ) : <p>{correction(issue)}</p>}
       <div className="stock-routing-item-actions">
         {unknown && <Button type="button" disabled={disabled} onClick={() => onEdit(row.article)}>Исправить артикул</Button>}
         <a href={catalogLink(row.article, !unknown)} target="_blank" rel="noreferrer">Справочник <ExternalLink size={13} aria-hidden="true" /></a>
@@ -93,13 +102,14 @@ function StockIssue({ row, disabled, onEdit, onRemove }: {
   );
 }
 
-function StockRoutingItem({ row, chosen, disabled, onChoose, onEdit, onRemove }: {
+function StockRoutingItem({ row, chosen, disabled, onChoose, onEdit, onRemove, onCatalogRoute }: {
   row: StockChange;
   chosen?: RoundingChoice;
   disabled: boolean;
   onChoose: (article: string, direction: RoundingDirection) => void;
   onEdit: (article: string, field?: "article" | "quantity") => void;
   onRemove: (article: string) => void;
+  onCatalogRoute: (choice: CatalogRouteChange) => void;
 }) {
   const rule = row.quantityRule;
   const ruleText = rule?.kind === "xerox"
@@ -115,6 +125,10 @@ function StockRoutingItem({ row, chosen, disabled, onChoose, onEdit, onRemove }:
         <span className="stock-routing-quantity">{row.rounding && !chosen ? "К округлению" : chosen?.quantity === 0 ? "0 шт." : `${format(chosen?.quantity ?? row.quantity)} шт.`}</span>
         <button type="button" className="stock-remove" disabled={disabled} aria-label={`Убрать ${row.article} из списка`} title="Убрать из списка" onClick={() => onRemove(row.article)}><Trash2 size={16} aria-hidden="true" /></button>
       </div>
+      {row.catalogMissing && row.department && row.machine && row.extension && (
+        <MissingCatalogRoute article={row.article} disabled={disabled} onChange={onCatalogRoute}
+          selected={{ article: row.article, department: row.department, machine: row.machine, extension: row.extension }} />
+      )}
       {row.rounding ? (
         <div className="stock-routing-rounding">
           <strong>{ruleText ?? `Кратность ${format(row.rounding.multiplicity)}`}</strong>
@@ -200,7 +214,7 @@ function useRoutingMotion(
   return { paths, arrived, traveling };
 }
 
-export default function StockRoutingPreview({ changes, layoutCheck, stage, form, choiceFor, onChoose, onEdit, onRemove, onSave, busy, pending }: {
+export default function StockRoutingPreview({ changes, layoutCheck, stage, form, choiceFor, onChoose, onEdit, onRemove, onSave, onCatalogRoute, busy, pending }: {
   changes: StockChange[];
   layoutCheck?: LayoutCheck;
   stage: RefObject<HTMLDivElement | null>;
@@ -210,11 +224,13 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
   onEdit: (article: string, field?: "article" | "quantity") => void;
   onRemove: (article: string) => void;
   onSave: () => void;
+  onCatalogRoute: (choice: CatalogRouteChange) => void;
   busy: boolean;
   pending: boolean;
 }) {
   const review = useRef<HTMLElement>(null);
   const skipped = changes.filter(row => row.action === "skip" || !row.department);
+  const pendingRoutes = skipped.some(row => row.catalogMissing);
   const groups = departments.map(department => ({
     ...department,
     rows: changes.filter(row => row.action !== "skip" && row.department === department.id),
@@ -248,7 +264,7 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
             <ul className="stock-routing-items">
               {group.rows.map(row => (
                 <StockRoutingItem key={row.article} row={row} chosen={choiceFor(row)} disabled={disabled}
-                  onChoose={onChoose} onEdit={onEdit} onRemove={onRemove} />
+                  onChoose={onChoose} onEdit={onEdit} onRemove={onRemove} onCatalogRoute={onCatalogRoute} />
               ))}
             </ul>
           )}
@@ -257,16 +273,17 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
       {visible && skipped.length > 0 && (
         <section className="stock-routing-issues">
           <h4><TriangleAlert size={18} aria-hidden="true" /> Требуют исправления <span>{format(skipped.length)}</span></h4>
-          <ul>{skipped.map(row => <StockIssue key={row.article} row={row} disabled={disabled} onEdit={onEdit} onRemove={onRemove} />)}</ul>
-          <p>Эти позиции будут пропущены при создании заявки.</p>
+          <ul>{skipped.map(row => <StockIssue key={row.article} row={row} disabled={disabled} onEdit={onEdit} onRemove={onRemove} onCatalogRoute={onCatalogRoute} />)}</ul>
+          {skipped.some(row => !row.catalogMissing) && <p>Позиции с ошибками справочника будут пропущены.</p>}
         </section>
       )}
       <div className="stock-routing-result" role="status">
         {visible && <strong>К добавлению · {format(readyRows.length)} поз. · {format(additions)} шт.</strong>}
         {visible && awaiting > 0 && <span>Выберите округление для отмеченных позиций.</span>}
+        {visible && pendingRoutes && <span>Укажите участок, станок и расширение печати для товаров без карточки.</span>}
       </div>
       {visible && (
-        <Button type="button" kind="primary" disabled={busy || (!pending && (awaiting > 0 || !additions))} onClick={onSave}>
+        <Button type="button" kind="primary" disabled={busy || (!pending && (pendingRoutes || awaiting > 0 || !additions))} onClick={onSave}>
           {busy ? "Сохраняем…" : pending ? "Проверить сохранение" : "Создать заявку"}
         </Button>
       )}

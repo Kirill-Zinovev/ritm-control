@@ -21,6 +21,7 @@ import { localAssemblyUrl, localPrintingDepartmentUrls, localPrintingUrl } from 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileSpreadsheet } from "lucide-react";
 import { SupplyRoutingReview, needsSupplyRounding, type RoutingPreview, type RoundingDirection, type SupplyReviewFilter } from "./SupplyRoutingReview";
+import { catalogRoutes, type CatalogRouteChange } from "./MissingCatalogRoute";
 import { LayoutWorkflowCard } from "./LayoutWorkflow";
 import "./supplyCreation.css";
 import {
@@ -1455,9 +1456,11 @@ export function LiveSuppliesWorkspace({
   });
   const pendingRoundingCount = previewLines.filter(needsSupplyRounding).length;
   const pendingRounding = pendingRoundingCount > 0;
+  const pendingCatalogRouting = previewLines.some(line => line.catalogMissing && !line.department);
   const selectedFilter = reviewSelection?.previewId === routingPreview?.id ? reviewSelection?.filter : undefined;
-  const reviewFilter = selectedFilter && (selectedFilter !== "rounding" || pendingRounding)
-    ? selectedFilter : pendingRounding ? "rounding" : "all";
+  const reviewFilter = selectedFilter && (selectedFilter !== "rounding" || pendingRounding) &&
+      (selectedFilter !== "routing" || pendingCatalogRouting)
+    ? selectedFilter : pendingCatalogRouting ? "routing" : pendingRounding ? "rounding" : "all";
   const plannedRows = roundedLines.filter(line => line.department && line.plannedQuantity > 0);
   const createReview = dialog === "create" && !needsPreview;
   const dialogReadOnly = busy || (!!operation && operation.status !== "failed");
@@ -1486,7 +1489,7 @@ export function LiveSuppliesWorkspace({
         : line),
     } : current);
   };
-  const submit = async (recheck = false) => {
+  const submit = async (recheck = false, catalogRoute?: CatalogRouteChange) => {
     if (!dialog || formDisabled || (!appendTarget && dialog === "append")) return;
     if (!formAvailable) {
       setFormError(
@@ -1532,6 +1535,7 @@ export function LiveSuppliesWorkspace({
             operationId: operationId.current,
             name: dialog === "append" ? appendTarget!.name : name.trim(),
             lines,
+            ...(isLocal && catalogRoutes(needsPreview ? [] : previewLines, catalogRoute)),
             ...(dialog === "create" ? { lockAfterCreate: lockNewSupply, planning:{readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)}, priority: supplyPriority } : {}),
             ...(dialog === "append"
               ? {
@@ -1555,7 +1559,7 @@ export function LiveSuppliesWorkspace({
           return { ...next, lines, input: inputKey };
         });
       } catch (cause) {
-        if (recheck) setRoutingPreview(null);
+        if (recheck && !catalogRoute) setRoutingPreview(null);
         setFormError(
           cause instanceof Error
             ? cause.message
@@ -1566,9 +1570,11 @@ export function LiveSuppliesWorkspace({
       }
       return;
     }
-    if (routingPreview.blocked || pendingRounding || plannedRows.length === 0) {
+    if (routingPreview.blocked || pendingCatalogRouting || pendingRounding || plannedRows.length === 0) {
       setFormError(
-        pendingRounding
+        pendingCatalogRouting
+          ? "Укажите участок, станок и расширение печати для товаров без карточки."
+          : pendingRounding
           ? "Выберите округление для каждой отмеченной позиции."
           : "Добавьте хотя бы одну распознанную позицию с количеством больше нуля.",
       );
@@ -1601,6 +1607,7 @@ export function LiveSuppliesWorkspace({
         operationId: requestOperationId,
         name: dialog === "append" ? appendTarget!.name : name.trim(),
         lines,
+        ...(isLocal && catalogRoutes(previewLines)),
         previewId: routingPreview.id,
         ...(xeroxRounding.length ? { xeroxRounding } : {}),
         ...(rollRounding.length ? { rollRounding } : {}),
@@ -1654,7 +1661,7 @@ export function LiveSuppliesWorkspace({
           : isLocal ? "Результат операции пока неизвестен. Проверьте историю поставки." : "Результат операции неизвестен. Проверьте историю и лист перед повтором.",
       );
       const code = (cause as {code?: string})?.code;
-      if (code === "production_routing_changed" || code === "production_preview_required" || code?.startsWith("production_xerox_")) {
+      if (code === "production_routing_changed" || code === "production_preview_required" || code?.startsWith("production_xerox_") || code?.startsWith("missing_catalog_route_")) {
         setOperation(null);
         setNotice("");
         if (code === "production_routing_changed" || code === "production_preview_required") setRoutingPreview(null);
@@ -3203,8 +3210,12 @@ export function LiveSuppliesWorkspace({
                 onFilterChange={chooseReviewFilter}
                 onChoose={chooseSupplyRounding}
                 onRecheck={() => void submit(true)}
+                onCatalogRoute={choice => void submit(true, choice)}
               />
-              {(routingPreview.blocked || (!pendingRounding && plannedRows.length === 0)) && (
+              {pendingCatalogRouting && (
+                <p className="supply-review-guide" role="status">Укажите участок, станок и расширение печати для товаров без карточки.</p>
+              )}
+              {!pendingCatalogRouting && (routingPreview.blocked || (!pendingRounding && plannedRows.length === 0)) && (
                 <p className="supply-review-guide" role="status">
                   Для создания задания нужна хотя бы одна распознанная позиция с количеством больше нуля.
                 </p>
@@ -3335,7 +3346,7 @@ export function LiveSuppliesWorkspace({
               disabled={
                 formDisabled ||
                 (!needsPreview && routingPreview &&
-                  (routingPreview.blocked || pendingRounding || plannedRows.length === 0)) ||
+                  (routingPreview.blocked || pendingCatalogRouting || pendingRounding || plannedRows.length === 0)) ||
                 !formAvailable
               }
             >

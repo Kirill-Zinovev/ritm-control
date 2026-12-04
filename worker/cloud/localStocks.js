@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { applyStockRounding, planStockAddition } from "../../agent/stockPlanning.js";
-import { routeAssemblyCatalogLines } from "../../agent/productionSupplies.js";
+import { normalizeMissingCatalogRoutes, requireMissingCatalogRoutes, routeAssemblyCatalogLines } from "../../agent/productionSupplies.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { ASSEMBLY_STOCK_ID } from "./assemblyStock.js";
@@ -147,27 +147,32 @@ export async function readLocalStockPlans(store, seed) {
   return report;
 }
 
-function stockInput(input) {
+function stockInput(input, bindings) {
   if (!Object.hasOwn(listsByDestination, input?.destination) || !Array.isArray(input.lines) || !input.lines.length ||
       input.lines.length > 500 || input.lines.some(line => !validArticle(line?.article) || !isQty(line.quantity)))
     throw new CloudError("local_stock_input_invalid", "Укажите назначение, артикулы и целое количество в каждой строке.", 400);
-  return { destination: input.destination, lines: input.lines.map(({ article, quantity }) => ({ article: articleKey(article), quantity })) };
+  const lines = input.lines.map(({ article, quantity }) => ({ article: articleKey(article), quantity }));
+  if (bindings.RITM_LOCAL_LAYOUTS !== "true" && input.manualRoutes !== undefined)
+    throw new CloudError("missing_catalog_route_unavailable", "Ручной выбор доступен при подключённом участке «Макеты».", 409);
+  const manualRoutes = normalizeMissingCatalogRoutes(input.manualRoutes, lines);
+  return { destination: input.destination, lines, ...(manualRoutes.length && { manualRoutes }) };
 }
 
 async function stockPlan(input, bindings, fetcher) {
   const articles = [...new Set(input.lines.map(line => articleKey(line.article)))];
   const catalog = await readAssemblyProductionCatalog(bindings, "OZON", articles, fetcher, { includePhotos: true, includeProductDetails: true });
-  const details = routeAssemblyCatalogLines(input.lines, catalog, "OZON", { stock: true });
+  const manualRoutes = bindings.RITM_LOCAL_LAYOUTS === "true" ? input.manualRoutes || [] : undefined;
+  const details = routeAssemblyCatalogLines(input.lines, catalog, "OZON", { stock: true, manualRoutes });
   const awaitingLayout = await awaitingLayoutLookup(bindings, details);
   try {
-    return planStockAddition({ ...input, existing: { roll: [], box: [] }, catalog, awaitingLayout });
+    return planStockAddition({ ...input, existing: { roll: [], box: [] }, catalog, awaitingLayout, manualRoutes });
   } catch (error) {
     throw new CloudError("local_stock_plan_invalid", error.message, 409);
   }
 }
 
 export function previewLocalStocks(input, bindings, fetcher) {
-  return stockPlan(stockInput(input), bindings, fetcher);
+  return stockPlan(stockInput(input, bindings), bindings, fetcher);
 }
 
 function newOrder(list, change, row, uid) {
@@ -182,6 +187,7 @@ function newOrder(list, change, row, uid) {
     extension: change.extension, shop: change.store || "", shopCatalogStatus: change.store ? "matched" : "missing",
     sheetsInProduct: change.sheetsPerUnit, multiplicity: change.stockMultiplicity,
     ...(change.layoutCheckPending === true && { layoutCheckPending: true }),
+    ...(change.catalogMissing === true && { catalogMissing: true }),
     ...(change.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
     widthM: width || null, heightM: height || null, areaKnown,
     plannedArea: areaKnown ? width * height * change.sheetsPerUnit * change.newQuantity : 0,
@@ -194,7 +200,7 @@ function newOrder(list, change, row, uid) {
 export async function createLocalStocks(body, bindings, store, fetcher, manager) {
   if (!operationId.test(body?.operationId || "") || typeof body.expectedFingerprint !== "string")
     throw new CloudError("local_stock_write_invalid", "Проверьте список перед добавлением.", 400);
-  const input = stockInput(body.input);
+  const input = stockInput(body.input, bindings);
   const choices = body.input.rounding ?? [];
   const hash = fingerprint([input, body.expectedFingerprint, choices]);
   return store.withScope(async scope => {
@@ -204,11 +210,18 @@ export async function createLocalStocks(body, bindings, store, fetcher, manager)
       return { operation: prior.operation };
     }
     const state = await loadLocalStockState(store, scope.meta(stateKey), bindings.RITM_LOCAL_STOCK_SEED);
-    const preview = await stockPlan(input, bindings, fetcher);
+    let preview;
+    try {
+      preview = await stockPlan(input, bindings, fetcher);
+    } catch (error) {
+      if (error.code === "production_routing_changed") return { notSaved: true, message: error.message };
+      throw error;
+    }
     if (preview.fingerprint !== body.expectedFingerprint)
       return { notSaved: true, message: "Распределение изменилось. Проверьте список заново." };
     let changes;
     try {
+      requireMissingCatalogRoutes(preview.changes);
       changes = applyStockRounding(preview.changes, choices).filter(change => change.action !== "skip");
     } catch (error) {
       return { notSaved: true, message: error.message };

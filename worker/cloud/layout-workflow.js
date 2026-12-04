@@ -66,6 +66,7 @@ export async function createLayoutRequests(bindings, input, { actor } = {}) {
   const source = cleanSource(input.source);
   const rows = uniqueRows(input.rows, 5000, raw => ({
     ...layoutPair(raw, source.kind === "standalone"), department: department(raw.department ?? input.source.department),
+    ...(raw.catalogMissing === true && { catalogMissing: true }),
   }));
   const intent = JSON.stringify(["request", manager.id, source, rows]);
   const existing = await receipt(db, id, intent);

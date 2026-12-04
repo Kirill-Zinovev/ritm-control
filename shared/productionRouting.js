@@ -6,3 +6,8 @@ export function xeroxExtensionIssue(department, machine, extension) {
   const label = String(machine || '').trim() || 'не указан';
   return `Расширение X относится к Xerox — участку «Бокс», но указан станок «${label}». Проверьте станок и расширение в базе.`;
 }
+export const productionMachines = Object.freeze({
+  roll: Object.freeze(["2-GO", "УФ", "УФ БЕЛЫЙ", "УФ ДВУСТОРОННИЙ"]),
+  box: Object.freeze(["УФ ПЛАНШЕТ", "DTF", "XEROX"]),
+});
+export const printExtensionPattern = /^[A-Za-z0-9._ -]{1,40}$/u;
