@@ -8,6 +8,7 @@ import test from 'node:test';
 import {
   applyPrintingAreaRepair, applyPrintingRoute, cancelPrintingRoute, inspectPrintingAreaRepair, inspectPrintingRouteSource, readPrintingRouteReceipt,
 } from '../scripts/office-print-route.mjs';
+import { syncPrintingStock } from '../scripts/office-stock-inbox.mjs';
 
 const from = 'RITM_LOCAL_D1_ROLL_PRINTING:501';
 const to = 'RITM_LOCAL_D1_BOX_PRINTING:502';
@@ -37,13 +38,16 @@ function fixture(t) {
     db.exec(`
       CREATE TABLE printing_import(singleton INTEGER PRIMARY KEY,ready INTEGER);
       INSERT INTO printing_import VALUES(1,1);
-      CREATE TABLE printing_supplies(id TEXT PRIMARY KEY,name TEXT,market TEXT,department TEXT,status TEXT,kind TEXT,retired INTEGER);
+      CREATE TABLE printing_supplies(id TEXT PRIMARY KEY,name TEXT,market TEXT,department TEXT,status TEXT,kind TEXT,
+        retired INTEGER DEFAULT 0,sort_order INTEGER DEFAULT 0,stock_destination TEXT,
+        stock_source_revision INTEGER DEFAULT 0,stock_created_at TEXT);
       CREATE TABLE printing_positions(supply_id TEXT,row_id TEXT,sort_order INTEGER,payload TEXT,plan INTEGER,
         printed REAL,cut REAL,cut_available REAL,revision INTEGER DEFAULT 0,stock_archived INTEGER DEFAULT 0,
         PRIMARY KEY(supply_id,row_id));
       CREATE TABLE printing_receipts(supply_id TEXT,payload TEXT,facts TEXT,commit_token TEXT);
     `);
-    const insert = db.prepare("INSERT INTO printing_supplies VALUES(?,?, 'OZON', ?, 'open', 'supply', 0)");
+    const insert = db.prepare(`INSERT INTO printing_supplies(id,name,market,department,status,kind)
+      VALUES(?,?, 'OZON', ?, 'open', 'supply')`);
     insert.run(from,shipment,'roll');
     insert.run(to,shipment,'box');
     db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut)
@@ -120,7 +124,8 @@ test('cancellation after a committed apply returns its receipt without undoing p
 
 test('preserves the source when the target title is ambiguous or the source revision changed',t => {
   const dbFile = fixture(t);
-  open(dbFile,db => db.prepare("INSERT INTO printing_supplies VALUES(?,?, 'OZON', 'box', 'open', 'supply', 0)")
+  open(dbFile,db => db.prepare(`INSERT INTO printing_supplies(id,name,market,department,status,kind)
+    VALUES(?,?, 'OZON', 'box', 'open', 'supply')`)
     .run('RITM_LOCAL_D1_BOX_PRINTING:999',shipment));
   assert.equal(applyPrintingRoute({dbFile,intent:intent()}).status,'counterpart-ambiguous');
   open(dbFile,db => {
@@ -129,6 +134,107 @@ test('preserves the source when the target title is ambiguous or the source revi
   });
   assert.equal(applyPrintingRoute({dbFile,intent:intent()}).status,'source-changed');
   assert.deepEqual(counts(dbFile),[[from,1]]);
+});
+
+const stockCreatedAt = '2026-12-05T05:10:11.123Z';
+const stockRevision = Date.parse(stockCreatedAt);
+
+function stockFixture(t, { baseline = false, legacyUid = false } = {}) {
+  const dbFile = fixture(t);
+  const document = `ritm-stock-${randomUUID()}`;
+  const stockFrom = baseline ? from : `${document}:1`, stockTo = baseline ? to : `${document}:2`;
+  const listName = baseline ? 'Запасы склад' : 'Запасы склад · Заявка №6';
+  const rawUid = randomUUID();
+  const rowId = legacyUid ? source.rowId : rawUid;
+  const listDate = baseline ? null : stockCreatedAt;
+  const stockSource = { ...source, supplyId:stockFrom, rowId, rawUid, plan:16 };
+  const stockTarget = { ...target, supplyId:stockTo, list:{ createdAt:listDate }, row:{ ...target.row, id:rawUid, rawUid, plan:16 } };
+  const sourceRow = { id:rowId, rawUid, article, plan:16, machine:source.machine, extension:source.extension,
+    printed:0, cut:0, rolls:[] };
+  open(dbFile, db => {
+    db.prepare(`UPDATE printing_supplies SET id=?,name=?,kind='stock',stock_destination='warehouse',
+      stock_source_revision=?,stock_created_at=?,sort_order=? WHERE id=?`)
+      .run(stockFrom,listName,stockRevision,listDate,baseline ? 0 : -6,from);
+    if (baseline) {
+      db.prepare(`UPDATE printing_supplies SET name=?,kind='stock',stock_destination='warehouse',status='completed' WHERE id=?`)
+        .run(listName,to);
+    } else db.prepare('DELETE FROM printing_supplies WHERE id=?').run(to);
+    db.prepare('UPDATE printing_positions SET supply_id=?,row_id=?,plan=16,payload=?')
+      .run(stockFrom,rowId,JSON.stringify(sourceRow));
+  });
+  return { dbFile, sourceRow, intent:{ operationId:randomUUID(), shipmentName:listName, market:'OZON', kind:'stock',
+    destination:'warehouse', source:stockSource, target:stockTarget } };
+}
+
+test('moving an untouched stock row creates its counterpart, archives source, and survives subsequent stock sync',t => {
+  const { dbFile, intent:request, sourceRow } = stockFixture(t);
+  const { source:fromStock, target:toStock } = request;
+  const probe = inspectPrintingRouteSource({ dbFile, source:{ ...fromStock, kind:'stock' } });
+  assert.deepEqual(probe,{ article, plan:16, machine:source.machine, extension:'CBI', expectedRevision:0, hasWork:false,
+    kind:'stock', destination:'warehouse', listName:request.shipmentName, createdAt:stockCreatedAt,
+    sortOrder:-6, rawUid:fromStock.rawUid });
+  const args = { dbFile, intent:request };
+  assert.deepEqual(applyPrintingRoute(args),{ operationId:request.operationId, status:'applied', targetRowId:toStock.row.id });
+  assert.equal(applyPrintingRoute(args).status,'already-applied');
+  assert.equal(cancelPrintingRoute(args).status,'already-applied');
+  const read = supplyId => open(dbFile, db => ({
+    group:{ ...db.prepare('SELECT * FROM printing_supplies WHERE id=?').get(supplyId) },
+    rows:db.prepare('SELECT payload,stock_archived,revision FROM printing_positions WHERE supply_id=?').all(supplyId),
+  }));
+  const old = read(fromStock.supplyId), moved = read(toStock.supplyId);
+  assert.equal(old.group.status,'completed');
+  assert.equal(old.group.stock_source_revision,stockRevision);
+  assert.deepEqual(old.rows.map(row => ({ ...row })),[{ payload:JSON.stringify(sourceRow), stock_archived:1, revision:1 }]);
+  assert.equal(moved.group.status,'open');
+  assert.equal(moved.group.stock_created_at,stockCreatedAt);
+  assert.equal(moved.group.sort_order,-6);
+  const work = JSON.parse(moved.rows[0].payload);
+  assert.equal(work.plan,16);
+  assert.equal(work.machine,'XEROX');
+  assert.equal(work.extension,'X');
+  assert.equal(work.rawUid,sourceRow.rawUid);
+  assert.equal(inspectPrintingRouteSource({ dbFile, source:fromStock }),null);
+
+  const sync = ({ supplyId, department }, rows, archivedUids, sourceRevision) => syncPrintingStock({
+    dbFile, department, stockMode:'local', sourceRevision, rows, archivedUids,
+    supply:{ id:supplyId, department, market:'OZON', kind:'stock', destination:'warehouse',
+      name:request.shipmentName, count:rows.length, createdAt:stockCreatedAt },
+  });
+  assert.deepEqual(sync(fromStock,[sourceRow],[],stockRevision),{ changed:0 });
+  assert.throws(() => sync(fromStock,[sourceRow],[],stockRevision+1),/Артикул или состояние/);
+  assert.deepEqual(read(fromStock.supplyId),old);
+  assert.deepEqual(sync(fromStock,[],[sourceRow.rawUid],stockRevision+2),{ changed:0 });
+  assert.deepEqual(sync(toStock,[toStock.row],[],stockRevision+2),{ changed:0 });
+  assert.equal(read(fromStock.supplyId).group.status,'completed');
+  assert.equal(read(toStock.supplyId).group.stock_source_revision,stockRevision+2);
+  assert.deepEqual(read(toStock.supplyId).rows,moved.rows);
+});
+
+test('stock routing checks the legacy UID and existing destination before reopening a counterpart', t => {
+  const { dbFile, intent:request } = stockFixture(t,{ baseline:true, legacyUid:true });
+  const {source:fromStock,target:toStock} = request;
+  const apply = intent => applyPrintingRoute({ dbFile, intent });
+  open(dbFile, db => db.prepare('UPDATE printing_supplies SET stock_destination=? WHERE id=?').run('urgent',toStock.supplyId));
+  assert.equal(apply(request).status,'counterpart-unavailable');
+  open(dbFile, db => db.prepare('UPDATE printing_supplies SET stock_destination=? WHERE id=?').run('warehouse',toStock.supplyId));
+  assert.throws(() => apply({ ...request, source:{ ...fromStock, rawUid:undefined } }),/реквизиты переноса задания запасов/);
+  assert.equal(apply({ ...request, source:{ ...fromStock, rawUid:'other' },
+    target:{ ...toStock, row:{ ...toStock.row, id:'other', rawUid:'other' } } }).status,'source-changed');
+  assert.throws(() => apply({ ...request, target:{ ...toStock, row:{ ...toStock.row, multiplicity:7 } } }),/целому числу листов Xerox/);
+  assert.equal(apply(request).status,'applied');
+  assert.equal(open(dbFile,db => db.prepare('SELECT status FROM printing_supplies WHERE id=?').get(toStock.supplyId).status),'open');
+});
+
+test('stock routing protects work linked by the UID and cancellation leaves both lists intact', t => {
+  const { dbFile, intent:request } = stockFixture(t,{ legacyUid:true });
+  const args = { dbFile, intent:request };
+  open(dbFile, db => db.prepare(`INSERT INTO printing_receipts VALUES(?, '[]', ?, 'sqlite-import')`)
+    .run(request.source.supplyId,JSON.stringify([{ rawUid:request.source.rawUid }])));
+  assert.equal(inspectPrintingRouteSource({ dbFile, source:request.source }).hasWork,true);
+  assert.equal(applyPrintingRoute(args).status,'source-work-exists');
+  assert.equal(cancelPrintingRoute(args).status,'cancelled');
+  assert.equal(applyPrintingRoute(args).status,'cancelled');
+  assert.deepEqual(counts(dbFile),[[request.source.supplyId,1]]);
 });
 
 test('confirmed stock dimensions update only the exact active job and a retry is idempotent',t => {

@@ -1,20 +1,52 @@
 import { createHash } from 'node:crypto';
 import { availableToCut, normalizedRow, printDatabase } from './office-print-inbox.mjs';
 
+export const supportsStockRoutes = true;
+
 const departments = new Set(['box', 'roll']);
 const supplyId = /^[\w-]{20,100}:\d{1,16}$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const stockBatch = /^(ritm-stock-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):([12])$/i;
+const stockTitles = { warehouse: 'Запасы склад', urgent: 'Срочные 2 этаж' };
 const articleKey = value => String(value ?? '').trim().normalize('NFC').toUpperCase()
   .replace(/\(OZ\)$/iu, '').trim();
 const titleKey = value => String(value ?? '').trim().normalize('NFC').toLocaleLowerCase('ru').replace(/\s+/gu, ' ');
 const empty = value => value == null || value === 0;
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
 const positive = value => Number.isFinite(value) && value > 0;
+const validUid = value => typeof value === 'string' && value.length > 0 && value.length <= 240 &&
+  value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
+const validDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
+  new Date(value).toISOString() === value;
+
+function prepareStock({ shipmentName, market, source, target, destination }) {
+  const sourceBatch = stockBatch.exec(source.supplyId);
+  const targetBatch = stockBatch.exec(target.supplyId);
+  const prefix = stockTitles[destination] + ' · Заявка №';
+  const number = shipmentName.startsWith(prefix) ? shipmentName.slice(prefix.length) : '';
+  const batch = sourceBatch && targetBatch && sourceBatch[1] === targetBatch[1] &&
+    sourceBatch[2] === (source.department === 'roll' ? '1' : '2') &&
+    targetBatch[2] === (target.department === 'roll' ? '1' : '2') &&
+    /^[1-9]\d*$/.test(number) && positiveInt(Number(number));
+  const baseline = ![source, target].some(item => /^ritm-stock-/i.test(item.supplyId)) &&
+    shipmentName === stockTitles[destination];
+  const uid = source.rawUid ?? source.rowId;
+  const createdAt = target.list?.createdAt ?? null;
+  const sortOrder = target.list?.sortOrder ?? null;
+  if (market !== 'OZON' || !Object.hasOwn(stockTitles, destination) || (!batch && !baseline) ||
+      !validUid(source.rowId) || !validUid(uid) || target.row.id !== uid || target.row.rawUid !== uid ||
+      (createdAt !== null && (!batch || !validDate(createdAt))) ||
+      (sortOrder !== null && !Number.isSafeInteger(sortOrder))) {
+    throw new Error('Не подтверждены реквизиты переноса задания запасов.');
+  }
+  return { destination, uid, batch: Boolean(batch), createdAt, sortOrder };
+}
 
 function prepare(intent) {
-  const { operationId, shipmentName, market, source, target } = intent || {};
+  const { operationId, shipmentName, market, source, target, kind = 'supply' } = intent || {};
   const row = target?.row;
-  if (!uuid.test(operationId || '') || !titleKey(shipmentName) || !['OZON', 'WB'].includes(market) ||
+  if (!uuid.test(operationId || '') || typeof shipmentName !== 'string' || !titleKey(shipmentName) ||
+      !['OZON', 'WB'].includes(market) || !['supply', 'stock'].includes(kind) ||
       !departments.has(source?.department) || !departments.has(target?.department) ||
       source.department === target.department || !supplyId.test(source.supplyId || '') ||
       !supplyId.test(target.supplyId || '') || source.supplyId === target.supplyId ||
@@ -25,17 +57,22 @@ function prepare(intent) {
       !row.machine?.trim() || (target.department === 'roll' && !row.extension?.trim())) {
     throw new Error('Не подтверждены реквизиты переноса задания Печати.');
   }
-  if (target.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim()) &&
-      (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
+  const stock = kind === 'stock' ? prepareStock(intent) : null;
+  const xerox = target.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim());
+  if (xerox && (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
     throw new Error('Для задания Xerox нужны подтверждённые листы на изделие и кратность.');
+  }
+  if (stock && xerox && BigInt(row.plan) * BigInt(row.sheetsInProduct) % BigInt(row.multiplicity) !== 0n) {
+    throw new Error('План задания запасов не соответствует целому числу листов Xerox.');
   }
   const normalized = normalizedRow({ ...row, printed: 0, cut: 0, taken: 0,
     rolls: target.department === 'roll' ? [] : undefined }, { id: target.supplyId }, target.department);
   const fingerprint = createHash('sha256').update(JSON.stringify([
     shipmentName, market, source.supplyId, source.rowId, source.department, source.article, source.plan,
     source.expectedRevision, source.machine, source.extension, target.supplyId, target.department, normalized,
+    ...(stock ? [kind, stock.destination, stock.createdAt, stock.sortOrder] : []),
   ])).digest('hex');
-  return { operationId, shipmentName, market, source, target, normalized, fingerprint };
+  return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock };
 }
 
 function referencesRow(value, rowId) {
@@ -48,7 +85,9 @@ function hasJournalWork(db, source) {
     WHERE supply_id=?`).all(source.supplyId);
   return rows.some(({ payload, facts, commit_token }) => {
     const records = JSON.parse(facts);
-    return referencesRow(JSON.parse(payload),source.rowId) || referencesRow(records,source.rowId) ||
+    const identity = [source.rowId, ...(source.rawUid && source.rawUid !== source.rowId ? [source.rawUid] : [])];
+    const details = JSON.parse(payload);
+    return identity.some(id => referencesRow(details,id) || referencesRow(records,id)) ||
       (commit_token !== 'sqlite-import' && records.some(item => articleKey(item.article) === articleKey(source.article)));
   });
 }
@@ -73,10 +112,14 @@ export function inspectPrintingRouteSource({ dbFile, source }) {
     const stored = getPosition(db,source.supplyId,source.rowId);
     if (!stored || stored.stock_archived) return null;
     const row = JSON.parse(stored.payload);
-    const work = hasProductionWork(db,{ ...source, article:row.article },stored,row);
+    const supply = db.prepare('SELECT * FROM printing_supplies WHERE id=?').get(source.supplyId);
+    if (source.kind === 'stock' && (supply?.kind !== 'stock' || supply.retired !== 0 || supply.status !== 'open')) return null;
+    const stock = supply?.kind === 'stock' ? { kind:'stock', destination:supply.stock_destination, listName:supply.name,
+      createdAt:supply.stock_created_at ?? null, sortOrder:supply.sort_order, rawUid:row.rawUid || row.id } : null;
+    const work = hasProductionWork(db,{ ...source, article:row.article, rawUid:stock?.rawUid },stored,row);
     db.exec('COMMIT');
     return { article:row.article, plan:stored.plan, machine:row.machine, extension:row.extension ?? '',
-      expectedRevision:stored.revision, hasWork:work };
+      expectedRevision:stored.revision, hasWork:work, ...stock };
   } finally { db.close(); }
 }
 
@@ -222,19 +265,41 @@ export function cancelPrintingRoute({ dbFile, intent }) {
   });
 }
 
-function checkQueue(db, { shipmentName, market, source, target, normalized }) {
-  const findSupply = db.prepare(`SELECT id,name,market,department,status,kind,retired
-    FROM printing_supplies WHERE id=?`);
+function stockCounterpart(db, { shipmentName, market, source, target, stock }, from, to) {
+  const sameList = (list, department) => list?.kind === 'stock' && list.retired === 0 &&
+    list.market === market && list.department === department && list.name === shipmentName &&
+    list.stock_destination === stock.destination;
+  if (!sameList(from, source.department) || from.status !== 'open') return { status:'source-unavailable' };
+  if (to ? !sameList(to, target.department) || !['open', 'completed'].includes(to.status) : !stock.batch) {
+    return { status:'counterpart-unavailable' };
+  }
+  if (db.prepare('SELECT 1 FROM printing_supplies WHERE department=? AND name=? AND id<>?')
+      .get(target.department, shipmentName, target.supplyId)) return { status:'counterpart-ambiguous' };
+  const dates = [from.stock_created_at, to?.stock_created_at, stock.createdAt].filter(date => date != null);
+  if (new Set(dates).size > 1 || (stock.sortOrder !== null && stock.sortOrder !== from.sort_order)) {
+    return { status:'counterpart-changed' };
+  }
+  return { status:'ready', exists:Boolean(to), createdAt:dates[0] ?? null, sortOrder:from.sort_order };
+}
+
+function checkQueue(db, change) {
+  const { shipmentName, market, source, target, normalized, stock } = change;
+  const findSupply = db.prepare('SELECT * FROM printing_supplies WHERE id=?');
   const from = findSupply.get(source.supplyId);
   const to = findSupply.get(target.supplyId);
-  const titled = row => row?.kind === 'supply' && row.retired === 0 && row.status === 'open' &&
-    row.market === market && titleKey(row.name) === titleKey(shipmentName);
-  if (!titled(from) || from.department !== source.department) return { status:'source-unavailable' };
-  if (!titled(to) || to.department !== target.department) return { status:'counterpart-unavailable' };
-  const sameTitle = db.prepare(`SELECT name FROM printing_supplies
-    WHERE department=? AND market=? AND status='open' AND retired=0 AND kind='supply'`).all(to.department,market);
-  if (sameTitle.filter(row => titleKey(row.name) === titleKey(shipmentName)).length !== 1) {
-    return { status:'counterpart-ambiguous' };
+  const counterpart = stock ? stockCounterpart(db, change, from, to) : null;
+  if (counterpart) {
+    if (counterpart.status !== 'ready') return counterpart;
+  } else {
+    const titled = row => row?.kind === 'supply' && row.retired === 0 && row.status === 'open' &&
+      row.market === market && titleKey(row.name) === titleKey(shipmentName);
+    if (!titled(from) || from.department !== source.department) return { status:'source-unavailable' };
+    if (!titled(to) || to.department !== target.department) return { status:'counterpart-unavailable' };
+    const sameTitle = db.prepare(`SELECT name FROM printing_supplies
+      WHERE department=? AND market=? AND status='open' AND retired=0 AND kind='supply'`).all(to.department,market);
+    if (sameTitle.filter(row => titleKey(row.name) === titleKey(shipmentName)).length !== 1) {
+      return { status:'counterpart-ambiguous' };
+    }
   }
   const old = getPosition(db,source.supplyId,source.rowId);
   if (!old || old.stock_archived || old.plan !== source.plan || old.revision !== source.expectedRevision) {
@@ -242,7 +307,8 @@ function checkQueue(db, { shipmentName, market, source, target, normalized }) {
   }
   const row = JSON.parse(old.payload);
   if (row.id !== source.rowId || articleKey(row.article) !== articleKey(source.article) ||
-      row.plan !== source.plan || row.machine !== source.machine || (row.extension ?? '') !== source.extension) {
+      row.plan !== source.plan || row.machine !== source.machine || (row.extension ?? '') !== source.extension ||
+      (stock && (row.rawUid || row.id) !== stock.uid)) {
     return { status:'source-changed' };
   }
   if (hasProductionWork(db,source,old,row)) {
@@ -256,12 +322,12 @@ function checkQueue(db, { shipmentName, market, source, target, normalized }) {
   })) {
     return { status:'counterpart-article-exists' };
   }
-  return { status:'ready', old };
+  return { status:'ready', old, counterpart };
 }
 
 export function applyPrintingRoute({ dbFile, intent }) {
   const change = prepare(intent);
-  const { operationId, fingerprint, source, target, normalized } = change;
+  const { operationId, fingerprint, source, target, normalized, stock, shipmentName, market } = change;
   return routeTransaction(dbFile,false,db => {
     const prior = routeOutcome(db,change);
     if (prior) return prior;
@@ -272,14 +338,32 @@ export function applyPrintingRoute({ dbFile, intent }) {
       source_supply_id TEXT NOT NULL, source_row_id TEXT NOT NULL, source_payload TEXT NOT NULL,
       target_supply_id TEXT NOT NULL, target_row_id TEXT NOT NULL
     )`);
+    if (stock) {
+      const { exists, createdAt, sortOrder } = checked.counterpart;
+      if (exists) {
+        db.prepare(`UPDATE printing_supplies SET status='open',stock_created_at=coalesce(stock_created_at,?) WHERE id=?`)
+          .run(createdAt, target.supplyId);
+      } else {
+        db.prepare(`INSERT INTO printing_supplies(id,name,department,status,sort_order,market,kind,stock_destination,stock_created_at)
+          VALUES(?,?,?,'open',?,?,'stock',?,?)`).run(target.supplyId, shipmentName, target.department,
+          sortOrder, market, stock.destination, createdAt);
+      }
+    }
     db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
       VALUES(?,?,(SELECT ifnull(max(sort_order),-1)+1 FROM printing_positions WHERE supply_id=?),?,?,?,?,?)`)
       .run(target.supplyId,normalized.id,target.supplyId,JSON.stringify(normalized),normalized.plan,
         normalized.printed,normalized.cut,availableToCut(normalized,target.department));
-    const removed = db.prepare(`DELETE FROM printing_positions
-      WHERE supply_id=? AND row_id=? AND revision=? AND payload=?`)
+    const removeSource = stock
+      ? 'UPDATE printing_positions SET stock_archived=1,revision=revision+1'
+      : 'DELETE FROM printing_positions';
+    const removed = db.prepare(`${removeSource}
+      WHERE supply_id=? AND row_id=? AND revision=? AND payload=?${stock ? ' AND stock_archived=0' : ''}`)
       .run(source.supplyId,source.rowId,source.expectedRevision,checked.old.payload);
     if (removed.changes !== 1) throw new Error('Исходное задание изменилось во время переноса.');
+    if (stock) {
+      db.prepare(`UPDATE printing_supplies SET status='completed' WHERE id=? AND NOT EXISTS
+        (SELECT 1 FROM printing_positions WHERE supply_id=? AND stock_archived=0)`).run(source.supplyId, source.supplyId);
+    }
     db.prepare(`INSERT INTO printing_route_receipts
       (operation_id,fingerprint,recorded_at,source_supply_id,source_row_id,source_payload,target_supply_id,target_row_id)
       VALUES(?,?,?,?,?,?,?,?)`)
