@@ -4,7 +4,7 @@ import { Meter } from './InlineWork.jsx';
 import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
 import { sortJobRowsByArticle } from './job-filters.mjs';
 import { layoutBlockReason, layoutLabel, layoutOwner } from './layout-status.mjs';
-import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, localTotal, matchesRoll, normalize, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
+import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, localTotal, matchesRoll, normalize, printMachineLabel, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
 const stockDate = new Intl.DateTimeFormat('ru-RU', {
   day:'2-digit', month:'2-digit', year:'numeric', timeZone:'Europe/Moscow',
@@ -360,7 +360,7 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
             </span>
           </button></td>
           <td className="machine-cell">
-            {row.machine || '—'}
+            {printMachineLabel(row.machine) || '—'}
             {size && <small className="job-size">Размер {size}</small>}
           </td>
           <td className="meter-cell">
@@ -379,7 +379,7 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
 }
 
 export function ArticleSummary({row, records, isRoll}) {
-  const specs = [row.machine,row.material].filter(Boolean);
+  const specs = [printMachineLabel(row.machine),row.material].filter(Boolean);
   const size = isRoll && rollSizeLabel(row.size);
   return <>
     <div className="article-summary">

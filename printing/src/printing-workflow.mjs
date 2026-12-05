@@ -2,6 +2,12 @@ const EPSILON = 1e-8;
 export const MAX_ROLLS = 500;
 export const normalize = value => String(value ?? '').trim().toLocaleLowerCase('ru');
 
+export function printMachineLabel(value) {
+  const label = String(value ?? '').trim();
+  const key = normalize(label);
+  return key === 'уф планшет' || key === 'уф-планшет' ? 'УФ планшет' : label;
+}
+
 export function rollGroupKey(roll, warehouseStock = false, archived = false) {
   const name = normalize(roll?.name);
   if (!name || !roll.id) return null;

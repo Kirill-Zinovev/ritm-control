@@ -13,7 +13,7 @@ import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, printMachineLabel, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const unknown = 'Не указано';
 const readiness = row => row.printed == null ? 'Не подтверждена' : row.printed >= row.plan ? 'Готово' : row.printed ? 'В работе' : 'Не начата';
@@ -31,7 +31,7 @@ const boxOtherGroups = [
 const boxGroups = [...boxExtensionGroups,...boxOtherGroups];
 const rollGroups = [
   ['size','Размеры',row => rollSizeLabel(row.size)],
-  ['machine','Станок',row => row.machine || unknown],
+  ['machine','Станок',row => printMachineLabel(row.machine) || unknown],
   ['layout','Макет',layoutLabel],
   ['extension','Расширение',extensionLabel],
   materialGroup,
@@ -376,11 +376,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     [completedBoxOnly,browseIncompleteBox,rows,draftWork,id]);
   const filterIndex = useMemo(() => buildJobFilterIndex(queueSourceRows,groups),[queueSourceRows,groups]);
   const matchingRows = useMemo(() => filterJobRows(filterIndex,filters,row => {
-    if (machine && row.machine !== machine) return false;
+    if (machine && printMachineLabel(row.machine) !== machine) return false;
     if (keyword && !matchesArticle(row,keyword)) return false;
     return !isRoll || !rollQuery.trim() || row.rolls?.some(roll => matchesRoll(roll,rollQuery));
   }),[filterIndex,filters,machine,keyword,isRoll,rollQuery]);
-  const machines = useMemo(() => isRoll ? empty : [...new Set(queueSourceRows.map(row => row.machine).filter(Boolean))]
+  const machines = useMemo(() => isRoll ? empty : [...new Set(queueSourceRows.map(row => printMachineLabel(row.machine)).filter(Boolean))]
     .sort((a,b) => a.localeCompare(b,'ru')),[isRoll,queueSourceRows]);
 
   const boxChoices = useMemo(() => showTake || showBoxWork ? new Map(matchingRows.map(row => {
