@@ -8,7 +8,6 @@ import { RegisterApprovedLayout } from './RegisterApprovedLayout.jsx';
 import './layout-workspace.css';
 
 const taskTabs = [
-  ['all','Все задачи'],
   ['designer','У дизайнера'],
   ['review','На проверке'],
   ['approved','Готово'],
@@ -28,7 +27,7 @@ const caption = row => [departmentLabel[row.department] || row.department,
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
 const pairKey = row => JSON.stringify([row.article,row.extension || '']);
 const revisionKey = row => JSON.stringify([keyFor(row),row.revision]);
-const taskTab = row => row?.status === 'designer' && !row.designerStartedAt && !row.handedOffAt ? 'all' : row?.status;
+const isNewTask = row => row.status === 'designer' && !row.designerStartedAt && !row.handedOffAt;
 const sourceMatches = (row, group) => row.sources?.some(source => source.kind === group.kind && source.id === group.id);
 const validFilePart = value => /^[\p{L}\p{N}._() -]+$/u.test(value) && !value.includes('..');
 const layoutDate = new Intl.DateTimeFormat('ru-RU', {
@@ -77,7 +76,7 @@ function standaloneSummary(created, taskCount, approvedCount, skippedCount) {
 
 function LayoutState({row}) {
   const {status} = row;
-  const isNew = taskTab(row) === 'all';
+  const isNew = isNewTask(row);
   return <span className={'layout-state '+(isNew ? 'new' : layoutTaskLabels[status] ? status : '')}>
     {isNew ? 'Новая задача' : layoutTaskLabels[status] || 'Не проверено'}
   </span>;
@@ -196,7 +195,7 @@ function LayoutProgress({row}) {
     <li data-state="done"><strong>Добавлено в Боксе</strong><LayoutDate value={row.approvedAt}/></li>
   </ol>;
   if (row.source === 'import') return null;
-  const isNew = taskTab(row) === 'all';
+  const isNew = isNewTask(row);
   return <ol className="layout-progress" aria-label="Этапы макета">
     {row.createdAt && <li data-state="done">
       <strong>Задание создано</strong>
@@ -305,7 +304,7 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
   const [comment,setComment] = useState('');
   const [copied,setCopied] = useState('');
   const designer = role === 'designer' && row.status === 'designer';
-  const canTake = designer && taskTab(row) === 'all';
+  const canTake = designer && isNewTask(row);
   const reviewer = role === 'reviewer' && row.status === 'review';
   const multiple = (value) => value === '' ? undefined : Number(value);
   const file = row.fileName || row.filePath?.split(/[\\/]/).at(-1);
@@ -498,7 +497,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const view = tabChoice === 'catalog' ? 'catalog' : 'tasks';
   const data = snapshot?.view === view ? snapshot.data : null;
   const rows = data?.rows || empty;
-  const tab = tabChoice ?? (linkedTask ? taskTab(rows.find(row => keyFor(row) === linkedTask)) : undefined) ?? 'all';
+  const tab = tabChoice ?? (linkedTask ? rows.find(row => keyFor(row) === linkedTask)?.status : undefined) ?? 'designer';
   const refresh = () => setReload(value => value + 1);
   useEffect(() => {
     if (results.current) results.current.scrollTop = 0;
@@ -535,12 +534,13 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   },[view,reload,accessRevision,fromPrintingMenu]);
 
   const taskCounts = useMemo(() => {
-    if (view === 'catalog' || !data) return snapshot?.data?.taskCounts;
-    const counts = {new:0,designer:0,review:0};
-    for (const row of rows) {
-      const current = taskTab(row);
-      if (current === 'all') counts.new++;
-      if (current === 'designer' || current === 'review') counts[current]++;
+    if (!data || view === 'catalog') {
+      const counts = snapshot?.data?.taskCounts;
+      return counts && {designer:counts.new + counts.designer,review:counts.review};
+    }
+    const counts = {designer:0,review:0};
+    for (const {status} of rows) {
+      if (status === 'designer' || status === 'review') counts[status]++;
     }
     return counts;
   },[data,rows,snapshot,view]);
@@ -551,7 +551,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   },[rows,extension]);
   const matching = useMemo(() => {
     const query = searchable(search);
-    return rows.filter(row => (tab === 'catalog' || taskTab(row) === tab) &&
+    return rows.filter(row => (tab === 'catalog' || row.status === tab) &&
       (tab === 'catalog' || !sourceFilter || sourceMatches(row, sourceFilter)) &&
       (tab === 'catalog' || !sourceKind || row.sources?.some(source => source.kind === sourceKind)) &&
       (!extension || extensionChoice(row) === extension) &&
@@ -578,7 +578,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const creating = standaloneDraft !== null;
   const registering = registrationOptions !== null && data?.canRegisterApproved !== false;
   const canRegister = data?.canRegisterApproved === true;
-  const chooseHandoff = (tab === 'all' || tab === 'designer') && data?.role === 'designer';
+  const chooseHandoff = tab === 'designer' && data?.role === 'designer';
   const chooseDisable = view === 'catalog' && data?.canEditApproved === true && availability !== 'disabled';
   const candidates = chooseHandoff ? visible : chooseDisable ? matching.filter(row => row.status === 'approved' && row.disabled !== true) : empty;
   const batchRows = candidates.filter(row => batchKeys.has(keyFor(row)));
@@ -591,7 +591,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   }
 
   function refreshEmployee(role) {
-    if (role === 'designer' && view === 'tasks' && !linkedTask) setTab('all');
+    if (role === 'designer' && view === 'tasks' && !linkedTask) setTab('designer');
     setRegistrationOptions(null);
     resetList();
     refresh();
@@ -678,7 +678,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     if (!result?.tasks.length) return;
     const {tasks,source} = result;
     setStandaloneDraft(null);
-    setTab('all');
+    setTab('designer');
     setSourceKind('');
     setExtension('');
     setSourceFilter(tasks.length > 1 ? source : null);
@@ -734,7 +734,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     setSourceFilter(null);
     setSourceKind('');
     setSearch('');
-    switchTab('all');
+    switchTab(tab);
     const url = new URL(window.location.href);
     for (const key of ['sourceKind', 'sourceId', 'article', 'task', 'view']) url.searchParams.delete(key);
     window.history.replaceState(window.history.state, '', url);
@@ -780,7 +780,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
         const catalogRecord = action === 'handoff' && task.source === 'import';
         setSelected(nextKey);
         if (catalogRecord) setTab('catalog');
-        else if (action === 'handoff' && tab !== taskTab(task)) setTab(taskTab(task));
+        else if (action === 'handoff' && tab !== task.status) setTab(task.status);
         if (sourceFilter && !sourceMatches(task, sourceFilter)) setSourceFilter(null);
         if (sourceKind && !task.sources?.some(source => source.kind === sourceKind)) setSourceKind('');
         if (extension && extensionChoice(task) !== extension) setExtension('');
@@ -867,11 +867,11 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
         {standaloneResult && <StandaloneLayoutResult result={standaloneResult} onEdit={openStandalone}/>}
         {sourceFilter && view !== 'catalog' && <div className="layout-source-filter">
           <span>{sourceFilter.name || 'Задания по ссылке'}</span>
-          <button type="button" className="outline" disabled={busy} onClick={clearSource}>Показать все задачи</button>
+          <button type="button" className="outline" disabled={busy} onClick={clearSource}>Сбросить источник</button>
         </div>}
         <div className="layout-tabs" role="group" aria-label="Список макетов">
           {taskTabs.map(([key,label]) => {
-            const count = taskCounts?.[key === 'all' ? 'new' : key];
+            const count = taskCounts?.[key];
             return <button key={key} type="button" className="outline" aria-pressed={tab === key}
               onClick={() => switchTab(key)} disabled={busy}>{label}
               {Number.isSafeInteger(count) && <span className="layout-tab-count">{count.toLocaleString('ru-RU')}</span>}
@@ -913,7 +913,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           {error && <p className="notice error" role="alert">{error.message} <button type="button" className="link" onClick={refresh}>Повторить</button></p>}
           {!error && !data && <p className="notice" role="status">Загружаем макеты…</p>}
           {data && !matching.length && <p className="notice">{search || extension || (view === 'catalog' ? availability : sourceKind)
-            ? 'По этому запросу макетов нет.' : tab === 'all' ? 'Новых задач пока нет.' : 'В этом списке пока нет макетов.'}</p>}
+            ? 'По этому запросу макетов нет.' : 'В этом списке пока нет макетов.'}</p>}
           {visible.length > 0 && <LayoutRegistry rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
             photoRevision={snapshot.photoRevision} batch={candidates.length > 0 ? {keys:batchKeys,count:batchRows.length,
               eligible:new Set(candidates.map(keyFor)),disabled:busy || Boolean(error),
