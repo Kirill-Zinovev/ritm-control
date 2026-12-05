@@ -37,8 +37,26 @@ function FilterChoices({label, options, selected = [], onToggle, disabled}) {
 }
 
 export function JobFilters({groups, options, filters, onToggle, onReset, disabled, title = 'Фильтры', resetLabel = 'Сбросить фильтры'}) {
+  const menu = useRef(null);
+  useEffect(() => {
+    function closeOutside(event) {
+      const current = menu.current;
+      if (current?.open && !current.contains(event.target)) current.open = false;
+    }
+    document.addEventListener('pointerdown',closeOutside,true);
+    document.addEventListener('focusin',closeOutside);
+    return () => {
+      document.removeEventListener('pointerdown',closeOutside,true);
+      document.removeEventListener('focusin',closeOutside);
+    };
+  },[]);
   const count = groups.reduce((total, [key]) => total + (filters[key]?.length || 0), 0);
-  return <details className="filter-menu" name="box-queue-filters">
+  return <details className="filter-menu" name="box-queue-filters" ref={menu} onKeyDown={event => {
+    if (event.key !== 'Escape' || !event.currentTarget.open) return;
+    event.preventDefault();
+    event.currentTarget.open = false;
+    event.currentTarget.querySelector('summary')?.focus();
+  }}>
     <summary className="outline" data-active={count > 0}>{title}{count ? ' · '+count : ''}</summary>
     <div className="filter-options">
       {groups.map(([key,label]) => <FilterChoices key={key} label={label}
@@ -66,7 +84,11 @@ export function RollJobFilters({groups, options, filters, onToggle, onReset, dis
       if (!menu.current?.contains(event.target)) setOpened('');
     }
     document.addEventListener('pointerdown',closeOutside,true);
-    return () => document.removeEventListener('pointerdown',closeOutside,true);
+    document.addEventListener('focusin',closeOutside);
+    return () => {
+      document.removeEventListener('pointerdown',closeOutside,true);
+      document.removeEventListener('focusin',closeOutside);
+    };
   },[opened]);
 
   return <div className="queue-filters roll-filter-bar" role="group" aria-label="Фильтры рулонной печати" ref={menu}

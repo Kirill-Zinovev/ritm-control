@@ -43,16 +43,20 @@ function prepareStock({ shipmentName, market, source, target, destination }) {
 }
 
 function prepare(intent) {
-  const { operationId, shipmentName, market, source, target, kind = 'supply' } = intent || {};
+  const { operationId, shipmentName, market, source, target, kind = 'supply', reviewedPlan } = intent || {};
   const row = target?.row;
+  const sameList = source?.supplyId === target?.supplyId;
+  const reviewed = positiveInt(reviewedPlan) && reviewedPlan === row?.plan;
+  const updateStock = sameList && kind === 'stock';
   if (!uuid.test(operationId || '') || typeof shipmentName !== 'string' || !titleKey(shipmentName) ||
       !['OZON', 'WB'].includes(market) || !['supply', 'stock'].includes(kind) ||
       !departments.has(source?.department) || !departments.has(target?.department) ||
-      source.department === target.department || !supplyId.test(source.supplyId || '') ||
-      !supplyId.test(target.supplyId || '') || source.supplyId === target.supplyId ||
+      (source.department === target.department) !== sameList || (sameList && !reviewed) ||
+      !supplyId.test(source.supplyId || '') || !supplyId.test(target.supplyId || '') ||
       !source.rowId || source.rowId.length > 240 || typeof source.machine !== 'string' ||
       typeof source.extension !== 'string' || !Number.isSafeInteger(source.expectedRevision) || source.expectedRevision < 0 ||
-      !articleKey(source.article) || !positiveInt(source.plan) || row?.plan !== source.plan ||
+      !articleKey(source.article) || !positiveInt(source.plan) || (!reviewed && row?.plan !== source.plan) ||
+      (reviewedPlan !== undefined && !reviewed) || (sameList && !updateStock && row.id === source.rowId) ||
       articleKey(row.article) !== articleKey(source.article) || typeof row.rawUid !== 'string' || !row.rawUid.trim() ||
       !row.machine?.trim() || (target.department === 'roll' && !row.extension?.trim())) {
     throw new Error('Не подтверждены реквизиты переноса задания Печати.');
@@ -62,17 +66,21 @@ function prepare(intent) {
   if (xerox && (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
     throw new Error('Для задания Xerox нужны подтверждённые листы на изделие и кратность.');
   }
-  if (stock && xerox && BigInt(row.plan) * BigInt(row.sheetsInProduct) % BigInt(row.multiplicity) !== 0n) {
-    throw new Error('План задания запасов не соответствует целому числу листов Xerox.');
+  if ((stock || reviewed) && xerox && BigInt(row.plan) * BigInt(row.sheetsInProduct) % BigInt(row.multiplicity) !== 0n) {
+    throw new Error(stock ? 'План задания запасов не соответствует целому числу листов Xerox.' : 'Количество не соответствует кратности Xerox.');
   }
-  const normalized = normalizedRow({ ...row, printed: 0, cut: 0, taken: 0,
+  if (reviewed && target.department === 'roll' && (!positiveInt(row.multiplicity) || row.plan % row.multiplicity !== 0)) {
+    throw new Error('Количество не соответствует кратности рулонной печати.');
+  }
+  const normalized = normalizedRow({ ...row, ...(updateStock && { id: source.rowId }), printed: 0, cut: 0, taken: 0,
     rolls: target.department === 'roll' ? [] : undefined }, { id: target.supplyId }, target.department);
   const fingerprint = createHash('sha256').update(JSON.stringify([
     shipmentName, market, source.supplyId, source.rowId, source.department, source.article, source.plan,
     source.expectedRevision, source.machine, source.extension, target.supplyId, target.department, normalized,
     ...(stock ? [kind, stock.destination, stock.createdAt, stock.sortOrder] : []),
+    ...(reviewed ? [reviewedPlan] : []),
   ])).digest('hex');
-  return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock };
+  return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock, sameList, updateStock };
 }
 
 function referencesRow(value, rowId) {
@@ -283,7 +291,7 @@ function stockCounterpart(db, { shipmentName, market, source, target, stock }, f
 }
 
 function checkQueue(db, change) {
-  const { shipmentName, market, source, target, normalized, stock } = change;
+  const { shipmentName, market, source, target, normalized, stock, sameList } = change;
   const findSupply = db.prepare('SELECT * FROM printing_supplies WHERE id=?');
   const from = findSupply.get(source.supplyId);
   const to = findSupply.get(target.supplyId);
@@ -316,6 +324,7 @@ function checkQueue(db, change) {
   }
   const destination = db.prepare('SELECT row_id,payload FROM printing_positions WHERE supply_id=?').all(target.supplyId);
   if (destination.some(item => {
+    if (sameList && item.row_id === source.rowId) return false;
     const row = JSON.parse(item.payload);
     return item.row_id === normalized.id || row.rawUid === normalized.rawUid ||
       articleKey(row.article) === articleKey(source.article);
@@ -327,7 +336,7 @@ function checkQueue(db, change) {
 
 export function applyPrintingRoute({ dbFile, intent }) {
   const change = prepare(intent);
-  const { operationId, fingerprint, source, target, normalized, stock, shipmentName, market } = change;
+  const { operationId, fingerprint, source, target, normalized, stock, updateStock, shipmentName, market } = change;
   return routeTransaction(dbFile,false,db => {
     const prior = routeOutcome(db,change);
     if (prior) return prior;
@@ -338,7 +347,7 @@ export function applyPrintingRoute({ dbFile, intent }) {
       source_supply_id TEXT NOT NULL, source_row_id TEXT NOT NULL, source_payload TEXT NOT NULL,
       target_supply_id TEXT NOT NULL, target_row_id TEXT NOT NULL
     )`);
-    if (stock) {
+    if (stock && !updateStock) {
       const { exists, createdAt, sortOrder } = checked.counterpart;
       if (exists) {
         db.prepare(`UPDATE printing_supplies SET status='open',stock_created_at=coalesce(stock_created_at,?) WHERE id=?`)
@@ -349,18 +358,23 @@ export function applyPrintingRoute({ dbFile, intent }) {
           sortOrder, market, stock.destination, createdAt);
       }
     }
-    db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
-      VALUES(?,?,(SELECT ifnull(max(sort_order),-1)+1 FROM printing_positions WHERE supply_id=?),?,?,?,?,?)`)
-      .run(target.supplyId,normalized.id,target.supplyId,JSON.stringify(normalized),normalized.plan,
-        normalized.printed,normalized.cut,availableToCut(normalized,target.department));
-    const removeSource = stock
-      ? 'UPDATE printing_positions SET stock_archived=1,revision=revision+1'
-      : 'DELETE FROM printing_positions';
-    const removed = db.prepare(`${removeSource}
-      WHERE supply_id=? AND row_id=? AND revision=? AND payload=?${stock ? ' AND stock_archived=0' : ''}`)
-      .run(source.supplyId,source.rowId,source.expectedRevision,checked.old.payload);
-    if (removed.changes !== 1) throw new Error('Исходное задание изменилось во время переноса.');
-    if (stock) {
+    const sourceWhere = `WHERE supply_id=? AND row_id=? AND revision=? AND payload=?${stock ? ' AND stock_archived=0' : ''}`;
+    const sourceArgs = [source.supplyId,source.rowId,source.expectedRevision,checked.old.payload];
+    const payload = JSON.stringify(normalized);
+    const cutAvailable = availableToCut(normalized,target.department);
+    let updated;
+    if (updateStock) {
+      updated = db.prepare(`UPDATE printing_positions SET payload=?,plan=?,cut_available=?,revision=revision+1 ${sourceWhere}`)
+        .run(payload,normalized.plan,cutAvailable,...sourceArgs);
+    } else {
+      db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
+        VALUES(?,?,(SELECT ifnull(max(sort_order),-1)+1 FROM printing_positions WHERE supply_id=?),?,?,?,?,?)`)
+        .run(target.supplyId,normalized.id,target.supplyId,payload,normalized.plan,normalized.printed,normalized.cut,cutAvailable);
+      const removeSource = stock ? 'UPDATE printing_positions SET stock_archived=1,revision=revision+1' : 'DELETE FROM printing_positions';
+      updated = db.prepare(`${removeSource} ${sourceWhere}`).run(...sourceArgs);
+    }
+    if (updated.changes !== 1) throw new Error('Исходное задание изменилось во время переноса.');
+    if (stock && !updateStock) {
       db.prepare(`UPDATE printing_supplies SET status='completed' WHERE id=? AND NOT EXISTS
         (SELECT 1 FROM printing_positions WHERE supply_id=? AND stock_archived=0)`).run(source.supplyId, source.supplyId);
     }

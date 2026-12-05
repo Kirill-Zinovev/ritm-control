@@ -37,7 +37,7 @@ export function requiredLayoutExtensions(value) {
 export function withQueueLayout(row, {index, requiredExtensions}) {
   const extension = normalize(row.extension);
   const task = layoutTaskFor(row,index);
-  if (task?.status !== 'disabled' && requiredExtensions && row.catalogMissing !== true && extension && !requiredExtensions.has(extension)) {
+  if (!['approved', 'disabled'].includes(task?.status) && requiredExtensions && row.catalogMissing !== true && extension && !requiredExtensions.has(extension)) {
     return {...row,layoutTask:undefined,layoutCheckPending:false,layout:row.layout === 'available' ? 'available' : 'not-required'};
   }
   return task ? {...row,layoutTask:task} : row;

@@ -79,6 +79,29 @@ test('moves an untouched job between the two areas of one supply and is idempote
   assert.equal(inspectPrintingRouteSource({dbFile,source}),null);
 });
 
+test('requires a reviewed quantity and enforces the destination format',t => {
+  const dbFile = fixture(t);
+  const request = intent();
+  request.target = { ...target, row:{ ...target.row, plan:16 } };
+  assert.throws(() => applyPrintingRoute({ dbFile,intent:request }), /реквизиты/);
+  assert.throws(() => applyPrintingRoute({ dbFile,intent:{ ...request, reviewedPlan:15 } }), /реквизиты/);
+  assert.throws(() => applyPrintingRoute({ dbFile,intent:{ ...intent(), reviewedPlan:15 } }), /кратности Xerox/);
+  const reviewed = { ...request, reviewedPlan:16 };
+  assert.equal(applyPrintingRoute({ dbFile,intent:reviewed }).status,'applied');
+  assert.equal(applyPrintingRoute({ dbFile,intent:reviewed }).status,'already-applied');
+  assert.equal(inspectPrintingRouteSource({ dbFile, source:{ supplyId:to, rowId:target.row.id } }).plan,16);
+});
+
+test('replaces an untouched supply row within its department after a reviewed code change',t => {
+  const dbFile = fixture(t);
+  const row = { ...target.row, id:'501::new-route:6', rawUid:'new-route', machine:'2-GO', extension:'CP', plan:20, multiplicity:10 };
+  const request = { ...intent(), reviewedPlan:20, target:{ supplyId:from, department:'roll', row } };
+  assert.equal(applyPrintingRoute({ dbFile,intent:request }).status,'applied');
+  assert.deepEqual(counts(dbFile),[[from,1]]);
+  assert.deepEqual(inspectPrintingRouteSource({ dbFile, source:{ supplyId:from, rowId:row.id } }),
+    { article, plan:20, machine:'2-GO', extension:'CP', expectedRevision:0, hasWork:false });
+});
+
 test('preserves a job with recorded work even if its progress fields were reset',t => {
   const dbFile = fixture(t);
   open(dbFile,db => db.prepare("INSERT INTO printing_receipts VALUES(?, '[]', ?, 'employee')").run(from,
@@ -165,6 +188,21 @@ function stockFixture(t, { baseline = false, legacyUid = false } = {}) {
   return { dbFile, sourceRow, intent:{ operationId:randomUUID(), shipmentName:listName, market:'OZON', kind:'stock',
     destination:'warehouse', source:stockSource, target:stockTarget } };
 }
+
+test('uses the original row ID for a reviewed stock format change within one list',t => {
+  const { dbFile,intent:request } = stockFixture(t, { baseline:true, legacyUid:true });
+  const { source:fromStock } = request;
+  const target = { ...request.target, supplyId:fromStock.supplyId, department:'roll',
+    row:{ ...request.target.row, machine:'2-GO', extension:'CP', plan:20, multiplicity:10 } };
+  const reviewed = { ...request, target, reviewedPlan:20 };
+  assert.equal(applyPrintingRoute({ dbFile,intent:reviewed }).targetRowId,fromStock.rowId);
+  assert.equal(applyPrintingRoute({ dbFile,intent:reviewed }).status,'already-applied');
+  assert.deepEqual(counts(dbFile),[[from,1]]);
+  const proof = inspectPrintingRouteSource({ dbFile, source:fromStock });
+  assert.equal(proof.rawUid,fromStock.rawUid);
+  assert.equal(proof.expectedRevision,1);
+  assert.equal(proof.plan,20);
+});
 
 test('moving an untouched stock row creates its counterpart, archives source, and survives subsequent stock sync',t => {
   const { dbFile, intent:request, sourceRow } = stockFixture(t);
