@@ -65,7 +65,8 @@ export default {
         const cutter=cutterPinRecord(env);
         if (!cutter) return json({rejected:true,message:'PIN резчика ещё не настроен.'},503);
         if (!cutterWork && request.method==='GET') await refreshCatalog(db,env.PRINTING_CATALOG_READ_TOKEN,false,ctx).catch(()=>{});
-        return await printingCutter(db,request,cutter.employee,cutterWork);
+        const employee = session.role === 'reviewer' ? 'Константин Быков' : cutter.employee;
+        return await printingCutter(db,request,employee,cutterWork);
       }
       if (session.department==='cutter') return json({rejected:true,message:'Откройте рабочее место резчика.'},403);
       const boxRecovery=session.department==='box' ? printingBoxRecovery(env.PRINTING_BOX_RECOVERY) : undefined;

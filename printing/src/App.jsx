@@ -121,7 +121,7 @@ function rowRecords(work, id, rowId) {
   return work.filter(entry => entry.supplyId === id && entry.rowId === rowId);
 }
 
-export function App({department, onSessionExpired, onLogout, loggingOut, accessError, themeControl, initialStock = false}) {
+export function App({department, onSessionExpired, onLogout, loggingOut, switchingArea, accessError, themeControl, areaControl, initialStock = false}) {
   const pendingKey = previousPendingKey+':'+department;
   const [metadata, setMetadata] = useState(null);
   const [serverJournal,setServerJournal] = useState({work:[],error:''});
@@ -902,7 +902,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, accessE
         onClick={() => setPage(page === 'journal' ? 'jobs' : 'journal')}>
         {page === 'journal' ? 'К заданиям' : 'Журнал печати'}
       </button>}
-      <button className="link" type="button" disabled={busy || savingSheets || loggingOut} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
+      {areaControl?.(busy || savingSheets || loggingOut)}
+      <button className="link" type="button" disabled={busy || savingSheets || loggingOut || switchingArea} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
     </PrintingHeader>
     <main className="print-main" data-department={department}>
       {accessError && <p className="notice error" role="alert">{accessError}</p>}

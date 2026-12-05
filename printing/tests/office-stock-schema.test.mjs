@@ -78,7 +78,7 @@ test('office upgrades back up committed WAL and preserve sheet entries through e
 
     const manual = JSON.stringify([{supplyId:'existing',acrylic:25,pet:10}]);
     db.prepare('UPDATE printing_fbs_fbo_sheets SET fbo_allocations=?').run(manual);
-    const autoAllocationUpgrade = await ensureOfficeStockSchema(dbFile,migrations);
+    const autoAllocationUpgrade = await ensureOfficeStockSchema(dbFile,migrations.slice(0,10));
     assert.equal(autoAllocationUpgrade.migrated,true);
     const autoAllocationBackup = new DatabaseSync(autoAllocationUpgrade.backupPath,{readOnly:true});
     try {
@@ -90,6 +90,16 @@ test('office upgrades back up committed WAL and preserve sheet entries through e
     }
     const preserved = db.prepare('SELECT fbo_allocations, fbo_allocation_mode FROM printing_fbs_fbo_sheets').get();
     assert.deepEqual({...preserved},{fbo_allocations:manual,fbo_allocation_mode:'manual'});
+    const reviewerUpgrade = await ensureOfficeStockSchema(dbFile,migrations);
+    assert.equal(reviewerUpgrade.migrated,true);
+    const reviewerBackup = new DatabaseSync(reviewerUpgrade.backupPath,{readOnly:true});
+    try {
+      assert.equal(reviewerBackup.prepare('PRAGMA table_info(printing_reviewer_pin)').all().length,0);
+      assert.equal(reviewerBackup.prepare('SELECT fbo_allocations FROM printing_fbs_fbo_sheets').get().fbo_allocations,manual);
+    } finally { reviewerBackup.close(); }
+    assert.equal(db.prepare('SELECT count(*) AS count FROM printing_reviewer_pin').get().count,0);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM printing_reviewer_setup').get().count,0);
+    assert.equal(db.prepare('SELECT count(*) AS count FROM printing_reviewer_sessions').get().count,0);
     assert.deepEqual(await ensureOfficeStockSchema(dbFile,migrations),{migrated:false,backupPath:null});
   } finally {
     db.close();

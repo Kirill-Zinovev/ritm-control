@@ -3,6 +3,7 @@ import { App } from './App.jsx';
 import { CutterWorkspace } from './CutterWorkspace.jsx';
 import { LayoutWorkspace } from './LayoutWorkspace.jsx';
 import { PrintingTheme } from './PrintingTheme.jsx';
+import { ReviewerAreaMenu } from './ReviewerAreaMenu.jsx';
 import { isPrintingDepartment, printingDepartments, printingPinDigits, printingPinLength } from './printing-departments.mjs';
 
 const accessUrl = '/api/printing-access';
@@ -22,9 +23,9 @@ async function requestAccess(payload, signal) {
   return value;
 }
 
-function PinField({label,name,initial = false}) {
+function PinField({label,name,initial = false, autoFocus = false}) {
   return <label>{label}<input type="password" name={name} inputMode="numeric" autoComplete={initial ? 'new-password' : 'current-password'}
-    required minLength={printingPinLength} maxLength={printingPinLength} pattern={printingPinDigits} title="Четыре цифры"/></label>;
+    autoFocus={autoFocus} required minLength={printingPinLength} maxLength={printingPinLength} pattern={printingPinDigits} title="Четыре цифры"/></label>;
 }
 
 function PinSignIn({label,onSubmit,busy,error}) {
@@ -43,6 +44,7 @@ export function PrintingAccess() {
   const department = isPrintingDepartment(section) ? section : null;
   const [access,setAccess] = useState(null);
   const [busy,setBusy] = useState(false);
+  const [switching,setSwitching] = useState(false);
   const [error,setError] = useState('');
   const [workspaceError,setWorkspaceError] = useState('');
   const [reload,setReload] = useState(0);
@@ -67,11 +69,12 @@ export function PrintingAccess() {
   },[]);
 
   const expire = useCallback(() => {
-    setAccess(current => ({...current,department:null,expiresAt:null}));
+    setAccess(current => ({...current,department:null,role:null,reviewerSetupRequired:false,expiresAt:null}));
     setError('Сеанс завершён. Введите PIN ещё раз.');
   },[]);
 
-  const expiresAt = access?.department === department ? access?.expiresAt : null;
+  const reviewer = access?.role === 'reviewer';
+  const expiresAt = reviewer || access?.reviewerSetupRequired || access?.department === department ? access?.expiresAt : null;
   useEffect(() => {
     if (!expiresAt) return;
     let timer;
@@ -90,7 +93,8 @@ export function PrintingAccess() {
     const form = event.currentTarget;
     const values = new FormData(form);
     setError('');
-    let payload = {action:'login',department:layouts ? 'box' : department,pin:values.get('pin')};
+    let payload = {action:'login',department:layouts ? 'box' : department,pin:values.get('pin'),
+      ...(layouts && {entry:'layouts'})};
     if (!layouts && !access.configured) {
       const roll = values.get('roll');
       const box = values.get('box');
@@ -118,8 +122,52 @@ export function PrintingAccess() {
     } finally { setBusy(false); }
   }
 
-  async function logout() {
+  async function setReviewerPin(event) {
+    event.preventDefault();
     if (busy) return;
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const pin = values.get('pin');
+    const confirmPin = values.get('confirmPin');
+    if (pin !== confirmPin) {
+      setError('PIN и подтверждение должны совпадать.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const result = await requestAccess({action:'set-reviewer-pin',pin,confirmPin});
+      if (result.role !== 'reviewer' || result.department !== 'box') throw new Error('Вход проверяющего не подтверждён.');
+      form.reset();
+      setAccess(result);
+      notifyOtherTabs();
+    } catch (failure) {
+      if (failure.status === 401) expire();
+      else if (failure.status === 409) setReload(value => value+1);
+      setError(failure.message);
+    } finally { setBusy(false); }
+  }
+
+  async function switchReviewerArea(area) {
+    const target = area === 'layouts' ? 'box' : area;
+    if (busy || switching || (area === section && access.department === target)) return;
+    setSwitching(true);
+    setWorkspaceError('');
+    try {
+      const result = await requestAccess({action:'switch',department:target});
+      if (result.role !== 'reviewer' || result.department !== target) throw new Error('Переход на участок не подтверждён.');
+      notifyOtherTabs();
+      window.location.assign(area === 'layouts' ? '/layouts?entry=printing' : '/'+area);
+    } catch (failure) {
+      if (failure.status === 401) expire();
+      else if (failure.status === 403) setReload(value => value+1);
+      setWorkspaceError(failure.message);
+      setSwitching(false);
+    }
+  }
+
+  async function logout() {
+    if (busy || switching) return;
     setBusy(true);
     setWorkspaceError('');
     try {
@@ -133,17 +181,38 @@ export function PrintingAccess() {
   }
 
   const themeControl = <PrintingTheme/>;
-  if (layouts) return <LayoutWorkspace themeControl={themeControl} accessRevision={reload}
+  const activeArea = layouts && access?.department === 'box' ? 'layouts' : access?.department;
+  const areaControl = reviewer ? disabled => <ReviewerAreaMenu currentArea={activeArea}
+    onSwitch={switchReviewerArea} disabled={disabled || switching}/> : undefined;
+  if (access?.reviewerSetupRequired) return <main className="access-screen">
+    <div className="access-heading"><div className="brand"><b>RITM /</b> Печать</div>{themeControl}</div>
+    <h1>Задайте PIN проверяющего</h1>
+    <p className="quiet">Этот PIN будет использоваться для следующих входов в Бокс.</p>
+    {section === 'box' ? <form className="access-form" onSubmit={setReviewerPin}>
+      <fieldset disabled={busy}>
+        <PinField name="pin" label="Новый PIN" initial autoFocus/>
+        <PinField name="confirmPin" label="Повторите PIN" initial/>
+        <button className="primary" type="submit">{busy ? 'Сохраняем…' : 'Сохранить PIN и войти'}</button>
+      </fieldset>
+    </form> : <nav className="access-choices"><a className="outline" href="/box">Продолжить в Боксе</a></nav>}
+    {error && <p className="notice error" role="alert">{error}</p>}
+  </main>;
+  if (layouts && (!reviewer || access.department === 'box')) return <LayoutWorkspace themeControl={themeControl} accessRevision={reload}
+    areaControl={areaControl} onLogout={reviewer ? logout : undefined} loggingOut={busy} switchingArea={switching}
+    accessError={workspaceError}
     boxSignIn={<PinSignIn label="PIN Бокса" onSubmit={submit} busy={busy} error={error}/>}/>;
   if (department && access?.department === department && (department !== 'cutter' || access.cutterConfigured)) {
     const Workspace = department === 'cutter' ? CutterWorkspace : App;
     const initialStock = new URLSearchParams(window.location.search).get('stock') === '1';
     return <Workspace key={department} department={department} onSessionExpired={expire} onLogout={logout}
-      loggingOut={busy} accessError={workspaceError} themeControl={themeControl} initialStock={initialStock}/>;
+      loggingOut={busy} accessError={workspaceError} themeControl={themeControl} initialStock={initialStock}
+      areaControl={areaControl} switchingArea={switching}/>;
   }
 
   return <main className="access-screen">
-    <div className="access-heading"><div className="brand"><b>RITM /</b> Печать</div>{themeControl}</div>
+    <div className="access-heading"><div className="brand"><b>RITM /</b> Печать</div>{themeControl}{areaControl?.(busy)}
+      {reviewer && <button className="link" type="button" disabled={busy || switching} onClick={logout}>Выйти</button>}
+    </div>
     {!access ? <>
       <h1>Вход в печать</h1>
       {!error && <p role="status">Проверяем настройки входа…</p>}
@@ -163,6 +232,9 @@ export function PrintingAccess() {
           <button className="primary" type="submit">{busy ? 'Сохраняем…' : 'Сохранить PIN'}</button>
         </fieldset>
       </form>
+    </> : reviewer && (layouts || (department && access.department !== department)) ? <>
+      <h1>{layouts ? 'Макеты' : printingDepartments[department]}</h1>
+      <button className="primary" type="button" disabled={switching} onClick={() => switchReviewerArea(section)}>Открыть участок</button>
     </> : department ? <>
       <a className="access-back" href="/">К выбору участка</a>
       <h1>{printingDepartments[department]}</h1>
@@ -177,5 +249,6 @@ export function PrintingAccess() {
       </nav>
     </>}
     {error && <p className="notice error" role="alert">{error}</p>}
+    {workspaceError && <p className="notice error" role="alert">{workspaceError}</p>}
   </main>;
 }

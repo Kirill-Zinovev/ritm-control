@@ -75,7 +75,7 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true, layoutRegistry, boxRecovery}={}) {
+function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true, layoutRegistry, boxRecovery, reviewerStarter}={}) {
   const sql=new DatabaseSync(dbFile);
   t.after(()=>sql.close());
   if (initialize) {
@@ -94,6 +94,10 @@ function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', 
   if (boxRecovery !== undefined) env.PRINTING_BOX_RECOVERY=JSON.stringify(boxRecovery);
   if (kpiConfigured) env.PRINTING_KPI_READ_KEY='e'.repeat(64);
   if (cutterConfigured) env.PRINTING_CUTTER_PIN=JSON.stringify({...pins.cutter,employee:'Резчик теста'});
+  if (reviewerStarter!==undefined) {
+    const salt='c'.repeat(32);
+    env.PRINTING_REVIEWER_BOOTSTRAP=JSON.stringify({salt,hash:scryptSync(reviewerStarter,salt,32).toString('hex')});
+  }
   async function call(route, body, headers={}, method=body ? 'POST' : 'GET') {
     const init=body?{method,headers:{Origin:url,'Content-Type':'application/json',...headers},body:JSON.stringify(body)}:{method,headers};
     const result=await worker.fetch(new Request(url+route,init),env,{});
@@ -190,6 +194,92 @@ test('office PIN sessions remain valid across database connections, retain depar
   now=officeLogin.value.expiresAt;
   assert.equal((await reopened.call(list+'box',null,office)).status,401);
   assert.equal((await reopened.call('/api/printing-access',null,office)).value.department,null);
+});
+
+test('reviewer enrollment only starts in Box and grants no work access until one PIN change wins',async t=>{
+  const starter='5083', route='/api/printing-access';
+  const h=host(t,{reviewerStarter:starter});
+  await transferPrinting(snapshot(),h.admin);
+
+  assert.equal((await h.login('roll',starter)).status,401);
+  assert.equal((await h.call(route,{action:'login',department:'box',pin:starter,entry:'layouts'})).status,401);
+  assert.equal((await h.call(route,{action:'set-reviewer-pin',pin:'8150',confirmPin:'8150'})).status,409);
+  const [first,second]=await Promise.all([h.login('box',starter),h.login('box',starter)]);
+  for (const result of [first,second]) {
+    assert.equal(result.status,200);
+    assert.equal(result.value.department,null);
+    assert.equal(result.value.reviewerSetupRequired,true);
+    assert.match(result.setCookie,/; Secure; HttpOnly; SameSite=Strict; Max-Age=300$/);
+    assert.deepEqual((await h.call(route,null,use(result.cookie))).value,result.value);
+    assert.equal((await h.call(list+'box',null,use(result.cookie))).status,401);
+    assert.equal((await h.call(route,{action:'switch',department:'roll'},use(result.cookie))).status,403);
+  }
+
+  const enroll=(cookie,pin,confirmPin=pin)=>h.call(route,{action:'set-reviewer-pin',pin,confirmPin},use(cookie));
+  assert.equal((await enroll(first.cookie,starter)).status,400);
+  assert.equal((await enroll(first.cookie,'1479')).status,400);
+  assert.equal((await enroll(first.cookie,'8150','8151')).status,400);
+  const outcomes=await Promise.all([enroll(first.cookie,'8150'),enroll(second.cookie,'8151')]);
+  assert.deepEqual(outcomes.map(result=>result.status).sort(),[200,409]);
+  const winner=outcomes.findIndex(result=>result.status===200);
+  assert.equal(outcomes[winner].value.role,'reviewer');
+  assert.equal(outcomes[winner].value.department,'box');
+  assert.equal(h.sql.prepare('SELECT count(*) AS count FROM printing_reviewer_setup').get().count,0);
+  assert.equal(h.sql.prepare('SELECT count(*) AS count FROM printing_reviewer_sessions').get().count,1);
+  const stored=h.sql.prepare('SELECT salt,hash FROM printing_reviewer_pin').get();
+  assert.match(stored.salt,/^[a-f0-9]{32}$/);
+  assert.equal(stored.hash,scryptSync(`815${winner}`,stored.salt,32).toString('hex'));
+  assert.equal((await h.login('box',starter)).status,401);
+  assert.equal((await h.login('box',`815${1-winner}`)).status,401);
+});
+
+test('reviewer stays signed in when switching, can log out everywhere, and can sign back in after restart',async t=>{
+  const starter='5083', pin='8150', route='/api/printing-access';
+  const folder=mkdtempSync(path.join(tmpdir(),'ritm-print-reviewer-'));
+  const dbFile=path.join(folder,'printing.sqlite');
+  const h=host(t,{dbFile,reviewerStarter:starter});
+  const restarted=host(t,{dbFile,initialize:false});
+  t.after(() => {
+    for (const name of readdirSync(folder)) unlinkSync(path.join(folder,name));
+    rmdirSync(folder);
+  });
+  await transferPrinting(snapshot(),h.admin);
+  const ordinary=use((await h.login('box')).cookie);
+  assert.equal((await h.call(route,{action:'switch',department:'roll'},ordinary)).status,403);
+
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const firstTicket=use((await h.login('box',starter)).cookie);
+  now+=5*60*1000;
+  assert.equal((await h.call(route,null,firstTicket)).value.reviewerSetupRequired,undefined);
+  assert.equal((await h.call(route,{action:'set-reviewer-pin',pin,confirmPin:pin},firstTicket)).status,409);
+
+  const setup=use((await h.login('box',starter)).cookie);
+  const reviewer=await h.call(route,{action:'set-reviewer-pin',pin,confirmPin:pin},setup);
+  assert.equal(reviewer.status,200);
+  const reviewerCookie=use(reviewer.cookie);
+  assert.deepEqual((await restarted.call(route,null,reviewerCookie)).value,reviewer.value);
+  assert.equal((await restarted.call(list+'box',null,reviewerCookie)).status,200);
+  assert.equal((await restarted.call(route,{action:'switch',department:'roll'},
+    {...reviewerCookie,Origin:'https://other.invalid'})).status,403);
+
+  for (const [department,workRoute] of [['roll',list+'roll'],['cutter',cutter],['box',list+'box']]) {
+    const switched=await restarted.call(route,{action:'switch',department},reviewerCookie);
+    assert.equal(switched.status,200);
+    assert.equal(switched.value.department,department);
+    assert.equal(switched.value.role,'reviewer');
+    assert.equal(switched.value.expiresAt,reviewer.value.expiresAt);
+    assert.equal(switched.setCookie,null);
+    assert.equal((await restarted.call(workRoute,null,reviewerCookie)).status,200);
+    if (department!=='box') assert.notEqual((await restarted.call(list+'box',null,reviewerCookie)).status,200);
+  }
+  const signedOut=await restarted.call(route,{action:'logout'},reviewerCookie);
+  assert.match(signedOut.setCookie,/; Max-Age=0$/);
+  assert.equal((await restarted.call(list+'box',null,reviewerCookie)).status,401);
+  assert.equal((await restarted.call(route,{action:'switch',department:'roll'},reviewerCookie)).status,403);
+  assert.equal((await restarted.call(list+'box',null,ordinary)).status,200);
+  assert.equal((await restarted.login('roll',pin)).status,401);
+  assert.equal((await restarted.login('box',pin)).value.role,'reviewer');
 });
 
 const sheetRoute='/api/printing-fbs-fbo';

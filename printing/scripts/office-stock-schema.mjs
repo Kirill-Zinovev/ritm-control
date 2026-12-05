@@ -10,6 +10,12 @@ const sheetTotalsTag = '0006_printing_fbs_fbo_sheets';
 const sheetDeletionTag = '0007_printing_fbs_fbo_deleted_at';
 const supplySheetsTag = '0008_printing_fbo_supply_sheets';
 const autoAllocationTag = '0009_printing_fbo_auto_allocation';
+const reviewerAccessTag = '0010_printing_reviewer_access';
+const reviewerTables = {
+  printing_reviewer_pin: ['singleton:INTEGER:1', 'salt:TEXT:0', 'hash:TEXT:0'],
+  printing_reviewer_setup: ['token_hash:TEXT:1', 'expires_at:INTEGER:0'],
+  printing_reviewer_sessions: ['token_hash:TEXT:1', 'department:TEXT:0', 'expires_at:INTEGER:0'],
+};
 const sheetTotalsTable = 'printing_fbs_fbo_sheets';
 const autoAllocationSql = `ALTER TABLE ${sheetTotalsTable} ADD COLUMN fbo_allocation_mode TEXT NOT NULL DEFAULT 'manual' CHECK (fbo_allocation_mode IN ('manual', 'auto'))`;
 const supplyPlansTable = 'printing_fbo_supply_plans';
@@ -90,6 +96,19 @@ function autoAllocationSchema(db) {
   return true;
 }
 
+function reviewerAccessSchema(db) {
+  let present = 0;
+  for (const [table, expected] of Object.entries(reviewerTables)) {
+    const found = db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!found.length) continue;
+    const actual = found.map(column => `${column.name}:${column.type}:${column.pk}`);
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Схема доступа проверяющего не подтверждена.');
+    present++;
+  }
+  if (present && present !== Object.keys(reviewerTables).length) throw new Error('Миграция доступа проверяющего установлена частично.');
+  return present > 0;
+}
+
 export async function ensureOfficeStockSchema(dbFile, migrations) {
   if (!path.isAbsolute(dbFile) || !(await stat(dbFile)).isFile()) {
     throw new Error('Не найден файл действующей базы Печати.');
@@ -146,6 +165,15 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       autoAllocation[0].trim().replace(/;$/, '')!==autoAllocationSql)) {
     throw new Error('Миграция автоматического распределения листов FBO не подтверждена.');
   }
+  const reviewerMigrations = migrations.filter(step => step.tag === reviewerAccessTag);
+  const reviewerAccess = reviewerMigrations[0]?.statements;
+  const reviewerTableNames = Object.keys(reviewerTables);
+  if (reviewerMigrations.length && (reviewerMigrations.length !== 1 || !Array.isArray(reviewerAccess) ||
+      reviewerAccess.length !== reviewerTableNames.length || reviewerAccess.some((sql, index) => typeof sql !== 'string' ||
+        !new RegExp(`^CREATE TABLE IF NOT EXISTS ${reviewerTableNames[index]}\\s*\\([^;]+\\) STRICT$`, 'i')
+          .test(sql.trim().replace(/;$/, ''))))) {
+    throw new Error('Миграция доступа проверяющего не подтверждена.');
+  }
 
   const db = new DatabaseSync(dbFile, { timeout:5000, allowExtension:false });
   try {
@@ -159,8 +187,9 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       const needsSheetDeletion = !!deletion && !sheetDeletionSchema(db);
       const needsSupplySheets = !!supplySheets && !supplySheetsSchema(db);
       const needsAutoAllocation = !!autoAllocation && !autoAllocationSchema(db);
+      const needsReviewerAccess = !!reviewerAccess && !reviewerAccessSchema(db);
       if (!needsStocks && !needsRetirement && !needsCreationDate && !needsSheetTotals && !needsSheetDeletion &&
-          !needsSupplySheets && !needsAutoAllocation) {
+          !needsSupplySheets && !needsAutoAllocation && !needsReviewerAccess) {
         db.exec('COMMIT');
         return { migrated:false, backupPath:null };
       }
@@ -188,6 +217,7 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       if (needsSheetDeletion) db.exec(deletion[0]);
       if (needsSupplySheets) for (const sql of supplySheets) db.exec(sql);
       if (needsAutoAllocation) db.exec(autoAllocationSql);
+      if (needsReviewerAccess) for (const sql of reviewerAccess) db.exec(sql);
       if (!stockSchema(db)) throw new Error('База не подтвердила схему запасов Печати.');
       const migratedColumns = columns(db, 'printing_supplies');
       if (retirement && !migratedColumns.has('retired')) {
@@ -208,6 +238,7 @@ export async function ensureOfficeStockSchema(dbFile, migrations) {
       if (autoAllocation && !autoAllocationSchema(db)) {
         throw new Error('База не подтвердила автоматическое распределение листов FBO.');
       }
+      if (reviewerAccess && !reviewerAccessSchema(db)) throw new Error('База не подтвердила доступ проверяющего.');
       db.exec('COMMIT');
       return { migrated:true, backupPath };
     } catch (error) {

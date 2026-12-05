@@ -455,7 +455,7 @@ function StandaloneLayoutForm({onResult,onCancel,initialArticles}) {
   </form>;
 }
 
-export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
+export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaControl,onLogout,loggingOut,switchingArea,accessError}) {
   const params = new URLSearchParams(window.location.search);
   const fromPrintingMenu = params.get('entry') === 'printing';
   const [tab,setTab] = useState(() => params.get('view') === 'catalog' ? 'catalog' : 'all');
@@ -483,6 +483,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const [standaloneResult,setStandaloneResult] = useState(null);
   const [registrationOptions,setRegistrationOptions] = useState(null);
   const results = useRef(null);
+  const nextCatalogRows = useRef(null);
   const view = tab === 'catalog' ? 'catalog' : 'tasks';
   const refresh = () => setReload(value => value + 1);
   useEffect(() => {
@@ -536,6 +537,20 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
       (!query || searchable([row.article,displayExtension(row),row.extension,sources(row)].join(' ')).includes(query)));
   },[rows,search,tab,sourceFilter,sourceKind,extension,availability]);
   const visible = matching.slice(0,limit);
+  const moreCatalogRows = view === 'catalog' && visible.length < matching.length;
+  const autoLoadCatalog = typeof IntersectionObserver === 'function';
+  useEffect(() => {
+    const sentinel = nextCatalogRows.current;
+    if (!moreCatalogRows || !autoLoadCatalog || !sentinel || !results.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setLimit(count => count + PAGE_SIZE);
+      }
+    }, { root:results.current, rootMargin:'0px 0px 320px 0px' });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  },[moreCatalogRows,autoLoadCatalog,visible.length]);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401 || Boolean(fromPrintingMenu && data && !snapshot.printingEntry);
   const creating = standaloneDraft !== null;
@@ -543,7 +558,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
   const canRegister = data?.canRegisterApproved === true;
   const chooseHandoff = tab === 'designer' && data?.role === 'designer';
   const chooseDisable = view === 'catalog' && data?.canEditApproved === true && availability !== 'disabled';
-  const candidates = chooseHandoff ? visible : chooseDisable ? visible.filter(row => row.status === 'approved' && row.disabled !== true) : empty;
+  const candidates = chooseHandoff ? visible : chooseDisable ? matching.filter(row => row.status === 'approved' && row.disabled !== true) : empty;
   const batchRows = candidates.filter(row => batchKeys.has(keyFor(row)));
 
   function resetList() {
@@ -796,9 +811,15 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
 
   return <div className="print-main layout-workspace">
     <PrintingHeader title="Макеты">{themeControl}
-      {data && !login && <LayoutEmployeeAccess onRefresh={refreshEmployee} currentRole={data.role}/>}
-      <a className="outline" href="/">Сменить участок</a>
+      {areaControl ? <>
+        {areaControl(busy || loggingOut)}
+        <button className="link" type="button" disabled={busy || loggingOut || switchingArea} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
+      </> : <>
+        {data && !login && <LayoutEmployeeAccess onRefresh={refreshEmployee} currentRole={data.role}/>}
+        <a className="outline" href="/">Сменить участок</a>
+      </>}
     </PrintingHeader>
+    {accessError && <p className="notice error" role="alert">{accessError}</p>}
     {login ? <LayoutSignIn boxSignIn={boxSignIn} onRefresh={refreshEmployee} onChooseReviewer={() => {
       if (view === 'tasks' && !params.has('task')) setTab('review');
     }}/> : <main className="layout-workspace-main">
@@ -837,6 +858,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
             availability={availability} onAvailability={value => { setAvailability(value); resetList(); }}
             onReset={() => { setSourceKind(''); setExtension(''); setAvailability(''); resetList(); }}/>}
         </div>
+        {view === 'catalog' && data && <small className="quiet" role="status">Макетов в списке: {matching.length.toLocaleString('ru-RU')}</small>}
         {candidates.length > 0 && <div className="layout-batch-bar" aria-label={chooseDisable ? 'Выбранные макеты' : 'Выбранные задания'} role="group">
           {(chooseHandoff || batchDisableReason === null) && <button type="button" className="primary"
             disabled={busy || Boolean(error) || !batchRows.length} onClick={chooseDisable ? () => setBatchDisableReason(defaultLayoutDisableReason) : handoffBatch}>
@@ -867,7 +889,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn}) {
               eligible:new Set(candidates.map(keyFor)),disabled:busy || Boolean(error),
               onToggle:toggleBatch,onSelectAll:selectVisible} : null}
             onSelect={key => { setSelected(key); setFeedback(null); }}/>}
-          {matching.length > visible.length && <button type="button" className="outline layout-more"
+          {moreCatalogRows && autoLoadCatalog && <div ref={nextCatalogRows} style={{height:1}} aria-hidden="true"/>}
+          {matching.length > visible.length && (view !== 'catalog' || !autoLoadCatalog) && <button type="button" className="outline layout-more"
             disabled={busy} onClick={() => setLimit(value => value + PAGE_SIZE)}>Показать ещё</button>}
         </div>
       </section>

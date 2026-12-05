@@ -190,7 +190,7 @@ function removeRecorded(data, written, action) {
   }))};
 }
 
-export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,accessError,themeControl}) {
+export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingArea,accessError,themeControl,areaControl}) {
   const [data,setData] = useState(null);
   const [stock,setStock] = useState(false);
   const [supplyId,setSupplyId] = useState('');
@@ -374,7 +374,8 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,accessErro
   return <div className="cutter-shell">
     <PrintingHeader title="Резчик" className="cutter-header">
       {themeControl}
-      <button className="link" type="button" disabled={saving || loggingOut} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
+      {areaControl?.(saving || loggingOut)}
+      <button className="link" type="button" disabled={saving || loggingOut || switchingArea} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
     </PrintingHeader>
     <main className="cutter-workspace">
       <ShipmentList supplies={supplies} selected={supplyId} onSelect={setSupplyId}
