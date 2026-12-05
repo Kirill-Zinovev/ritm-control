@@ -339,3 +339,75 @@
         .stock-plan-warning, .box-daily-missing) { color: var(--warning); }
   & .forecast-summary-item.late strong { color: var(--danger); }
 }
+
+/* Keep one tinted layer behind each work surface so long tables reveal the wallpaper, too. */
+:root[data-ritm-wallpaper] .app--atmosphere main {
+  --muted: color-mix(in srgb, var(--palette-muted) 82%, var(--text));
+  --wallpaper-panel-core: 94%;
+  --wallpaper-panel-middle: 83%;
+  --wallpaper-panel-edge: 67%;
+  --wallpaper-panel: linear-gradient(90deg,
+    color-mix(in srgb, var(--surface) var(--wallpaper-panel-core), transparent),
+    color-mix(in srgb, var(--surface) var(--wallpaper-panel-middle), transparent) 38%,
+    color-mix(in srgb, var(--surface) var(--wallpaper-panel-edge), transparent));
+  --wallpaper-table-band: color-mix(in srgb, var(--surface-muted) 46%, transparent);
+
+  & :is(.panel, .card, .ov-panel, .ov-metric, .wh-main, .wh-detail, .wh-kpi, .wh-import,
+        .dispatch-control-filters, .dispatch-control-summary, .dispatch-control-panel,
+        .assembly-toolbar, .assembly-team-panel, .assembly-detail-panel, .assembly-roster,
+        .printer-profile-toolbar, .employee-metric, .employee-calendar-card, .employee-day-card,
+        .employee-journal-card, .box-fbs-fbo, .production-table-panel, .production-supply-card,
+        .mw-station-overview, .mw-station-supplies, .mw-supply, .mw-station-panel,
+        .directions-nav, .direction-summary, .live-supply-list.panel, .shipment-hero-metrics,
+        .forecast-table, .forecast-calendar, .learning-library, .learning-progress, .learning-guide) {
+    background-color: transparent;
+    background-image: var(--wallpaper-panel);
+  }
+
+  & :is(.dispatch-control-table thead, .production-table thead, .printing-employee-table thead,
+        .ov-table thead, .wh-table thead, .stock-workspace thead, .mw-station-table thead, .assembly-team-table thead) {
+    background: var(--wallpaper-table-band);
+  }
+
+  & :is(:where(.dispatch-control:not(.is-shipped)) .dispatch-control-table thead th,
+        .production-table thead th, .ov-table thead th, .wh-table thead th, .stock-workspace thead th,
+        .mw-station-table thead th, .mw-article-table-scroll, .production-articles-section,
+        .production-article-row:not(:hover), .assembly-team-table tbody tr:not(:is(:hover, :focus-within))) {
+    background: transparent;
+  }
+
+  & :is(.global-calendar-compact .global-calendar-month,
+        .directions-nav-item:not(:is(.selected, :hover)),
+        .live-supply-list-item:not(:is(.selected, .is-closed, :hover)),
+        .direction-stage-summary > div, .box-fbs-totals > div,
+        .shipment-hero .dp-supply-stats .dp-stat) {
+    background: var(--wallpaper-table-band);
+  }
+}
+
+:root[data-ritm-wallpaper]:where([data-ritm-theme^="dark"]) .app--atmosphere main {
+  --wallpaper-panel-edge: 71%;
+}
+
+@container (width > 580px) {
+  :root[data-ritm-wallpaper] .app--atmosphere main {
+    & :is(.assembly-team-table thead th,
+          .assembly-team-table tbody tr:not(:is(:hover, :focus-within)) th) {
+      background: transparent;
+    }
+  }
+}
+
+@media (max-width: 860px) {
+  :root[data-ritm-wallpaper] .app--atmosphere main {
+    --wallpaper-panel-middle: 89%;
+    --wallpaper-panel-edge: 77%;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root[data-ritm-wallpaper] .app--atmosphere main {
+    --wallpaper-panel: linear-gradient(var(--surface), var(--surface));
+    --wallpaper-table-band: var(--surface-muted);
+  }
+}
