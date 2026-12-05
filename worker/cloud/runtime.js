@@ -35,7 +35,7 @@ import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, layoutWorkflowEnabled,
   localLayoutApi, printingLayoutCatalog, readLayoutWorkspace, requestSourceLayouts,
 } from "./localLayoutWorkflow.js";
-import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory } from "./localStocks.js";
+import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory, readLocalStockPlans } from "./localStocks.js";
 import { localPrintingRevision } from "./local-printing-state.mjs";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
 import { assertSameOrigin, changeManagerPin, createManagerUser, listManagerUsers, loginWithPin, logoutWithPin, readOwnerPinSettings, removeOwnerPin, resetManagerPin, resolvePrincipal, ritmOwnerAccount, saveOwnerPin, setManagerStatus } from "./auth.js";
@@ -1082,10 +1082,12 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           if (!isPrintingWorkMonth(month)) throw new CloudError("printing_work_month_invalid", "Укажите месяц журнала.", 400);
           const work = await readD1PrintingWork(bindings, store, month, fetcher, { local: true });
           if (!workNeedsLocalArea(work)) return json(work);
-          const [{ snapshot }, previous] = await Promise.all([
+          const [{ snapshot }, previous, stockPlans] = await Promise.all([
             localProductionSource(store, { includeRetired: true }), store.snapshot("printing"),
+            readLocalStockPlans(store, bindings.RITM_LOCAL_STOCK_SEED).catch(() => ({})),
           ]);
-          const source = {...previous?.value, supplies: [...(previous?.value?.supplies || []), ...snapshot.value.supplies]};
+          const source = {...previous?.value, ...stockPlans,
+            supplies: [...(previous?.value?.supplies || []), ...snapshot.value.supplies]};
           return json(await recoverLocalPrintingArea(source, work, bindings, fetcher));
         }
         if (view === "box-sheets") return json({ status: "unavailable", entered: 0, total: null, rows: [] });

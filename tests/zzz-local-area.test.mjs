@@ -136,3 +136,52 @@ test("the normal monthly HTTP report refreshes an existing roll receipt after th
   assert.equal(catalogQueries, 2);
   assert.equal(nativeQueries, 1);
 });
+
+test("monthly Box work uses current stock plans and requires the original row ID", async t => {
+  const db = new LocalD1();
+  t.after(() => db.close());
+  db.db.exec(cloudSchemaStatements().join(";\n"));
+  const store = new CloudStore(db);
+  const documentId = "ritm-stock-19b5dc6a-5cd9-454d-9049-7fc9d1583add";
+  const stock = { ...order, spreadsheetId:documentId, sheetId:2, sheetName:"Неотложный запас",
+    stockDestination:"urgent", rawUid:"confirmed-box-row", uid:undefined, shop:"2" };
+  const { lists } = await readLocalStockLists(store, "box");
+  await store.withScope(scope => scope.meta("localStockState", { revision:store.now(), lists:[
+    ...lists.map(list => ({ ...list, sheetId:Number(list.id.split(":").at(-1)), baselineConfirmed:true })),
+    { id:documentId + ":2", documentId, sheetId:2, name:stock.sheetName, department:"box",
+      destination:"urgent", batchId:documentId, orders:[stock] },
+  ] }));
+
+  const env = {...bindings, DB:db, RITM_LOCAL_D1_PRODUCTION:"true", RITM_OWNER_USER_IDS:"test-owner",
+    RITM_PRINTING_D1_WORK_KEY:"9".repeat(64), RITM_ASSEMBLY_V2_FEED_SECRET:"a".repeat(64),
+    RITM_ASSEMBLY_V2_TARGET_URL:"https://assembly-v2.zinovevkirill234.chatgpt.site"};
+  const receipt = {id:"box-stock:0", receiptId:"box-stock", at:"2026-11-26T11:00:00Z", department:"box",
+    operation:"print", employee:"Тест", supplyId:documentId + ":2", supplyName:stock.sheetName,
+    article:stock.article, pieces:20, area:null, sheets:null, rowId:stock.rawUid};
+  let size = "";
+  const fetcher = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/reporting/printing-work") {
+      return Response.json({schemaVersion:1, next:"3:0", through:3, complete:true, work:[receipt,
+        {...receipt, id:"other-stock:0", receiptId:"other-stock", rowId:"other-row"},
+        {...receipt, id:"unknown-stock:0", receiptId:"unknown-stock", rowId:null},
+      ]});
+    }
+    assert.equal(path, "/api/ritm/production-catalog");
+    assert.deepEqual(JSON.parse(init.body), {market:"OZON", articles:[stock.article], includeProductDetails:true});
+    return Response.json({ok:true, productDetailsVersion:1, entries:[{...card, store:"2", size}]});
+  };
+  async function readWork() {
+    const response = await cloudApi(new Request("https://zzz.test:8571/api/printing?view=work&month=2026-11", {
+      headers:{"oai-authenticated-user-id":"test-owner"},
+    }), env, undefined, {fetcher});
+    assert.equal(response.status, 200);
+    return (await response.json()).boxPrint;
+  }
+  assert.deepEqual((await readWork()).map(row=>row.area), [null,null,null]);
+  size = card.size;
+  const report = await readWork();
+  near(report[0].area, 4.224);
+  assert.deepEqual(report.slice(1).map(row=>row.area), [null,null]);
+  assert.equal(receipt.area,null);
+});

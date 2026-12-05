@@ -89,6 +89,7 @@ export async function recoverLocalPrintingArea(snapshot, work, bindings, fetcher
         event.correction || (event.sourceId && event.sourceId !== source)) return event;
     let lines = owners.get(lineKey(event, source)) || [];
     const uid = event.nativeRowId || (source === "roll-printing" && event.uid);
+    if (!uid && event.nativeReceiptId && lines.some(line => stockOrders.has(line))) return event;
     if (uid) {
       lines = lines.filter(line => [line.uid, line.rawUid, line.printingPositionId, line.boxPositionId,
         line.uid && line.row ? line.uid + ":" + line.row : null].includes(uid));
