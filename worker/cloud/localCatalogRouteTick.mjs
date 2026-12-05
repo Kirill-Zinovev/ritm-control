@@ -100,7 +100,8 @@ function heldForMove(hold, operation) {
 export async function runLocalCatalogRouteTick(bindings, store, options = {}) {
   const supplies = await runSupplyCatalogRoutes(bindings, store, options);
   if (options.replay || bindings.RITM_LOCAL_STOCK_ROUTING !== "true") return supplies;
-  const stocks = await runLocalStockRoutes(bindings, store, { sendPrinting: printingRequest, ...options });
+  const stocks = await runLocalStockRoutes(bindings, store, { sendPrinting: printingRequest, ...options,
+    reviewOnly: bindings.RITM_LOCAL_CATALOG_ROUTE_REVIEW_ACTIVE === "true" });
   return { ...supplies, stockApplied: stocks.applied };
 }
 
@@ -172,7 +173,7 @@ async function runSupplyCatalogRoutes(bindings, store, {
 
     const cursor = replay?.previousCursor ?? scope.meta(cursorKey) ?? null;
     const page = await readPage(bindings, cursor, fetcher);
-    const changes = page.changes.filter(change => Date.parse(change.createdAt) >= started && departmentChanged(change) &&
+    const changes = page.changes.filter(change => Date.parse(change.createdAt) >= started && (change.routeConfirmation || departmentChanged(change)) &&
       (!replay || change.id === replay.auditId));
     if (!changes.length) {
       for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
@@ -180,11 +181,21 @@ async function runSupplyCatalogRoutes(bindings, store, {
       if (page.nextCursor && page.nextCursor !== cursor) scope.meta(cursorKey, page.nextCursor);
       return { ok: true, applied, blocked, pending: page.hasMore };
     }
-    const production = await readSupplies(store);
-    const registry = new Map((production.scope.meta("productionSupplies") || []).map(supply => [supply.id,supply]));
-    let orders = production.snapshot.value.supplies;
-    for (const change of changes) {
+    const stockReviews = replay ? [] : changes.filter(change => change.routeConfirmation && change.after.market === "OZON");
+    for (const change of stockReviews) {
+      scope.putOperation("local-catalog-stock-review", { id: change.after.id, after: change.after, changeId: change.id,
+        choices: change.routeConfirmation.choices.filter(choice => choice.kind === "stock") });
+    }
+    if (stockReviews.length) await scope.checkpoint();
+    const supplyChanges = changes.filter(change => !change.routeConfirmation ||
+      change.routeConfirmation.choices.some(choice => choice.kind === "supply"));
+    const production = supplyChanges.length ? await readSupplies(store) : null;
+    const registry = new Map((production?.scope.meta("productionSupplies") || []).map(supply => [supply.id,supply]));
+    let orders = production?.snapshot.value.supplies ?? [];
+    for (const change of supplyChanges) {
       const { market, article } = change.after;
+      const selected = change.routeConfirmation && new Map(change.routeConfirmation.choices.filter(choice => choice.kind === "supply")
+        .map(choice => [choice.id, choice]));
       const matching = orders.filter(order => articleKey(order.article) === articleKey(article) &&
         order.sourceId === machineDepartment(change.before.machine) + "-printing" &&
         (!replay || (order.assemblyShipmentId === replay.shipmentId && order.printingSupplyId === replay.sourceSupplyId &&
@@ -196,6 +207,8 @@ async function runSupplyCatalogRoutes(bindings, store, {
         const shipment = registry.get(order.assemblyShipmentId);
         const from = catalogRouteSource(order, shipment);
         if (!from) continue;
+        const choice = selected?.get(JSON.stringify(["supply", from.supplyId, from.rowId]));
+        if (selected && !choice) continue;
         const previous = previousReceipt(scope, change, from);
         if (previous?.status === "applied" || previous?.status === "blocked") continue;
         const [printing, assemblyFact] = await Promise.all([
@@ -207,7 +220,7 @@ async function runSupplyCatalogRoutes(bindings, store, {
           blocked++;
           continue;
         }
-        const plan = planLocalCatalogRoute({change,order,shipment,orders,catalogEntries,
+        const plan = planLocalCatalogRoute({change,order,shipment,orders,catalogEntries,choice,
           printingFact:printing.source,assemblyFact,allowReady:true,preservePlan: Boolean(replay)});
         if (plan.status !== "ready") {
           if (replay) return replayBlocked(plan.reason);

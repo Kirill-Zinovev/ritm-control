@@ -16,6 +16,7 @@ const printingOrigin = "https://ritm-print-d1.zinovevkirill234.chatgpt.site";
 const assemblyFeed = "/api/assembly-v2/feed";
 const arkadyTickPath = "/api/arkady/local-tick";
 const catalogRouteTickPath = "/api/printing-workspace-route-tick";
+const catalogRoutePreviewPath = "/api/catalog-route-review-internal";
 const layoutInternalPath = "/api/layout-workflow-internal";
 const layoutRoot = "\\\\ZZZ\\печать\\Бокс\\!НОВЫЙ FBO";
 const printingRoutePaths = new Set(["/route-probe", "/route-apply", "/route-receipt", "/route-cancel"]);
@@ -852,13 +853,26 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         ...(assemblyManagerToken && { AV2_MANAGER_LINK_TOKEN: assemblyManagerToken }),
         RITM_ASSEMBLY_V2_FEED_URL: mainOrigin + assemblyFeed, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
       },
-      ...(layoutWorkflowSeed && { serviceBindings: { RITM_LOCAL_LAYOUT_CATALOG: async request => {
-        if (request.method !== "POST" || request.url !== "https://ritm-layout.internal/catalog")
-          return new LocalResponse(null, { status: 404 });
-        const body = await request.text();
-        if (Buffer.byteLength(body) > 150000) return new LocalResponse(null, { status: 413 });
-        return asLocal(await layoutService("POST", "?action=catalog", JSON.parse(body)));
-      } } }),
+      serviceBindings: {
+        ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUT_CATALOG: async request => {
+          if (request.method !== "POST" || request.url !== "https://ritm-layout.internal/catalog")
+            return new LocalResponse(null, { status: 404 });
+          const body = await request.text();
+          if (Buffer.byteLength(body) > 150000) return new LocalResponse(null, { status: 413 });
+          return asLocal(await layoutService("POST", "?action=catalog", JSON.parse(body)));
+        } }),
+        ...(printingRoute && { RITM_LOCAL_CATALOG_ROUTE_REVIEW: async request => {
+          if (request.method !== "POST" || request.url !== "https://ritm-catalog-route.internal/preview")
+            return new LocalResponse(null, { status: 404 });
+          const body = await request.text();
+          if (Buffer.byteLength(body) > 16384) return new LocalResponse(null, { status: 413 });
+          return asLocal(await fetchWorker("main", new Request(mainOrigin + catalogRoutePreviewPath, {
+            method: "POST",
+            headers: { authorization: "Bearer " + catalogRouteKey, "content-type": "application/json" },
+            body,
+          })));
+        } }),
+      },
     });
     const readPrinting = localPrintingStateService(async () => printingDb);
     const printingState = async request => {
@@ -903,7 +917,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       ...(printingRoute?.supportsStockRoutes === true && { RITM_LOCAL_STOCK_ROUTING: "true" }),
       ...(layoutDesignerPinHash && { RITM_LAYOUT_DESIGNER_PIN_HASH: layoutDesignerPinHash }),
       ...(layoutApprovalRecipientNames && { RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES: layoutApprovalRecipientNames }),
-      ...(printingRoute && { RITM_LOCAL_PRINTING_ROUTE_KEY: catalogRouteKey }),
+      ...(printingRoute && { RITM_LOCAL_PRINTING_ROUTE_KEY: catalogRouteKey, RITM_LOCAL_CATALOG_ROUTE_REVIEW_ACTIVE: "true" }),
       ...(stockSeed && { RITM_LOCAL_STOCK_SEED: stockSeed }),
       ...(ownerPinConfigured && { RITM_OWNER_USER_IDS: owners.join(","), RITM_OWNER_PIN_KEY: ownerPinKey }),
       RITM_ASSEMBLY_V2_TARGET_URL: assemblyOrigin, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
@@ -932,7 +946,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     async function dispatch(app, req, remoteAddress, layoutPrintingCookie) {
       if (closed || !apps.has(app)) return new Response(null, { status: 503 });
       const url = new URL(req.url);
-      if ((app === "main" && (url.pathname === arkadyTickPath || url.pathname === catalogRouteTickPath || url.pathname === layoutInternalPath ||
+      if ((app === "main" && (url.pathname === arkadyTickPath || url.pathname === catalogRouteTickPath || url.pathname === catalogRoutePreviewPath || url.pathname === layoutInternalPath ||
         /^\/api\/assembly-v2\//.test(url.pathname) ||
         /^\/api\/printing-workspace-(feed|write)$/.test(url.pathname))) ||
         (app === "assembly" && signedAssemblyPaths.has(url.pathname)) ||

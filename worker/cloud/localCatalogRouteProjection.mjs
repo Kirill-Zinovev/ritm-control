@@ -13,7 +13,7 @@ export function projectLocalCatalogRoutes(orders, operations) {
     const before = positionKey(source.supplyId, source.rowId);
     const after = positionKey(target.printingSupplyId, target.printingPositionId);
     const old = active.get(before);
-    if (!old || old.article !== target.article || old.quantity !== target.quantity ||
+    if (!old || old.article !== target.article || old.quantity !== (source.plan ?? target.quantity) ||
         old.assemblyShipmentId !== target.assemblyShipmentId || active.has(after)) continue;
     active.delete(before);
     active.set(after, target);

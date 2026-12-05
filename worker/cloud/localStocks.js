@@ -12,6 +12,7 @@ const stateKey = "localStockState";
 const additionKind = "local-stock";
 const closeKind = "local-stock-close";
 const routeKind = "local-stock-route";
+const routeReviewKind = "local-catalog-stock-review";
 const operationId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const stockBatchDocument = /^ritm-stock-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const emptyRevision = 1735689600000;
@@ -28,6 +29,9 @@ const stockLists = departments.flatMap(department => Object.entries(listsByDesti
   return { department, destination, name, documentId, sheetId, id: `${documentId}:${sheetId}` };
 }));
 const articleKey = value => value.trim().normalize("NFC").toUpperCase().replace(/\(OZ\)$/u, "").trim();
+const routeCode = value => String(value ?? "").trim().normalize("NFC").toUpperCase();
+const routeMachine = value => routeCode(value).replace(/\s+/gu, " ");
+const reviewKey = (article, shop) => JSON.stringify([article, shop]);
 const fingerprint = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const isQty = value => Number.isSafeInteger(value) && value > 0;
 const isFact = value => Number.isFinite(value) && value >= 0;
@@ -36,6 +40,7 @@ const validArticle = value => typeof value === "string" && value.trim().length >
 const validUid = value => typeof value === "string" && value.length > 0 && value.length <= 240 &&
   value.trim() === value && !/[\x00-\x1f\x7f]/u.test(value);
 const activeOrders = list => list.orders.filter(order => !order.archived);
+const nextStockRouteRow = list => Math.max(4, ...list.orders.map(order => order.row).filter(isQty)) + 1;
 const at = revision => new Date(revision).toISOString();
 
 export function isLocalRollStockSupply(supplyId) {
@@ -107,7 +112,7 @@ async function loadLocalStockState(store, saved, seed) {
   };
 }
 
-export async function readLocalStockLists(store, department, seed) {
+export async function readLocalStockLists(store, department, seed, { includeRouteFacts = false } = {}) {
   const state = await loadLocalStockState(store, await store.readMeta(stateKey), seed);
   const departmentLists = state.lists.filter(list => list.department === department);
   const datedReceipts = new Map();
@@ -125,6 +130,8 @@ export async function readLocalStockLists(store, department, seed) {
     lists: departmentLists.map(list => ({
       id: list.id, name: list.name, department, destination: list.destination, kind: "stock", market: "OZON",
       ...(list.batchId && { stockRevision: list.stockRevision, createdAt: list.createdAt ?? datedReceipts.get(list.batchId) }),
+      ...(includeRouteFacts && { baselineConfirmed: list.baselineConfirmed,
+        nextRouteRow: nextStockRouteRow(list) }),
       orders: activeOrders(list),
       archivedUids: list.orders.filter(order => order.archived).map(order => order.rawUid),
     })),
@@ -293,19 +300,49 @@ function projectStockRoute(state, receipt, now) {
   const from = state.lists.find(list => list.id === intent.source.supplyId);
   const source = from && activeOrders(from).find(item => item.rawUid === intent.source.rawUid);
   const to = state.lists.find(list => list.id === targetList.id) ?? { ...targetList, orders: [] };
-  if (!source || source.article !== order.article || source.quantity !== order.quantity ||
-      to.orders.some(item => item.rawUid === order.rawUid || (!item.archived && articleKey(item.article) === articleKey(order.article)))) {
+  const sameList = from === to;
+  if (!source || source.article !== order.article || source.quantity !== intent.source.plan ||
+      to.orders.some(item => (!sameList || item !== source) &&
+        (item.rawUid === order.rawUid || (!item.archived && articleKey(item.article) === articleKey(order.article))))) {
     throw new CloudError("local_stock_route_changed", "Нужно сверить состав запаса после переноса.", 409);
   }
-  source.archived = true;
-  to.orders.push(order);
+  if (sameList) to.orders[to.orders.indexOf(source)] = order;
+  else {
+    source.archived = true;
+    to.orders.push(order);
+  }
   if (!state.lists.includes(to)) state.lists.push(to);
   state.revision = Math.max(state.revision + 1, now);
   for (const list of [from, to]) if (list.batchId) list.stockRevision = state.revision;
 }
 
+function catalogStockReviews(operations) {
+  const reviews = new Map(), articles = new Set();
+  for (const { kind, value } of operations.values()) {
+    const after = value.after;
+    if (kind !== routeReviewKind || after?.market !== "OZON" || !validArticle(after.article) ||
+        !["1", "2"].includes(after.store) || !Array.isArray(value.choices)) continue;
+    const article = articleKey(after.article);
+    reviews.set(reviewKey(article, after.store), value);
+    articles.add(article);
+  }
+  return { reviews, articles };
+}
+
+function reviewedStockRoute(review, choice, { list, order, position }) {
+  return choice?.kind === "stock" && choice.sourceSupplyId === list.id && choice.sourceRowId === position.rowId &&
+    choice.from === list.department && choice.fromCode === routeCode(order.extension) &&
+    choice.toCode === routeCode(review.after.printExtension) && choice.originalQuantity === order.quantity &&
+    isQty(choice.quantity) && Number.isSafeInteger(choice.sourceRevision) && choice.sourceRevision >= 0;
+}
+
+function reviewedRouteId(review, sourceTargetFingerprint, retries) {
+  const hash = fingerprint([routeReviewKind, review.changeId ?? review.id, sourceTargetFingerprint, retries]);
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
 export async function runLocalStockRoutes(bindings, store, {
-  fetcher = fetch, sendPrinting, readCatalog = readAssemblyProductionCatalog,
+  fetcher = fetch, sendPrinting, readCatalog = readAssemblyProductionCatalog, reviewOnly = false,
 } = {}) {
   return store.withScope(async scope => {
     const state = await loadLocalStockState(store, scope.meta(stateKey), bindings.RITM_LOCAL_STOCK_SEED);
@@ -317,11 +354,14 @@ export async function runLocalStockRoutes(bindings, store, {
       }
       const moved = result.status === "applied" || result.status === "already-applied";
       if (moved) {
-        if (result.targetRowId !== receipt.order.rawUid)
+        const sameList = receipt.intent.source.supplyId === receipt.intent.target.supplyId;
+        const targetRowId = sameList ? receipt.intent.source.rowId : receipt.intent.target.row.id;
+        if (result.targetRowId !== targetRowId)
           throw new CloudError("local_stock_route_unconfirmed", "Печать вернула другой артикул запаса.", 503);
         projectStockRoute(state, receipt, store.now());
         scope.meta(stateKey, state);
-        scope.log("stock", `Запас ${receipt.order.article} перенесён на другой участок.`, receipt.id);
+        scope.log("stock", sameList ? `Маршрут печати запаса ${receipt.order.article} обновлён.`
+          : `Запас ${receipt.order.article} перенесён на другой участок.`, receipt.id);
         applied++;
       }
       scope.putOperation(routeKind, { ...receipt, status: moved ? "applied" : "blocked", outcome: result.status });
@@ -342,6 +382,7 @@ export async function runLocalStockRoutes(bindings, store, {
         position.plan === order.quantity && position.printed === 0 && position.cut === 0 && !position.taken &&
         validUid(order.rawUid) && validArticle(order.article) && isQty(order.quantity) ? [{ list, order, position }] : [];
     }));
+    const { reviews, articles: reviewedArticles } = catalogStockReviews(scope.operations);
     const articles = [...new Set(candidates.map(({ order }) => articleKey(order.article)))];
     const catalogByArticle = new Map();
     for (let offset = 0; offset < articles.length; offset += 500) {
@@ -354,27 +395,46 @@ export async function runLocalStockRoutes(bindings, store, {
         catalogByArticle.get(key).push(entry);
       }
     }
-    for (const { list, order, position } of candidates) {
+    for (const candidate of candidates) {
+      const { list, order, position } = candidate;
+      const article = articleKey(order.article), shop = String(order.shop ?? "").trim();
+      const review = reviews.get(reviewKey(article, shop));
+      if (reviewOnly && !review) continue;
+      const choice = review?.choices.find(item => item.sourceSupplyId === list.id && item.sourceRowId === position.rowId);
+      if (review && !reviewedStockRoute(review, choice, candidate)) continue;
+      if (!shop && reviewedArticles.has(article)) continue;
+      const entries = catalogByArticle.get(article) ?? [];
+      const catalog = review ? entries.filter(entry => entry.store === shop)
+        .map(entry => ({ ...entry, article: order.article.trim().normalize("NFC").toUpperCase() })) : entries;
+      const quantity = choice?.quantity ?? order.quantity;
       const { changes: [change] } = planStockAddition({
-        destination: list.destination, lines: [{ article: order.article, quantity: order.quantity }],
-        existing: { box: [], roll: [] }, catalog: catalogByArticle.get(articleKey(order.article)) ?? [],
+        destination: list.destination, lines: [{ article: order.article, quantity }],
+        existing: { box: [], roll: [] }, catalog,
       });
-      if (change.action !== "insert" || change.department === list.department || change.rounding ||
-          change.newQuantity !== order.quantity) continue;
+      if (change.action !== "insert" || change.rounding || change.newQuantity !== quantity) continue;
+      const sameList = change.department === list.department;
+      if (!review && sameList) continue;
+      if (review && (choice.to !== change.department || change.store !== shop ||
+          routeMachine(change.machine) !== routeMachine(review.after.machine) ||
+          routeCode(change.extension) !== routeCode(review.after.printExtension))) continue;
       const target = targetStockList(state, list, change.department);
-      if (!target?.baselineConfirmed || target.name !== list.name || target.orders.some(item =>
-        item.rawUid === order.rawUid || (!item.archived && articleKey(item.article) === articleKey(order.article)))) continue;
-      const row = Math.max(4, ...target.orders.map(item => item.row)) + 1;
-      if (row > 9999) continue;
+      if (!target?.baselineConfirmed || target.name !== list.name || (review && target.id !== choice.targetSupplyId) ||
+          target.orders.some(item => (!sameList || item !== order) &&
+            (item.rawUid === order.rawUid || (!item.archived && articleKey(item.article) === article)))) continue;
+      const row = sameList ? order.row : nextStockRouteRow(target);
+      if (!Number.isSafeInteger(row) || row < 5 || row > 9999) continue;
       const { source: fact } = await sendPrinting(bindings, "route-probe", {
         source: { supplyId: list.id, rowId: position.rowId, kind: "stock" },
       });
       if (fact?.hasWork !== false || fact.rawUid !== order.rawUid || fact.article !== order.article ||
-          fact.plan !== order.quantity || fact.machine !== order.machine || fact.extension !== (order.extension ?? "")) continue;
+          fact.plan !== order.quantity) continue;
+      if (review ? fact.expectedRevision !== choice.sourceRevision || routeMachine(fact.machine) !== routeMachine(order.machine) ||
+          routeCode(fact.extension) !== routeCode(order.extension)
+        : fact.machine !== order.machine || fact.extension !== (order.extension ?? "")) continue;
       const createdAt = target.createdAt ?? list.createdAt ?? fact.createdAt;
       const next = newOrder(target, { ...change, article: order.article }, row, order.rawUid);
-      const id = crypto.randomUUID();
-      const intent = { operationId: id, kind: "stock", shipmentName: list.name, market: "OZON", destination: list.destination,
+      const intent = { kind: "stock", shipmentName: list.name, market: "OZON", destination: list.destination,
+        ...(review && { reviewedPlan: quantity }),
         source: { supplyId: list.id, department: list.department, rowId: position.rowId, rawUid: order.rawUid,
           article: order.article, plan: order.quantity, expectedRevision: fact.expectedRevision,
           machine: fact.machine, extension: fact.extension },
@@ -385,12 +445,17 @@ export async function runLocalStockRoutes(bindings, store, {
             size: next.areaKnown ? `${+(next.widthM * 100).toFixed(3)} × ${+(next.heightM * 100).toFixed(3)}` : "",
             plannedArea: next.plannedArea } },
       };
-      const blocked = [...scope.operations.values()].some(entry => entry.kind === routeKind &&
-        entry.value.status === "blocked" && entry.value.outcome !== "cancelled" &&
-        fingerprint([entry.value.intent.source, entry.value.intent.target]) === fingerprint([intent.source, intent.target]));
-      if (blocked) continue;
+      const routeFingerprint = fingerprint([intent.source, intent.target]);
+      const reviewChangeId = review && (review.changeId ?? review.id);
+      const previous = [...scope.operations.values()].filter(entry => entry.kind === routeKind &&
+        entry.value.status === "blocked" && (!review || entry.value.reviewChangeId === reviewChangeId) &&
+        fingerprint([entry.value.intent.source, entry.value.intent.target]) === routeFingerprint);
+      if (previous.some(entry => entry.value.outcome !== "cancelled")) continue;
+      const id = review ? reviewedRouteId(review, routeFingerprint, previous.length) : crypto.randomUUID();
+      intent.operationId = id;
       const { orders: _orders, ...listMetadata } = target;
-      const receipt = { id, intent, targetList: { ...listMetadata, createdAt }, order: next, status: "pending" };
+      const receipt = { id, intent, targetList: { ...listMetadata, createdAt }, order: next, status: "pending",
+        ...(reviewChangeId && { reviewChangeId }) };
       scope.putOperation(routeKind, receipt);
       await scope.checkpoint();
       const { result } = await sendPrinting(bindings, "route-apply", { intent });

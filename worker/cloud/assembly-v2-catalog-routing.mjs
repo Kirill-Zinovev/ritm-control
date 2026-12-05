@@ -21,6 +21,28 @@ function catalogRecord(card) {
   return { id, market, store, article, machine, printExtension };
 }
 
+function reviewChoices(review) {
+  if (!review || !/^[a-f0-9]{64}$/i.test(review.token ?? "") || !Array.isArray(review.choices) || review.choices.length > 500) return null;
+  const choices = [];
+  const ids = new Set();
+  for (const choice of review.choices) {
+    if (!choice) return null;
+    const { id, kind, sourceSupplyId, sourceRowId, sourceRawUid, sourceRevision, targetSupplyId, from, to,
+      fromCode, toCode, originalQuantity, quantity } = choice;
+    if (!["supply", "stock"].includes(kind) || !bounded(sourceSupplyId, 120) || !bounded(sourceRowId, 240) ||
+        !bounded(targetSupplyId, 120) || (sourceRawUid !== undefined && !bounded(sourceRawUid, 240)) ||
+        ![from, to].every(value => ["roll", "box"].includes(value)) ||
+        ![fromCode, toCode].every(value => bounded(value, 160, false)) ||
+        !Number.isSafeInteger(sourceRevision) || sourceRevision < 0 ||
+        ![originalQuantity, quantity].every(value => Number.isSafeInteger(value) && value > 0) ||
+        id !== JSON.stringify([kind, sourceSupplyId, sourceRowId]) || ids.has(id)) return null;
+    ids.add(id);
+    choices.push({ id, kind, sourceSupplyId, sourceRowId, ...(sourceRawUid && { sourceRawUid }), sourceRevision, targetSupplyId, from, to,
+      fromCode, toCode, originalQuantity, quantity });
+  }
+  return { token: review.token, choices };
+}
+
 function routeChange(change) {
   if (!change || typeof change.id !== "string" || !uuid.test(change.id) ||
       typeof change.createdAt !== "string" || !instant.test(change.createdAt) || !Number.isFinite(Date.parse(change.createdAt)) ||
@@ -29,8 +51,10 @@ function routeChange(change) {
   const before = catalogRecord(change.before);
   const after = catalogRecord(change.after);
   if (!before || !after) return null;
+  const routeConfirmation = change.routeConfirmation === undefined ? undefined : reviewChoices(change.routeConfirmation);
+  if (routeConfirmation === null) return null;
   const { id, createdAt, revision, currentRevision } = change;
-  return { id, createdAt, revision, currentRevision, before, after };
+  return { id, createdAt, revision, currentRevision, before, after, ...(routeConfirmation && { routeConfirmation }) };
 }
 
 function routingPage(payload, cursor) {

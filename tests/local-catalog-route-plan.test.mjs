@@ -206,6 +206,33 @@ test("the scheduled move processes a department change with the same extension",
   assert.equal(intent.target.row.plan, source.quantity);
 });
 
+test("the scheduled review applies only the selected quantity and can update the code in the original department", async () => {
+  const updatedCard = { ...before, printExtension: "CP" };
+  const choice = { id: JSON.stringify(["supply", source.printingSupplyId, source.printingPositionId]),
+    kind: "supply", sourceSupplyId: source.printingSupplyId, sourceRowId: source.printingPositionId,
+    sourceRevision: 7, targetSupplyId: source.printingSupplyId, from: "roll", to: "roll",
+    fromCode: "CBI", toCode: "CP", originalQuantity: 320, quantity: 325 };
+  const reviewed = { ...change, after: updatedCard, routeConfirmation: { token: "a".repeat(64), choices: [choice] } };
+  const revisedCatalog = [{ ...updatedCard, name: "Календарь", sheetsPerUnit: "2", rollMultiplicity: "5", size: "21×30" }];
+  const setup = { ...fixture, change: reviewed, catalogEntries: revisedCatalog };
+  const { store, options, state, operations, neighbour } = tickFixture(setup);
+  state.succeedNative = true;
+  await runLocalCatalogRouteTick({}, store, options);
+  assert.equal((await runLocalCatalogRouteTick({}, store, options)).applied, 1);
+  const [{ value: { intent } }] = [...operations.values()].filter(item => item.kind === localCatalogRouteKind);
+  assert.equal(intent.source.plan, 320);
+  assert.equal(intent.reviewedPlan, 325);
+  assert.equal(intent.target.supplyId, intent.source.supplyId);
+  assert.notEqual(intent.target.row.id, intent.source.rowId);
+  assert.equal(intent.target.row.extension, "CP");
+  assert.equal(projectLocalCatalogRoutes([source, neighbour], operations).find(row => row.article === article).quantity, 325);
+
+  const unchanged = tickFixture({ ...setup, change: { ...reviewed, routeConfirmation: { ...reviewed.routeConfirmation, choices: [] } } });
+  await runLocalCatalogRouteTick({}, unchanged.store, unchanged.options);
+  assert.equal((await runLocalCatalogRouteTick({}, unchanged.store, unchanged.options)).applied, 0);
+  assert.equal(unchanged.state.writes, 0);
+});
+
 test("the exact replay keeps 80 pieces with roll multiplicity 15 and leaves the regular cursor alone", async () => {
   const oldCard = { ...before, machine: "XEROX" };
   const newCard = { ...before };

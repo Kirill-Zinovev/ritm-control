@@ -50,8 +50,9 @@ async function setup(t, overrides = {}) {
   const source = await readBatch("roll");
   assert.equal(source.orders.length, 1);
   const rawUid = source.orders[0].rawUid;
+  const rowId = overrides.actualRowId ?? rawUid;
   const rollPosition = {
-    supplyId: source.id, rowId: rawUid, rawUid, article, plan,
+    supplyId: source.id, rowId, rawUid, article, plan,
     department: "roll", printed: 0, cut: 0, taken: 0,
   };
   const state = { writes: 0, recovered: 0, intent: null };
@@ -59,7 +60,9 @@ async function setup(t, overrides = {}) {
     const url = new URL(typeof input === "string" ? input : input.url);
     assert.equal(url.pathname, "/positions");
     const position = state.intent ? {
-      ...rollPosition, supplyId: state.intent.target.supplyId, department: "box",
+      ...rollPosition, supplyId: state.intent.target.supplyId, department: state.intent.target.department,
+      rowId: state.intent.target.supplyId === source.id ? rowId : state.intent.target.row.id,
+      plan: state.intent.target.row.plan,
     } : rollPosition;
     return Response.json({ positions: [position] });
   } };
@@ -67,19 +70,19 @@ async function setup(t, overrides = {}) {
     readCatalog: async (_bindings, market, articles) => {
       assert.equal(market, "OZON");
       assert.deepEqual(articles, [article]);
-      return [{ ...targetCatalog, ...overrides.catalog }];
+      return [{ ...targetCatalog, ...overrides.catalog }, ...(overrides.otherCatalog ?? [])];
     },
     sendPrinting: async (_bindings, path, input) => {
       if (path === "route-probe") {
-        assert.deepEqual(input.source, { supplyId: source.id, rowId: rawUid, kind: "stock" });
+        assert.deepEqual(input.source, { supplyId: source.id, rowId, kind: "stock" });
         return { source: {
           ...rollPosition, machine: "2-GO", extension: "CBI",
-          expectedRevision: 7, hasWork: overrides.hasWork ?? false,
+          expectedRevision: overrides.sourceRevision ?? 7, hasWork: overrides.hasWork ?? false,
         } };
       }
       const { intent } = input;
       const response = status => ({ result: {
-        operationId: intent.operationId, status, targetRowId: intent.target.row.id,
+        operationId: intent.operationId, status, targetRowId: intent.target.supplyId === source.id ? rowId : intent.target.row.id,
       } });
       if (path === "route-cancel" || path === "route-receipt") {
         assert.deepEqual(intent, state.intent);
@@ -92,10 +95,10 @@ async function setup(t, overrides = {}) {
       assert.equal(intent.destination, source.destination);
       assert.equal(intent.source.supplyId, source.id);
       assert.equal(intent.source.expectedRevision, 7);
-      assert.equal(intent.target.supplyId, `ritm-stock-${batchId}:2`);
-      assert.deepEqual([intent.target.row.id, intent.target.row.plan, intent.target.row.machine,
-        intent.target.row.extension, intent.target.row.sheetsInProduct, intent.target.row.multiplicity],
-      [rawUid, plan, "XEROX", "X", 2, 8]);
+      assert.equal(intent.target.supplyId, `ritm-stock-${batchId}:${intent.target.department === "roll" ? 1 : 2}`);
+      assert.equal(intent.target.row.id, rawUid);
+      assert.equal(intent.target.row.plan, overrides.reviewedQuantity ?? plan);
+      assert.equal(intent.reviewedPlan, overrides.reviewedQuantity);
       state.intent = intent;
       state.writes++;
       if (overrides.loseResponse) throw new Error("reply lost");
@@ -106,7 +109,62 @@ async function setup(t, overrides = {}) {
     now += 60_000;
     return runLocalStockRoutes(env, store, options);
   };
-  return { tick, readBatch, source, rawUid, state };
+  const boxId = `ritm-stock-${batchId}:2`;
+  const saveReview = async ({ choice, after } = {}) => store.withScope(async scope => {
+    scope.putOperation("local-catalog-stock-review", {
+      id: "review", after: { id: "review", article, market: "OZON", store: "1",
+        machine: "XEROX", printExtension: "X", ...after },
+      choices: choice === false ? [] : [{
+        id: JSON.stringify(["stock", source.id, rowId]), kind: "stock", sourceSupplyId: source.id, sourceRowId: rowId,
+        sourceRevision: 7, targetSupplyId: boxId, from: "roll", to: "box", fromCode: "CBI", toCode: "X",
+        originalQuantity: plan, quantity: overrides.reviewedQuantity ?? plan, ...choice,
+      }],
+    });
+  });
+  return { tick, readBatch, source, rawUid, state, saveReview };
+}
+
+test("reviewed rollover applies the selected quantity once using the live catalog of the exact shop", async t => {
+  const { tick, readBatch, saveReview, state, rawUid } = await setup(t, {
+    catalog: { xeroxMultiplicity: "5" }, reviewedQuantity: 25, otherCatalog: [{ ...sourceCatalog, store: "2" }],
+  });
+  await saveReview();
+  await tick();
+  await tick();
+  assert.equal(state.writes, 1);
+  assert.deepEqual((await readBatch("roll")).archivedUids, [rawUid]);
+  const { orders: [order] } = await readBatch("box");
+  assert.deepEqual([order.quantity, order.machine, order.extension, order.multiplicity], [25, "XEROX", "X", 5]);
+});
+
+test("reviewed code change updates one stock line in place and preserves its Print row identity", async t => {
+  const { tick, readBatch, saveReview, state, source, rawUid } = await setup(t, {
+    catalog: { ...sourceCatalog, printExtension: "D", rollMultiplicity: "5" },
+    reviewedQuantity: 25, actualRowId: "imported-print-row",
+  });
+  await saveReview({ after: { machine: "2-GO", printExtension: "D" },
+    choice: { to: "roll", toCode: "D", targetSupplyId: source.id } });
+  await tick();
+  await tick();
+  assert.equal(state.writes, 1);
+  const { orders: [order], archivedUids } = await readBatch("roll");
+  assert.deepEqual([order.rawUid, order.quantity, order.machine, order.extension, order.multiplicity], [rawUid, 25, "2-GO", "D", 5]);
+  assert.deepEqual(archivedUids, []);
+  assert.equal(await readBatch("box"), undefined);
+});
+
+for (const [label, choices, overrides] of [
+  ["the list was excluded from the review", { choice: false }, {}],
+  ["the Print row changed after confirmation", {}, { sourceRevision: 8 }],
+]) {
+  test(`review-managed stock is never moved by the legacy route when ${label}`, async t => {
+    const { tick, saveReview, readBatch, source, state } = await setup(t, overrides);
+    await saveReview(choices);
+    await tick();
+    assert.deepEqual(await readBatch("roll"), source);
+    assert.equal(await readBatch("box"), undefined);
+    assert.equal(state.writes, 0);
+  });
 }
 
 for (const loseResponse of [false, true]) {

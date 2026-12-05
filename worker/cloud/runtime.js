@@ -29,6 +29,7 @@ import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
 import { runLocalCatalogRouteTick, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
+import { previewCatalogRoute } from "./catalogRouteReview.mjs";
 import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
 import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, layoutWorkflowEnabled,
@@ -703,6 +704,12 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       methods(request, ["POST"]);
       requireMaintenance(request, bindings, "RITM_LOCAL_ARKADY_KEY");
       return json(await runLocalArkady(bindings, new CloudStore(bindings.DB), { fetcher }));
+    }
+    if (path === "/api/catalog-route-review-internal") {
+      if (!localProduction) throw localRouteUnavailable();
+      methods(request, ["POST"]);
+      requireMaintenance(request, bindings, "RITM_LOCAL_PRINTING_ROUTE_KEY");
+      return json(await previewCatalogRoute(bindings, new CloudStore(bindings.DB), await readJson(request, 16384), { fetcher }));
     }
     if (path === "/api/printing-workspace-route-tick") {
       if (!localProduction) throw localRouteUnavailable();

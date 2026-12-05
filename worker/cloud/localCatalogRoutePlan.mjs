@@ -60,9 +60,9 @@ function confirmedPrinting(fact, source, before) {
     machineKey(fact.machine) === machineKey(before.machine) && normalized(fact.extension) === normalized(before.printExtension);
 }
 
-function targetFields({ order, source, after, shipment, catalogEntries, preservePlan }) {
+function targetFields({ order, source, after, shipment, catalogEntries, preservePlan, quantity }) {
   const article = normalized(source.article);
-  const lines = [{ article, quantity: source.plan }];
+  const lines = [{ article, quantity }];
   const entries = catalogEntries.filter(entry => exactStore(entry?.store) === after.store &&
     articleKey(entry.article, after.market) === articleKey(article, after.market)).map(entry => ({ ...entry, article }));
   const [route] = routeAssemblyCatalogLines(lines, entries, shipment.name);
@@ -80,7 +80,7 @@ function targetFields({ order, source, after, shipment, catalogEntries, preserve
     department: route.department,
     widthM: widthM || null,
     heightM: heightM || null,
-    row: { article: source.article, plan: source.plan, name, machine: route.machine, extension: route.extension || "",
+    row: { article: source.article, plan: quantity, name, machine: route.machine, extension: route.extension || "",
       catalogStore: after.store, photo: details.photoUrl || "", size, sheetsInProduct,
       multiplicity: route.rollMultiplicity ?? route.xeroxMultiplicity ?? null, areaPerPiece,
       layout: "unknown", printed: 0, cut: 0, ...(route.department === "roll" ? { rolls: [] } : { taken: 0 }),
@@ -109,7 +109,7 @@ function targetProjection(order, shipment, part, target, row) {
 
 // Every input is resolved by the caller from the current local source and its probes.
 // Reusing the operation requires retaining the prepared target allocation with the intent.
-export function planLocalCatalogRoute({ change, order, shipment, orders, catalogEntries, printingFact, assemblyFact, allowReady = false, preservePlan = false }) {
+export function planLocalCatalogRoute({ change, order, shipment, orders, catalogEntries, printingFact, assemblyFact, choice, allowReady = false, preservePlan = false }) {
   const source = catalogRouteSource(order, shipment);
   const { before, after } = change ?? {};
   if (!source || !before || !after || !uuid.test(text(change.id)) || !Array.isArray(orders) || !Array.isArray(catalogEntries))
@@ -129,14 +129,18 @@ export function planLocalCatalogRoute({ change, order, shipment, orders, catalog
     return blocked("source_route_changed");
   if (!confirmedPrinting(printingFact, source, before)) return blocked("printing_unconfirmed_or_started");
   if (!confirmedAssembly(assemblyFact, source, shipment, market, store, allowReady)) return blocked("assembly_unconfirmed_or_started");
+  if (choice && (choice.sourceRevision !== printingFact.expectedRevision || choice.originalQuantity !== source.plan ||
+      choice.from !== source.department || !number(choice.quantity))) return blocked("reviewed_position_changed");
 
-  const target = targetFields({ order, source, after, shipment, catalogEntries, preservePlan });
-  if (!target || target.department === source.department) return blocked("target_route_unconfirmed");
+  const target = targetFields({ order, source, after, shipment, catalogEntries, preservePlan: preservePlan && !choice,
+    quantity: choice?.quantity ?? source.plan });
+  if (!target || (!choice && target.department === source.department)) return blocked("target_route_unconfirmed");
   const part = partIdentity(shipment, target.department);
-  if (!part) return blocked("target_part_unconfirmed");
+  if (!part || (choice && (choice.to !== target.department || choice.targetSupplyId !== part.supplyId)))
+    return blocked("target_part_unconfirmed");
   const targetOrders = orders.filter(row => row.assemblyShipmentId === shipment.id &&
     row.spreadsheetId === part.documentId && row.sheetId === part.sheetId && row.sourceId === `${target.department}-printing`);
-  if (targetOrders.some(row => !number(row.row) || articleKey(row.article, market) === articleKey(source.article, market)))
+  if (targetOrders.some(row => row !== order && (!number(row.row) || articleKey(row.article, market) === articleKey(source.article, market))))
     return blocked("target_position_conflict");
   if (orders.filter(row => row.assemblyShipmentId === shipment.id && row.sourceId === order.sourceId &&
       articleKey(row.article, market) === articleKey(source.article, market)).length !== 1) return blocked("source_position_conflict");
@@ -150,7 +154,7 @@ export function planLocalCatalogRoute({ change, order, shipment, orders, catalog
   const { assemblyPositionId, ...printingSource } = source;
   return {
     status: "ready", assemblyPositionId, projection: { targetOrder }, intent: {
-      operationId, shipmentName: shipment.name, market,
+      operationId, shipmentName: shipment.name, market, ...(choice && { reviewedPlan: choice.quantity }),
       source: { ...printingSource, expectedRevision: printingFact.expectedRevision,
         machine: printingFact.machine, extension: printingFact.extension },
       target: { department: target.department, supplyId: part.supplyId, row: targetRow },
