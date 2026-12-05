@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID, scryptSync } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { lstat, mkdtemp, readFile, readdir, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isIP } from "node:net";
@@ -329,6 +329,9 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
   const review = ["approve", "return", "delete-layout"].includes(update?.action);
   const registration = update?.action === "register-approved" ||
     (req.method === "GET" && ["capabilities", "register-options"].includes(view));
+  let printingAccess;
+  const currentPrintingAccess = () => printingAccess ??= layoutPrintingCookie
+    ? printingSession(fetchWorker, url, layoutPrintingCookie).catch(() => null) : Promise.resolve(null);
   const signedCatalogRequest = (department, catalogView = view) => {
     const query = new URLSearchParams({ action: "printing-catalog", department,
       view: catalogView || "", q: url.searchParams.get("q") || "" });
@@ -337,19 +340,23 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
   };
   let response;
   if (registration) {
-    const current = layoutPrintingCookie && await printingSession(fetchWorker, url, layoutPrintingCookie);
+    const current = await currentPrintingAccess();
     if (current?.department !== "box")
       return Response.json({ ok: false, error: "layout_box_required", message: "Добавлять готовые макеты можно со входом Бокса." },
         { status: current?.department ? 403 : 401 });
     response = await signedCatalogRequest("box");
-  } else if (designCookie && (req.method === "GET" || update)) {
+  } else if (layoutPrintingCookie && (req.method === "GET" || update)) {
+    const current = await currentPrintingAccess();
+    if (current?.department === "box" && current.role === "reviewer") response = await signedCatalogRequest("box");
+  }
+  if (!response && designCookie && (req.method === "GET" || update)) {
     const query = new URLSearchParams(target.search);
     query.set("action", "printing-designer");
     response = await layoutService(req.method, "?" + query, update, designCookie);
-  } else {
+  } else if (!response) {
     response = await fetchWorker("main", new Request(target, wire));
     if (response.ok && req.method === "GET" && layoutPrintingCookie && headers.has("cookie")) {
-      const current = await printingSession(fetchWorker, url, layoutPrintingCookie);
+      const current = await currentPrintingAccess();
       if (current?.department === "box") {
         const [workspace, capabilities] = await Promise.all([
           response.clone().json().catch(() => null),
@@ -371,7 +378,7 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
     (await response.clone().json().catch(() => null))?.error === "layout_role";
   if (!registration && (response.status === 401 || nativeRoleDenied) && layoutPrintingCookie) {
     if (req.method === "GET" || review || ["edit-approved", "set-availability", "set-availability-batch"].includes(update?.action)) {
-      const current = await printingSession(fetchWorker, url, layoutPrintingCookie);
+      const current = await currentPrintingAccess();
       if (["box", "roll", "cutter"].includes(current?.department) && (!review || current.department === "box")) {
         await response.body?.cancel();
         response = await signedCatalogRequest(current.department);
@@ -436,7 +443,7 @@ function boxRecoveryBindings(recovery) {
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
   assemblyReleaseRoot, assemblyManagerToken, stockSeed,
   retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin,
-  layoutApprovalRecipientNames, intervalMs = 30_000 }) {
+  layoutApprovalRecipientNames, printingReviewerBootstrap, intervalMs = 30_000 }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -494,6 +501,17 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const layoutDesignerPinHash = typeof layoutDesignerPin === "string" && /^\d{4}$/u.test(layoutDesignerPin)
     ? hmac(layoutKey, "layout-designer-pin:v1:" + layoutDesignerPin) : null;
   layoutDesignerPin = undefined;
+  let reviewerBootstrap;
+  if (typeof printingReviewerBootstrap === "string" && /^\d{4}$/u.test(printingReviewerBootstrap)) {
+    if (printingReviewerBootstrap === officeConfig.printing.box.pin) {
+      console.warn("Временный PIN проверяющего совпал с PIN Бокса. Настройка нового входа отложена.");
+    } else {
+      const salt = randomBytes(16).toString("hex");
+      const hash = scryptSync(printingReviewerBootstrap, salt, 32).toString("hex");
+      reviewerBootstrap = JSON.stringify({ salt, hash });
+    }
+  }
+  printingReviewerBootstrap = undefined;
 
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
@@ -843,6 +861,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       PRINTING_PINS: JSON.stringify({ version: 1, pins: { box: stageAccess.box, roll: stageAccess.roll } }),
       ...printingBindings,
       ...(stageAccess.cutter && { PRINTING_CUTTER_PIN: JSON.stringify(stageAccess.cutter) }),
+      ...(reviewerBootstrap && { PRINTING_REVIEWER_BOOTSTRAP: reviewerBootstrap }),
       PRINTING_CATALOG_READ_TOKEN: officeConfig.collectorToken, PRINTING_KPI_READ_KEY: keys.kpi,
     } });
     start("assembly", catalogFolder, entry(catalogFolder), settings.assembly, {
@@ -998,7 +1017,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
     }
     return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, ownerPinConfigured, designerPinConfigured,
-      layoutApprovalRecipients, cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
+      layoutApprovalRecipients, reviewerConfigured: Boolean(reviewerBootstrap), cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
     await close();

@@ -237,6 +237,37 @@ test("Printing departments can edit the catalog and only Box can review layouts"
     view: "", q: "", payload: deletion });
 });
 
+test("a reviewer in Box retains Layout review rights alongside a designer sign-in", async t => {
+  const endpoint = "/api/printing-layouts";
+  const printCookie = "__Host-zzz-stage-printing-ritm-print-d1=reviewer-fixture";
+  const designerCookie = "__Host-zzz-stage-layouts-ritm_layout_designer=designer-fixture";
+  const observed = [];
+  const deps = {
+    async fetchWorker(app, req) {
+      assert.equal(app, "printing");
+      assert.equal(new URL(req.url).pathname, "/api/printing-access");
+      assert.equal(req.headers.get("cookie"), "__Host-ritm-print-d1=reviewer-fixture");
+      return Response.json({ department: "box", role: "reviewer" });
+    },
+    layoutService(method, query, payload, designer) {
+      observed.push({ method, query, payload, designer });
+      return Response.json({ ok: true, role: designer ? "designer" : "reviewer", canReview: !designer });
+    },
+    media: { decorate: (_app, _req, response) => response },
+  };
+  const call = await openGateway(t, "printing", 8673, (_app, req, _ip, cookie) =>
+    forwardPrintingLayouts(req, new Headers(req.headers), cookie, deps));
+  const headers = { origin: "https://zzz:8673", "content-type": "application/json", cookie: `${printCookie}; ${designerCookie}` };
+  assert.equal(JSON.parse((await call(endpoint, "GET", headers)).body).role, "reviewer");
+  const action = { action: "approve", article: "AA01", extension: "D" };
+  assert.equal((await call(endpoint, "POST", headers, JSON.stringify(action))).status, 200);
+  assert.deepEqual(observed, [
+    { method: "GET", query: "?action=printing-catalog&department=box&view=&q=", payload: undefined, designer: undefined },
+    { method: "POST", query: "?action=printing-catalog&department=box&view=&q=", payload: action, designer: undefined },
+  ]);
+  assert.equal(JSON.parse((await call(endpoint + "?view=employee-session", "GET", headers)).body).role, "designer");
+});
+
 test("layout employee authentication uses its own cookie and retains the Printing origin check", async t => {
   const endpoint = "/api/printing-layouts";
   const ownerCookie = "__Host-zzz-stage-main-ritm_session=main-fixture";
