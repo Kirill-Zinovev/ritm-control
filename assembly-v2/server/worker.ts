@@ -1,6 +1,7 @@
 import { api, json } from "./api";
 import { createDatabase, camelRows } from "./database";
 import { catalogApi, type FileStore } from "./catalog-api";
+import type { CatalogRouteReviewServices } from "./catalog-route-review";
 import { ritmApi, ritmConfigured, syncRitmStockCatalog, type RitmEnv } from "./ritm-api";
 import { drainWorkOutbox } from "./ritm-outbox";
 import { accessApi, assemblyOwnerAccount, authenticate, sameOrigin, type AccessEnv } from "./access";
@@ -24,6 +25,7 @@ interface D1 {
 }
 export interface Env extends RitmEnv, AccessEnv {
   OZON_SHIPMENT_TRACKING_TOKEN_SHA256?: string;
+  RITM_LOCAL_CATALOG_ROUTE_REVIEW?: CatalogRouteReviewServices["fetcher"];
   ASSETS?: { fetch(request: Request): Promise<Response> };
   DB?: D1;
   BUCKET?: R2BackupBucket & {
@@ -117,9 +119,13 @@ export default {
           503,
         );
       const actor = principal.actor;
+      const routeReview = env.RITM_LOCAL_CATALOG_ROUTE_REVIEW && {
+        fetcher: env.RITM_LOCAL_CATALOG_ROUTE_REVIEW,
+        layouts: env.RITM_LOCAL_LAYOUT_CATALOG,
+      };
       const db = createDatabase(store, ctx?.waitUntil ? () => {
         ctx.waitUntil(syncRitmStockCatalog(env).catch(() => false));
-      } : undefined);
+      } : undefined, routeReview);
       if (principal.role==="service") {
         try {
           await store.batch([{sql:"delete from av2_service_nonces where seen_at<?",args:[Date.now()-300000]},{sql:"insert into av2_service_nonces(id,seen_at) values(?,?)",args:[principal.nonce!,Date.now()]}]);
@@ -199,7 +205,7 @@ export default {
         const files = catalogFiles(env.BUCKET);
         return isLabels
           ? labelsApi(request, store, files, principal.role, actor)
-          : catalogApi(request, store, db, actor, files, undefined, env.RITM_LOCAL_LAYOUT_CATALOG);
+          : catalogApi(request, store, db, actor, files, undefined, env.RITM_LOCAL_LAYOUT_CATALOG, routeReview);
       }
       if (principal.role==="service") return json({error:"Служебный маршрут не разрешён."},403);
       const response = await api(request, db, actor, principal.role);

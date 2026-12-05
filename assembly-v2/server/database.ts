@@ -4,6 +4,7 @@ import { sameCartonScope } from "../shared/carton-scope";
 import { cartonMergeFingerprint, checkCartonMerge, type CartonMergeReceipt } from "../shared/carton-merge";
 import { planCartonTransfers, type MergeAllocation } from "./carton-merge";
 import { catalogAttachLabelsPlan, catalogSavePlan } from "./catalog-editor";
+import type { CatalogRouteReviewServices } from "./catalog-route-review";
 import { catalogImportWbPhotosPlan } from "./catalog-wb-photo";
 import { arkadyCatalogAction, arkadyCatalogPlan } from "./arkady-catalog";
 import { arkadyWbIntakeAction, arkadyWbIntakePlan } from "./arkady-wb-intake";
@@ -98,7 +99,7 @@ function stable(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function createDatabase(store: SqlStore, onCatalogCommit?: () => void): Database {
+export function createDatabase(store: SqlStore, onCatalogCommit?: () => void, routeReview?: CatalogRouteReviewServices): Database {
   const all = <T>(sql: string, args: (string | number | null)[] = []) =>
     store.all<T>(sql, args);
   async function one<T>(
@@ -272,7 +273,7 @@ export function createDatabase(store: SqlStore, onCatalogCommit?: () => void): D
       );
       return box;
     };
-    if (action === "catalog.save") return catalogSavePlan(store,payload,actor,now);
+    if (action === "catalog.save") return catalogSavePlan(store,payload,actor,now,{routeReview});
     if (action === arkadyCatalogAction) return arkadyCatalogPlan(store,payload,actor,now);
     if (action === arkadyWbIntakeAction) return arkadyWbIntakePlan(store,payload,actor,now);
     if (action === "catalog.attachLabels") return catalogAttachLabelsPlan(store,payload,actor,now);

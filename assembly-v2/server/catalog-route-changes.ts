@@ -2,6 +2,7 @@ import { json } from "./api";
 import type { SqlStore } from "./database";
 import { ritmShipmentId } from "../shared/ritm";
 import { activeCatalogRouteHold } from "./catalog-route-hold-sql";
+import { readCatalogRouteReceipt } from "./catalog-route-review";
 
 type Route = {
   id: string;
@@ -18,6 +19,7 @@ type CatalogAudit = {
   createdAt: string;
   beforeJson: string;
   afterJson: string;
+  evidence: string | null;
   currentJson: string | null;
   currentRevision: number | null;
 };
@@ -87,7 +89,9 @@ function change(row: CatalogAudit) {
     currentRecord?.editRevision !== row.currentRevision ||
     !uuid.test(row.id) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(row.createdAt) ||
     !Number.isFinite(Date.parse(row.createdAt))) return null;
-  return { id: row.id, createdAt: row.createdAt, revision, currentRevision: row.currentRevision, before, after };
+  const routeConfirmation = readCatalogRouteReceipt(row.evidence);
+  return { id: row.id, createdAt: row.createdAt, revision, currentRevision: row.currentRevision, before, after,
+    ...(routeConfirmation && { routeConfirmation }) };
 }
 
 export async function catalogRouteChanges(request: Request, store: SqlStore): Promise<Response> {
@@ -114,11 +118,11 @@ export async function catalogRouteChanges(request: Request, store: SqlStore): Pr
         select 1 from av2_quality_repairs where rowid=? and id=? and kind='catalog.edit'
       )) as valid
     ), page as (
-      select rowid as seq,id,entity_id,created_at,"before","after" from av2_quality_repairs
+      select rowid as seq,id,entity_id,created_at,"before","after",evidence from av2_quality_repairs
       where kind='catalog.edit' and rowid>? order by rowid limit ?
     )
     select anchor.valid as cursor_valid,page.seq,page.id,page.entity_id,page.created_at,
-      page."before" as before_json,page."after" as after_json,
+      page."before" as before_json,page."after" as after_json,page.evidence,
       product.data as current_json,product.revision as current_revision
     from anchor left join page on anchor.valid=1
     left join av2_catalog_products product on product.entry_id=case

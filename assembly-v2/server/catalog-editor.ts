@@ -5,6 +5,7 @@ import { catalogHandoffBarcode, catalogHandoffStore, isCatalogMedia, productFiel
 import type { SqlStore, Statement } from './database';
 import { labelInputKey, missingLabelFields } from '../shared/product-label-fields';
 import { qualityPlan } from './quality';
+import { staleCatalogRouteCard, validateCatalogRouteSave, type CatalogRouteReviewServices } from './catalog-route-review';
 
 const q = (sql: string, ...args: (string | number | null)[]): Statement => ({ sql, args });
 const clean = (v: unknown, max = 1000): string => {
@@ -85,9 +86,11 @@ export async function catalogAttachLabelsPlan(store: SqlStore, payload: Record<s
 export interface PendingCatalogMedia { sha256: string; mimeType: LabelMime; bytes: number }
 
 export async function catalogSavePlan(store: SqlStore, payload: Record<string, unknown>, actor: string, now: string,
-  options: { media?: PendingCatalogMedia[]; auditReason?: string } = {}) {
+  options: { media?: PendingCatalogMedia[]; auditReason?: string; routeReview?: CatalogRouteReviewServices } = {}) {
+  const reviewingRoute = options.routeReview && payload.routeConfirmation !== undefined;
   const [meta] = await store.all<{ activeCatalogId: string | null }>('select active_catalog_id from av2_meta where id=1');
-  check(meta?.activeCatalogId && payload.importId === meta.activeCatalogId, 'Версия справочника изменилась. Обновите страницу.');
+  check(meta?.activeCatalogId && payload.importId === meta.activeCatalogId,
+    reviewingRoute ? staleCatalogRouteCard : 'Версия справочника изменилась. Обновите страницу.');
   const input = payload.product as ManagedProduct;
   check(input && typeof input === 'object', 'Заполните карточку товара.');
   check(input.market === 'OZON' || input.market === 'WB', 'Выберите маркетплейс.');
@@ -97,8 +100,10 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
   check(!payload.id || typeof payload.id === 'string', 'Карточка не найдена. Обновите справочник.');
   const sourceId = payload.id ? String(payload.id) : entryId;
   const before = await catalogDetail(store, meta.activeCatalogId, sourceId) as (ManagedProduct | null);
-  check(payload.create ? !before : !!before, payload.create ? 'Такой товар уже есть. Откройте его карточку.' : 'Карточка не найдена. Обновите справочник.');
-  check(payload.revision === (before?.editRevision || 0), 'Карточка изменена в другом окне. Обновите её перед сохранением.');
+  check(payload.create ? !before : !!before, payload.create ? 'Такой товар уже есть. Откройте его карточку.' :
+    reviewingRoute ? staleCatalogRouteCard : 'Карточка не найдена. Обновите справочник.');
+  check(payload.revision === (before?.editRevision || 0), reviewingRoute ? staleCatalogRouteCard :
+    'Карточка изменена в другом окне. Обновите её перед сохранением.');
   const identityChanged = sourceId !== entryId;
   const sameScope = before?.market === input.market && before.store === shop;
   const assigningStore = identityChanged && before?.store === '' && before.market === input.market && before.sku === sku;
@@ -168,6 +173,8 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
     rows: before?.rows || [], sheetCountSourceError: undefined,
     editRevision: Math.max(before?.editRevision ?? 0, previousTarget?.revision ?? 0) + 1, updatedAt: now,
   } as ManagedProduct;
+  const routeEvidence = await validateCatalogRouteSave(options.routeReview, before, product,
+    payload.routeConfirmation, meta.activeCatalogId, actor);
   const search = cardSearch(product);
   const matches = `select p.id from av2_positions p join av2_supplies s on s.id=p.supply_id
     where s.market=? and s.store=? and (p.catalog_entry_id in (?,?) or upper(p.sku) in(select value from json_each(?)))`;
@@ -181,7 +188,7 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
       ? [saveCard({ ...before, aliases: [], retiredIdentity: true }, actor, now)]
       : []),
     saveCard(product, actor, now),
-    catalogEditAudit(before, product, actor, now, options.auditReason ?? 'Редактор справочника'),
+    catalogEditAudit(before, product, actor, now, routeEvidence ?? options.auditReason ?? 'Редактор справочника'),
     q(`update av2_positions set name=?,barcode=?,units_per_box=?,catalog_import_id=?,catalog_entry_id=? where id in(${matches})`,
       product.name, product.barcode, units, meta.activeCatalogId, entryId, ...matchArgs),
   ];

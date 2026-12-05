@@ -16,11 +16,14 @@ import { CatalogLabelPreview, type LabelLookup } from './CatalogLabelPreview';
 import { labelInputKey, missingLabelFields } from '../shared/product-label-fields';
 import { CatalogChoiceField } from './CatalogChoiceField';
 import { CatalogFamilyPicker } from './CatalogFamilyPicker';
+import { CatalogRouteReview, type CatalogRouteConfirmation, type CatalogRoutePreview } from './CatalogRouteReview';
 
 type HistoryItem = { before: ManagedProduct | null; after: ManagedProduct; createdAt: string };
 type LabelDraft = { file: Blob; identity: string; generatedFor?: string };
 type ReferenceCard = Pick<ManagedDetail, 'id' | 'market' | 'store' | 'name'>;
 type FillHelp = {cards: ReferenceCard[]; capacities: number[]};
+type RouteCheck = { key: string; preview?: CatalogRoutePreview; error?: string };
+type RouteReview = { key: string; preview: Extract<CatalogRoutePreview, { status: 'ready' }>; createPair: boolean; version: number };
 const reusableFields = productFields.filter(([key]) => key !== 'barcode');
 function templateValues(source: ManagedProduct) {
   return Object.fromEntries(reusableFields.flatMap(([key]) => {
@@ -31,6 +34,9 @@ function templateValues(source: ManagedProduct) {
 const shopLabel = (card: ReferenceCard) => `${card.market} · ${card.store ? 'магазин '+card.store : 'магазин не указан'}`;
 const editableAliases = (card: ManagedProduct) => card.aliases.filter(a=>a!==card.sku).join(', ');
 const operations = ['cut','assembly','packing'] as const;
+function savedMultiplicity(product: ManagedProduct, item: ManagedDetail | null, field: 'rollMultiplicity' | 'xeroxMultiplicity') {
+  return product[field] === item?.[field] ? item?.storedLayoutMultiplicities?.[field] ?? product[field] : product[field];
+}
 function historyValue(product: ManagedProduct | null, key: keyof ManagedProduct) {
   if (key === 'workNorms') return Object.fromEntries(Object.entries(product?.workNorms ?? {}).filter(([, value]) => value != null));
   return product?.[key] ?? null;
@@ -74,8 +80,13 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const [labelDraft, setLabelDraft] = useState<LabelDraft>();
   const [draftUrl, setDraftUrl] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [routeCheck, setRouteCheck] = useState<RouteCheck>();
+  const [routeReview, setRouteReview] = useState<RouteReview>();
+  const [checkingRoute, setCheckingRoute] = useState(false);
+  const [retryRoute, setRetryRoute] = useState(0);
   const labelFile = useRef<HTMLInputElement>(null);
   const editorBody = useRef<HTMLDivElement>(null);
+  const routeNotice = useRef<HTMLParagraphElement>(null);
   const saveStatusId = useId();
   const entryId = item?.id;
   const storeMissing = item?.store === '';
@@ -97,8 +108,35 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const draftOutdated = !!labelDraft && (labelDraft.identity !== identityKey ||
     !!labelDraft.generatedFor && labelDraft.generatedFor !== labelInputKey(product));
   useDirty(changed); const safely=useDraftNavigation();
-  const busy=w.busy || !!uploading || generating || !!referenceLoading;
+  const busy=w.busy || !!uploading || generating || !!referenceLoading || checkingRoute;
+  const routeMachine = product.machine;
+  const routeExtension = product.printExtension ?? '';
+  const routeSheets = product.sheetsPerUnit;
+  const routeRoll = savedMultiplicity(product, item, 'rollMultiplicity');
+  const routeXerox = savedMultiplicity(product, item, 'xeroxMultiplicity');
+  const routeRevision = item?.editRevision ?? 0;
+  const routeChanged = !!item && (catalogKey(routeMachine) !== catalogKey(item.machine) ||
+    catalogKey(routeExtension) !== catalogKey(item.printExtension ?? ''));
+  const canReviewRoute = routeChanged && !identityChanged;
+  const routeRequest = useMemo(() => canReviewRoute ? {
+    id: entryId, expectedRevision: routeRevision,
+    draft: { machine: routeMachine, printExtension: routeExtension, sheetsPerUnit: routeSheets, rollMultiplicity: routeRoll, xeroxMultiplicity: routeXerox },
+  } : null, [entryId, canReviewRoute, routeRevision, routeMachine, routeExtension, routeSheets, routeRoll, routeXerox]);
+  const routeKey = JSON.stringify(routeRequest);
+  const currentRouteCheck = routeCheck?.key === routeKey ? routeCheck : undefined;
   const needsBarcode = !!initialDraft && (!product.barcode.trim() || spreadsheetError(product.barcode));
+  useEffect(() => {
+    if (!routeRequest || checkingRoute || routeReview) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', routeRequest, controller.signal).then(preview => {
+        if (!controller.signal.aborted) setRouteCheck({ key: routeKey, preview });
+      }).catch(error => {
+        if (!controller.signal.aborted) setRouteCheck({ key: routeKey, error: (error as Error).message });
+      });
+    }, 350);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [routeRequest, routeKey, checkingRoute, routeReview, retryRoute]);
   const set = <K extends keyof ManagedProduct>(key:K,value:ManagedProduct[K]) => {setProduct(p=>({...p,[key]:value}));setChanged(true);};
   function changeMarket(market: ManagedProduct['market']) {
     setBase(undefined);
@@ -147,6 +185,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     : generating ? 'Генерируем этикетку…'
     : referenceLoading ? 'Открываем карточку…'
     : w.busy ? 'Сохраняем карточку…'
+    : checkingRoute ? 'Проверяем поставки и запасы…'
     : needsBarcode ? `Введите штрихкод ${product.market === 'OZON' ? 'Ozon' : 'WB'}.`
     : changed ? 'Есть несохранённые изменения'
     : unchanged ? 'Внесите изменения, чтобы сохранить карточку.' : '';
@@ -249,12 +288,32 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       setError('Данные товара изменились. Сгенерируйте этикетку заново или загрузите новый файл.');
       return;
     }
+    if (routeRequest) {
+      setCheckingRoute(true);
+      try {
+        const preview = await catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', routeRequest);
+        setRouteCheck({ key: routeKey, preview });
+        if (preview.status === 'ready' && preview.rows.length) {
+          setRouteReview({ key: routeKey, preview, createPair, version: 0 });
+          return;
+        }
+        await saveProduct(createPair, preview.status === 'ready' ? { token: preview.token, choices: [] } : undefined);
+      } catch (error) {
+        setError((error as Error).message);
+      } finally {
+        setCheckingRoute(false);
+      }
+      return;
+    }
+    await saveProduct(createPair);
+  }
+
+  async function saveProduct(createPair: boolean, routeConfirmation?: CatalogRouteConfirmation) {
     try {
       const draft:ManagedProduct={...product,sku:normalizedSku,aliases:[normalizedSku,...aliases.split(/[,;\n]/).map(catalogKey).filter(Boolean)],unitsPerBox:capacity ? Number(capacity) : null,
         workNorms:Object.fromEntries(Object.entries(norms).map(([k,v])=>[k,v ? Number(v.replace(',','.')) : null]))};
       for (const field of ['rollMultiplicity', 'xeroxMultiplicity'] as const) {
-        const stored = item?.storedLayoutMultiplicities?.[field];
-        if (stored !== undefined && draft[field] === item?.[field]) draft[field] = stored;
+        draft[field] = savedMultiplicity(draft, item, field);
       }
       if (identityChanged) draft.labelSha = null;
       if (newPhotoSource) {
@@ -277,6 +336,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         const result = await w.command('catalog.save',{
           id:item?.id ?? null,create:!item,revision:item?.editRevision || 0,importId,product:draft,
           ...(barcodeHandoff ? { barcodeHandoff: true } : {}),
+          ...(routeConfirmation ? { routeConfirmation } : {}),
         },'Карточка сохранена');
         savedEntryId = typeof result.entryId === 'string' ? result.entryId : savedEntryId;
         savedRevision = typeof result.revision === 'number' ? result.revision : savedRevision;
@@ -301,7 +361,25 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         unitsPerBox:draft.unitsPerBox,workNorms:draft.workNorms,
         photoUrl:draft.photoUrl ?? item?.photo?.primary ?? null,
       } : undefined, workNotice);
-    }catch(e){setError((e as Error).message)} finally {setUploading('')}
+    } catch (failure) {
+      const message = (failure as Error).message;
+      setError(message);
+      if (routeRequest && message.startsWith('Список заданий изменился.')) {
+        setCheckingRoute(true);
+        try {
+          const preview = await catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', routeRequest);
+          setRouteCheck({ key: routeKey, preview });
+          setRouteReview(current => preview.status === 'ready' && preview.rows.length ? {
+            key: routeKey, preview, createPair, version: (current?.version ?? 0) + 1,
+          } : undefined);
+        } catch (error) {
+          setRouteReview(undefined);
+          setError((error as Error).message);
+        } finally {
+          setCheckingRoute(false);
+        }
+      }
+    } finally {setUploading('')}
   }
   const changedFields=(h:HistoryItem)=>[{key:'sku',label:'Артикул'},{key:'market',label:'Маркетплейс'},{key:'store',label:'Магазин'},...productFields.map(([k,label])=>({key:k,label})),{key:'unitsPerBox',label:'Вместимость'},{key:'photoUrl',label:'Фото'},{key:'labelSha',label:'Этикетка'},{key:'aliases',label:'Связанные артикулы'},{key:'workNorms',label:'Нормы'}]
     .filter(({key})=>JSON.stringify(historyValue(h.before,key as keyof ManagedProduct))!==JSON.stringify(historyValue(h.after,key as keyof ManagedProduct)));
@@ -372,6 +450,28 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const normsHint = product.kind.trim() && <p className="muted help" aria-live="polite">
     {operations.map(op=>`${operationLabels[op]}: ${computed[op] ?? '—'}`).join(' · ')} шт./смену
   </p>;
+  const review = routeReview?.key === routeKey ? routeReview : undefined;
+  function backToProduction() {
+    setRouteReview(undefined);
+    setError('');
+    setTab('Производство');
+    window.requestAnimationFrame(() => routeNotice.current?.focus());
+  }
+  const routePreview = currentRouteCheck?.preview;
+  const affected = routePreview?.status === 'ready' ? routePreview.rows : [];
+  const routeSummary = identityChanged ? 'Для переноса заданий сначала сохраните изменения артикула, маркетплейса или магазина отдельно.'
+    : !currentRouteCheck ? 'Станок или код печати изменён. Проверяем поставки и запасы…'
+    : currentRouteCheck.error ? currentRouteCheck.error
+    : routePreview?.status === 'unavailable' ? 'Проверка переноса доступна в РИТМ, подключённом к Печати.'
+    : affected.length ? `Изменение затрагивает задания (${affected.length}). При сохранении откроется список поставок и запасов.`
+    : 'Активных заданий, которых коснётся изменение, нет.';
+  if (review) return <Surface title="Перенос заданий" kicker={kicker} className="catalog-editor" busy={busy} onClose={backToProduction}>
+    <CatalogRouteReview key={`${review.preview.token}:${review.version}`} rows={review.preview.rows} busy={busy} error={error}
+      onBack={backToProduction} onConfirm={choices => {
+        setError('');
+        void saveProduct(review.createPair, { token: review.preview.token, choices });
+      }}/>
+  </Surface>;
   return <Surface title={item ? 'Карточка товара' : 'Новый товар'} kicker={kicker} className="catalog-editor" busy={busy} onClose={()=>safely(onClose)}>
     <form onSubmit={save}>
       <input ref={labelFile} type="file" accept="image/png,image/jpeg,image/webp" aria-label="Загрузить этикетку" hidden disabled={busy}
@@ -417,6 +517,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           <Field label="Категория" value={product.category} disabled={busy} onChange={e=>set('category',e.target.value)}/>
         </>}
         {tab==='Производство' && <>
+          {routeChanged && <div className={`catalog-route-message${currentRouteCheck?.error ? ' is-warning' : ''}`}>
+            <p role="status" tabIndex={-1} ref={routeNotice}>{routeSummary}</p>
+            {currentRouteCheck?.error && <Button disabled={busy} onClick={() => {setRouteCheck(undefined);setRetryRoute(value => value + 1);}}>Повторить проверку</Button>}
+          </div>}
           <div className="catalog-edit-grid">{productFields.filter(([k])=>!['name','barcode','category'].includes(k)).map(([key,label])=>
             key==='kind' || key==='machine' || key==='packaging' || key==='boxType'
               ? <CatalogChoiceField key={key} label={label} value={product[key]} options={choiceLists[key] ?? []} disabled={busy} onChange={value=>set(key,value)}/>

@@ -22,6 +22,7 @@ import {
 } from "../shared/catalog";
 import { ozonArticle } from "../shared/ozon-shipment";
 import { withLayoutMultiplicities, type LayoutCatalogFetcher } from "./layout-catalog";
+import { catalogRoutePreview, catalogRoutePreviewPath, type CatalogRouteReviewServices } from "./catalog-route-review";
 import type {
   CatalogEntry,
   CatalogManifest,
@@ -166,6 +167,7 @@ export async function catalogApi(
   files?: FileStore,
   remoteFetch: typeof fetch = fetch,
   layoutCatalog?: LayoutCatalogFetcher,
+  routeReview?: CatalogRouteReviewServices,
 ): Promise<Response> {
   if (!actor) return json({ error: "Войдите в RITM Сборка." }, 401);
   const url = new URL(request.url);
@@ -176,6 +178,14 @@ export async function catalogApi(
   )
     return json({ error: "Недопустимый источник запроса." }, 403);
   try {
+    if (url.pathname === catalogRoutePreviewPath) {
+      if (request.method !== "POST") return json({ error: "Используйте POST для проверки маршрута." }, 405);
+      if (!request.headers.get("content-type")?.startsWith("application/json"))
+        return json({ error: "Ожидается JSON." }, 415);
+      if (!routeReview) return json({ status: "unavailable" });
+      const bytes = await boundedBody(request, 24_000);
+      return await catalogRoutePreview(store, JSON.parse(new TextDecoder().decode(bytes)), actor, routeReview);
+    }
     if (url.pathname === "/api/catalog/media") {
       check(files, "Хранилище файлов недоступно.");
       if (request.method === "POST") {

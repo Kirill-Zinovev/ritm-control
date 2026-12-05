@@ -15,6 +15,8 @@ import { openDatabase } from "../server/local-db";
 import { createDatabase } from "../server/database";
 import { catalogApi, type FileStore } from "../server/catalog-api";
 import { api } from "../server/api";
+import { catalogRouteChanges } from "../server/catalog-route-changes";
+import type { CatalogRouteReviewServices } from "../server/catalog-route-review";
 import {
   capacity,
   catalogKey,
@@ -209,6 +211,84 @@ test("catalog filters effective print extensions before pagination and respects 
   const scoped = await list({ printExtension: "U3", machine: "XEROX", store: "2", q: "EXPLICIT", missingLabel: "1" });
   assert.deepEqual(scoped.items.map((row) => row.sku), ["SKU-EXPLICIT"]);
   assert.deepEqual((await list({ printExtension: missingPrintExtension })).items.map((row) => row.sku), ["SKU-EMPTY"]);
+});
+
+test("route review is read-only and saves exact current print decisions with the card audit", async t => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  const product = { ...entry(), printExtension: "CBI" };
+  const otherStore = { ...entry("OZON", "2"), printExtension: "CBI" };
+  const catalog = await bundle([product, otherStore]);
+  await c.upload(catalog);
+  const beforeRevision = await c.db.revision();
+  const draft = { machine: "XEROX", printExtension: "X", rollMultiplicity: "15", xeroxMultiplicity: "8", sheetsPerUnit: "2" };
+  const common = { from: "roll", to: "box", fromCode: "CBI", toCode: "X" };
+  const supply = { ...common, id: '["supply","roll:1","row-a"]', kind: "supply", name: "Поставка",
+    sourceSupplyId: "roll:1", sourceRowId: "row-a", targetSupplyId: "box:1", quantity: 101,
+    step: 4, lower: 100, upper: 104, multiplicity: 8, sheetsPerUnit: 2 };
+  const stock = { ...common, id: '["stock","roll-stock:1","row-b"]', kind: "stock", name: "Запасы",
+    sourceSupplyId: "roll-stock:1", sourceRowId: "row-b", sourceRawUid: "uid-b", targetSupplyId: "box-stock:2",
+    quantity: 200, sourceRevision: 17, step: 4, multiplicity: 8, sheetsPerUnit: 2 };
+  const blocked = { ...common, id: '["stock","roll-stock:1","uid-c"]', kind: "stock", name: "Запасы",
+    sourceSupplyId: "roll-stock:1", sourceRowId: "uid-c", quantity: 8, blocked: "printing_started" };
+  let sourceRevision = 3;
+  let previewCalls = 0;
+  const services: CatalogRouteReviewServices = { fetcher: { async fetch(request) {
+    assert.equal(request.url, "https://ritm-catalog-route.internal/preview");
+    assert.equal(request.method, "POST");
+    assert.deepEqual(await request.json(), { sku: product.sku, market: product.market, store: product.store,
+      before: { machine: "2-GO", printExtension: "CBI" }, after: draft });
+    previewCalls++;
+    return Response.json({ status: "ready", rows: [{ ...supply, sourceRevision }, stock, blocked] });
+  } } };
+  const previewRequest = (revision = 0) => new Request("https://assembly.test/api/catalog/route-preview", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: product.id, expectedRevision: revision, draft }),
+  });
+  const preview = (actor = "owner", revision = 0) => catalogApi(previewRequest(revision), c.db.store, c.db, actor,
+    undefined, undefined, undefined, services);
+  assert.equal((await preview("")).status, 401);
+  assert.deepEqual(await (await catalogApi(previewRequest(), c.db.store, c.db, "owner")).json(), { status: "unavailable" });
+  assert.equal((await preview("owner", 42)).status, 409);
+  assert.equal(previewCalls, 0);
+  const current = await (await preview()).json();
+  assert.match(current.token, /^[a-f0-9]{64}$/);
+  assert.deepEqual(current.rows.map((row: { id: string }) => row.id), [supply.id, stock.id, blocked.id]);
+  assert.equal(await c.db.revision(), beforeRevision);
+
+  const db = createDatabase(c.db.store, undefined, services);
+  const payload = { id: product.id, revision: 0, importId: catalog.id, product: { ...product, ...draft } };
+  const choices = [{ id: supply.id, quantity: 104 }, { id: stock.id, quantity: 200 }];
+  const save = (token = current.token, selected = choices, key = crypto.randomUUID(), actor = "owner") =>
+    db.command("catalog.save", { ...payload, routeConfirmation: { token, choices: selected } }, key, actor);
+  await assert.rejects(() => db.command("catalog.save", payload, crypto.randomUUID(), "owner"), /Проверьте поставки и запасы/);
+  await assert.rejects(() => save(current.token, [{ ...choices[0], quantity: 105 }, choices[1]]), /кратность/);
+  await assert.rejects(() => save(current.token, [choices[0], { id: blocked.id, quantity: 8 }]), /недоступно/);
+  await assert.rejects(() => save(current.token, choices, crypto.randomUUID(), "other-actor"), /Список заданий изменился/);
+  sourceRevision++;
+  await assert.rejects(() => save(), /Список заданий изменился/);
+  assert.equal(await c.db.revision(), beforeRevision);
+  const refreshed = await (await preview()).json();
+  const key = crypto.randomUUID();
+  const result = await save(refreshed.token, choices, key);
+  const afterSavePreviewCalls = previewCalls;
+  assert.equal(result.revision, 1);
+  assert.deepEqual(await save(refreshed.token, choices, key), result);
+  assert.equal(previewCalls, afterSavePreviewCalls);
+  assert.equal((await preview()).status, 409);
+  assert.equal((await catalogDetail(c.db.store, catalog.id, otherStore.id))?.printExtension, "CBI");
+  const feed = await catalogRouteChanges(new Request("https://assembly.test/api/ritm/catalog-route-changes", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cursor: null }),
+  }), c.db.store);
+  const { changes } = await feed.json();
+  assert.equal(changes.length, 1);
+  assert.deepEqual(changes[0].routeConfirmation, { token: refreshed.token, choices: [
+    { ...common, id: supply.id, kind: "supply", sourceSupplyId: supply.sourceSupplyId, sourceRowId: supply.sourceRowId,
+      sourceRevision, targetSupplyId: supply.targetSupplyId, originalQuantity: 101, quantity: 104 },
+    { ...common, id: stock.id, kind: "stock", sourceSupplyId: stock.sourceSupplyId, sourceRowId: stock.sourceRowId,
+      sourceRawUid: stock.sourceRawUid, sourceRevision: stock.sourceRevision, targetSupplyId: stock.targetSupplyId,
+      originalQuantity: 200, quantity: 200 },
+  ] });
 });
 
 function intakePng() {
