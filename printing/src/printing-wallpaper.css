@@ -1,12 +1,12 @@
 /* Each wallpaper carries its own palette across the printing workspaces. */
 :root[data-printing-wallpaper="botanical"] {
-  --wallpaper-canvas: #becbb5;
-  --wallpaper-chrome: #e0ead9;
-  --wallpaper-paper: #eef3e9;
-  --wallpaper-surface: #e4ecdf;
-  --wallpaper-ink: #23372b;
-  --wallpaper-muted: #465c4b;
-  --wallpaper-accent: #286047;
+  --wallpaper-canvas: #d7d2ab;
+  --wallpaper-chrome: #eee5c4;
+  --wallpaper-paper: #f3ebd1;
+  --wallpaper-surface: #e8dfbc;
+  --wallpaper-ink: #1d3120;
+  --wallpaper-muted: #40503b;
+  --wallpaper-accent: #37562b;
 }
 
 :root[data-printing-wallpaper="architecture"] {
@@ -40,13 +40,14 @@
 }
 
 :root[data-printing-wallpaper="aurora"] {
-  --wallpaper-canvas: #14232b;
-  --wallpaper-chrome: #19292d;
-  --wallpaper-paper: #213439;
-  --wallpaper-surface: #283d40;
-  --wallpaper-ink: #eaf5ee;
-  --wallpaper-muted: #b6d2c7;
-  --wallpaper-accent: #9ce0c5;
+  --wallpaper-canvas: #081724;
+  --wallpaper-chrome: #0c202a;
+  --wallpaper-paper: #0e2331;
+  --wallpaper-surface: #173441;
+  --wallpaper-ink: #eaf6f5;
+  --wallpaper-muted: #bed9d9;
+  --wallpaper-accent: #8fe6d6;
+  --wallpaper-edge: 54%;
 }
 
 :root[data-printing-wallpaper="graphite"] {
@@ -60,37 +61,40 @@
 }
 
 :root[data-printing-wallpaper="copper-night"] {
-  --wallpaper-canvas: #211d1a;
-  --wallpaper-chrome: #201f20;
-  --wallpaper-paper: #262323;
-  --wallpaper-surface: #302b29;
-  --wallpaper-ink: #efe9e0;
-  --wallpaper-muted: #b9b0a8;
-  --wallpaper-accent: #8cc6ac;
-  --wallpaper-selected: #29463d;
+  --wallpaper-canvas: #20150f;
+  --wallpaper-chrome: #281c15;
+  --wallpaper-paper: #2b1f18;
+  --wallpaper-surface: #3a2a20;
+  --wallpaper-ink: #fff0df;
+  --wallpaper-muted: #ddc5af;
+  --wallpaper-accent: #f1b58b;
+  --wallpaper-selected: #563a2b;
+  --wallpaper-edge: 53%;
 }
 
 :root[data-printing-wallpaper="night-city"] {
-  --wallpaper-canvas: #1b192a;
-  --wallpaper-chrome: #222037;
-  --wallpaper-paper: #2a293e;
-  --wallpaper-surface: #34334d;
-  --wallpaper-ink: #f2eefc;
-  --wallpaper-muted: #c7c0e0;
-  --wallpaper-accent: #d1bdff;
+  --wallpaper-canvas: #101725;
+  --wallpaper-chrome: #151d32;
+  --wallpaper-paper: #191f35;
+  --wallpaper-surface: #292e47;
+  --wallpaper-ink: #f4f1ff;
+  --wallpaper-muted: #d3cee4;
+  --wallpaper-accent: #d2c2fa;
+  --wallpaper-edge: 44%;
+  --wallpaper-position: right bottom;
 }
 
 :root[data-theme="light"][data-printing-wallpaper] {
   --wallpaper-action-ink: #f7f4ed;
   --wallpaper-contrast: #000;
-  --wallpaper-wash: 67%;
+  --wallpaper-veil: 41%;
   --wallpaper-cut: #246777;
 }
 
 :root[data-theme="dark"][data-printing-wallpaper] {
   --wallpaper-action-ink: var(--wallpaper-canvas);
   --wallpaper-contrast: #fff;
-  --wallpaper-wash: 50%;
+  --wallpaper-veil: 48%;
   --wallpaper-cut: #9ed5e4;
 }
 
@@ -125,12 +129,26 @@
   --workspace-selected-hover: color-mix(in srgb, var(--selected), var(--accent) 13%);
 }
 
+:root[data-printing-wallpaper] {
+  /* Paint one continuous tint per table so the wallpaper stays visible through every row. */
+  --wallpaper-panel: linear-gradient(90deg,
+    color-mix(in srgb, var(--wallpaper-paper) 86%, transparent) 14%,
+    color-mix(in srgb, var(--wallpaper-paper) 68%, transparent) 58%,
+    color-mix(in srgb, var(--wallpaper-paper) var(--wallpaper-edge, 53%), transparent));
+  --wallpaper-bar: linear-gradient(90deg,
+    color-mix(in srgb, var(--wallpaper-chrome) 96%, transparent) 18%,
+    color-mix(in srgb, var(--wallpaper-chrome) 68%, transparent) 64%,
+    color-mix(in srgb, var(--wallpaper-chrome) 42%, transparent));
+  --wallpaper-list-heading: color-mix(in srgb, var(--wallpaper-surface) 31%, transparent);
+}
+
 :root[data-printing-wallpaper] body {
   background-image:
-    linear-gradient(90deg, color-mix(in srgb, var(--canvas) var(--wallpaper-wash), transparent),
-      color-mix(in srgb, var(--canvas) 26%, transparent)),
+    linear-gradient(90deg, color-mix(in srgb, var(--canvas) var(--wallpaper-veil), transparent) 14%,
+      color-mix(in srgb, var(--canvas) 26%, transparent) 55%,
+      color-mix(in srgb, var(--canvas) 12%, transparent)),
     var(--printing-wallpaper-image);
-  background-position: center right;
+  background-position: center, var(--wallpaper-position, right center);
   background-size: cover;
   background-repeat: no-repeat;
   background-attachment: fixed;
@@ -139,29 +157,43 @@
 :root[data-printing-wallpaper] :is(.print-main, .cutter-shell) { background: transparent; }
 :root[data-printing-wallpaper] .printing-header.header {
   --printing-motif: var(--selected-line);
+  background: var(--wallpaper-bar);
+}
+:root[data-printing-wallpaper] .workspace-toolbar { background: var(--wallpaper-bar); }
+:root[data-printing-wallpaper] :is(.shipment-sidebar, .cutter-shipments, .detail-pane, .layout-detail) {
   background: color-mix(in srgb, var(--wallpaper-chrome) 92%, transparent);
 }
-:root[data-printing-wallpaper] :is(.workspace-toolbar, .shipment-sidebar, .cutter-shipments, .detail-pane, .layout-detail) {
-  background: var(--wallpaper-chrome);
-}
 :root[data-printing-wallpaper] .shipment-toolbar { background: var(--wallpaper-chrome); }
-:root[data-printing-wallpaper] :is(.cutter-queue, .layout-list, .fbs-workspace) {
-  background: color-mix(in srgb, var(--paper) 82%, transparent);
+:root[data-printing-wallpaper] :is(.cutter-queue, .layout-list, .fbs-workspace) { background: transparent; }
+:root[data-printing-wallpaper] :is(.cutter-queue-heading, .layout-list-heading, .fbs-sheet-title) {
+  text-shadow: 0 1px 5px var(--wallpaper-paper);
 }
 :root[data-printing-wallpaper] .queue-toolbar {
   margin-block-start: 12px;
   padding-inline: clamp(12px, 1.2vw, 18px);
   border: 1px solid var(--line);
   border-radius: var(--workspace-radius);
-  background: var(--paper);
+  background: var(--wallpaper-panel);
+  backdrop-filter: blur(9px);
   box-shadow: 0 4px 16px var(--overlay-shadow);
 }
+:root[data-printing-wallpaper] .queue-heading .refresh { background: var(--paper); }
 :root[data-printing-wallpaper] .queue-tools {
   margin-block: 8px;
   padding: 3px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface);
+  background: var(--wallpaper-panel);
+}
+:root[data-printing-wallpaper] :is(.job-table, .cutter-table-wrap, .layout-results, .journal, .fbs-sheet-form, .fbs-sheet-entries) {
+  background: var(--wallpaper-panel);
+}
+:root[data-printing-wallpaper] :is(.job-table thead, .cutter-table thead, .journal thead) { background: var(--wallpaper-list-heading); }
+:root[data-printing-wallpaper] :is(.job-table thead th, .journal thead th,
+  .fbs-sheet-entries tbody tr:not([data-selected="true"])) { background: transparent; }
+:root[data-printing-wallpaper] .layout-registry th {
+  background: color-mix(in srgb, var(--wallpaper-surface) 81%, transparent);
+  backdrop-filter: blur(9px);
 }
 :root[data-printing-wallpaper] .access-screen { width: min(calc(100% - 24px), 570px); }
 :root[data-printing-wallpaper] .layout-sign-in { width: min(calc(100% - 24px), 470px); }
@@ -174,11 +206,28 @@
 :root[data-printing-wallpaper] :is(.layout-results, .journal) {
   border: 1px solid var(--line);
   border-radius: var(--workspace-radius);
-  background: var(--paper);
 }
 :root[data-printing-wallpaper] .journal { margin: 12px var(--gutter); }
-:root[data-printing-wallpaper] .journal th { background: var(--surface); }
 :root[data-printing-wallpaper] .printing-theme-panel { background: var(--wallpaper-chrome); }
+
+/* Narrow panes put data directly over the detailed right-hand part of the image. */
+@media (max-width: 700px) {
+  :root[data-printing-wallpaper] {
+    --wallpaper-panel: linear-gradient(90deg,
+      color-mix(in srgb, var(--wallpaper-paper) 87%, transparent),
+      color-mix(in srgb, var(--wallpaper-paper) 71%, transparent));
+    --wallpaper-bar: linear-gradient(90deg,
+      color-mix(in srgb, var(--wallpaper-chrome) 94%, transparent),
+      color-mix(in srgb, var(--wallpaper-chrome) 69%, transparent));
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root[data-printing-wallpaper] {
+    --wallpaper-panel: var(--wallpaper-paper);
+    --wallpaper-bar: var(--wallpaper-chrome);
+  }
+}
 
 :root[data-printing-wallpaper] :is(input, textarea)::placeholder {
   color: var(--muted);

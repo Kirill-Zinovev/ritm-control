@@ -118,7 +118,10 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
     </tr></thead>
     <tbody>{rows.map(row => {
       const key = keyFor(row);
-      return <tr key={key} className={selected === key ? 'active' : undefined}>
+      return <tr key={key} className={selected === key ? 'active' : undefined}
+        onClick={event => {
+          if (!event.target.closest('button, input')) onSelect(key);
+        }}>
         {batch && <td className="layout-select-cell">{batch.eligible.has(key) && <input type="checkbox" checked={batch.keys.has(key)}
           disabled={batch.disabled || (batch.count >= PAGE_SIZE && !batch.keys.has(key))}
           aria-label={`Выбрать ${row.article}${displayExtension(row) ? ` · ${displayExtension(row)}` : ''}`}

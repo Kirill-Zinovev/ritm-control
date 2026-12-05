@@ -104,7 +104,9 @@
 .layout-registry th:last-child { width: 25%; border-start-end-radius: var(--radius); }
 .layout-registry .layout-select-cell { width: 34px; padding-inline: 5px; text-align: center; }
 .layout-select-cell input { vertical-align: middle; }
+.layout-registry tbody tr { cursor: pointer; }
 .layout-registry td { border-bottom: 1px solid var(--line); }
+.layout-registry tbody tr:not(.active):hover td { background: var(--hover-row); }
 .layout-registry tr.active td { background: var(--selected); }
 .layout-registry tr.active td:first-child { border-start-start-radius: var(--radius); border-end-start-radius: var(--radius); }
 .layout-registry tr.active td:last-child { border-start-end-radius: var(--radius); border-end-end-radius: var(--radius); }
