@@ -540,6 +540,16 @@ export async function layoutCatalogMultiplicities(bindings, rows) {
   if (!Array.isArray(rows) || rows.length > 1000) throw unavailable();
   const pairs = rows.map(row => ({ article: canonical(row.article), extension: canonical(row.extension) }));
   const values = await lookupApprovedLayouts(bindings, pairs);
+  const ozonFallbacks = [];
+  for (const row of values) {
+    if (row.approved || row.task || row.disabled || row.deletedRevision || !row.article.endsWith("(OZ)")) continue;
+    const article = row.article.slice(0, -4).trimEnd();
+    if (article) ozonFallbacks.push({ row, pair: { article, extension: row.extension } });
+  }
+  const baseLayouts = await lookupApprovedLayouts(bindings, ozonFallbacks.map(({ pair }) => pair));
+  for (const [index, { row }] of ozonFallbacks.entries()) {
+    row.approved = baseLayouts[index].approved;
+  }
   return {
     ok: true,
     rows: values.flatMap(({ article, extension, approved }) => approved

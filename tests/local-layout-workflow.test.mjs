@@ -892,6 +892,43 @@ test("editing approved registry numbers is exact, audited and independent of the
   assert.deepEqual(await readLayoutEvents(bindings), []);
 });
 
+test("the catalog shares an approved layout with the Ozon card for the same print code", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  await installLayoutWorkflow(DB);
+  const actor = { id: "manager", name: "Проверяющий", role: "manager" };
+  const base = { article: "AS0011.A4920", extension: "CBI" };
+  const ozon = { ...base, article: base.article + "(OZ)" };
+  const legacy = { article: "AS0011.A4921", extension: "" };
+  const legacyOzon = { article: legacy.article + "(OZ)", extension: "CBI" };
+  const separate = { article: "AS0011.A4922(OZ)", extension: "CBI" };
+  await importLayoutRegistry(bindings, { rows: [
+    { ...base, rollMultiple: 25 },
+    { ...legacy, rollMultiple: 15 },
+    { ...separate, article: "AS0011.A4922", rollMultiple: 10 },
+    { ...separate, rollMultiple: 20 },
+  ] }, { actor });
+
+  const { rows } = await layoutCatalogMultiplicities(bindings, [
+    base, ozon, { ...ozon, extension: "X" }, legacyOzon, separate,
+  ]);
+  assert.deepEqual(rows.map(({ article, extension, rollMultiple }) => [article, extension, rollMultiple]), [
+    [base.article, "CBI", 25],
+    [ozon.article, "CBI", 25],
+    [legacyOzon.article, "CBI", 15],
+    [separate.article, "CBI", 20],
+  ]);
+
+  await localLayoutApi({ bindings, principal: { ...actor, displayName: "Руководитель" },
+    url: new URL("https://zzz:8671/api/layout-workflow"), input: {
+      ...separate, action: "set-availability", expectedAvailabilityRevision: 0,
+      disabled: true, reason: "Макет больше не применяется",
+    },
+  });
+  assert.deepEqual((await layoutCatalogMultiplicities(bindings, [separate])).rows, []);
+});
+
 test("existing article-only jobs preserve their group and dates when a CDR resolves the exact variant", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());
