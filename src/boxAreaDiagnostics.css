@@ -61,6 +61,46 @@
   display: grid;
 }
 
+.box-daily-missing.box-area-help-link {
+  width: fit-content;
+  margin-top: 4px;
+  color: var(--warning);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: normal;
+}
+
+.box-area-help-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+
+.box-area-diagnostics-help {
+  padding: 12px 16px;
+  border-top: 1px solid var(--box-area-border);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.box-area-diagnostics-help h4 {
+  margin: 0 0 5px;
+  font-size: 14px;
+  scroll-margin-top: 5rem;
+}
+
+.box-area-diagnostics-help ol {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding-inline-start: 1.35rem;
+}
+
+.box-area-diagnostics-help p {
+  margin: 0;
+}
+
 .box-area-diagnostics-row {
   display: grid;
   grid-template-columns: minmax(10rem, 0.95fr) minmax(0, 2fr) minmax(
@@ -133,6 +173,7 @@
 
 @media (max-width: 560px) {
   .box-area-diagnostics-header,
+  .box-area-diagnostics-help,
   .box-area-diagnostics-row {
     padding: 12px;
   }

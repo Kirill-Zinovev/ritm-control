@@ -98,6 +98,7 @@ export function BoxPrintingStats({
   const sheetReportTime = liveSheetCounts?.checkedAt && printingSnapshotTime(liveSheetCounts.checkedAt);
   const [showSheetReport, setShowSheetReport] = useState(false);
   const sheetReportId = useId();
+  const areaHelpId = useId();
   const sheetRows = useMemo(
     () => (sheetReport?.rows ?? []).slice().sort((a, b) => a.name.localeCompare(b.name, "ru")),
     [sheetReport?.rows],
@@ -176,7 +177,11 @@ export function BoxPrintingStats({
           {(source?.status === "available" || showSheetMetric) && (
             <div className={`printing-kpis${showSheetMetric ? " printing-kpis--box-sheets" : ""}`}>
               {source?.status === "available" && (
-                <div><span>Площадь печати</span><strong>{num(total.area, 2)} м²</strong></div>
+                <div><span>Площадь печати</span><strong>{num(total.area, 2)} м²</strong>
+                  {total.missing > 0 && <a className="box-daily-missing box-area-help-link" href={`#${areaHelpId}`}>
+                    Без площади: {num(total.missing)} · Как исправить
+                  </a>}
+                </div>
               )}
               {showSheetMetric && (
                 <button type="button" className="box-sheet-kpi" aria-expanded={showSheetReport}
@@ -194,7 +199,11 @@ export function BoxPrintingStats({
                 </button>
               )}
               {source?.status === "available" && (
-                <div><span>Площадь порезки</span><strong>{num(totalCut.area, 2)} м²</strong></div>
+                <div><span>Площадь порезки</span><strong>{num(totalCut.area, 2)} м²</strong>
+                  {totalCut.missing > 0 && <a className="box-daily-missing box-area-help-link" href={`#${areaHelpId}`}>
+                    Без площади: {num(totalCut.missing)} · Как исправить
+                  </a>}
+                </div>
               )}
             </div>
           )}
@@ -244,6 +253,7 @@ export function BoxPrintingStats({
               print={events}
               cut={cutEvents}
               orders={[...(value?.supplies || []), ...(value?.stockBox?.orders || [])]}
+              helpId={areaHelpId}
               localProduction={localProduction}
             />
             <div
@@ -512,11 +522,10 @@ export function BoxPrintingStats({
                                   {row.print.length
                                     ? areaText(printed.area, printed.missing)
                                     : "—"}
-                                  {printed.missing > 0 && printed.area > 0 && (
-                                    <small className="box-daily-missing">
-                                      {" "}
-                                      · без площади: {printed.missing}
-                                    </small>
+                                  {printed.missing > 0 && (
+                                    <a className="box-daily-missing box-area-help-link" href={`#${areaHelpId}`}>
+                                      Без площади: {num(printed.missing)}
+                                    </a>
                                   )}
                                 </td>
                                 <td>
@@ -533,11 +542,10 @@ export function BoxPrintingStats({
                                   {row.cut.length
                                     ? areaText(cut.area, cut.missing)
                                     : "—"}
-                                  {cut.missing > 0 && cut.area > 0 && (
-                                    <small className="box-daily-missing">
-                                      {" "}
-                                      · без площади: {cut.missing}
-                                    </small>
+                                  {cut.missing > 0 && (
+                                    <a className="box-daily-missing box-area-help-link" href={`#${areaHelpId}`}>
+                                      Без площади: {num(cut.missing)}
+                                    </a>
                                   )}
                                 </td>
                                 <td>

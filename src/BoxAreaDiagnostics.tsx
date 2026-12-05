@@ -58,19 +58,19 @@ function orderLink(event: BoxPrintingEvent, order: LiveOrder | undefined) {
   return `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=${event.sheetId}${range ? "&range=" + range : ""}`;
 }
 
-function catalogLink(event: BoxPrintingEvent, order: LiveOrder | undefined, baseUrl: string) {
-  const market = supplyMarketplace(event.shipment);
-  const store = order?.shop?.match(/^(?:магазин\s*)?([1-9]\d*)$/iu)?.[1];
-  if (!market || !store || order?.shopCatalogStatus !== "matched")
-    return undefined;
-  const params = new URLSearchParams({
-    view: "catalog",
-    catalog_q: event.article,
-    catalog_market: market.toUpperCase(),
-    catalog_store: store,
-    catalog_open: "1",
-  });
-  return new URL(`/?${params}`, baseUrl).href;
+function catalogLink(event: BoxPrintingEvent, order: LiveOrder | undefined, localProduction: boolean) {
+  const article = event.article.trim();
+  const localStock = localProduction && (order?.stockDestination || /^ritm-stock-/i.test(event.spreadsheetId ?? ""));
+  const market = supplyMarketplace(event.shipment) ?? supplyMarketplace(order?.sheetName ?? "") ?? (localStock ? "Ozon" : null);
+  const store = order?.shopCatalogStatus === "matched"
+    ? order.shop?.match(/^(?:магазин\s*)?([1-9]\d*)$/iu)?.[1] : undefined;
+  const exact = !!market && !!store;
+  if (!article || (!localProduction && (!exact || order?.areaKnown !== false))) return undefined;
+  const params = new URLSearchParams({ view: "catalog", catalog_q: article });
+  if (market) params.set("catalog_market", market.toUpperCase());
+  if (store) params.set("catalog_store", store);
+  if (exact) params.set("catalog_open", "1");
+  return { href: new URL(`/?${params}`, localProduction ? localAssemblyUrl : ASSEMBLY_URL).href, exact };
 }
 
 function areaExplanation(
@@ -90,8 +90,8 @@ function areaExplanation(
     return {
       reason: "В записи «РИТМ Печать» нет подтверждённой площади операции.",
       action: order?.areaKnown === false
-        ? "Проверьте размер и количество листов на изделие в справочнике РИТМ Сборки. Для учёта операции передайте владельцу подтверждённые м² и ID записи."
-        : "Найдите операцию по дате и артикулу в журнале «РИТМ Печать». Для учёта площади передайте владельцу подтверждённые м² и ID записи.",
+        ? "Сверьте параметры этой позиции со справочником."
+        : "Сверьте операцию по дате и артикулу в журнале «РИТМ Печать».",
     };
   }
   if (event.nativeReceiptId) {
@@ -128,8 +128,7 @@ function BoxAreaRecord({
   const order = matchingOrder(event, orders);
   const { reason, action } = areaExplanation(event, order, localProduction);
   const supplyUrl = localProduction ? undefined : orderLink(event, order);
-  const productUrl =
-    order?.areaKnown === false ? catalogLink(event, order, localProduction ? localAssemblyUrl : ASSEMBLY_URL) : undefined;
+  const product = event.areaOrigin === "historical" ? undefined : catalogLink(event, order, localProduction);
   const journalUrl = localProduction ? localPrintingDepartmentUrls.box :
     event.journalUrl ||
     (event.nativeReceiptId
@@ -172,9 +171,9 @@ function BoxAreaRecord({
             Открыть лист поставки <ArrowSquareOut size={14} aria-hidden />
           </a>
         )}
-        {productUrl && (
-          <a href={productUrl} target="_blank" rel="noreferrer">
-            Открыть карточку товара <ArrowSquareOut size={14} aria-hidden />
+        {product && (
+          <a href={product.href} target="_blank" rel="noreferrer">
+            {product.exact ? "Открыть карточку товара" : "Найти артикул в справочнике"} <ArrowSquareOut size={14} aria-hidden />
           </a>
         )}
         <details>
@@ -190,11 +189,13 @@ export function BoxAreaDiagnostics({
   print,
   cut,
   orders,
+  helpId,
   localProduction = false,
 }: {
   print: BoxPrintingEvent[];
   cut: BoxPrintingEvent[];
   orders: LiveOrder[];
+  helpId: string;
   localProduction?: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
@@ -234,6 +235,18 @@ export function BoxAreaDiagnostics({
           >
             {showAll ? "Свернуть" : `Показать все · ${num(records.length)}`}
           </button>
+        )}
+      </div>
+      <div className="box-area-diagnostics-help">
+        <h4 id={helpId} tabIndex={-1}>Как исправить</h4>
+        {localProduction && records.some(({ event }) => event.areaOrigin !== "historical") ? (
+          <ol>
+            <li>Откройте карточку товара по ссылке в нужной строке. Если открылся список, сверьте маркетплейс и магазин.</li>
+            <li>Во вкладке «Производство» укажите подтверждённые на дату работы «Размер» и «Листов на изделие», затем сохраните карточку.</li>
+            <li>Вернитесь в этот отчёт и нажмите «Обновить». Если площадь всё ещё отсутствует, раскройте «ID записи» и передайте владельцу подтверждённые м² и ID.</li>
+          </ol>
+        ) : (
+          <p>Посмотрите причину и источник в нужной строке. После уточнения обновите отчёт. Для исторической операции раскройте «ID записи» и передайте владельцу подтверждённые м² на дату работы и ID.</p>
         )}
       </div>
       <div id={listId} className="box-area-diagnostics-list">
