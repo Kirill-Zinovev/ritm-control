@@ -1,6 +1,6 @@
 import { CloudError } from "./access.js";
 import { printExtensionPattern } from "../../shared/productionRouting.js";
-import { deletedLayoutRevisionSql, field, invalid, layoutDb, layoutPair, multiple, sourcesSql, taskFrom, workflowDatesSql } from "./layout-workflow-store.js";
+import { deletedLayoutRevisionSql, field, invalid, isDesignTask, layoutDb, layoutPair, multiple, sourcesSql, taskFrom, workflowDatesSql } from "./layout-workflow-store.js";
 export { installLayoutWorkflow, readLayoutWorkflow, lookupApprovedLayouts, readLayoutEvents, ackLayoutEvent } from "./layout-workflow-store.js";
 
 function requireActor(actor, role) {
@@ -139,6 +139,46 @@ function taskReader(db, article) {
     FROM ritm_layout_workflow w WHERE article=? AND extension=?`).bind(article, extension).first();
 }
 
+export async function takeLayoutTask(bindings, input, { actor } = {}) {
+  const db = layoutDb(bindings);
+  const designer = requireActor(actor, "designer");
+  const id = field(input.requestId, 240, "Идентификатор запроса");
+  const { article, extension } = layoutPair(input, true);
+  const revision = input.expectedRevision;
+  if (!Number.isSafeInteger(revision) || revision < 1) invalid("Проверьте версию задания.");
+  const intent = JSON.stringify(["take", designer.id, article, extension, revision]);
+  const saved = await receipt(db, id, intent);
+  if (saved) return saved;
+  const readTask = () => taskReader(db, article)(extension);
+  const before = await readTask();
+  if (!before || before.status !== "designer" || before.revision !== revision || before.source !== "manual") {
+    const concurrent = await receipt(db, id, intent);
+    if (concurrent) return concurrent;
+    if (!before) throw new CloudError("layout_not_found", "Задание макета не найдено.", 404);
+    throw conflict();
+  }
+  const current = taskFrom(before);
+  if (!isDesignTask(current)) invalid("Это задание не относится к отделу дизайна.");
+  if (current.designerStartedAt) return { task: current, eventId: null, reused: true };
+
+  const now = new Date().toISOString();
+  const task = taskFrom({ ...before, designer_started_at: now, updated_at: now, updated_by: designer.name,
+    revision: revision + 1 });
+  const update = db.prepare(`UPDATE ritm_layout_workflow SET revision=revision+1,updated_at=?,updated_by=?,last_command=?
+    WHERE article=? AND extension=? AND revision=? AND status='designer' AND source='manual'`)
+    .bind(now, designer.name, id, article, extension, revision);
+  const stamp = db.prepare(`INSERT INTO ritm_layout_designer_starts(article,extension,started_at)
+    SELECT article,extension,? FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?`)
+    .bind(now, article, extension, id);
+  const record = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result) VALUES(?,?,(
+    SELECT ? FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?))`)
+    .bind(id, intent, JSON.stringify({ task, eventId: null }), article, extension, id);
+  return execute(db, id, intent, [update, stamp, record], async () => {
+    const latest = await readTask();
+    return latest?.revision === revision && latest.status === "designer";
+  });
+}
+
 export async function deleteLayoutEntry(bindings, input, { actor } = {}) {
   const db = layoutDb(bindings);
   const reviewer = requireActor(actor, "reviewer");
@@ -218,6 +258,9 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
     xerox_multiple: xerox ?? (previousExtension ? null : base.xerox_multiple),
     file_path: path, handed_off_at: now, updated_at: now, updated_by: person.name,
   });
+  if (transfers && before.designer_started_at &&
+      (!base.designer_started_at || before.designer_started_at < base.designer_started_at))
+    row.designer_started_at = before.designer_started_at;
   const result = { task: taskFrom(row), eventId: transfers ? id : null, ...(transfers ? {} : { reused: true }) };
   const targetSql = target
     ? "EXISTS (SELECT 1 FROM ritm_layout_workflow WHERE article=? AND extension=? AND status=? AND revision=?)"
@@ -241,6 +284,11 @@ async function handoffResolvedLayout(db, { id, intent, before, readTask, extensi
       roll_multiple=?,xerox_multiple=?,file_path=?,updated_at=?,updated_by=?,last_command=?
       WHERE article=? AND extension=?`).bind(
       row.roll_multiple, row.xerox_multiple, path, now, person.name, id, article, extension));
+  }
+  if (transfers && row.designer_started_at && row.designer_started_at !== target?.designer_started_at) {
+    statements.push(db.prepare(`INSERT INTO ritm_layout_designer_starts(article,extension,started_at)
+      VALUES(?,?,?) ON CONFLICT(article,extension) DO UPDATE SET started_at=excluded.started_at`)
+      .bind(article, extension, row.designer_started_at));
   }
   statements.push(
     db.prepare(`INSERT INTO ritm_layout_sources(article,extension,kind,source_id,name,department,added_command)

@@ -11,7 +11,7 @@ import { handoffLayoutBatch } from "./layoutBatchReview.js";
 import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, layoutPair } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
-  lookupApprovedLayouts, readLayoutWorkflow, registerApprovedLayout,
+  lookupApprovedLayouts, readLayoutWorkflow, registerApprovedLayout, takeLayoutTask,
 } from "./layout-workflow.js";
 
 const sourceKinds = new Set(["supply", "stock"]);
@@ -350,6 +350,11 @@ async function editLayoutCatalog(bindings, input, actor) {
 }
 
 async function applyLocalLayoutAction(bindings, store, input, actor, fetcher) {
+  if (input.action === "take") {
+    const pair = layoutPair(input, true);
+    const requestId = layoutActionId(actor, { ...input, ...pair });
+    return { ok: true, ...await takeLayoutTask(bindings, { ...input, requestId }, { actor }) };
+  }
   if (input.action === "delete-layout") {
     const pair = layoutPair(input, true);
     const requestId = layoutActionId(actor, { ...input, ...pair });
@@ -460,14 +465,22 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
 
 export async function readLayoutWorkspace(bindings, url, role, fetcher) {
   const view = url.searchParams.get("view");
-  const { tasks, catalog } = await readLayoutWorkflow(bindings, {
-    search: url.searchParams.get("q") || "", tasksOnly: view !== "catalog",
-  });
-  const rows = view === "catalog" ? catalog : tasks.filter(isDesignTask);
+  const search = url.searchParams.get("q") || "";
+  const [{ tasks, catalog }, all] = await Promise.all([
+    readLayoutWorkflow(bindings, { search, tasksOnly: view !== "catalog" }),
+    search ? readLayoutWorkflow(bindings, { tasksOnly: true }) : null,
+  ]);
+  const designTasks = tasks.filter(isDesignTask);
+  const rows = view === "catalog" ? catalog : designTasks;
+  const taskCounts = { new: 0, designer: 0, review: 0 };
+  for (const task of all ? all.tasks.filter(isDesignTask) : designTasks) {
+    if (task.status === "designer") taskCounts[task.designerStartedAt ? "designer" : "new"]++;
+    if (task.status === "review") taskCounts.review++;
+  }
   const articles = rows.map(row => row.article).filter(article => article.length <= 120);
   const extensions = await catalogExtensionsFor(bindings, articles, fetcher, { timeout: 2500 }).catch(() => new Map());
   return {
-    ok: true, role,
+    ok: true, role, taskCounts,
     rows: rows.map(row => {
       const catalogExtension = confirmedCatalogExtension(extensions.get(row.article));
       return {

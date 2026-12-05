@@ -7,7 +7,7 @@ import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, localLayoutApi,
   readLayoutWorkspace, requestSourceLayouts,
 } from "../worker/cloud/localLayoutWorkflow.js";
-import { createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents, readLayoutWorkflow } from "../worker/cloud/layout-workflow.js";
+import { applyLayoutAction, createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents, readLayoutWorkflow, takeLayoutTask } from "../worker/cloud/layout-workflow.js";
 import { layoutNoticeLink } from "../worker/cloud/arkadyCards.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
 import { CloudStore } from "../worker/cloud/store.js";
@@ -55,6 +55,18 @@ test("the signed Design route accepts its dedicated PIN and keeps the session ou
   assert.equal(workspace.status, 200);
   assert.equal((await workspace.json()).role, "designer");
   assert.equal((await call("printing-designer", { cookie, body: { action: "approve" } })).status, 403);
+  const pair = { article: "PIN.A0001", extension: "CBI" };
+  await createLayoutRequests(env, { requestId: "pin-request", rows: [pair],
+    source: { id: "pin-request", kind: "standalone", name: "Без поставки" } },
+  { actor: { id: "manager", role: "manager" } });
+  const body = { ...pair, action: "take", expectedRevision: 1 };
+  assert.equal((await call("printing-designer", { body, cookie: managerCookie })).status, 401);
+  assert.equal((await call("printing-catalog&department=box", { body })).status, 403);
+  const taken = await call("printing-designer", { body, cookie });
+  assert.equal(taken.status, 200);
+  assert.ok((await taken.json()).task.designerStartedAt);
+  const confirmed = await (await call("printing-designer", { cookie })).json();
+  assert.deepEqual(confirmed.taskCounts, { new: 0, designer: 1, review: 0 });
   assert.equal((await cloudApi(new Request(`${origin}/api/layout-workflow`, { headers: { cookie } }), env)).status, 401);
   assert.equal((await call("printing-designer", { cookie: `${cookie}; ${cookie}` })).status, 401);
 
@@ -65,6 +77,39 @@ test("the signed Design route accepts its dedicated PIN and keeps the session ou
   const secondCookie = secondSignIn.headers.get("set-cookie").split(";")[0];
   assert.equal((await call("employee-sign-out", { cookie: secondCookie, body: {} })).status, 200);
   assert.deepEqual(await (await call("employee-session", { cookie: secondCookie })).json(), { ok: true, role: null });
+});
+
+test("layout counters keep new, taken and review distinct on search and catalog views", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const env = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", ...assemblyCatalog };
+  const [fresh, taken, review, ready, unrelated] = [1, 2, 3, 4, 5].map(index => ({
+    article: `COUNT.A000${index}`, extension: index === 5 ? "U3" : "CBI",
+  }));
+  const actor = role => ({ id: role, role });
+  await createLayoutRequests(env, { requestId: "counter-fixture", rows: [fresh, taken, review, ready, unrelated],
+    source: { id: "counter-fixture", kind: "supply", name: "Счётчики макетов" } }, { actor: actor("manager") });
+  await takeLayoutTask(env, { ...taken, requestId: "take-fixture", expectedRevision: 1 }, { actor: actor("designer") });
+  for (const pair of [review, ready]) {
+    await applyLayoutAction(env, { ...pair, action: "handoff", requestId: `review-${pair.article}`, expectedRevision: 1 }, {
+      actor: actor("designer"), findFile: async () => ({ found: true, path: `\\\\ZZZ\\Макеты\\${pair.article}(CBI).cdr` }),
+    });
+  }
+  await applyLayoutAction(env, { ...ready, action: "approve", requestId: "confirm-fixture", expectedRevision: 2 }, { actor: actor("reviewer") });
+  const url = new URL("https://zzz:8671/api/layout-workflow");
+  const all = await readLayoutWorkspace(env, url, "designer", emptyCatalog);
+  assert.deepEqual(all.taskCounts, { new: 1, designer: 1, review: 1 });
+  assert.deepEqual(all.rows.map(row => row.article).sort(), [fresh, taken, review, ready].map(row => row.article));
+  url.searchParams.set("q", fresh.article);
+  const search = await readLayoutWorkspace(env, url, "reviewer", emptyCatalog);
+  assert.deepEqual(search.taskCounts, all.taskCounts);
+  assert.deepEqual(search.rows.map(row => row.article), [fresh.article]);
+  url.searchParams.delete("q");
+  url.searchParams.set("view", "catalog");
+  const catalog = await readLayoutWorkspace(env, url, "reviewer", emptyCatalog);
+  assert.deepEqual(catalog.taskCounts, all.taskCounts);
+  assert.deepEqual(catalog.rows.map(row => row.article), [ready.article]);
 });
 
 test("the layout list shows an unambiguous catalog code without changing an old task identity", async t => {

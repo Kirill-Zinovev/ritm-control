@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
 import { ackLayoutEvent, applyLayoutAction, createLayoutRequests, deleteLayoutEntry, importLayoutRegistry, installLayoutWorkflow,
-  lookupApprovedLayouts, readLayoutEvents, readLayoutWorkflow, registerApprovedLayout } from "../worker/cloud/layout-workflow.js";
+  lookupApprovedLayouts, readLayoutEvents, readLayoutWorkflow, registerApprovedLayout, takeLayoutTask } from "../worker/cloud/layout-workflow.js";
 import { setLayoutAvailability } from "../worker/cloud/layoutCatalogAvailability.js";
 
 const source = { kind: "supply", id: "shipment:01", name: "ОЗОН Москва" };
@@ -20,6 +20,45 @@ async function setup(t) {
 }
 const request = (env, id, rows = [roll], origin = source) =>
   createLayoutRequests(env, { requestId: id, rows, source: origin }, manager);
+
+test("Дизайнер один раз берёт новое задание в работу и сохраняет дату при смене кода", async t => {
+  const env = await setup(t);
+  await request(env, "new");
+  const [unclaimed] = (await readLayoutWorkflow(env, { tasksOnly: true })).tasks;
+  assert.equal(unclaimed.designerStartedAt, null);
+  const take = { ...pair, action: "take", requestId: "take-1", expectedRevision: unclaimed.revision };
+  await assert.rejects(takeLayoutTask(env, take, reviewer), { status: 403 });
+  await assert.rejects(takeLayoutTask(env, take, manager), { status: 403 });
+  const batch = env.DB.batch.bind(env.DB);
+  let pending = Promise.resolve();
+  env.DB.batch = statements => {
+    const queued = pending.then(() => batch(statements));
+    pending = queued.catch(() => {});
+    return queued;
+  };
+  const [taken, replay] = await Promise.all([takeLayoutTask(env, take, designer), takeLayoutTask(env, take, designer)]);
+  assert.deepEqual(taken, replay);
+  assert.equal(taken.task.revision, 2);
+  assert.equal(taken.task.status, "designer");
+  assert.match(taken.task.designerStartedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(taken.eventId, null);
+  assert.deepEqual((await readLayoutEvents(env)).map(event => event.kind), ["request"]);
+  await assert.rejects(takeLayoutTask(env, { ...take, requestId: "stale-take" }, designer), { status: 409 });
+  const retryWithLatest = await takeLayoutTask(env, { ...take, requestId: "already-taken", expectedRevision: 2 }, designer);
+  assert.equal(retryWithLatest.reused, true);
+  assert.equal(retryWithLatest.task.designerStartedAt, taken.task.designerStartedAt);
+
+  const [newest] = (await readLayoutWorkflow(env, { tasksOnly: true })).tasks;
+  assert.equal(newest.designerStartedAt, taken.task.designerStartedAt);
+  const { task } = await applyLayoutAction(env, { ...pair, requestId: "review-new-code", action: "handoff", expectedRevision: 2 }, {
+    ...designer, catalogExtension: "X",
+    findFile: async () => ({ found: true, path: String.raw`\\ZZZ\Макеты\AB0001.A0179(X).cdr` }),
+  });
+  assert.deepEqual([task.extension, task.status, task.designerStartedAt], ["X", "review", taken.task.designerStartedAt]);
+  const [recoded] = (await readLayoutWorkflow(env, { tasksOnly: true })).tasks;
+  assert.equal(recoded.designerStartedAt, taken.task.designerStartedAt);
+  assert.equal(await env.DB.prepare("SELECT count(*) FROM ritm_layout_designer_starts").first("count(*)"), 1);
+});
 
 test("Один макет на точную пару, источники и одно уведомление на новую партию", async t => {
   const env = await setup(t);
@@ -69,6 +108,7 @@ test("Дизайнер подтверждает .cdr, проверяющий в�
   const back = await applyLayoutAction(env, {...sendBack, comment: "Увеличить отступ у края"}, reviewer);
   assert.equal(back.task.commentBy, reviewer.actor.name);
   assert.equal(back.task.status, "designer");
+  assert.equal(back.task.designerStartedAt, task.handedOffAt);
   await applyLayoutAction(env, {...handoff, requestId: "resubmit", expectedRevision: 3, rollMultiple: 5}, files);
   const stock = { kind: "stock", id: "stock:approval", name: "Запасы склад" };
   await request(env, "link-before-approve", [roll], stock);

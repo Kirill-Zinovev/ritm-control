@@ -22,6 +22,10 @@ const tables = [
     name TEXT NOT NULL, department TEXT NOT NULL DEFAULT '', added_command TEXT NOT NULL,
     PRIMARY KEY(article,extension,kind,source_id,department),
     FOREIGN KEY(article,extension) REFERENCES ritm_layout_workflow(article,extension))`,
+  `CREATE TABLE IF NOT EXISTS ritm_layout_designer_starts (
+    article TEXT NOT NULL, extension TEXT NOT NULL, started_at TEXT NOT NULL,
+    PRIMARY KEY(article,extension),
+    FOREIGN KEY(article,extension) REFERENCES ritm_layout_workflow(article,extension) ON DELETE CASCADE)`,
   "CREATE INDEX IF NOT EXISTS ritm_layout_source_scope ON ritm_layout_sources(kind,source_id,article,extension)",
   "CREATE INDEX IF NOT EXISTS ritm_layout_created_command ON ritm_layout_workflow(created_command)",
   "CREATE INDEX IF NOT EXISTS ritm_layout_added_command ON ritm_layout_sources(added_command)",
@@ -91,6 +95,7 @@ export function taskFrom(row) {
     xeroxMultiple: row.xerox_multiple, filePath: row.file_path,
     fileName: row.file_path?.split("\\").at(-1) ?? null,
     createdAt: row.created_at_workflow ?? null,
+    designerStartedAt: row.designer_started_at ?? row.handed_off_at ?? null,
     handedOffAt: row.handed_off_at ?? null,
     approvedAt: row.approved_at ?? null,
     comment: row.comment, commentBy: row.comment_by, updatedAt: row.updated_at,
@@ -127,6 +132,8 @@ export const deletedLayoutRevisionSql = (article, extension) => `coalesce((SELEC
 export const workflowDatesSql = `CASE WHEN w.source='manual' THEN (
   SELECT e.created_at FROM ritm_layout_events e WHERE e.id=w.created_command AND e.kind='request'
 ) END AS created_at_workflow,
+(SELECT s.started_at FROM ritm_layout_designer_starts s
+  WHERE s.article=w.article AND s.extension=w.extension) AS designer_started_at,
 CASE WHEN w.source='manual' THEN (
   SELECT e.created_at FROM ritm_layout_events e WHERE e.kind='review'
     AND json_extract(e.payload,'$.article')=w.article AND json_extract(e.payload,'$.extension')=w.extension
