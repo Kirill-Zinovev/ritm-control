@@ -11,6 +11,7 @@ import { shipmentOrderFacts } from "./printing-workspace/shipment-progress.mjs";
 const stateKey = "localStockState";
 const additionKind = "local-stock";
 const closeKind = "local-stock-close";
+const routeKind = "local-stock-route";
 const operationId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const stockBatchDocument = /^ritm-stock-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const emptyRevision = 1735689600000;
@@ -277,6 +278,126 @@ async function printingFacts(service) {
   } catch {
     return null;
   }
+}
+
+function targetStockList(state, source, department) {
+  const existing = state.lists.find(list => list.department === department &&
+    list.destination === source.destination && list.batchId === source.batchId);
+  if (existing || !source.batchId) return existing;
+  const sheetId = department === "roll" ? 1 : 2;
+  return { ...source, id: `${source.documentId}:${sheetId}`, sheetId, department, orders: [] };
+}
+
+function projectStockRoute(state, receipt, now) {
+  const { intent, targetList, order } = receipt;
+  const from = state.lists.find(list => list.id === intent.source.supplyId);
+  const source = from && activeOrders(from).find(item => item.rawUid === intent.source.rawUid);
+  const to = state.lists.find(list => list.id === targetList.id) ?? { ...targetList, orders: [] };
+  if (!source || source.article !== order.article || source.quantity !== order.quantity ||
+      to.orders.some(item => item.rawUid === order.rawUid || (!item.archived && articleKey(item.article) === articleKey(order.article)))) {
+    throw new CloudError("local_stock_route_changed", "Нужно сверить состав запаса после переноса.", 409);
+  }
+  source.archived = true;
+  to.orders.push(order);
+  if (!state.lists.includes(to)) state.lists.push(to);
+  state.revision = Math.max(state.revision + 1, now);
+  for (const list of [from, to]) if (list.batchId) list.stockRevision = state.revision;
+}
+
+export async function runLocalStockRoutes(bindings, store, {
+  fetcher = fetch, sendPrinting, readCatalog = readAssemblyProductionCatalog,
+} = {}) {
+  return store.withScope(async scope => {
+    const state = await loadLocalStockState(store, scope.meta(stateKey), bindings.RITM_LOCAL_STOCK_SEED);
+    let applied = 0;
+    async function settle(receipt, result) {
+      if (result?.operationId !== receipt.id || typeof result.status !== "string" ||
+          result.status === "operation-conflict") {
+        throw new CloudError("local_stock_route_unconfirmed", "Печать не подтвердила перенос запаса.", 503);
+      }
+      const moved = result.status === "applied" || result.status === "already-applied";
+      if (moved) {
+        if (result.targetRowId !== receipt.order.rawUid)
+          throw new CloudError("local_stock_route_unconfirmed", "Печать вернула другой артикул запаса.", 503);
+        projectStockRoute(state, receipt, store.now());
+        scope.meta(stateKey, state);
+        scope.log("stock", `Запас ${receipt.order.article} перенесён на другой участок.`, receipt.id);
+        applied++;
+      }
+      scope.putOperation(routeKind, { ...receipt, status: moved ? "applied" : "blocked", outcome: result.status });
+      await scope.checkpoint();
+    }
+
+    for (const { kind, value } of scope.operations.values()) {
+      if (kind !== routeKind || value.status !== "pending") continue;
+      const { result } = await sendPrinting(bindings, "route-cancel", { intent: value.intent });
+      await settle(value, result);
+    }
+
+    const positions = await printingFacts(bindings.RITM_LOCAL_PRINTING_STATE);
+    if (!positions) return { applied };
+    const candidates = state.lists.filter(list => list.baselineConfirmed).flatMap(list => activeOrders(list).flatMap(order => {
+      const position = positions.get(`${list.id}:${order.rawUid}`);
+      return position?.department === list.department && position.article === order.article &&
+        position.plan === order.quantity && position.printed === 0 && position.cut === 0 && !position.taken &&
+        validUid(order.rawUid) && validArticle(order.article) && isQty(order.quantity) ? [{ list, order, position }] : [];
+    }));
+    const articles = [...new Set(candidates.map(({ order }) => articleKey(order.article)))];
+    const catalogByArticle = new Map();
+    for (let offset = 0; offset < articles.length; offset += 500) {
+      const entries = await readCatalog(bindings, "OZON", articles.slice(offset, offset + 500), fetcher,
+        { includePhotos: true, includeProductDetails: true });
+      for (const entry of entries) {
+        if (!validArticle(entry?.article)) continue;
+        const key = articleKey(entry.article);
+        if (!catalogByArticle.has(key)) catalogByArticle.set(key, []);
+        catalogByArticle.get(key).push(entry);
+      }
+    }
+    for (const { list, order, position } of candidates) {
+      const { changes: [change] } = planStockAddition({
+        destination: list.destination, lines: [{ article: order.article, quantity: order.quantity }],
+        existing: { box: [], roll: [] }, catalog: catalogByArticle.get(articleKey(order.article)) ?? [],
+      });
+      if (change.action !== "insert" || change.department === list.department || change.rounding ||
+          change.newQuantity !== order.quantity) continue;
+      const target = targetStockList(state, list, change.department);
+      if (!target?.baselineConfirmed || target.name !== list.name || target.orders.some(item =>
+        item.rawUid === order.rawUid || (!item.archived && articleKey(item.article) === articleKey(order.article)))) continue;
+      const row = Math.max(4, ...target.orders.map(item => item.row)) + 1;
+      if (row > 9999) continue;
+      const { source: fact } = await sendPrinting(bindings, "route-probe", {
+        source: { supplyId: list.id, rowId: position.rowId, kind: "stock" },
+      });
+      if (fact?.hasWork !== false || fact.rawUid !== order.rawUid || fact.article !== order.article ||
+          fact.plan !== order.quantity || fact.machine !== order.machine || fact.extension !== (order.extension ?? "")) continue;
+      const createdAt = target.createdAt ?? list.createdAt ?? fact.createdAt;
+      const next = newOrder(target, { ...change, article: order.article }, row, order.rawUid);
+      const id = crypto.randomUUID();
+      const intent = { operationId: id, kind: "stock", shipmentName: list.name, market: "OZON", destination: list.destination,
+        source: { supplyId: list.id, department: list.department, rowId: position.rowId, rawUid: order.rawUid,
+          article: order.article, plan: order.quantity, expectedRevision: fact.expectedRevision,
+          machine: fact.machine, extension: fact.extension },
+        target: { supplyId: target.id, department: target.department, list: { createdAt },
+          row: { id: next.rawUid, rawUid: next.rawUid, article: next.article, plan: next.quantity,
+            name: next.productName, photo: next.photoUrl, machine: next.machine, extension: next.extension,
+            store: next.shop, sheetsInProduct: next.sheetsInProduct, multiplicity: next.multiplicity,
+            size: next.areaKnown ? `${+(next.widthM * 100).toFixed(3)} × ${+(next.heightM * 100).toFixed(3)}` : "",
+            plannedArea: next.plannedArea } },
+      };
+      const blocked = [...scope.operations.values()].some(entry => entry.kind === routeKind &&
+        entry.value.status === "blocked" && entry.value.outcome !== "cancelled" &&
+        fingerprint([entry.value.intent.source, entry.value.intent.target]) === fingerprint([intent.source, intent.target]));
+      if (blocked) continue;
+      const { orders: _orders, ...listMetadata } = target;
+      const receipt = { id, intent, targetList: { ...listMetadata, createdAt }, order: next, status: "pending" };
+      scope.putOperation(routeKind, receipt);
+      await scope.checkpoint();
+      const { result } = await sendPrinting(bindings, "route-apply", { intent });
+      await settle(receipt, result);
+    }
+    return { applied };
+  }, { waitMs: 1000 });
 }
 
 function stockTask(list, order, positions) {

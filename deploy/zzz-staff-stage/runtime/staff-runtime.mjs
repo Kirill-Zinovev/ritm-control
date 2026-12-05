@@ -900,6 +900,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       RITM_LOCAL_D1_PRODUCTION: "true",
       RITM_LOCAL_ARKADY_KEY: arkadyKey,
       ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: layoutKey }),
+      ...(printingRoute?.supportsStockRoutes === true && { RITM_LOCAL_STOCK_ROUTING: "true" }),
       ...(layoutDesignerPinHash && { RITM_LAYOUT_DESIGNER_PIN_HASH: layoutDesignerPinHash }),
       ...(layoutApprovalRecipientNames && { RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES: layoutApprovalRecipientNames }),
       ...(printingRoute && { RITM_LOCAL_PRINTING_ROUTE_KEY: catalogRouteKey }),

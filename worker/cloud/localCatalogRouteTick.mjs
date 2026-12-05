@@ -5,6 +5,7 @@ import { machineDepartment } from "../../agent/productionSupplies.js";
 import { catalogRouteSource, planLocalCatalogRoute } from "./localCatalogRoutePlan.mjs";
 import { localCatalogRouteKind, projectLocalCatalogRoutes } from "./localCatalogRouteProjection.mjs";
 import { localProductionSource } from "./localProduction.js";
+import { runLocalStockRoutes } from "./localStocks.js";
 
 const startKey = "localCatalogRouteStartedAt";
 const cursorKey = "localCatalogRouteCursor";
@@ -96,7 +97,14 @@ function heldForMove(hold, operation) {
     articleKey(proof.sku) === articleKey(intent.source.article);
 }
 
-export async function runLocalCatalogRouteTick(bindings, store, {
+export async function runLocalCatalogRouteTick(bindings, store, options = {}) {
+  const supplies = await runSupplyCatalogRoutes(bindings, store, options);
+  if (options.replay || bindings.RITM_LOCAL_STOCK_ROUTING !== "true") return supplies;
+  const stocks = await runLocalStockRoutes(bindings, store, { sendPrinting: printingRequest, ...options });
+  return { ...supplies, stockApplied: stocks.applied };
+}
+
+async function runSupplyCatalogRoutes(bindings, store, {
   fetcher = fetch, readPage = readAssemblyCatalogRoutePage, readProof = readAssemblyCatalogRouteProof,
   readCatalog = readAssemblyProductionCatalog, readSupplies = localProductionSource, sendPrinting = printingRequest,
   setHold = setAssemblyCatalogRouteHold, replay, dryRun = false,
