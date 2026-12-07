@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { exactLayoutIndex, layoutRequest, requiredLayoutExtensions } from './layout-status.mjs';
+import { exactLayoutIndex, layoutRequest, requiredLayoutExtensions, standaloneLayoutIndex } from './layout-status.mjs';
 
 const empty = [];
 
@@ -27,8 +27,11 @@ export function useLayoutQueueStatuses(department, supplyId, enabled, reload) {
     };
   },[enabled,department,supplyId,reload]);
 
-  return useMemo(() => ({
-    index:exactLayoutIndex((enabled && snapshot?.rows) || empty,supplyId),
-    requiredExtensions:enabled ? requiredLayoutExtensions(snapshot?.requiredExtensions) : null,
-  }),[snapshot,supplyId,enabled]);
+  return useMemo(() => {
+    const rows = (enabled && snapshot?.rows) || empty;
+    return {
+      index:exactLayoutIndex(rows,supplyId), standaloneVariants:standaloneLayoutIndex(rows),
+      requiredExtensions:enabled ? requiredLayoutExtensions(snapshot?.requiredExtensions) : null,
+    };
+  },[snapshot,supplyId,enabled]);
 }

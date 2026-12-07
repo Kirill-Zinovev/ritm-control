@@ -10,6 +10,7 @@ const legacyLabels = {available:'Есть макет',missing:'Нет макет
 const normalize = value => String(value ?? '').normalize('NFC').trim().toLocaleUpperCase('ru-RU');
 
 const layoutKey = row => JSON.stringify([normalize(row.article),normalize(row.extension)]);
+const standalone = row => row.sources?.some(source => source.kind === 'standalone');
 
 export function exactLayoutIndex(rows, supplyId) {
   const index = new Map();
@@ -18,6 +19,16 @@ export function exactLayoutIndex(rows, supplyId) {
     const matchesScope = row.sources?.some(source => source.printingIds?.includes(supplyId));
     if (row.status !== 'approved' && row.status !== 'disabled' && !matchesScope) continue;
     index.set(layoutKey(row),row);
+  }
+  return index;
+}
+
+export function standaloneLayoutIndex(rows) {
+  const index = new Map();
+  for (const row of rows) {
+    if (!row?.article || !row.extension || !Object.hasOwn(layoutOwners,row.status) || !standalone(row)) continue;
+    const article = normalize(row.article);
+    index.set(article,index.has(article) ? null : row);
   }
   return index;
 }
@@ -34,23 +45,26 @@ export function requiredLayoutExtensions(value) {
   return new Set(value.map(normalize));
 }
 
-export function withQueueLayout(row, {index, requiredExtensions}) {
+export function withQueueLayout(row, {index, requiredExtensions, standaloneVariants}) {
   const extension = normalize(row.extension);
   const task = layoutTaskFor(row,index);
+  const variant = !task && row.layout !== 'available' ? standaloneVariants?.get(normalize(row.article)) : undefined;
   if (!['approved', 'disabled'].includes(task?.status) && requiredExtensions && row.catalogMissing !== true && extension && !requiredExtensions.has(extension)) {
-    return {...row,layoutTask:undefined,layoutCheckPending:false,layout:row.layout === 'available' ? 'available' : 'not-required'};
+    const layout = row.layout === 'available' ? 'available' : 'not-required';
+    return {...row,layoutTask:undefined,layoutCheckPending:false,layout,layoutVariant:variant || undefined};
   }
-  return task ? {...row,layoutTask:task} : row;
+  return task ? {...row,layoutTask:task} : variant ? {...row,layoutVariant:variant} : row;
 }
 
 export function layoutLabel(row) {
   const state = row.layoutTask?.status;
+  if (row.layoutVariant) return `Макет ${row.layoutVariant.extension} · ${layoutTaskLabels[row.layoutVariant.status].toLocaleLowerCase('ru-RU')}`;
   return Object.hasOwn(layoutTaskLabels,state) ? layoutTaskLabels[state] :
     row.layoutCheckPending === true ? legacyLabels.missing : legacyLabels[row.layout] || legacyLabels.unknown;
 }
 
 export function layoutOwner(row) {
-  const state = row.layoutTask?.status;
+  const state = (row.layoutTask || row.layoutVariant)?.status;
   return Object.hasOwn(layoutOwners,state) ? layoutOwners[state] : undefined;
 }
 

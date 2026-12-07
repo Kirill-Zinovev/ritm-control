@@ -294,7 +294,7 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock, sortB
 function JobLayoutStatus({row}) {
   const owner = layoutOwner(row);
   return <span className="job-layout-mark">
-    <span className={'layout-state '+(row.layoutTask?.status || 'designer')}>{layoutLabel(row)}</span>
+    <span className={'layout-state '+((row.layoutTask || row.layoutVariant)?.status || 'designer')}>{layoutLabel(row)}</span>
     {owner && <small className="quiet">{owner}</small>}
   </span>;
 }
@@ -352,7 +352,7 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
                   <small className="job-state">В работе · {showAmount(taken)} / {showAmount(row.plan)}</small>}
               </span>
               {row.name && <small className="product-name" title={row.name}>{row.name}</small>}
-               {(row.layoutTask || row.layoutCheckPending) &&
+               {(row.layoutTask || row.layoutVariant || row.layoutCheckPending) &&
                  <span id={'layout-status-'+row.id}><JobLayoutStatus row={row}/></span>}
               {size && <small className="job-size mobile-job-size">Размер {size}</small>}
               {showTake && blockReason && !layoutIssue && !fullyTaken && <small className="quiet">{blockReason}</small>}
@@ -390,7 +390,7 @@ export function ArticleSummary({row, records, isRoll}) {
         <div className="article-specs">
           {specs.length > 0 && <strong>{specs.join(' · ')}</strong>}
           {size && <span>Размер <strong>{size}</strong></span>}
-          {row.layoutTask || row.layoutCheckPending ? <JobLayoutStatus row={row}/> :
+          {row.layoutTask || row.layoutVariant || row.layoutCheckPending ? <JobLayoutStatus row={row}/> :
             row.layoutUrl ? <a className="layout available" href={row.layoutUrl} target="_blank" rel="noreferrer">Открыть макет</a> :
               <span className={'layout '+row.layout}>{layoutLabel(row)}</span>}
           <span>План <strong>{showAmount(row.plan)} шт.</strong></span>

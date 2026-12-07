@@ -18,10 +18,10 @@ const layoutSourceKinds = {supply:'Поставки',stock:'Запасы',standa
 const empty = [];
 const searchable = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('ru');
 const sources = row => (row.sources || []).map(source => source.name).filter(Boolean).join(' · ');
-const displayExtension = row => row.catalogExtension || row.extension || '';
+const displayExtension = row => (!row.keepStandaloneCode && row.catalogExtension) || row.extension || '';
 const extensionChoice = row => displayExtension(row) ? `code:${displayExtension(row)}` : 'unspecified';
 const caption = row => [departmentLabel[row.department] || row.department,
-  row.catalogExtension && row.extension && row.catalogExtension !== row.extension
+  !row.keepStandaloneCode && row.catalogExtension && row.extension && row.catalogExtension !== row.extension
     ? `${row.extension} → ${row.catalogExtension}`
     : displayExtension(row) || 'Расширение не указано'].filter(Boolean).join(' · ');
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
@@ -308,7 +308,7 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
   const reviewer = role === 'reviewer' && row.status === 'review';
   const multiple = (value) => value === '' ? undefined : Number(value);
   const file = row.fileName || row.filePath?.split(/[\\/]/).at(-1);
-  const catalogHandoffFile = designer && row.extension && row.catalogExtension && row.catalogExtension !== row.extension
+  const catalogHandoffFile = designer && !row.keepStandaloneCode && row.extension && row.catalogExtension && row.catalogExtension !== row.extension
     ? `${row.article}(${row.catalogExtension}).cdr` : '';
   const handoffLabel = batchActive ? 'Передать этот макет на проверку' : 'Передать на проверку';
 
@@ -332,6 +332,8 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
       <div>
         <div className="layout-article-actions"><h2>{row.article}</h2><CopyLayoutArticle article={row.article}/></div>
         <p className="quiet">{caption(row)}</p>
+        {row.keepStandaloneCode && row.catalogExtension && row.catalogExtension !== row.extension &&
+          <p className="quiet">Код в справочнике · {row.catalogExtension}</p>}
         {row.status === 'approved' && row.disabled === true ? <LayoutCatalogState row={row}/> : <LayoutState row={row}/>}
       </div>
     </div>
