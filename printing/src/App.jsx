@@ -3,6 +3,7 @@ import { BoxBatchDock, CopyBoxSelection, PrintExtension, ProductPhoto, RollAlloc
 import { FbsFboSheets } from './FbsFboSheets.jsx';
 import { FboSupplyPlan } from './FboSupplyPlan.jsx';
 import { InlineWork } from './InlineWork.jsx';
+import { PrintingJournal } from './PrintingJournal.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from './job-filters.mjs';
@@ -52,12 +53,6 @@ const rollQueueEmpty = {
   printing:'Нет назначенных рулонов с остатком печати.',
   completed:'Нет артикулов с завершённой печатью.',
 };
-const journalRollOperations = {
-  'roll-edit':'Изменение рулона',
-  'roll-delete':'Удаление рулона',
-  'roll-remove-article':'Артикул убран из рулона',
-};
-
 function pendingOperation(key) {
   try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; }
 }
@@ -77,39 +72,18 @@ function savedBoxArticleOrder() {
   catch { return 'default'; }
 }
 
-async function api(department,id,signal,{summary = false,fresh = false,preview = false,journal = false,search = '',completedOnly = false} = {}) {
+async function api(department,id,signal,{summary = false,fresh = false,preview = false,search = '',completedOnly = false} = {}) {
   const params = new URLSearchParams({department});
   if (id) params.set('supply',id);
   if (summary) params.set('summary','1');
   if (fresh) params.set('fresh','1');
   if (preview) params.set('preview','1');
-  if (journal) params.set('journal','1');
   if (search) params.set('search',search);
   if (completedOnly) params.set('completed','1');
   const response = await fetch('/api/printing-workspace?'+params, {signal});
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.message || 'Источник недоступен'),{status:response.status});
   return data;
-}
-
-function WorkJournal({work,journalError}) {
-  return <section className="journal">
-    <h1>Журнал печати</h1>
-    {journalError ? <p className="notice error" role="alert">{journalError}</p> : work.length ? <table>
-      <thead><tr><th>Дата</th><th>Поставка</th><th>Артикул</th><th>Рулон</th><th>Сотрудник</th><th>Операция</th><th>Количество</th><th>Площадь, м²</th></tr></thead>
-      <tbody>{work.map(entry => <tr key={entry.id}>
-        <td>{new Date(entry.at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'})}</td><td>{entry.supplyName || '—'}</td><td>{entry.article}</td>
-        <td>{entry.beforeName && entry.afterName && entry.beforeName !== entry.afterName ?
-          entry.beforeName+' → '+entry.afterName : entry.rollName || '—'}</td>
-        <td>{entry.employee || '—'}</td>
-        <td>{journalRollOperations[entry.operation] || (entry.correction
-          ? (entry.operation === 'print' ? 'Исправление печати' : 'Исправление порезки') : operationNames[entry.operation] || entry.operation)}</td>
-        <td>{entry.correction ? showAmount(entry.before)+' → '+showAmount(entry.after) : showAmount(entry.quantity)}
-          {' '}{entry.unit === 'sheets' ? 'л.' : 'шт.'}</td>
-        <td>{entry.area == null ? '—' : entry.area.toLocaleString('ru-RU',{maximumFractionDigits:6})}</td>
-      </tr>)}</tbody>
-    </table> : <p>Записей пока нет.</p>}
-  </section>;
 }
 
 function mergeRolls(row, saved, supplyId) {
@@ -124,7 +98,6 @@ function rowRecords(work, id, rowId) {
 export function App({department, onSessionExpired, onLogout, loggingOut, switchingArea, accessError, themeControl, areaControl, initialStock = false}) {
   const pendingKey = previousPendingKey+':'+department;
   const [metadata, setMetadata] = useState(null);
-  const [serverJournal,setServerJournal] = useState({work:[],error:''});
   const [stock, setStock] = useState(initialStock);
   const [chosenSupplies, setChosenSupplies] = useState({});
   const [shipmentsOpen, setShipmentsOpen] = useState(true);
@@ -171,19 +144,6 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const detailButton = useRef(null);
   const keyword = normalize(query);
   const canLoadSummary = !!metadata?.supportsSupplyPreview && page === 'jobs';
-  useEffect(()=>{
-    if (page!=='journal') return;
-    const controller=new AbortController();
-    api(department,'',controller.signal,{journal:true}).then(value=>{
-      if (!controller.signal.aborted) setServerJournal({work:value.work,error:''});
-    }).catch(error=>{
-      if (controller.signal.aborted) return;
-      if (error.status===401) onSessionExpired();
-      else setServerJournal({work:[],error:error.message});
-    });
-    return ()=>controller.abort();
-  },[department,onSessionExpired,page,summaryReload]);
-
   useEffect(() => {
     const controller = new AbortController();
     setError('');
@@ -909,7 +869,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       {accessError && <p className="notice error" role="alert">{accessError}</p>}
       {pendingWork && <p className="notice" role="status">{busy ? 'Ждём подтверждение из журнала.' : 'Нужно проверить результат предыдущей записи.'}{' '}
         <button className="outline" disabled={busy || !working} onClick={retryWork}>Повторить тот же запрос</button></p>}
-      {page === 'journal' ? <WorkJournal journalError={serverJournal.error} work={serverJournal.work}/> : page === 'sheets' ?
+      {page === 'journal' ? <PrintingJournal department={department} onSessionExpired={onSessionExpired}/> : page === 'sheets' ?
         <div className="fbs-workspace">
           <JobSourceTabs stock={stock} sheets stockTakeCount={stockTakeCount} onChange={chooseJobSource}
             onOpenSheets={openSheets} disabled={blocked || savingSheets}/>

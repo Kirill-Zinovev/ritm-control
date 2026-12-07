@@ -651,6 +651,54 @@ test('imports position state and existing receipts, preserves shop scope, and bl
   assert.equal((await h.call(list+'box&journal=1',null,use(login.cookie))).value.work.length,1);
 });
 
+test('printing journal pages exact facts, searches archived work, and uses Moscow dates', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const box=use((await h.login('box')).cookie);
+  const roll=use((await h.login('roll')).cookie);
+  const route=list+'box&journal=page';
+  const retired='fixture-workspace-box-0001:99';
+  h.sql.prepare("INSERT INTO printing_supplies(id,name,department,status,sort_order,market,retired) VALUES (?,'Архивная поставка','box','completed',9,'WB',1)").run(retired);
+  const insert=h.sql.prepare(`INSERT INTO printing_receipts(id,supply_id,fingerprint,recorded_at,payload,outcome,facts,commit_token)
+    VALUES (?,?,?,?,'{}','{}',?,?)`);
+  const stamp='2026-11-20T13:00:00.000Z';
+  const facts=Array.from({length:7},(_,i)=>({article:'SKU-'+i,employee:'Печатник',operation:'print',quantity:1,unit:'pieces'}));
+  const special={article:'РЁ-42',employee:'ПЁТР ПЕЧАТНИК',operation:'cut',quantity:2,unit:'pieces',area:0.01};
+  for (let i=0;i<15;i++) insert.run('batch-'+i,boxSupply,hash,stamp,JSON.stringify(facts),'native');
+  for (const [id,supply,recordedAt] of [
+    ['before',retired,'2026-11-18T20:59:59.999Z'],
+    ['at-start',retired,'2026-11-18T21:00:00.000Z'],
+    ['at-end',retired,'2026-11-19T20:59:59.999Z'],
+    ['after',retired,'2026-11-19T21:00:00.000Z'],
+    ['other-department',rollSupply,'2026-11-19T00:00:00.000Z'],
+  ]) insert.run(id,supply,hash,recordedAt,JSON.stringify([special]),'sqlite-import');
+
+  assert.equal((await h.call(route)).status,401);
+  assert.equal((await h.call(route,null,roll)).status,401);
+  const expected=(await h.call(list+'box&journal=1',null,box)).value.work;
+  const first=await h.call(route,null,box);
+  assert.equal(first.status,200);
+  assert.equal(first.value.work.length,60);
+  assert.ok(first.value.next);
+  insert.run('new-same-time',boxSupply,hash,stamp,JSON.stringify(facts),'native');
+  const rest=await h.call(route+'&before='+encodeURIComponent(first.value.next),null,box);
+  assert.equal(rest.status,200);
+  assert.deepEqual([...first.value.work,...rest.value.work],expected);
+  assert.equal(rest.value.next,null);
+  assert.equal((await h.call(route,null,box)).value.work[0].id,'new-same-time:0');
+
+  const filters=new URLSearchParams({article:' рё-4 ',employee:'пётр',from:'2026-11-19',to:'2026-11-19'});
+  const filtered=await h.call(route+'&'+filters,null,box);
+  assert.equal(filtered.status,200);
+  assert.deepEqual(filtered.value.work.map(row=>[row.id,row.supplyName,row.area]),[
+    ['at-end:0','Архивная поставка',0.01],['at-start:0','Архивная поставка',0.01],
+  ]);
+  assert.equal(filtered.value.next,null);
+  assert.equal((await h.call(route+'&from=2026-11-31',null,box)).status,400);
+  assert.equal((await h.call(route+'&from=2026-12-01&to=2026-11-19',null,box)).status,400);
+  assert.equal((await h.call(route+'&before=wrong',null,box)).status,400);
+});
+
 test('ordinary Box non-Xerox items need intake before printing, without blocking imported cutting or Xerox', async t=>{
   const h=host(t);
   const data=snapshot();
