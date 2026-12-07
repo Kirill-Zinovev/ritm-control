@@ -5,6 +5,7 @@ import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
 import { CopyShipmentTitle, selectionWithinRow, useShipmentTitleCopy } from './ShipmentTitleCopy.jsx';
 import { sortJobRowsByArticle } from './job-filters.mjs';
 import { layoutBlockReason, layoutLabel, layoutOwner } from './layout-status.mjs';
+import { printDeadlineDisplay } from './print-deadline.mjs';
 import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, localTotal, matchesRoll, normalize, printMachineLabel, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
 const stockDate = new Intl.DateTimeFormat('ru-RU', {
@@ -17,6 +18,21 @@ export function supplyLabel(supply) {
   const name = stockDestinations[supply.stockDestination] ?? supply.name;
   const createdAt = typeof supply.createdAt === 'string' ? Date.parse(supply.createdAt) : NaN;
   return Number.isFinite(createdAt) ? `${name} · ${stockDate.format(createdAt)}` : name;
+}
+
+export function ShipmentDeadline({supply, now, detailed = false}) {
+  const deadline = printDeadlineDisplay(supply, now);
+  if (!deadline) return null;
+  return <span className={detailed ? 'print-deadline queue-deadline' : 'print-deadline shipment-deadline'} data-tone={deadline.tone}>
+    <span className="print-deadline-clock" aria-hidden="true">◷</span>
+    {detailed ? <span className="queue-deadline-text">
+      <small>Отпечатать до{deadline.tone === 'overdue' && ' · Просрочено'}</small>
+      <strong><time dateTime={deadline.dateTime}>{deadline.fullLabel}</time></strong>
+    </span> : <>
+      <span className="sr-only">Срок печати. </span>
+      <time dateTime={deadline.dateTime}>{deadline.shortLabel}</time>
+    </>}
+  </span>;
 }
 
 const quickFilters = new Set(['size','machine','layout','extension']);
@@ -138,7 +154,7 @@ export function RollJobFilters({groups, options, filters, onToggle, onReset, dis
   </div>;
 }
 
-export function ShipmentPicker({supplies, current, loading, stale, busy, onPick, isRoll, stock, stockTakeCount, onChangeSource, sourceDisabled, onOpenSheets}) {
+export function ShipmentPicker({supplies, current, loading, stale, busy, onPick, isRoll, stock, stockTakeCount, onChangeSource, sourceDisabled, onOpenSheets, deadlineNow}) {
   const currentTab = current?.status === 'completed' ? 'completed' : 'open';
   const [status, setStatus] = useState(currentTab);
   const [query, setQuery] = useState('');
@@ -169,6 +185,7 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
         }}>
         <span className="shipment-name">{label}</span>
         <span className="shipment-caret" aria-hidden="true"/>
+        {!stock && <ShipmentDeadline supply={supply} now={deadlineNow}/>}
         <span className="shipment-count">{showAmount(supply.count)} поз.</span>
         <ShipmentMeter label="Печать" total={supply.count} done={progress?.printed} known={progress?.printKnown}/>
         {!isRoll && <ShipmentMeter label="Порезка" total={supply.count} done={progress?.cut} known={progress?.cutKnown}/>}

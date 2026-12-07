@@ -5,7 +5,7 @@ import { FboSupplyPlan } from './FboSupplyPlan.jsx';
 import { InlineWork } from './InlineWork.jsx';
 import { PrintingJournal } from './PrintingJournal.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
-import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
+import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentDeadline, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from './job-filters.mjs';
 import { layoutBlockReason, layoutLabel, withQueueLayout } from './layout-status.mjs';
 import { useLayoutQueueStatuses } from './useLayoutQueueStatuses.js';
@@ -295,6 +295,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     }
     return supplies.map(item => item.id === id && item.count === rows.length ? {...item,progress:currentProgress} : item);
   },[loadedDetails?.confirmedWrite,supplies,rows,boxScope,isRoll,working,id]);
+  const deadlineNow = Date.now();
   const stockTakeCount = isRoll || !working ? 0 : (stock ? pickerSupplies : allSupplies)
     .reduce((count, item) => item.kind === 'stock' ? count + (item.progress?.toTake || 0) : count, 0);
   const editable = supply?.status === 'open' && !readOnly && !!loadedDetails && loadedDetails.writeReady !== false;
@@ -899,14 +900,17 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
             {metadata && <ShipmentPicker key={department+':'+stock} supplies={pickerSupplies} current={supply}
               loading={summaryLoading} stale={metadata.stale || !!error} busy={busy} onPick={chooseSupply}
               isRoll={isRoll} stock={stock} stockTakeCount={stockTakeCount}
-              onChangeSource={chooseJobSource} sourceDisabled={blocked} onOpenSheets={openSheets}/>}
+              onChangeSource={chooseJobSource} sourceDisabled={blocked} onOpenSheets={openSheets} deadlineNow={deadlineNow}/>}
           </aside>
           <section className="queue-pane" id="article-queue" aria-labelledby="queue-title" ref={queuePane} hidden={!queueOpen}>
               <div className="queue-toolbar">
                 <div className="queue-heading">
                   <h1 id="queue-title">{stock ? supplyLabel(supply) || 'Запасы' : 'Задания на печать'}</h1>
-                  <button className="link refresh" type="button" disabled={busy}
-                    onClick={() => { clearSelection();setReload(value => value+1); }}>Обновить</button>
+                  <div className="queue-heading-actions">
+                    {!stock && <ShipmentDeadline supply={pickerSupplies.find(item => item.id === id)} now={deadlineNow} detailed/>}
+                    <button className="link refresh" type="button" disabled={busy}
+                      onClick={() => { clearSelection();setReload(value => value+1); }}>Обновить</button>
+                  </div>
                 </div>
                 {openSheets && metadata?.fboSupplySheets === true && !stock && id && <FboSupplyPlan key={id} supplyId={id} canEdit={supply.status === 'open' && !readOnly}
                   refreshVersion={reload} onSessionExpired={onSessionExpired}/>}
