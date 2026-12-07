@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Supply } from "../shared/model";
 import type { RitmSchedule } from "../shared/ritm";
-import { compareDeadlines, compareShippingDates, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
+import { compareDeadlines, compareShippingDates, compareSupplyPriority, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
 
 const now = Date.parse("2026-11-19T18:00:00Z");
 const bare: Supply = { id: "a", externalId: "a", sourceVersion: 1, title: "Казань", market: "OZON", store: "2", destination: "Казань" };
@@ -40,4 +40,15 @@ test("shipment cards prioritize earlier departures over earlier production deadl
   const undated = supplyDeadlines({ ...bare, schedule: { ...schedule, shipAt: null } }, now);
   assert.deepEqual([undated, laterDeparture, earlierDeparture].sort(compareShippingDates),
     [earlierDeparture, laterDeparture, undated]);
+});
+
+test("the shipment list puts marked urgent supplies first and retains deadline order within each group", () => {
+  const overdue = supplyDeadlines({ ...bare, schedule }, now);
+  const ordinary = supplyDeadlines(bare, now);
+  const urgentDue = supplyDeadlines({ ...bare, schedule: { ...schedule, urgent: true } }, now);
+  const urgentWithoutSchedule = supplyDeadlines({ ...bare, title: "Казань 🔥" }, now);
+  assert.deepEqual([ordinary, overdue, urgentWithoutSchedule, urgentDue].sort(compareSupplyPriority),
+    [urgentDue, urgentWithoutSchedule, overdue, ordinary]);
+  const earlierDeparture = supplyDeadlines({ ...bare, schedule: { ...schedule, shipAt: "2026-11-19T20:30:00.000Z" } }, now);
+  assert.deepEqual([urgentDue, earlierDeparture].sort(compareShippingDates), [earlierDeparture, urgentDue]);
 });

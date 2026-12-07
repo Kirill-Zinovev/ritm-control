@@ -47,7 +47,7 @@ export function supplyDeadlines(supply: Supply, now: number) {
   });
   const next = stages.filter(stage => stage.at && stage.state !== "done")
     .sort((first, second) => Date.parse(first.at!) - Date.parse(second.at!))[0];
-  const urgent = schedule?.urgent === true;
+  const urgent = schedule?.urgent ?? supply.title.includes("🔥");
   const rank = next?.state === "overdue" ? 0 : urgent || next?.state === "today" ? 1
     : next?.state === "tomorrow" ? 2 : next ? 3 : 4;
   return { stages, next, urgent, rank, due: next ? Date.parse(next.at!) : Infinity };
@@ -56,6 +56,10 @@ export function supplyDeadlines(supply: Supply, now: number) {
 export type SupplyDeadlines = ReturnType<typeof supplyDeadlines>;
 export function compareDeadlines(first: SupplyDeadlines, second: SupplyDeadlines) {
   return first.rank - second.rank || first.due - second.due || 0;
+}
+
+export function compareSupplyPriority(first: SupplyDeadlines, second: SupplyDeadlines) {
+  return Number(second.urgent) - Number(first.urgent) || compareDeadlines(first, second);
 }
 
 export function compareShippingDates(first: SupplyDeadlines, second: SupplyDeadlines) {

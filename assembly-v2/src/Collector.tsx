@@ -14,7 +14,7 @@ import { labelBatchLimit } from "../shared/labels";
 import { isSearchablePosition, matchesPositionQuery } from "../shared/position-search";
 import { AssemblySearch, type SearchDestination } from "./AssemblySearch";
 import { ProductionTasks } from "./ProductionTasks";
-import { compareDeadlines, compareShippingDates, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
+import { compareShippingDates, compareSupplyPriority, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
 import { collectorDirectionTitle, directionLockState, workingDirectionSources } from "../shared/directions";
 import { deadlineTone, shipmentDate, ShipmentSchedule, UpcomingDeadlines } from "./AssemblyDeadlines";
 import "./legacy.css";
@@ -120,19 +120,18 @@ export function Collector({
   useEffect(() => setShipmentTab(null), [state.selectedSupplyId, selectedSource?.packingComplete]);
   const supplyLock = directionLockState(viewSources);
   const shipments = useMemo(() => sourceSupplies.filter(supply => supply.sourceActive !== false)
-    .map(supply => ({ supply, deadlines: supplyDeadlines(supply, now), title: supply.title }))
-    .sort((first, second) => compareDeadlines(first.deadlines, second.deadlines)), [sourceSupplies, now]);
+    .map(supply => ({ supply, deadlines: supplyDeadlines(supply, now), title: supply.title })), [sourceSupplies, now]);
   const workingCards = useMemo(() => {
     const deadlinesById = new Map(shipments.map(entry => [entry.supply.id, entry.deadlines]));
     return state.supplies.flatMap(supply => {
       const sources = workingDirectionSources(supply);
       if (!sources.length) return [];
       const ranked = sources.map(source => ({ id: source.id, deadlines: deadlinesById.get(source.id) ?? supplyDeadlines(source, now) }))
-        .sort((a, b) => compareDeadlines(a.deadlines, b.deadlines));
+        .sort((a, b) => compareSupplyPriority(a.deadlines, b.deadlines));
       const selected = sources.some(source => source.id === state.selectedSupplyId);
       return [{ supply, sources, deadlines: ranked[0].deadlines, selectId: selected ? supply.id : ranked[0].id,
         selected, locked: directionLockState(sources), packed: false }];
-    }).sort((a, b) => compareDeadlines(a.deadlines, b.deadlines));
+    }).sort((a, b) => compareSupplyPriority(a.deadlines, b.deadlines));
   }, [state.supplies, state.selectedSupplyId, shipments, now]);
   const upcoming = useMemo(() => shipments
     .filter(({supply, deadlines}) => !supply.packingComplete && (deadlines.next || deadlines.urgent))
@@ -174,10 +173,12 @@ export function Collector({
   }, [searchTarget, supply?.sourceActive, targetIndex, w.loading, w.selectionPending]);
   const shipmentQuery = supplyQuery.trim().toLocaleLowerCase("ru");
   const visibleShipmentTab = shipmentTab ?? (selectedSource?.packingComplete ? "completed" : "active");
-  const packedCards = shipments.filter(({supply}) => supply.packingComplete).map(({supply, deadlines}) => ({
-    supply, sources: [supply], deadlines, selectId: supply.id, selected: supply.id === state.selectedSupplyId,
-    locked: supply.sourceLocked ? "locked" : "open", packed: true,
-  }));
+  const packedCards = shipments.filter(({supply}) => supply.packingComplete)
+    .sort((a, b) => compareSupplyPriority(a.deadlines, b.deadlines))
+    .map(({supply, deadlines}) => ({
+      supply, sources: [supply], deadlines, selectId: supply.id, selected: supply.id === state.selectedSupplyId,
+      locked: supply.sourceLocked ? "locked" : "open", packed: true,
+    }));
   const shipmentCounts = { active: shipments.length - packedCards.length, completed: packedCards.length };
   const matchesShipment = (source: Supply) =>
     `${source.title} ${source.destination} Магазин ${source.store}`.toLocaleLowerCase("ru").includes(shipmentQuery);
