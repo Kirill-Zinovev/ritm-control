@@ -55,7 +55,7 @@ async function setup(t, overrides = {}) {
     supplyId: source.id, rowId, rawUid, article, plan,
     department: "roll", printed: 0, cut: 0, taken: 0,
   };
-  const state = { writes: 0, recovered: 0, intent: null };
+  const state = { writes: 0, recovered: 0, intent: null, sizeEditedAt: new Date(now - 1000).toISOString() };
   env.RITM_LOCAL_PRINTING_STATE = { async fetch(input) {
     const url = new URL(typeof input === "string" ? input : input.url);
     assert.equal(url.pathname, "/positions");
@@ -70,7 +70,10 @@ async function setup(t, overrides = {}) {
     readCatalog: async (_bindings, market, articles) => {
       assert.equal(market, "OZON");
       assert.deepEqual(articles, [article]);
-      return [{ ...targetCatalog, ...overrides.catalog }, ...(overrides.otherCatalog ?? [])];
+      const current = overrides.geometry
+        ? { ...sourceCatalog, size: "100х30", rollMultiplicity: "7", sizeEditedAt: state.sizeEditedAt }
+        : targetCatalog;
+      return [{ ...current, ...overrides.catalog }, ...(overrides.otherCatalog ?? [])];
     },
     sendPrinting: async (_bindings, path, input) => {
       if (path === "route-probe") {
@@ -78,6 +81,7 @@ async function setup(t, overrides = {}) {
         return { source: {
           ...rollPosition, machine: "2-GO", extension: "CBI",
           expectedRevision: overrides.sourceRevision ?? 7, hasWork: overrides.hasWork ?? false,
+          ...(overrides.geometry && { stockGeometrySupported: true, catalogStore: "1" }),
         } };
       }
       const { intent } = input;
@@ -96,7 +100,7 @@ async function setup(t, overrides = {}) {
       assert.equal(intent.source.supplyId, source.id);
       assert.equal(intent.source.expectedRevision, 7);
       assert.equal(intent.target.supplyId, `ritm-stock-${batchId}:${intent.target.department === "roll" ? 1 : 2}`);
-      assert.equal(intent.target.row.id, rawUid);
+      assert.equal(intent.target.row.id, overrides.geometry ? rowId : rawUid);
       assert.equal(intent.target.row.plan, overrides.reviewedQuantity ?? plan);
       assert.equal(intent.reviewedPlan, overrides.reviewedQuantity);
       state.intent = intent;
@@ -107,7 +111,7 @@ async function setup(t, overrides = {}) {
   };
   const tick = () => {
     now += 60_000;
-    return runLocalStockRoutes(env, store, options);
+    return runLocalStockRoutes(env, store, { ...options, reviewOnly: overrides.geometry === true });
   };
   const boxId = `ritm-stock-${batchId}:2`;
   const saveReview = async ({ choice, after } = {}) => store.withScope(async scope => {
@@ -121,7 +125,8 @@ async function setup(t, overrides = {}) {
       }],
     });
   });
-  return { tick, readBatch, source, rawUid, state, saveReview };
+  const saveSize = () => { state.sizeEditedAt = new Date(now + 1000).toISOString(); };
+  return { tick, readBatch, source, rawUid, state, saveReview, saveSize };
 }
 
 test("reviewed rollover applies the selected quantity once using the live catalog of the exact shop", async t => {
@@ -204,5 +209,47 @@ for (const [label, overrides] of [
     assert.deepEqual(await readBatch("roll"), source);
     assert.equal(await readBatch("box"), undefined);
     assert.equal(state.writes, 0);
+  });
+}
+
+test("a new exact catalog size corrects an untouched stock row and preserves its route, plan and identity", async t => {
+  const { tick, saveSize, source, state, readBatch } = await setup(t, {
+    geometry: true, actualRowId: "imported-print-row", loseResponse: true,
+  });
+  await tick();
+  assert.equal(state.writes, 0, "old catalog edits do not change production after rollout");
+  assert.deepEqual(await readBatch("roll"), source);
+  saveSize();
+  await assert.rejects(tick(), /reply lost/);
+  assert.deepEqual(await readBatch("roll"), source);
+  await tick();
+  await tick();
+  const updated = await readBatch("roll");
+  const order = updated.orders[0];
+  assert.deepEqual(order, { ...source.orders[0], widthM: 1, heightM: 0.3,
+    plannedArea: 1 * 0.3 * source.orders[0].sheetsInProduct * plan });
+  assert.equal(state.intent.geometryOnly, true);
+  assert.equal(state.intent.source.catalogStore, "1");
+  assert.equal(state.intent.target.row.size, "100 × 30");
+  assert.equal(state.intent.target.row.plan, plan);
+  assert.equal(state.writes, 1);
+  assert.equal(state.recovered, 1);
+  assert.deepEqual(updated.archivedUids, []);
+  assert.equal(await readBatch("box"), undefined);
+});
+
+for (const [label, overrides] of [
+  ["work has started", { hasWork: true }],
+  ["the edit is for another store", { catalog: { store: "2" } }],
+  ["the sheets per product changed", { catalog: { sheetsPerUnit: "1" } }],
+  ["two exact cards conflict", { otherCatalog: [sourceCatalog] }],
+]) {
+  test(`a new size leaves the active plan as saved when ${label}`, async t => {
+    const { tick, saveSize, source, state, readBatch } = await setup(t, { geometry: true, ...overrides });
+    await tick();
+    saveSize();
+    await tick();
+    assert.equal(state.writes, 0);
+    assert.deepEqual(await readBatch("roll"), source);
   });
 }
