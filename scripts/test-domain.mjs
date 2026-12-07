@@ -21,6 +21,7 @@ for (const file of [
   "src/supplySpreadsheet",
   "src/liveSupplyProgress",
   "src/liveSupplyMarketplace",
+  "src/supplyPriority",
   "src/supplyLockState",
   "src/supplyDirectionData",
   "src/productionData",

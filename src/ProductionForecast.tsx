@@ -536,6 +536,7 @@ export function ProductionForecast({
             label="Сроки поставок и запасов"
             rows={filtered}
             rowKey={(r) => r.key}
+            prioritize={(r) => r.urgent}
             pageSize={20}
             onSelect={(r) => setSelected(r.key)}
             selected={selected || undefined}

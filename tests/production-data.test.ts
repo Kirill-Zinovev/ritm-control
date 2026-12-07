@@ -37,6 +37,17 @@ const live = (
   issues: [],
 });
 
+test("production groups list urgent supplies first and keep the order within each priority", () => {
+  const sheets: LivePrinting["sheets"] = [
+    { sourceId: "roll-printing", sheetId: 10, name: "OZON Москва" },
+    { sourceId: "box-printing", sheetId: 20, name: "OZON Казань 🔥" },
+    { sourceId: "box-printing", sheetId: 30, name: "WB Саратов" },
+    { sourceId: "roll-printing", sheetId: 40, name: "WB Тюмень 🔥" },
+  ];
+  assert.deepEqual(buildProductionGroups(live([], sheets)).map(group => group.sheetId), [20, 40, 10, 30]);
+  assert.deepEqual(sheets.map(sheet => sheet.sheetId), [10, 20, 30, 40]);
+});
+
 test("linked legacy departments are one supply without joining by name", () => {
   const data = live(
     [

@@ -1,5 +1,6 @@
 import { buildMachineWorkload, resolveMachine } from "./machineWorkloadData";
 import { printingUnitConversion, rollPrinted, rollCut } from "./liveSupplyProgress";
+import { isUrgentSupplyName } from "./supplyPriority";
 import type { LivePrinting, LiveOrder } from "./livePrinting";
 import type { LiveAssembly } from "./liveAssembly";
 import type {
@@ -214,7 +215,7 @@ export function forecastInput(
   };
   for (const s of buildMachineWorkload(live)) {
     const start = tasks.length,
-      urgent = s.name.includes("🔥");
+      urgent = isUrgentSupplyName(s.name);
     for (const m of s.machines)
       for (const row of m.rows)
         for (const o of row.orders) {

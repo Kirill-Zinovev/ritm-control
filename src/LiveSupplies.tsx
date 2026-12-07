@@ -46,6 +46,7 @@ import {
   type LivePrinting,
 } from "./livePrinting";
 import { supplyMarketplace } from "./liveSupplyMarketplace";
+import { isUrgentSupplyName, urgentSuppliesFirst } from "./supplyPriority";
 import { ShipmentHero } from "./ShipmentHero";
 import { AssemblyTransfer } from "./AssemblyTransfer";
 import { ProductionControls } from "./ProductionControls";
@@ -885,7 +886,7 @@ export function LiveSuppliesWorkspace({
         };
       });
   }, [summaries, effectiveBoxLinks, listLocks, live?.sheets]);
-  const visible = summaries.filter((summary) => {
+  const visible = urgentSuppliesFirst(summaries.filter((summary) => {
     if (
       summary.sheet.sourceId === "box-printing" &&
       linkedBoxSheetIds.has(summary.sheet.sheetId)
@@ -901,7 +902,7 @@ export function LiveSuppliesWorkspace({
     )
       .toLocaleLowerCase("ru-RU")
       .includes(search.trim().toLocaleLowerCase("ru-RU"));
-  });
+  }), summary => isUrgentSupplyName(summary.sheet.name));
   const selected =
     visible.find(summary => supplySheetKey(summary.sheet) === selectedId) ||
     visible.find(

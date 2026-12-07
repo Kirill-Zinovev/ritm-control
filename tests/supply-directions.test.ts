@@ -26,6 +26,19 @@ const job = (
   name: string,
   orders: LiveOrder[] = [order()],
 ): DirectionJob => ({ id, name, orders, missingPositions: 0, lock: "open" });
+
+test("urgent supplies precede the rest inside a direction and move the direction to the top", () => {
+  const groups = buildSupplyDirections([
+    job("a", "OZON Москва"),
+    job("b", "OZON Казань"),
+    job("c", "OZON Казань 🔥"),
+    job("d", "OZON Казань 2 🔥"),
+    job("e", "WB Москва"),
+  ]);
+  assert.deepEqual(groups.map(group => group.id), ["Ozon:Казань", "Ozon:Москва", "WB:Москва"]);
+  assert.deepEqual(groups[0].jobs.map(item => item.id), ["c", "d", "b"]);
+});
+
 test("directions normalize known cities but preserve every original job, store and marketplace", () => {
   const jobs = [
     job("a", "OZON СПБ Xerox"),

@@ -1,6 +1,7 @@
 import type { LiveOrder, LivePrinting } from "./livePrinting";
 import { assemblyPackingTotal, rollCut, rollPrinted } from "./liveSupplyProgress";
 import { supplyMarketplace } from "./liveSupplyMarketplace";
+import { isUrgentSupplyName, urgentSuppliesFirst } from "./supplyPriority";
 
 export type Fact = {
   value: number | null;
@@ -137,7 +138,7 @@ export function buildProductionGroups(
     shipmentSheets.set(key, [...(shipmentSheets.get(key) || []), sheet]);
   }
 
-  return [...shipmentSheets.entries()].map(([key, sheets]) => {
+  const groups = [...shipmentSheets.entries()].map(([key, sheets]) => {
     const primarySheet =
       sheets.find((sheet) => sheet.sourceId === "roll-printing") || sheets[0];
     const orders = sheets.flatMap((sheet) => sheetOrders.get(sheet)!);
@@ -212,6 +213,7 @@ export function buildProductionGroups(
       departments,
     };
   });
+  return urgentSuppliesFirst(groups, group => isUrgentSupplyName(group.name));
 }
 
 export function productionStoreName(order: LiveOrder) {

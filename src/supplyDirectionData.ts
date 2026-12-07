@@ -1,6 +1,7 @@
 import type { LiveOrder } from "./livePrinting";
 import { supplyMarketplace } from "./liveSupplyMarketplace";
 import { assemblyPackingTotal, supplyPrinted } from "./liveSupplyProgress";
+import { isUrgentSupplyName, urgentSuppliesFirst } from "./supplyPriority";
 
 export type DirectionJob = {
   id: string;
@@ -57,7 +58,10 @@ export function buildSupplyDirections(jobs: DirectionJob[]): SupplyDirection[] {
     if (!groups.has(id)) groups.set(id, { id, city, marketplace, jobs: [] });
     groups.get(id)!.jobs.push(job);
   }
-  return [...groups.values()];
+  for (const group of groups.values()) {
+    group.jobs = urgentSuppliesFirst(group.jobs, job => isUrgentSupplyName(job.name));
+  }
+  return urgentSuppliesFirst([...groups.values()], group => isUrgentSupplyName(group.jobs[0].name));
 }
 export function orderStore(order: LiveOrder): string {
   if (order.shopCatalogStatus !== "matched") return "";

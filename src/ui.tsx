@@ -19,6 +19,7 @@ import {
   X,
 } from "./icons";
 import { num } from "./model";
+import { urgentSuppliesFirst } from "./supplyPriority";
 export function Badge({
   children,
   tone = "neutral",
@@ -249,6 +250,7 @@ export function DataTable<T>({
   onSelect,
   selected,
   pagination,
+  prioritize,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -257,6 +259,7 @@ export function DataTable<T>({
   pageSize?: number;
   onSelect?: (r: T) => void;
   selected?: string;
+  prioritize?: (row: T) => boolean;
   pagination?: {
     page: number;
     size: number;
@@ -275,7 +278,7 @@ export function DataTable<T>({
   const setSize = pagination?.onSizeChange ?? setLocalSize;
   const [sort, setSort] = useState<{ id: string; asc: boolean } | null>(null);
   const col = columns.find((c) => c.id === sort?.id);
-  const sorted = col?.sort
+  const ordered = col?.sort
     ? [...rows].sort((a, b) => {
         const av = col.sort!(a),
           bv = col.sort!(b);
@@ -286,6 +289,7 @@ export function DataTable<T>({
         );
       })
     : rows;
+  const sorted = prioritize ? urgentSuppliesFirst(ordered, prioritize) : ordered;
   const safePage = Math.min(page, Math.max(0, Math.ceil(total / size) - 1));
   useEffect(() => {
     if (!pagination) setLocalPage(0);
