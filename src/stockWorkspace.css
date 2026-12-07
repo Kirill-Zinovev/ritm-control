@@ -197,6 +197,18 @@
 .stock-routing-issues h4 > span { margin-left: auto; }
 .stock-routing-issue { padding: 9px 13px; border-top: 1px solid #f1cfcd; }
 .stock-routing-issue .stock-routing-item-head { grid-template-columns: minmax(0, 1fr) auto; }
+.stock-routing-issue--missing { display: grid; gap: 5px; }
+.stock-routing-issue--missing .stock-routing-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.stock-routing-issue--missing .stock-routing-item-actions { margin-inline-start: auto; }
+.stock-routing-issue--missing .stock-routing-item-actions .button {
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
 .stock-routing-issues > p { margin: 0; padding: 9px 13px; border-top: 1px solid #f1cfcd; font-size: 13px; }
 .stock-routing-result { display: grid; gap: 3px; color: #0c6a51; min-height: 18px; }
 .stock-routing-result span { color: #84550e; }

@@ -1,16 +1,49 @@
+.missing-catalog-route-frame {
+  container-type: inline-size;
+  min-width: 0;
+  width: 100%;
+}
+
 .missing-catalog-route {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, .85fr) auto;
+  align-items: start;
   gap: 8px;
 }
 
 .missing-catalog-route .field {
-  flex: 1 1 10rem;
+  gap: 3px;
   min-width: 0;
-  max-width: 15rem;
+  font-size: 12px;
+  line-height: 16px;
 }
 
-.missing-catalog-route select {
+.missing-catalog-route :is(input, select) {
+  min-width: 0;
   width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.missing-catalog-route .button {
+  min-height: 34px;
+  margin-top: 19px;
+  padding: 5px 9px;
+  font-size: 13px;
+}
+
+@container (max-width: 28rem) {
+  .missing-catalog-route {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 15rem) {
+  .missing-catalog-route {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .missing-catalog-route .button {
+    margin-top: 0;
+  }
 }

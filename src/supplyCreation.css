@@ -364,6 +364,24 @@
   border: 0;
 }
 
+.supply-review-missing > td { background: var(--warning-bg); }
+.supply-review-missing-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+.supply-review-missing-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.supply-review-missing-identity small { color: var(--muted); }
+.supply-review-missing-row .missing-catalog-route-frame { flex: 1 1 29rem; }
+.supply-review-guide strong { color: var(--warning); }
+
 .supply-review-issue {
   display: grid;
   justify-items: start;

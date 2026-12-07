@@ -6,6 +6,8 @@ import "./missingCatalogRoute.css";
 export type CatalogRoute = { article: string; department: "roll" | "box"; machine: string; extension: string };
 export type CatalogRouteChange = { article: string; route?: CatalogRoute };
 
+export const missingCatalogRouteGuide = "Выберите участок, станок и расширение. Задания появятся на участке и в «Макетах».";
+
 export function catalogRoutes(
   lines: { article: string; catalogMissing?: boolean; department: CatalogRoute["department"] | null; machine?: string; extension?: string | null }[],
   change?: CatalogRouteChange,
@@ -30,34 +32,36 @@ export function MissingCatalogRoute({ article, selected, disabled, onChange }: {
   const extensionIssue = code && !printExtensionPattern.test(code) ? "Укажите код из латинских букв и цифр."
     : machine && xeroxExtensionIssue(department, machine, code) || "";
   return (
-    <div className="missing-catalog-route">
-      <Field label="Участок">
-        <select aria-label={`Участок для ${article}`} value={department} disabled={disabled}
-          onChange={event => {
-            setDepartment(event.target.value as typeof department);
-            setMachine("");
-          }}>
-          <option value="">Выберите участок</option>
-          <option value="roll">Рулонная печать</option>
-          <option value="box">Бокс</option>
-        </select>
-      </Field>
-      <Field label="Станок">
-        <select aria-label={`Станок для ${article}`} value={machine} disabled={disabled || !department}
-          onChange={event => setMachine(event.target.value)}>
-          <option value="">Выберите станок</option>
-          {department && productionMachines[department].map(value =>
-            <option key={value} value={value}>{value}</option>)}
-        </select>
-      </Field>
-      <Field label="Расширение печати" error={extensionIssue || undefined}>
-        <input aria-label={`Расширение печати для ${article}`} value={extension} disabled={disabled}
-          maxLength={40} onChange={event => setExtension(event.target.value)} />
-      </Field>
-      <Button type="button" disabled={disabled || !department || !machine || !code || !!extensionIssue}
-        onClick={() => department && machine && code && onChange({ article, route: { article, department, machine, extension: code } })}>
-        Применить
-      </Button>
+    <div className="missing-catalog-route-frame">
+      <div className="missing-catalog-route">
+        <Field label="Участок">
+          <select aria-label={`Участок для ${article}`} value={department} disabled={disabled}
+            onChange={event => {
+              setDepartment(event.target.value as typeof department);
+              setMachine("");
+            }}>
+            <option value="">Выберите участок</option>
+            <option value="roll">Рулонная печать</option>
+            <option value="box">Бокс</option>
+          </select>
+        </Field>
+        <Field label="Станок">
+          <select aria-label={`Станок для ${article}`} value={machine} disabled={disabled || !department}
+            onChange={event => setMachine(event.target.value)}>
+            <option value="">Выберите станок</option>
+            {department && productionMachines[department].map(value =>
+              <option key={value} value={value}>{value}</option>)}
+          </select>
+        </Field>
+        <Field label="Расширение" error={extensionIssue || undefined}>
+          <input aria-label={`Расширение печати для ${article}`} value={extension} disabled={disabled}
+            maxLength={40} onChange={event => setExtension(event.target.value)} />
+        </Field>
+        <Button type="button" aria-label={`Применить для ${article}`} disabled={disabled || !department || !machine || !code || !!extensionIssue}
+          onClick={() => department && machine && code && onChange({ article, route: { article, department, machine, extension: code } })}>
+          Применить
+        </Button>
+      </div>
     </div>
   );
 }

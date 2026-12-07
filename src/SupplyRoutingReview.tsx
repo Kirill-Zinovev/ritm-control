@@ -8,7 +8,7 @@ import { supplyMarketplace } from "./liveSupplyMarketplace";
 import { num } from "./model";
 import { Button } from "./ui";
 import { LayoutPreview, type LayoutCheck } from "./LayoutWorkflow";
-import { MissingCatalogRoute, type CatalogRouteChange } from "./MissingCatalogRoute";
+import { MissingCatalogRoute, missingCatalogRouteGuide, type CatalogRouteChange } from "./MissingCatalogRoute";
 
 export type RoundingDirection = "down" | "up";
 type Department = "roll" | "box";
@@ -270,6 +270,7 @@ export function SupplyRoutingReview({
       (filter === "skipped" ? isSkipped(line) : line.department === filter && !isSkipped(line)),
   );
   const canExpand = filter === "all" && visibleLines.length > 5;
+  const missingCount = localProduction ? visibleLines.filter(line => line.catalogMissing).length : 0;
   const displayedLines =
     canExpand && !expanded
       ? [
@@ -315,6 +316,9 @@ export function SupplyRoutingReview({
             Выберите количество к запуску для каждой позиции.
           </p>
         )}
+        {missingCount > 0 && (
+          <p className="supply-review-guide"><strong>Без карточки · {num(missingCount)}</strong> {missingCatalogRouteGuide}</p>
+        )}
         {visibleLines.length > 0 ? (
           <table
             className="supply-review-table"
@@ -339,19 +343,18 @@ export function SupplyRoutingReview({
             <tbody>
               {displayedLines.map((line, index) => {
                 if (line.catalogMissing && localProduction) return (
-                  <tr key={`${line.article}:${index}`} className="supply-review-skip">
+                  <tr key={`${line.article}:${index}`} className="supply-review-missing">
                     <td colSpan={5}>
-                      <article className="supply-review-issue">
-                        <div className="supply-review-issue-head">
-                          <span><strong>{line.article}</strong><small>{num(line.quantity)} шт.</small></span>
+                      <div className="supply-review-missing-row">
+                        <div className="supply-review-missing-identity">
+                          <strong>{line.article}</strong><small>{num(line.quantity)} шт.</small>
                         </div>
-                        <p>Нет карточки в справочнике. Задание уйдёт на выбранный участок и в «Макеты».</p>
                         <MissingCatalogRoute article={line.article} disabled={disabled} onChange={onCatalogRoute}
                           key={`${line.machine}:${line.extension}`}
                           selected={line.department && line.extension
                             ? { article: line.article, department: line.department, machine: line.machine, extension: line.extension }
                             : undefined} />
-                      </article>
+                      </div>
                     </td>
                   </tr>
                 );

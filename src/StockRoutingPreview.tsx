@@ -5,7 +5,7 @@ import { localAssemblyUrl } from "./localRitmLinks";
 import type { SupplyImportLine } from "./supplySpreadsheet";
 import { Button } from "./ui";
 import { LayoutPreview, type LayoutCheck } from "./LayoutWorkflow";
-import { MissingCatalogRoute, type CatalogRouteChange } from "./MissingCatalogRoute";
+import { MissingCatalogRoute, missingCatalogRouteGuide, type CatalogRouteChange } from "./MissingCatalogRoute";
 
 type Department = "box" | "roll";
 export type RoundingDirection = "down" | "up";
@@ -81,23 +81,28 @@ function StockIssue({ row, disabled, onEdit, onRemove, onCatalogRoute }: {
     ? "Не указана кратность рулонной печати."
     : issue.replace(/\s*Укажите магазин или проверьте карточку\./i, "")
       .replace(/\bAssembly\b|РИТМ Сборки/g, "«RITM Сборка»");
+  const actions = (
+    <div className="stock-routing-item-actions">
+      {unknown && <Button type="button" disabled={disabled} onClick={() => onEdit(row.article)}>Исправить артикул</Button>}
+      <a href={catalogLink(row.article, !unknown)} target="_blank" rel="noreferrer">Справочник <ExternalLink size={13} aria-hidden="true" /></a>
+      <button type="button" className="stock-remove" disabled={disabled} aria-label={`Убрать ${row.article} из списка`} onClick={() => onRemove(row.article)}><Trash2 size={16} aria-hidden="true" /></button>
+    </div>
+  );
   return (
-    <li className="stock-routing-issue">
+    <li className={row.catalogMissing ? "stock-routing-issue stock-routing-issue--missing" : "stock-routing-issue"}>
       <div className="stock-routing-item-head">
         <strong>{row.article}</strong><span>{format(row.quantity)} шт.</span>
+        {row.catalogMissing && actions}
       </div>
-      <p><strong>{reason}</strong></p>
       {row.catalogMissing ? (
+        <MissingCatalogRoute article={row.article} disabled={disabled} onChange={onCatalogRoute} />
+      ) : (
         <>
-          <p>Задание уйдёт на выбранный участок и в «Макеты».</p>
-          <MissingCatalogRoute article={row.article} disabled={disabled} onChange={onCatalogRoute} />
+          <p><strong>{reason}</strong></p>
+          <p>{correction(issue)}</p>
+          {actions}
         </>
-      ) : <p>{correction(issue)}</p>}
-      <div className="stock-routing-item-actions">
-        {unknown && <Button type="button" disabled={disabled} onClick={() => onEdit(row.article)}>Исправить артикул</Button>}
-        <a href={catalogLink(row.article, !unknown)} target="_blank" rel="noreferrer">Справочник <ExternalLink size={13} aria-hidden="true" /></a>
-        <button type="button" className="stock-remove" disabled={disabled} aria-label={`Убрать ${row.article} из списка`} onClick={() => onRemove(row.article)}><Trash2 size={16} aria-hidden="true" /></button>
-      </div>
+      )}
     </li>
   );
 }
@@ -230,7 +235,8 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
 }) {
   const review = useRef<HTMLElement>(null);
   const skipped = changes.filter(row => row.action === "skip" || !row.department);
-  const pendingRoutes = skipped.some(row => row.catalogMissing);
+  const missingCards = skipped.filter(row => row.catalogMissing);
+  const otherIssues = skipped.filter(row => !row.catalogMissing);
   const groups = departments.map(department => ({
     ...department,
     rows: changes.filter(row => row.action !== "skip" && row.department === department.id),
@@ -250,6 +256,8 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
   const additions = readyRows.reduce((total, row) => total + planned(row), 0);
   const awaiting = groups.flatMap(group => group.rows).filter(row => row.rounding && !choiceFor(row)).length;
   const disabled = busy || pending;
+  const renderIssue = (row: StockChange) => <StockIssue key={row.article} row={row} disabled={disabled}
+    onEdit={onEdit} onRemove={onRemove} onCatalogRoute={onCatalogRoute} />;
   return (
     <section className="stock-routing-review" ref={review} id="stock-routing-review" aria-label="Проверка заявки">
       <h3><span className="stock-heading-icon"><Workflow size={21} aria-hidden="true" /></span>Проверка заявки</h3>
@@ -273,17 +281,23 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
       {visible && skipped.length > 0 && (
         <section className="stock-routing-issues">
           <h4><TriangleAlert size={18} aria-hidden="true" /> Требуют исправления <span>{format(skipped.length)}</span></h4>
-          <ul>{skipped.map(row => <StockIssue key={row.article} row={row} disabled={disabled} onEdit={onEdit} onRemove={onRemove} onCatalogRoute={onCatalogRoute} />)}</ul>
-          {skipped.some(row => !row.catalogMissing) && <p>Позиции с ошибками справочника будут пропущены.</p>}
+          {missingCards.length > 0 && <>
+            <p><strong>Без карточки · {format(missingCards.length)}</strong> {missingCatalogRouteGuide}</p>
+            <ul>{missingCards.map(renderIssue)}</ul>
+          </>}
+          {otherIssues.length > 0 && <>
+            <p><strong>Другие ошибки · {format(otherIssues.length)}</strong> Позиции с ошибками справочника будут пропущены.</p>
+            <ul>{otherIssues.map(renderIssue)}</ul>
+          </>}
         </section>
       )}
       <div className="stock-routing-result" role="status">
         {visible && <strong>К добавлению · {format(readyRows.length)} поз. · {format(additions)} шт.</strong>}
         {visible && awaiting > 0 && <span>Выберите округление для отмеченных позиций.</span>}
-        {visible && pendingRoutes && <span>Укажите участок, станок и расширение печати для товаров без карточки.</span>}
+        {visible && missingCards.length > 0 && <span>К распределению · {format(missingCards.length)} поз.</span>}
       </div>
       {visible && (
-        <Button type="button" kind="primary" disabled={busy || (!pending && (pendingRoutes || awaiting > 0 || !additions))} onClick={onSave}>
+        <Button type="button" kind="primary" disabled={busy || (!pending && (missingCards.length > 0 || awaiting > 0 || !additions))} onClick={onSave}>
           {busy ? "Сохраняем…" : pending ? "Проверить сохранение" : "Создать заявку"}
         </Button>
       )}
