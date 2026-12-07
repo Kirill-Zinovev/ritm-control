@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ArrowLeft, ChevronRight, Download, FileSpreadsheet, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { dateTime, number, type Market } from "../shared/model";
+import { ozonExternalTemplateLimit, ozonExternalTemplateType, ozonTemplateCartonScope } from "../shared/ozon-external-template";
 import {
   suggestOzonExternalCartons, suggestWbExternalCartons, wbExternalRemainders,
   type WbExternalCarton, type WbExternalCreate, type WbExternalLine, type WbExternalResolvedLine,
@@ -27,6 +28,27 @@ function sendShipment(url: string, body: WbExternalCreate | WbExternalSave | { r
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+function fetchShipmentTemplate(path: string, options?: { method: "HEAD"; signal: AbortSignal }) {
+  return fetch(`${path}/template`, {
+    cache: "no-store",
+    ...options,
+    signal: options?.signal ?? AbortSignal.timeout(22000),
+  });
+}
+
+async function templateError(response: Response, fallback: string) {
+  const result = await response.json().catch(() => null) as { error?: string; message?: string } | null;
+  return new Error(result?.error ?? result?.message ?? fallback);
+}
+
+async function attachShipmentTemplate(path: string, revision: number, buffer: ArrayBuffer) {
+  const response = await fetch(`${path}/template?revision=${revision}`, {
+    method: "PUT", headers: { "content-type": ozonExternalTemplateType }, body: buffer,
+    signal: AbortSignal.timeout(22000),
+  });
+  if (!response.ok) throw await templateError(response, "Не удалось сохранить шаблон Ozon. Повторите попытку.");
 }
 
 export function ExternalShipments({ market, startNew, refreshKey, disabled, onActiveChange }: {
@@ -246,6 +268,7 @@ function ExternalShipmentDetails({ path, market, shipment, disabled, onSaved }: 
   const [notice, setNotice] = useState("");
   const [cartonImport, setCartonImport] = useState<CartonImport | null>(null);
   const [template, setTemplate] = useState<ArrayBuffer>();
+  const [storedTemplateScope, setStoredTemplateScope] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   const [removingEmpty, setRemovingEmpty] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -260,15 +283,29 @@ function ExternalShipmentDetails({ path, market, shipment, disabled, onSaved }: 
   const usedCartons = cartons.filter((carton) => carton.items.length);
   const emptyCount = cartons.length - usedCartons.length;
   const needsTemplate = isOzon && usedCartons.some(({ codeKind }) => codeKind === "cargoId");
-  const canUseTemplateZones = needsTemplate || Boolean(template);
+  const savedScope = isOzon && shipment.cartons.length ? ozonTemplateCartonScope(shipment.cartons) : "";
+  const currentScope = isOzon && cartons.length ? ozonTemplateCartonScope(cartons) : "";
+  const hasSavedTemplate = Boolean(currentScope && storedTemplateScope === currentScope);
+  const hasTemplate = Boolean(template || hasSavedTemplate);
   const mixedCartons = isOzon && usedCartons.some(({ items }) => items.length > 1);
   const zonesMissing = isOzon && usedCartons.some(({ items }) => items.some(({ zone }) => !zone));
   const invalidQuantity = cartons.some((carton) => carton.items.some(({ qty }) =>
     !Number.isSafeInteger(qty) || qty <= 0 || qty > WB_EXTERNAL_MAX_QUANTITY));
   const canConfirm = !invalidQuantity && !differences.length && !unresolved.length && !!usedCartons.length &&
-    (!isOzon || (!emptyCount && (!zonesMissing || canUseTemplateZones)));
+    (!isOzon || (!emptyCount && (!needsTemplate || hasTemplate) && (!zonesMissing || hasTemplate)));
   const linesBySku = new Map(shipment.lines.map((line) => [line.sku, line]));
-  useDirty(dirty);
+  useDirty(dirty || Boolean(template && !mapped));
+
+  useEffect(() => {
+    if (!savedScope) return;
+    const abort = new AbortController();
+    void fetchShipmentTemplate(path, {
+      method: "HEAD", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]),
+    }).then((response) => {
+      if (!abort.signal.aborted && response.ok) setStoredTemplateScope(savedScope);
+    }).catch(() => undefined);
+    return () => abort.abort();
+  }, [path, savedScope]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -282,7 +319,21 @@ function ExternalShipmentDetails({ path, market, shipment, disabled, onSaved }: 
   async function download(kind: "products" | "cargo", sourceTemplate = template) {
     if (isOzon) {
       const { downloadOzonExternalShipment } = await import("./exports/ozon-external-excel");
-      await downloadOzonExternalShipment(shipment, kind, sourceTemplate);
+      if (kind === "cargo" && !sourceTemplate) {
+        const response = await fetchShipmentTemplate(path);
+        if (response.ok) sourceTemplate = await response.arrayBuffer();
+        else if (response.status !== 404) throw await templateError(response, "Не удалось открыть сохранённый шаблон Ozon.");
+        else if (needsTemplate || hasSavedTemplate) {
+          setStoredTemplateScope(undefined);
+          throw Error("Выберите исходный шаблон Ozon для этих грузомест.");
+        }
+      }
+      try {
+        await downloadOzonExternalShipment(shipment, kind, sourceTemplate);
+      } catch (cause) {
+        if (kind === "cargo") setStoredTemplateScope(undefined);
+        throw cause;
+      }
     } else {
       const { downloadWbExternalShipment } = await import("./exports/wb-external-excel");
       await downloadWbExternalShipment(shipment, kind);
@@ -323,15 +374,38 @@ function ExternalShipmentDetails({ path, market, shipment, disabled, onSaved }: 
     event.currentTarget.value = "";
     if (!file) return;
     await run(async () => {
+      if (file.size > ozonExternalTemplateLimit) throw Error("Размер шаблона должен быть не больше 10 МБ.");
       const buffer = await file.arrayBuffer();
-      await download("cargo", buffer);
-      setTemplate(buffer);
+      const { validateOzonExternalTemplate } = await import("./exports/ozon-external-excel");
+      await validateOzonExternalTemplate({ ...shipment, cartons }, buffer);
+      if (mapped) {
+        await attachShipmentTemplate(path, shipment.revision, buffer);
+        setStoredTemplateScope(currentScope);
+        await download("cargo", buffer);
+      } else {
+        setTemplate(buffer);
+        setNotice("Шаблон проверен. Он сохранится вместе с подготовкой.");
+      }
     });
   }
 
   async function save(confirm: boolean) {
     await run(async () => {
-      const saved = await sendShipment(path, { revision: shipment.revision, cartons, confirm });
+      let prepared = shipment;
+      if (isOzon && template) {
+        const { validateOzonExternalTemplate } = await import("./exports/ozon-external-excel");
+        await validateOzonExternalTemplate({ ...shipment, cartons }, template);
+        if (dirty) {
+          prepared = await sendShipment(path, { revision: shipment.revision, cartons, confirm: false });
+          setCartons(prepared.cartons);
+          onSaved(prepared);
+        }
+        await attachShipmentTemplate(path, prepared.revision, template);
+        setStoredTemplateScope(currentScope);
+        setTemplate(undefined);
+      }
+      const saved = !confirm && template ? prepared
+        : await sendShipment(path, { revision: prepared.revision, cartons: prepared === shipment ? cartons : prepared.cartons, confirm });
       setCartons(saved.cartons);
       setConfirming(false);
       onSaved(saved);
@@ -442,17 +516,20 @@ function ExternalShipmentDetails({ path, market, shipment, disabled, onSaved }: 
             ))}
           </div>
           <div className="wb-external-actions">
+            {isOzon && <input ref={templateInput} hidden type="file" aria-label="Исходный шаблон Ozon для выгрузки состава" accept=".xlsx"
+              onChange={(event) => void downloadFromTemplate(event)} />}
             {mapped ? <>
-              {isOzon && <input ref={templateInput} hidden type="file" aria-label="Исходный шаблон Ozon для выгрузки состава" accept=".xlsx"
-                onChange={(event) => void downloadFromTemplate(event)} />}
-              <Button primary disabled={waiting} onClick={() => {
-                if (needsTemplate && !template) templateInput.current?.click();
-                else void run(() => download("cargo"));
-              }}><Download size={17} aria-hidden="true" />Скачать состав {packaging} для {name}</Button>
-              {needsTemplate && !template && <span className="muted">Для выгрузки выберите исходный шаблон Ozon этой заявки.</span>}
-              {isOzon && (!needsTemplate || template) && <Button disabled={waiting} onClick={() => templateInput.current?.click()}>Выгрузить по шаблону Ozon</Button>}
+              <Button primary disabled={waiting} onClick={() => void run(() => download("cargo"))}>
+                <Download size={17} aria-hidden="true" />Скачать состав {packaging} для {name}
+              </Button>
+              {isOzon && <Button disabled={waiting} onClick={() => templateInput.current?.click()}>
+                {hasSavedTemplate ? "Заменить исходный шаблон Ozon" : "Прикрепить исходный шаблон Ozon"}
+              </Button>}
             </> : <>
-              <Button disabled={waiting || !dirty || invalidQuantity} onClick={() => void save(false)}>Сохранить черновик</Button>
+              <Button disabled={waiting || (!dirty && !template) || invalidQuantity} onClick={() => void save(false)}>Сохранить черновик</Button>
+              {needsTemplate && !hasTemplate && <Button disabled={waiting} onClick={() => templateInput.current?.click()}>
+                Прикрепить исходный шаблон Ozon
+              </Button>}
               {isOzon && emptyCount > 0 && <Button disabled={waiting} onClick={() => setRemovingEmpty(true)}>
                 Убрать пустые ГМ · {number(emptyCount)}
               </Button>}

@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import ExcelJS from "exceljs";
 import { api } from "../server/api";
+import type { FileStore } from "../server/catalog-api";
+import { createDatabase } from "../server/database";
 import { openDatabase } from "../server/local-db";
 import { emptyCatalogProduct } from "../shared/catalog-editor";
+import type { Snapshot } from "../shared/model";
+import { ozonExternalTemplateType } from "../shared/ozon-external-template";
+import { fillOzonExternalTemplate, validateOzonExternalTemplate } from "../src/exports/ozon-external-excel";
+import { bootstrap, fixture as testSupply } from "./fixtures";
 import type { WbExternalCarton, WbExternalShipment, WbExternalShipmentSummary } from "../shared/wb-external-shipment";
 
 const path = "/api/wb/external-shipments";
@@ -196,3 +203,180 @@ test("Ozon проверяет лимит коробов и уникальнос�
   assert.equal(reused.status, 409);
   assert.match((await reused.json()).error, /другой отгрузке Ozon/);
 });
+
+test("исходный шаблон Ozon хранится приватно с подготовкой и повторно используется после подтверждения", async (t) => {
+  const { db, card, call } = await fixture(t);
+  const root = "/api/ozon/external-shipments";
+  const sku = "TEST-TEMPLATE(OZ)";
+  const cargo = { code: "77701001", codeKind: "cargoId", printCode: null, items: [{ sku, qty: 6 }] };
+  card(sku, "OZN0000001111", "1", [sku], "OZON");
+  async function draft() {
+    const response = await call({ id: crypto.randomUUID(), store: 1, destination: "Тест", lines: [{ sku, qty: 6 }] }, root);
+    assert.equal(response.status, 200);
+    const initial = await response.json() as WbExternalShipment;
+    return await (await call({ revision: initial.revision, cartons: [cargo], confirm: false }, `${root}/${initial.id}`)).json() as WbExternalShipment;
+  }
+  const prepared = await draft();
+  const another = await draft();
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet("Состав поставки");
+  const header = ["ID грузоместа", "Артикул товара", "ШК товара", "Количество", "Зона размещения"];
+  sheet.addRow(header);
+  sheet.addRow([cargo.code]);
+  book.addWorksheet("Инструкция").getCell("A1").value = "Исходная инструкция Ozon";
+  const buffer = await book.xlsx.writeBuffer();
+  await validateOzonExternalTemplate(prepared, buffer);
+
+  const stored = new Map<string, Uint8Array>();
+  let unavailable = false;
+  const files: FileStore = {
+    get: async (key) => stored.has(key) ? { body: stored.get(key)!.slice(), contentType: ozonExternalTemplateType } : null,
+    put: async (key, bytes) => {
+      if (unavailable) throw Error("Хранилище недоступно");
+      stored.set(key, bytes);
+    },
+  };
+  const useTemplate = (
+    shipment: WbExternalShipment, method: "HEAD" | "GET" | "PUT", role: "owner" | "manager" | "collector" = "manager",
+    body = buffer, requestOrigin = origin, path = root,
+  ) => api(new Request(`${origin}${path}/${shipment.id}/template?revision=${shipment.revision}`, {
+    method,
+    headers: method === "PUT" ? { "content-type": ozonExternalTemplateType, origin: requestOrigin } : undefined,
+    body: method === "PUT" ? body : undefined,
+  }), db, role, role, files);
+  assert.equal((await useTemplate(prepared, "HEAD")).status, 404);
+  assert.equal((await useTemplate(prepared, "PUT", "collector")).status, 403);
+  assert.equal((await useTemplate(prepared, "PUT", "manager", buffer, "https://outside.test")).status, 403);
+  assert.equal((await useTemplate({ ...prepared, revision: 1 }, "PUT")).status, 409);
+  assert.equal((await useTemplate(prepared, "PUT", "manager", new ArrayBuffer(16))).status, 400);
+  assert.equal((await useTemplate(prepared, "PUT", "manager", new ArrayBuffer(10_000_001))).status, 413);
+  unavailable = true;
+  assert.ok(!(await useTemplate(prepared, "PUT")).ok);
+  assert.equal(stored.size, 0);
+  unavailable = false;
+  assert.equal((await useTemplate(prepared, "PUT")).status, 204);
+  assert.equal((await useTemplate(prepared, "HEAD")).headers.get("cache-control"), "private, no-store");
+  assert.equal((await useTemplate(another, "GET")).status, 404);
+  assert.equal((await useTemplate(another, "PUT")).status, 204);
+  assert.equal((await useTemplate(prepared, "GET", "collector")).status, 403);
+  assert.equal((await useTemplate(prepared, "GET", "owner", buffer, origin, path)).status, 404);
+
+  const saved = await call({ revision: prepared.revision, cartons: [cargo], confirm: true }, `${root}/${prepared.id}`);
+  assert.equal(saved.status, 200);
+  const reopened = await (await call(undefined, `${root}/${prepared.id}`)).json() as WbExternalShipment;
+  assert.equal(reopened.status, "mapped");
+  const original = await useTemplate(reopened, "GET", "owner");
+  assert.equal(original.status, 200);
+  const bytes = await original.arrayBuffer();
+  assert.deepEqual(new Uint8Array(bytes), new Uint8Array(buffer));
+  const filled = await fillOzonExternalTemplate(reopened, bytes);
+  assert.deepEqual(filled.worksheets.map(({ name }) => name), ["Состав поставки", "Инструкция"]);
+  assert.deepEqual((filled.worksheets[0].getRow(1).values as string[]).slice(1), header);
+  assert.equal(filled.worksheets[0].getCell("A2").value, cargo.code);
+  assert.equal(filled.worksheets[0].getCell("D2").value, 6);
+  assert.equal(filled.worksheets[1].getCell("A1").text, "Исходная инструкция Ozon");
+  const resequenced = await call({ revision: another.revision, cartons: [{ ...cargo, code: "77701002" }], confirm: false },
+    `${root}/${another.id}`);
+  assert.equal(resequenced.status, 200);
+  const updated = await resequenced.json() as WbExternalShipment;
+  assert.equal((await useTemplate(updated, "GET")).status, 404);
+  await assert.rejects(validateOzonExternalTemplate(updated, bytes), /Коды в шаблоне Ozon отличаются/);
+});
+
+for (const market of ["WB", "OZON"] as const) {
+  test(`${market}: внешняя и обычная отгрузка резервируют ШК в обоих порядках и при одновременной записи`, async (t) => {
+    const { db, card, call } = await fixture(t);
+    const operator = await bootstrap(db);
+    const prefix = market === "WB" ? "wb" : "ozon";
+    const route = `/api/${prefix}/external-shipments`;
+    const sku = "TEST-LABEL-CLAIM";
+    const barcode = "0001234567890";
+    card(sku, barcode, "1", [sku], market);
+    const createExternal = async () => {
+      const request = { id: crypto.randomUUID(), store: 1, destination: "Тест", lines: [{ sku, qty: 3 }] };
+      const response = await call(request, route);
+      assert.equal(response.status, 200);
+      return await response.json() as WbExternalShipment;
+    };
+    const confirmExternal = (
+      shipment: WbExternalShipment, code: string, printCode: string | null = null,
+      codeKind: WbExternalCarton["codeKind"] = "barcode",
+    ) => call({
+      revision: shipment.revision, confirm: true, cartons: [{ code, codeKind, printCode, items: [{ sku, qty: 3 }] }],
+    }, `${route}/${shipment.id}`);
+
+    let number = 0;
+    const createRegular = async () => {
+      const externalId = `REGULAR-${market}-${++number}`;
+      const positions = [{ ...testSupply.positions[0], sku, barcode, externalId: externalId + "|" + sku }];
+      await operator.cmd("supply.import", {
+        ...testSupply, externalId, title: `${market} Щербинка`, destination: `${market} Щербинка`,
+        store: "1", market, positions,
+      });
+      const supply = (await db.snapshot(null) as Snapshot).supplies.find((item) => item.externalId === externalId)!;
+      const [position] = (await db.snapshot(supply.id) as Snapshot).positions;
+      await operator.cmd("work.save", { positionId: position.id, employeeId: operator.employee.id, operation: "packing", qty: 3 });
+      const box = await operator.cmd("allocation.add", { positionId: position.id, qty: 3, newCarton: true });
+      const shipments = db[prefix]!;
+      const preview = await shipments.preview(String(box.label));
+      assert.deepEqual(preview.issues, []);
+      const boxes = preview.groups.flatMap((group) => group.boxes.map(({ id, proof }) => ({ id, proof, cluster: group.cluster })));
+      const prepared = await operator.cmd(prefix + ".prepare", { boxes });
+      const batch = await shipments.batch(String(prepared.batchId));
+      return batch!.groups[0].dispatch.id;
+    };
+    const labelData = (dispatchId: string, code: string, printCode: string | null = null) => ({
+      dispatchId, previousLabelId: null,
+      ...(market === "WB" ? { entries: [{ code, printCode }] } : { codes: [code] }),
+    });
+    const action = prefix + ".assign";
+    const code = (suffix: string) => market === "WB" ? `QA-BOX-${suffix}` : `000000000000${suffix}`;
+    const collision = /другой отгрузке|другой отгрузкой/;
+    const firstExternal = await createExternal();
+    const firstRegular = await createRegular();
+    const printCode = market === "WB" ? "QA-QR-01" : null;
+    const beforeConfirm = await db.revision();
+    assert.equal((await confirmExternal(firstExternal, code("01"), printCode)).status, 200);
+    assert.equal(await db.revision(), beforeConfirm + 1);
+    assert.equal((await confirmExternal(firstExternal, code("01"), printCode)).status, 200);
+    assert.equal(await db.revision(), beforeConfirm + 1);
+    await assert.rejects(operator.cmd(action, labelData(firstRegular, code("01").toLowerCase())), collision);
+    if (market === "WB") {
+      await assert.rejects(operator.cmd(action, labelData(firstRegular, code("99"), printCode)), collision);
+    }
+
+    await operator.cmd(action, labelData(firstRegular, code("02")));
+    const secondExternal = await createExternal();
+    const beforeConflict = await db.revision();
+    const blocked = await confirmExternal(secondExternal, code("02"));
+    assert.equal(blocked.status, 409);
+    assert.match((await blocked.json()).error, collision);
+    assert.equal(await db.revision(), beforeConflict);
+    if (market === "OZON") {
+      assert.equal((await confirmExternal(secondExternal, code("02"), null, "cargoId")).status, 200);
+      assert.equal(await db.revision(), beforeConflict);
+    }
+
+    // Let the regular command finish planning, then commit a competing
+    // external confirmation just before the regular write transaction.
+    const racingRegular = await createRegular();
+    const racingExternal = await createExternal();
+    const key = crypto.randomUUID();
+    let completedExternal = false;
+    const regular = createDatabase({
+      ...db.store,
+      async batch(statements) {
+        if (!completedExternal && statements[0]?.args[0] === key) {
+          assert.equal((await confirmExternal(racingExternal, code("03"))).status, 200);
+          completedExternal = true;
+        }
+        return db.store.batch(statements);
+      },
+    });
+    await assert.rejects(regular.command(action, labelData(racingRegular, code("03")), key, "test-owner"), collision);
+    assert.equal(completedExternal, true);
+    assert.equal(db.sqlite.prepare("select id from av2_exports where dispatch_id=? and kind=?")
+      .get(racingRegular, prefix + "-labels"), undefined);
+    assert.equal(db.sqlite.prepare("select key from av2_commands where key=?").get(key), undefined);
+  });
+}

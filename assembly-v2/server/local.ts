@@ -8,6 +8,7 @@ import { localFiles } from "./local-files";
 import { ritmApi, ritmConfigured } from "./ritm-api";
 import { labelsApi } from "./labels-api";
 import { accessApi } from "./access";
+import { ozonExternalTemplateLimit } from "../shared/ozon-external-template";
 await mkdir(".local", { recursive: true });
 const db = await openDatabase(".local/assembly-preview.sqlite");
 const files = localFiles(".local/files");
@@ -22,22 +23,25 @@ const vite = await createViteServer({
 });
 const server = createServer(async (req, res) => {
   if (!req.url?.startsWith("/api/")) return vite.middlewares(req, res);
+  const templateUpload = req.method === "PUT" && /^\/api\/ozon\/external-shipments\/[^/]+\/template(?:\?|$)/u.test(req.url);
+  const limit = templateUpload ? ozonExternalTemplateLimit : req.url.startsWith("/api/catalog/media") ? 8 * 1024 * 1024
+    : req.url.startsWith("/api/catalog/source") ? 12_000_000 : req.url.startsWith("/api/labels/file") ? 2 * 1024 * 1024 : 2_000_000;
   const chunks: Buffer[] = [];
+  let length = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.from(chunk));
-    if (
-      chunks.reduce((n, x) => n + x.length, 0) >
-      (req.url.startsWith("/api/catalog/media") ? 8 * 1024 * 1024 : req.url.startsWith("/api/catalog/source") ? 12_000_000 : req.url.startsWith("/api/labels/file") ? 2 * 1024 * 1024 : 2_000_000)
-    ) {
+    const bytes = Buffer.from(chunk);
+    length += bytes.length;
+    if (length > limit) {
       res.writeHead(413);
       res.end();
       return;
     }
+    chunks.push(bytes);
   }
   const request = new Request(`http://127.0.0.1:5178${req.url}`, {
     method: req.method,
     headers: req.headers as HeadersInit,
-    body: req.method === "GET" ? undefined : Buffer.concat(chunks),
+    body: req.method === "GET" || req.method === "HEAD" ? undefined : Buffer.concat(chunks),
   });
   const response =
     req.url.startsWith('/api/access/manager/')
@@ -58,7 +62,7 @@ const server = createServer(async (req, res) => {
           ? await labelsApi(request, db.store, files, "owner", "local-owner")
         : req.url.startsWith("/api/catalog")
           ? await catalogApi(request, db.store, db, "local-owner", files)
-          : await api(request, db, "local-owner");
+          : await api(request, db, "local-owner", "owner", files);
   res.writeHead(response.status, Object.fromEntries(response.headers));
   res.end(new Uint8Array(await response.arrayBuffer()));
 });

@@ -4,6 +4,7 @@ import type { DispatchHistoryDetail, DispatchHistoryPage } from "../shared/dispa
 import type { OzonBatch, OzonBatchSummary, OzonPreview } from "../shared/ozon-shipment";
 import type { WarehouseNumberPreview, WarehouseNumberScope } from "../shared/warehouse";
 import { collectorActions, managerActions } from "./access";
+import type { FileStore } from "./catalog-api";
 import type { externalMarketplaceShipments } from "./external-marketplace-shipments";
 export interface Database {
   ozon?: {
@@ -53,6 +54,7 @@ export async function api(
   db: Database,
   actor: string,
   role: "owner" | "manager" | "collector" = "owner",
+  files?: FileStore,
 ): Promise<Response> {
   if (!actor)
     return json(
@@ -72,7 +74,7 @@ export async function api(
       if (role !== "owner" && role !== "manager")
         return json({ error: "Отгрузки доступны руководителю." }, 403);
       const externalShipments = externalMarket === "wb" ? db.wbExternal : db.ozonExternal;
-      if (externalShipments) return await externalShipments(request, actor);
+      if (externalShipments) return await externalShipments(request, actor, files);
     }
     if (request.method === "GET" && url.pathname === "/api/dispatches/prepared" && db.preparedDispatches) {
       if (role === "collector") return json({ error: "Подготовленные отгрузки доступны руководителю." }, 403);
@@ -205,6 +207,8 @@ export async function api(
         command.key,
         actor,
       );
+      if (command.receiptOnly === true && command.action === "work.save" && !command.payload.cartonId)
+        return json({ result, state: null, refreshRequired: true, receiptOnly: true });
       if (["legacy.restore", "legacy.adoptCarton", "catalog.attachLabels", "catalog.importWbPhotos"].includes(command.action))
         return json({ result, state: null, refreshRequired: true });
       const selected =

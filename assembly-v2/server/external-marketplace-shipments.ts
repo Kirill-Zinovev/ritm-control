@@ -9,7 +9,10 @@ import {
 } from "../shared/wb-external-shipment";
 import { json } from "./api";
 import { catalogCartonCapacity, findCatalogAliases, selectableCatalog } from "./catalog-store";
+import type { FileStore } from "./catalog-api";
 import type { SqlStore, Statement } from "./database";
+import { externalShipmentTables, hasExternalShipmentTable, marketplaceLabelClaim } from "./marketplace-label-claims";
+import { ozonExternalTemplate } from "./ozon-external-template";
 
 const stores = [1, 2] as const;
 const baseFields = "id,store,destination,status,revision,created_at,updated_at,lines,cartons";
@@ -20,12 +23,10 @@ const maxRequestBytes = 1_500_000;
 type ShipmentRow = Omit<WbExternalShipment, "lines" | "cartons" | "extended"> & { lines: string; cartons: string; extended?: number };
 type SummaryRow = Omit<WbExternalShipmentSummary, "extended"> & { extended?: number };
 
-const externalTables = { WB: "av2_wb_external_shipments", OZON: "av2_ozon_external_shipments" } as const;
-
 // Existing ZZZ installations can roll forward without migrating their working data.
 // Keep this additive schema in sync with the external shipments migrations.
 function shipmentSchema(market: Market): Statement[] {
-  const table = externalTables[market];
+  const table = externalShipmentTables[market];
   return [
     { sql: `create table if not exists ${table} (
     id text primary key not null,
@@ -112,39 +113,13 @@ async function resolveLines(store: SqlStore, market: Market, shop: number, lines
     : line);
 }
 
-// Only confirmed external compositions participate in the claim. Native Ozon
-// cargo IDs and label barcodes are separate identifiers in the seller workflow.
-function claimQuery(market: Market) {
-  const table = externalTables[market];
-  const labelExports = market === "WB" ? `
-    select code.value code,json_extract(labels.payload,'$.printCodes[' || code.key || ']') qr,'barcode' kind
-      from av2_exports labels join json_each(labels.payload,'$.codes') code where labels.kind='wb-labels'` : `
-    select code.value code,null qr,'barcode' kind from av2_exports labels
-      join av2_dispatches dispatch on dispatch.id=labels.dispatch_id and dispatch.market='OZON' and dispatch.state<>'canceled'
-      join json_each(labels.payload,'$.codes') code where labels.kind='ozon-labels'`;
-  return `with candidate as (
-    select upper(json_extract(value,'$.code')) code,json_extract(value,'$.printCode') qr,
-      coalesce(json_extract(value,'$.codeKind'),'barcode') kind from json_each(?)
-  ), claimed as (
-    select json_extract(carton.value,'$.code') code,json_extract(carton.value,'$.printCode') qr,
-      coalesce(json_extract(carton.value,'$.codeKind'),'barcode') kind
-      from ${table} shipment join json_each(shipment.cartons) carton
-      where shipment.status='mapped' and shipment.id<>? and json_array_length(carton.value,'$.items')>0
-    union all ${labelExports}
-  ) select claimed.code from claimed join candidate wanted
-    on (upper(claimed.code)=wanted.code and claimed.kind=wanted.kind)${market === "WB" ? " or claimed.qr=wanted.qr" : ""} limit 1`;
-}
-
 export function externalMarketplaceShipments(store: SqlStore, market: Market) {
   const isOzon = market === "OZON";
   const name = isOzon ? "Ozon" : "WB";
-  const table = externalTables[market];
+  const table = externalShipmentTables[market];
   const fields = baseFields + (isOzon ? ",extended" : "");
-  const claimedCode = claimQuery(market);
-  async function hasTable() {
-    const [row] = await store.all<{ name: string }>("select name from sqlite_schema where type='table' and name=?", [table]);
-    return Boolean(row);
-  }
+  const claimedCode = marketplaceLabelClaim(market, "external", true);
+  const hasTable = () => hasExternalShipmentTable(store, market);
 
   async function find(id: string) {
     const [row] = await store.all<ShipmentRow>(`select ${fields} from ${table} where id=?`, [id]);
@@ -228,16 +203,25 @@ export function externalMarketplaceShipments(store: SqlStore, market: Market) {
       return json({ error: draftConflict }, 409);
     }
     const usedCodes = cartons.filter(({ items, codeKind }) => items.length && (!isOzon || codeKind === "barcode"));
-    const codes = JSON.stringify(usedCodes.map(({ code, printCode, codeKind }) => ({ code, printCode, codeKind })));
-    // The claim check is in the update, so simultaneous confirmations cannot
-    // claim a carton in two external preparations.
+    const codes = JSON.stringify(usedCodes.map(({ code, printCode }) => ({ code, printCode })));
     const claimArgs = confirm && usedCodes.length ? [codes, shipment.id] : [];
-    const [row] = await store.all<ShipmentRow>(`
+    const sql = `
       update ${table} set cartons=?,status=?,updated_at=?,updated_by=?,revision=revision+1
       where id=? and status='draft' and revision=? ${claimArgs.length ? `and not exists(${claimedCode})` : ""}
-      returning ${fields}
-    `, [encoded, status, new Date().toISOString(), actor, shipment.id, revision, ...claimArgs]);
-    if (row) return json(fromRow(row));
+    `;
+    const args = [encoded, status, new Date().toISOString(), actor, shipment.id, revision, ...claimArgs];
+    if (claimArgs.length) {
+      // Share the regular command revision guard. If its plan read the labels
+      // before this confirmation committed, the command must read them again.
+      // A refused or repeated confirmation leaves the shared revision intact.
+      await store.batch([
+        { sql, args },
+        { sql: "update av2_meta set revision=revision+1 where id=1 and changes()>0", args: [] },
+      ]);
+    } else {
+      const [row] = await store.all<ShipmentRow>(sql + ` returning ${fields}`, args);
+      if (row) return json(fromRow(row));
+    }
     const current = await find(shipment.id);
     if (current?.revision === revision + 1 && current.status === status && JSON.stringify(current.cartons) === encoded)
       return json(current);
@@ -251,14 +235,18 @@ export function externalMarketplaceShipments(store: SqlStore, market: Market) {
     return json({ error: draftConflict }, 409);
   }
 
-  return async (request: Request, actor: string): Promise<Response> => {
+  return async (request: Request, actor: string, files?: FileStore): Promise<Response> => {
     const { pathname } = new URL(request.url);
     const segments = pathname.split("/");
     const id = segments[4];
     const action = segments[5];
     if (id !== undefined && !shipmentId.test(id)) return json({ error: "Проверьте номер подготовки." }, 400);
-    if ((action !== undefined && action !== "refresh") || segments.length > 6)
+    if ((action !== undefined && action !== "refresh" && !(isOzon && action === "template")) || segments.length > 6)
       return json({ error: "Страница не найдена." }, 404);
+    if (action === "template" && id) {
+      const shipment = await hasTable() ? await find(id) : null;
+      return shipment ? ozonExternalTemplate(request, shipment, files) : json({ error: "Подготовка не найдена." }, 404);
+    }
     if (request.method === "GET" && !action) {
       if (!id) return list();
       const shipment = await hasTable() ? await find(id) : null;

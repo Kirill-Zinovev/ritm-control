@@ -207,27 +207,37 @@ function ozonCargoRows(shipment: WbExternalShipment) {
   }));
 }
 
-export async function fillOzonExternalTemplate(shipment: WbExternalShipment, buffer: ArrayBuffer) {
+async function openShipmentTemplate(shipment: WbExternalShipment, buffer: ArrayBuffer) {
   const book = await openOzonTemplate(buffer);
   const layout = cargoLayout(book, shipment.destination);
   if (!layout || layout.otherClusters || !layout.columns.qty || !(layout.columns.sku || layout.columns.barcode))
     throw Error("Выберите скачанный из Ozon шаблон состава грузомест для этой заявки.");
-  const { columns, sheet, rows } = layout;
   const byCode = new Map<string, ExcelJS.Row[]>();
-  for (const { code, row } of rows) {
+  for (const { code, row } of layout.rows) {
     const matches = byCode.get(code) ?? [];
     matches.push(row);
     byCode.set(code, matches);
-    row.eachCell((cell) => {
-      const value = cell.value;
-      if (value && typeof value === "object" && ("formula" in value || "sharedFormula" in value))
-        throw Error(`Уберите формулу из ячейки ${cell.address} шаблона Ozon.`);
-    });
   }
   if (byCode.size !== shipment.cartons.length || shipment.cartons.some((carton) =>
     (carton.codeKind ?? "barcode") !== layout.codeKind || !byCode.has(carton.code),
   )) throw Error("Коды в шаблоне Ozon отличаются от сохранённых. Проверьте заявку и кластер.");
+  for (const sheet of book.worksheets) {
+    sheet.eachRow((row) => row.eachCell((cell) => {
+      const value = cell.value;
+      if (value && typeof value === "object" && ("formula" in value || "sharedFormula" in value))
+        throw Error(`Уберите формулу из ячейки ${cell.address} на листе «${sheet.name}» шаблона Ozon.`);
+    }));
+  }
+  return { book, layout, byCode };
+}
 
+export async function validateOzonExternalTemplate(shipment: WbExternalShipment, buffer: ArrayBuffer) {
+  await openShipmentTemplate(shipment, buffer);
+}
+
+export async function fillOzonExternalTemplate(shipment: WbExternalShipment, buffer: ArrayBuffer) {
+  const { book, layout, byCode } = await openShipmentTemplate(shipment, buffer);
+  const { columns, sheet, rows } = layout;
   const data = ozonCargoRows(shipment).map(({ carton, item, sellerSku, barcode }) => {
     const originals = byCode.get(carton.code)!;
     const exact = originals.find((row) => {

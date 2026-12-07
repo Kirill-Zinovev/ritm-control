@@ -63,6 +63,7 @@ export function WorkDialog({
         "work.save",
         { positionId: p.id, employeeId, operation, qty: value },
         `Записано: ${operationLabels[operation]} · ${number(value)} шт.`,
+        !(toCarton && operation === "packing" && onSavedPacking),
       );
       try {
         sessionStorage.setItem("assembly.v2.employee", employeeId);

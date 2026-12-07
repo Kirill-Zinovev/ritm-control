@@ -39,6 +39,17 @@ function positionProgress(positions: readonly Pick<Position, "plan" | "packing">
   return progress;
 }
 
+function groupBy<T>(rows: readonly T[], key: (row: T) => string) {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    const id = key(row);
+    const group = grouped.get(id);
+    if (group) group.push(row);
+    else grouped.set(id, [row]);
+  }
+  return grouped;
+}
+
 // Catalog, connection settings and journal need names and filters, not every
 // carton composition and production position. Keep this read in one transaction.
 export async function readDirectorySnapshot(store: SqlStore): Promise<Snapshot> {
@@ -209,8 +220,8 @@ export async function readWorkspaceSnapshot(
     plan: number;
     packed: number;
   }>(0)[0];
-  const contributions = rows<TeamRow & { positionId: string }>(3);
-  const boxItems = rows<CartonItem & { cartonId: string }>(9);
+  const contributions = groupBy(rows<TeamRow & { positionId: string }>(3), (row) => row.positionId);
+  const boxItems = groupBy(rows<CartonItem & { cartonId: string }>(9), (row) => row.cartonId);
   const shiftNorms = rows<{ data: string }>(10).map(
     (n) => JSON.parse(n.data) as ShiftNorm,
   );
@@ -276,13 +287,13 @@ export async function readWorkspaceSnapshot(
         ready: !!p.ready,
         sourceActive: !!p.sourceActive,
         storeNeedsReview: Boolean(p.storeNeedsReview),
-        team: contributions.filter((t) => t.positionId === p.id),
+        team: contributions.get(p.id) ?? [],
       };
     }),
     works: rows<Work>(4).map((w) => ({ ...w, canceled: !!w.canceled })),
     employees: rows<Employee>(5).map((e) => ({ ...e, active: !!e.active })),
     cartons: rows<CartonRow>(6).map((b) => {
-      const items = boxItems.filter((i) => i.cartonId === b.id);
+      const items = boxItems.get(b.id) ?? [];
       return {
         ...b,
         items,

@@ -208,7 +208,7 @@ export default {
           : catalogApi(request, store, db, actor, files, undefined, env.RITM_LOCAL_LAYOUT_CATALOG, routeReview);
       }
       if (principal.role==="service") return json({error:"Служебный маршрут не разрешён."},403);
-      const response = await api(request, db, actor, principal.role);
+      const response = await api(request, db, actor, principal.role, catalogFiles(env.BUCKET));
       if (
         ctx?.waitUntil &&
         (url.pathname === "/api/command" || url.pathname === "/api/revision")

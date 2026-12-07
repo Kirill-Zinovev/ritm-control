@@ -9,6 +9,7 @@ import {
 import { warehouseCity } from "../shared/warehouse-filter";
 import { validateWbCartonCodes, wbCodesForBoxes, type WbCartonCode } from "../shared/wb-shipment";
 import type { SqlStore, Statement } from "./database";
+import { hasExternalShipmentTable, marketplaceLabelClaim } from "./marketplace-label-claims";
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw Error(message);
@@ -307,28 +308,22 @@ export function marketplaceShipments(store: SqlStore, loadCartons: (ids: string[
       validateWbCartonCodes(entries, saved.boxes.length);
       codes = entries.map((entry) => entry.code);
       printCodes = entries.map((entry) => entry.printCode);
-      const [claimed] = await store.all<{ value: string }>(`
-        with candidate as (select upper(json_extract(value,'$.code')) code,json_extract(value,'$.printCode') qr from json_each(?))
-        select code.value from av2_exports e join json_each(e.payload,'$.codes') code
-        where e.kind='wb-labels' and e.dispatch_id<>? and (
-          upper(code.value) in (select code from candidate)
-          or json_extract(e.payload,'$.printCodes[' || code.key || ']') in (select qr from candidate where qr is not null)
-        ) limit 1`, [JSON.stringify(entries), dispatchId]);
-      check(!claimed, "ШК короба " + (claimed?.value ?? "") + " или его QR уже сохранялся в другой отгрузке WB.");
     } else {
       codes = payload.codes as string[];
       check(Array.isArray(codes) && codes.length > 0 && codes.length <= ozonGroupBoxLimit &&
         codes.every((code) => typeof code === "string" && isOzonCargoCode(code)) &&
         new Set(codes).size === codes.length, "Проверьте список уникальных штрихкодов Ozon.");
       check(codes.length === saved.boxes.length, "Количество штрихкодов и коробов должно совпадать.");
-      const [claimed] = await store.all<{ value: string }>(`
-        select code.value from av2_exports e join av2_dispatches d on d.id=e.dispatch_id
-        join json_each(e.payload,'$.codes') code
-        where e.kind='ozon-labels' and d.id<>? and d.state<>'canceled' and
-          e.id=(select x.id from av2_exports x where x.dispatch_id=d.id and x.kind='ozon-labels' order by x.rowid desc limit 1)
-          and code.value in (select value from json_each(?)) limit 1`, [dispatchId, JSON.stringify(codes)]);
-      check(!claimed, "Штрихкод " + (claimed?.value ?? "") + " уже связан с другой отгрузкой.");
     }
+    // The command revision guard rechecks this plan on any concurrent commit
+    // that saved label barcodes, including a confirmed external preparation.
+    const withExternal = await hasExternalShipmentTable(store, market);
+    const [claimed] = await store.all<{ code: string }>(marketplaceLabelClaim(market, "internal", withExternal), [
+      JSON.stringify(codes.map((code, index) => ({ code, printCode: printCodes?.[index] ?? null }))), dispatchId,
+    ]);
+    if (claimed) throw Error(market === "WB"
+      ? `ШК короба ${claimed.code} или его QR уже сохранялся в другой отгрузке WB.`
+      : `Штрихкод ${claimed.code} уже связан с другой отгрузкой.`);
 
     const current = new Map((await loadCartons(saved.boxes.map((box) => box.id))).map((box) => [box.id, box]));
     const boxes = saved.boxes.map(({ id }) => {

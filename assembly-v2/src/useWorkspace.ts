@@ -159,6 +159,7 @@ export function useWorkspace(view = "all") {
       action: string,
       payload: Record<string, unknown>,
       message: string,
+      receiptOnly = false,
     ) => {
       if (busyRef.current)
         throw new Error("Дождитесь сохранения предыдущей записи.");
@@ -170,6 +171,7 @@ export function useWorkspace(view = "all") {
       setError("");
       generation.current++;
       const signature = JSON.stringify({ action, payload });
+      let refreshingReceipt = false;
       if (pendingCommand.current?.signature !== signature)
         pendingCommand.current = {
           signature,
@@ -183,9 +185,11 @@ export function useWorkspace(view = "all") {
       try {
         pendingCommand.current.command.cartonScope = cartonScopeRef.current;
         pendingCommand.current.command.directions = directionsRef.current;
+        pendingCommand.current.command.receiptOnly = receiptOnly;
         const data = await request<{
           result: Record<string, unknown>;
           state: Snapshot | null;
+          receiptOnly?: boolean;
         }>("/api/command", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -201,7 +205,13 @@ export function useWorkspace(view = "all") {
           supplyRef.current = data.result.supplyId;
           setSupplyId(data.result.supplyId);
         }
-        if (!data.state) {
+        if (data.receiptOnly) {
+          refreshingReceipt = true;
+          void refresh().finally(() => {
+            busyRef.current = false;
+            setBusy(false);
+          });
+        } else if (!data.state) {
           setError("Запись сохранена. Не удалось обновить данные на экране.");
           void refresh();
         }
@@ -211,8 +221,10 @@ export function useWorkspace(view = "all") {
         setError(text);
         throw new Error(text);
       } finally {
-        busyRef.current = false;
-        setBusy(false);
+        if (!refreshingReceipt) {
+          busyRef.current = false;
+          setBusy(false);
+        }
       }
     },
     [refresh],

@@ -171,6 +171,7 @@ export interface SupplyImport extends Scope {
 }
 export interface Command {
   directions?: boolean;
+  receiptOnly?: boolean;
   cartonScope?: "supply" | "all" | "directory";
   action: string;
   payload: Record<string, unknown>;
