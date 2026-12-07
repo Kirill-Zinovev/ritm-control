@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed } from "../runtime/current-supply.mjs";
+import { appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed, readConfirmedCurrentPrintingMove } from "../runtime/current-supply.mjs";
 import { stageFeed } from "../runtime/staff-runtime.mjs";
 
 const shipmentId = "RITM-SUPPLY-35ab4247-de2c-420d-8a0c-cd8ddd5cae12";
@@ -147,4 +147,100 @@ test("Printing import retries retain live progress and fail closed on an identit
   assert.equal(db.prepare("SELECT COUNT(*) n FROM printing_supplies").get().n, 2);
   db.prepare("INSERT INTO printing_supplies VALUES (?,?,?)").run("duplicate-fixture-source:77", title.toLocaleLowerCase("ru"), "box");
   assert.throws(() => importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: assert.fail }), /под другим ID/);
+});
+
+test("startup recognizes only exact confirmed Printing moves inside the seeded shipment", async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), "ritm-current-supply-route-"));
+  const dbFile = path.join(dir, "printing.sqlite");
+  const db = new DatabaseSync(dbFile);
+  t.after(async () => {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  db.exec(`
+    CREATE TABLE printing_supplies(id TEXT PRIMARY KEY, name TEXT, department TEXT, kind TEXT, market TEXT);
+    CREATE TABLE printing_positions(supply_id TEXT, row_id TEXT, payload TEXT, plan INTEGER, printed INTEGER,
+      stock_archived INTEGER DEFAULT 0, revision INTEGER DEFAULT 0, PRIMARY KEY(supply_id,row_id));
+    CREATE TABLE printing_route_receipts(operation_id TEXT PRIMARY KEY, fingerprint TEXT, recorded_at TEXT, source_supply_id TEXT,
+      source_row_id TEXT, source_payload TEXT, target_supply_id TEXT, target_row_id TEXT);
+    CREATE TABLE printing_route_cancellations(operation_id TEXT PRIMARY KEY);
+  `);
+  const sourceId = "fixture-printing-roll-source:43";
+  const source = {
+    id: "43::stock-source-move-row:9", rawUid: "stock-source-move-row", row: 9,
+    article: "AB0001.A0002", plan: 18, machine: "2-GO", extension: "CBI",
+  };
+  const draft = payload();
+  draft.assembly.positions.push({
+    positionId: shipmentId + "|uid:" + source.rawUid + "|" + source.article,
+    sku: source.article, quantity: source.plan, sourceId: "roll-printing", sheetId: 43, row: source.row, rawUid: source.rawUid,
+  });
+  draft.printing.push({
+    supply: { ...draft.printing[0].supply, id: sourceId, department: "roll" }, rows: [source],
+  });
+  const seed = parse(draft);
+  const operationId = "7f5675ff-3cb4-4a43-813e-084a2d704db3";
+  const recordedAt = "2026-12-07T10:27:32.895Z";
+  const targetUid = `ritm-${operationId}-1`;
+  const target = {
+    id: `42::${targetUid}:12`, rawUid: targetUid, article: source.article,
+    plan: source.plan, machine: "XEROX", extension: "X",
+  };
+  const original = {
+    row_id: source.id, payload: JSON.stringify(source), plan: source.plan,
+    printed: 0, cut: 0, revision: 0, stock_archived: 0,
+  };
+  const addPosition = (supplyId, position, archived = 0) => {
+    db.prepare("INSERT INTO printing_positions(supply_id,row_id,payload,plan,printed,stock_archived) VALUES (?,?,?,?,?,?)")
+      .run(supplyId, position.id, JSON.stringify(position), position.plan, 0, archived);
+  };
+  const addReceipt = ({ op = operationId, from = original, toPart = id, toRow = target.id } = {}) => {
+    db.prepare("INSERT INTO printing_route_receipts VALUES (?,?,?,?,?,?,?,?)")
+      .run(op, "a".repeat(64), recordedAt, sourceId, source.id, JSON.stringify(from), toPart, toRow);
+  };
+  const verify = () => importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: assert.fail });
+  const reset = () => {
+    db.exec("DELETE FROM printing_route_receipts; DELETE FROM printing_route_cancellations; DELETE FROM printing_positions; DELETE FROM printing_supplies;");
+    const insert = db.prepare("INSERT INTO printing_supplies VALUES (?,?,?,'supply','OZON')");
+    insert.run(id, title, "box");
+    insert.run(sourceId, title, "roll");
+    addPosition(id, row);
+    addPosition(id, target);
+    addReceipt();
+  };
+
+  reset();
+  assert.deepEqual(verify(), []);
+  assert.deepEqual(readConfirmedCurrentPrintingMove({ dbFile, seed, operationId }), {
+    operationId, recordedAt,
+    source: { supplyId: sourceId, rowId: source.id, rawUid: source.rawUid, article: source.article, plan: source.plan },
+    target: { department: "box", supplyId: id, rowId: target.id, row: { ...target, row: 12 } },
+  });
+  assert.equal(readConfirmedCurrentPrintingMove({ dbFile, seed, operationId: shipmentId.slice(12) }), null);
+  db.prepare("UPDATE printing_positions SET printed = 6, revision = 2 WHERE row_id=?").run(target.id);
+  assert.deepEqual(verify(), []);
+  assert.equal(db.prepare("SELECT printed FROM printing_positions WHERE row_id=?").get(target.id).printed, 6);
+
+  addPosition(sourceId, source, 1);
+  assert.deepEqual(verify(), []);
+  db.prepare("UPDATE printing_positions SET stock_archived=0 WHERE row_id=?").run(source.id);
+  assert.throws(verify, /отличается от среза/);
+
+  for (const corrupt of [
+    () => db.exec("DELETE FROM printing_route_receipts"),
+    () => db.exec("UPDATE printing_route_receipts SET recorded_at='wrong-date'"),
+    () => db.prepare("INSERT INTO printing_route_cancellations VALUES (?)").run(operationId),
+    () => addReceipt({ op: "6f5675ff-3cb4-4a43-813e-084a2d704db3" }),
+    () => db.prepare("UPDATE printing_route_receipts SET source_payload=?").run(JSON.stringify({ ...original, plan: 19 })),
+    () => db.prepare("UPDATE printing_route_receipts SET target_supply_id=?").run("unrelated-fixture-supply:44"),
+    () => db.prepare("UPDATE printing_positions SET plan=19 WHERE row_id=?").run(target.id),
+    () => db.prepare("UPDATE printing_positions SET payload=? WHERE row_id=?").run(JSON.stringify({ ...target, rawUid: "foreign" }), target.id),
+    () => db.prepare("DELETE FROM printing_positions WHERE row_id=?").run(target.id),
+    () => db.prepare("DELETE FROM printing_supplies WHERE id=?").run(sourceId),
+    () => addPosition(id, { ...target, id: "42::unrelated:13" }),
+  ]) {
+    reset();
+    corrupt();
+    assert.throws(verify, /отличается от среза/);
+  }
 });

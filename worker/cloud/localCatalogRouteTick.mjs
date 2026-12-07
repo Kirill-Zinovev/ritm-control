@@ -5,6 +5,7 @@ import { machineDepartment } from "../../agent/productionSupplies.js";
 import { catalogRouteSource, planLocalCatalogRoute } from "./localCatalogRoutePlan.mjs";
 import { localCatalogRouteKind, projectLocalCatalogRoutes } from "./localCatalogRouteProjection.mjs";
 import { localProductionSource } from "./localProduction.js";
+import { followLayoutCatalogChanges } from "./localLayoutWorkflow.js";
 import { runLocalStockRoutes } from "./localStocks.js";
 
 const startKey = "localCatalogRouteStartedAt";
@@ -173,8 +174,10 @@ async function runSupplyCatalogRoutes(bindings, store, {
 
     const cursor = replay?.previousCursor ?? scope.meta(cursorKey) ?? null;
     const page = await readPage(bindings, cursor, fetcher);
-    const changes = page.changes.filter(change => Date.parse(change.createdAt) >= started && (change.routeConfirmation || departmentChanged(change)) &&
+    const recent = page.changes.filter(change => Date.parse(change.createdAt) >= started &&
       (!replay || change.id === replay.auditId));
+    if (!replay && !dryRun) await followLayoutCatalogChanges(bindings, recent, fetcher, readCatalog);
+    const changes = recent.filter(change => change.routeConfirmation || departmentChanged(change));
     if (!changes.length) {
       for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
       if (replay) return replayBlocked("catalog_route_changed");

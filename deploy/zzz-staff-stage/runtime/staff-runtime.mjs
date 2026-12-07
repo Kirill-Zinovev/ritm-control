@@ -1,11 +1,14 @@
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync } from "node:crypto";
-import { lstat, mkdtemp, readFile, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { staffMedia } from "./staff-media.mjs";
-import { appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed } from "./current-supply.mjs";
+import {
+  appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed,
+  projectSupplementalAssemblyRoute, readConfirmedCurrentPrintingMove,
+} from "./current-supply.mjs";
 import { pathToFileURL } from "node:url";
 
 // The pinned clients sign requests to these canonical origins. They are virtual
@@ -31,6 +34,20 @@ const bitrixMethods = new Set([
 ]);
 const hexKey = /^[a-f0-9]{64}$/;
 const sha = value => createHash("sha256").update(value).digest("hex");
+const importedRepair = Object.freeze({
+  article: "AD0003.A6031",
+  title: "OZON Москва 2й магазин (30.11.26)",
+  shipmentId: "RITM-SUPPLY-d858260e-df2f-4ca4-b436-adb3545d3ea8",
+  sourceSupplyId: "1hojhKS4Av_yy5sUMJcsoeJ_MQRU3V5g9P-fP61PO6Cs:197466289",
+  sourceRowId: "197466289::ritm-d858260e-df2f-4ca4-b436-adb3545d3ea8-28:32",
+  externalId: "RITM-SUPPLY-d858260e-df2f-4ca4-b436-adb3545d3ea8|uid:ritm-d858260e-df2f-4ca4-b436-adb3545d3ea8-28|AD0003.A6031",
+  operationId: "5266753b-8c8a-4f5c-90fc-ef63e8a4c295",
+  market: "OZON",
+  store: "2",
+  plan: 18,
+  sheetsPerUnit: 5,
+  xeroxMultiple: 6,
+});
 const hmac = (key, value) => createHmac("sha256", key).update(value).digest("hex");
 const canonical = value => String(value ?? "").trim().normalize("NFC").toLocaleUpperCase("ru-RU");
 const supplyId = /^RITM-SUPPLY-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -745,9 +762,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         "SELECT origin_shipment_id AS id FROM av2_supplies WHERE origin_shipment_id=? UNION SELECT shipment_id AS id FROM av2_ritm_links WHERE shipment_id=? LIMIT 1")
         .bind(currentSupply.assembly.shipmentId, currentSupply.assembly.shipmentId).all() : { results: [] };
       phase = "projection";
-      const live = stageFeed(feed, results.map(r => r.id), activatedAt, retired, {
+      const current = stageFeed(feed, results.map(r => r.id), activatedAt, retired, {
         currentSupply, knownShipmentIds: known.results.map(r => r.id),
       });
+      const live = await reconcileImportedAssemblyFeed(current);
       const payload = JSON.stringify(live);
       const etag = '"' + sha(payload) + '"';
       if (assemblyFeedFailure) {
@@ -798,6 +816,232 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     const res = await fetchWorker("assembly", new Request(assemblyOrigin + route, { method: "POST", headers, body }));
     if (!res.ok) { await res.body?.cancel(); throw new Error(route + ": HTTP " + res.status); }
     return res.json();
+  }
+
+  const repairJournal = path.join(stageRoot, "catalog-route-ad0003.json");
+  let importedProjectionUnavailable = false;
+  const repairProof = async externalId => assemblyService("/api/ritm/catalog-route-probe",
+    JSON.stringify({ shipmentId: importedRepair.shipmentId, externalId }));
+
+  function repairParts() {
+    const approval = importedRepair;
+    const original = currentSupply?.assembly;
+    if (original?.shipmentId !== approval.shipmentId || original.title !== approval.title ||
+        original.market !== approval.market) return null;
+    const from = currentSupply.printing.find(part => part.supply.department === "roll" && part.supply.id === approval.sourceSupplyId);
+    const to = currentSupply.printing.find(part => part.supply.department === "box");
+    const position = original.positions.find(row => row.positionId === approval.externalId);
+    if (!from?.rows.some(row => row.id === approval.sourceRowId && row.article === approval.article && row.plan === approval.plan) ||
+        !to || position?.sku !== approval.article || position.quantity !== approval.plan)
+      return null;
+    return { from, to };
+  }
+
+  async function preparedRepair(parts) {
+    let raw;
+    try { raw = await readFile(repairJournal, "utf8"); }
+    catch (error) { if (error.code === "ENOENT") return null; throw error; }
+    const { intent, backupName } = JSON.parse(raw);
+    const approval = importedRepair;
+    const target = intent?.target;
+    const row = target?.row;
+    const uid = "ritm-" + approval.operationId + "-1";
+    const sheet = parts?.to.supply.id.split(":").at(-1);
+    required(parts && /^imported-print-route-backup-[a-zA-Z0-9]+$/.test(backupName) &&
+      intent?.shipmentName === approval.title && intent.market === approval.market &&
+      intent.operationId === approval.operationId && intent.reviewedPlan === approval.plan &&
+      intent.source?.supplyId === approval.sourceSupplyId && intent.source.rowId === approval.sourceRowId &&
+      intent.source.department === "roll" && intent.source.article === approval.article &&
+      intent.source.plan === approval.plan && intent.source.machine === "2-GO" && intent.source.extension === "CBI" &&
+      Number.isSafeInteger(intent.source.expectedRevision) && intent.source.expectedRevision >= 0 &&
+      target?.department === "box" && target.supplyId === parts.to.supply.id &&
+      row?.article === approval.article && row.plan === approval.plan && row.rawUid === uid &&
+      Number.isSafeInteger(row.row) && row.row >= 5 && row.id === [sheet, "", uid, row.row].join(":") &&
+      row.catalogStore === approval.store && row.extension === "X" && row.machine === "XEROX" &&
+      row.sheetsInProduct === approval.sheetsPerUnit && row.multiplicity === approval.xeroxMultiple,
+      "Не подтверждена сохранённая операция с импортированной поставкой.");
+    return { intent, backupName };
+  }
+
+  function provedRepairPosition(proof, externalId) {
+    const approval = importedRepair;
+    const position = proof?.position;
+    return proof?.matched === true && position?.supplyId === approval.shipmentId && position.positionId === externalId &&
+      position.sku === approval.article && position.market === approval.market && position.store === approval.store &&
+      position.plan === approval.plan && position.supplyActive === true;
+  }
+
+  async function projectRepairFeed(feed, intent, receipt, appliedAt) {
+    const approval = importedRepair;
+    const link = await assemblyDb.prepare("SELECT payload,source_revision AS sourceRevision FROM av2_ritm_links WHERE shipment_id=?")
+      .bind(approval.shipmentId).first();
+    required(link, "Сборка не подтвердила состав импортированной поставки.");
+    return projectSupplementalAssemblyRoute(feed, {
+      sourceSupply: JSON.parse(link.payload), sourceRevision: link.sourceRevision, shipmentId: approval.shipmentId,
+      externalId: approval.externalId, intent, receipt, appliedAt, store: approval.store,
+    });
+  }
+
+  function confirmedRepairMove(intent) {
+    const approvedMove = readConfirmedCurrentPrintingMove({
+      dbFile: filenames.printing, seed: currentSupply, operationId: intent.operationId,
+    });
+    required(approvedMove && approvedMove.target.supplyId === intent.target.supplyId &&
+      approvedMove.target.rowId === intent.target.row.id && approvedMove.target.row.machine === "XEROX" &&
+      approvedMove.target.row.extension === "X" && approvedMove.target.row.plan === importedRepair.plan &&
+      approvedMove.target.row.multiplicity === importedRepair.xeroxMultiple &&
+      approvedMove.target.row.sheetsInProduct === importedRepair.sheetsPerUnit, "Не подтверждена новая строка Xerox.");
+    return approvedMove;
+  }
+
+  async function reconcileImportedAssemblyFeed(feed) {
+    if (!printingRoute || !feed.activeShipmentIds.includes(importedRepair.shipmentId)) return feed;
+    try {
+      const repair = await preparedRepair(repairParts());
+      if (!repair) return feed;
+      const { intent } = repair;
+      const receipt = printingRoute.readPrintingRouteReceipt({ dbFile: filenames.printing, intent });
+      if (!receipt || !["applied", "already-applied"].includes(receipt.status)) return feed;
+      const move = confirmedRepairMove(intent);
+      const projected = await projectRepairFeed(feed, intent, receipt, Date.parse(move.recordedAt));
+      importedProjectionUnavailable = false;
+      return projected;
+    } catch {
+      if (!importedProjectionUnavailable)
+        console.warn("Сборка ещё не подтвердила состав для переноса AD0003.A6031. Сверка повторится.");
+      importedProjectionUnavailable = true;
+      return feed;
+    }
+  }
+
+  async function checkRepairProjection(intent) {
+    const at = Date.now();
+    const feed = { activeShipmentIds: [importedRepair.shipmentId], supplies: [], sourceRevision: at, sourceAt: new Date(at).toISOString() };
+    const proposed = { operationId: intent.operationId, targetRowId: intent.target.row.id, status: "applied" };
+    const result = await projectRepairFeed(feed, intent, proposed, at);
+    required(result.supplies.length === 1, "Не удалось проверить замену строки в составе Сборки.");
+  }
+
+  async function repairBackup() {
+    const folder = await mkdtemp(path.join(stageRoot, "imported-print-route-backup-"));
+    for (const [name, filename] of Object.entries(filenames)) {
+      const destination = path.join(folder, name + ".sqlite");
+      const source = new DatabaseSync(filename, { readOnly: true, timeout: 5000 });
+      try { await backup(source, destination); }
+      finally { source.close(); }
+      const saved = new DatabaseSync(destination, { readOnly: true });
+      try { required(saved.prepare("PRAGMA quick_check").get()?.quick_check === "ok", "Не подтверждена копия базы."); }
+      finally { saved.close(); }
+    }
+    return path.basename(folder);
+  }
+
+  async function prepareImportedRepair(parts) {
+    const approval = importedRepair;
+    const [catalog, oldPosition, targets, old] = await Promise.all([
+      assemblyService("/api/ritm/production-catalog", JSON.stringify({
+        market: approval.market, articles: [approval.article], includeProductDetails: true,
+      })),
+      repairProof(approval.externalId),
+      printingDb.prepare(`SELECT p.row_id AS rowId,json_extract(p.payload,'$.article') AS article
+        FROM printing_positions p JOIN printing_supplies s ON p.supply_id=s.id
+        WHERE s.id=? AND s.kind='supply' AND s.retired=0 AND s.status='open' AND s.department='box' AND s.market=? AND s.name=?`)
+        .bind(parts.to.supply.id, approval.market, approval.title).all(),
+      printingDb.prepare("SELECT payload FROM printing_positions WHERE supply_id=? AND row_id=? AND stock_archived=0")
+        .bind(approval.sourceSupplyId, approval.sourceRowId).first(),
+    ]);
+    const entries = catalog.entries?.filter(row => normalizeRepairSku(row.article) === approval.article && row.store === approval.store) ?? [];
+    const [entry] = entries;
+    required(catalog.ok === true && entries.length === 1 && entry.machine === "XEROX" && entry.printExtension === "X" &&
+      Number(entry.sheetsPerUnit) === approval.sheetsPerUnit && Number(entry.xeroxMultiplicity) === approval.xeroxMultiple,
+      "Справочник изменился после подтверждения.");
+    required(provedRepairPosition(oldPosition, approval.externalId) && oldPosition.safe && !oldPosition.hold &&
+      oldPosition.hasWork === false, "Сборка не подтвердила свободную позицию.");
+    const source = printingRoute.inspectPrintingRouteSource({ dbFile: filenames.printing,
+      source: { supplyId: approval.sourceSupplyId, rowId: approval.sourceRowId } });
+    required(old?.payload && source?.article === approval.article && source.plan === approval.plan &&
+      source.machine === "2-GO" && source.extension === "CBI" && source.hasWork === false,
+      "Рулонная печать не подтвердила исходную позицию без работы.");
+    required(targets.results.length > 0 && !targets.results.some(row => normalizeRepairSku(row.article) === approval.article),
+      "Бокс той же поставки уже содержит артикул или недоступен.");
+    const sheet = parts.to.supply.id.split(":").at(-1);
+    const targetIds = new Set(targets.results.map(item => item.rowId));
+    required(targetIds.size === parts.to.rows.length && parts.to.rows.every(item => targetIds.has(item.id)),
+      "Не подтверждены номера позиций в Боксе.");
+    const row = Math.max(...parts.to.rows.map(item => item.row)) + 1;
+    const uid = "ritm-" + approval.operationId + "-1";
+    const previous = JSON.parse(old.payload);
+    const size = entry.size || previous.size || "";
+    const [width, height] = size.split(/[xх×]/iu).map(value => Number(value.replace(",", ".")) / 100);
+    const areaPerPiece = width > 0 && height > 0 ? width * height * approval.sheetsPerUnit : null;
+    const intent = {
+      operationId: approval.operationId, shipmentName: approval.title, market: approval.market, reviewedPlan: approval.plan,
+      source: { supplyId: approval.sourceSupplyId, rowId: approval.sourceRowId, department: "roll",
+        article: approval.article, plan: approval.plan, machine: source.machine, extension: source.extension,
+        expectedRevision: source.expectedRevision },
+      target: { supplyId: parts.to.supply.id, department: "box", row: {
+        id: [sheet, "", uid, row].join(":"), rawUid: uid, row, article: approval.article, plan: approval.plan,
+        name: entry.name || previous.name || "", photo: previous.photo || "", size, areaPerPiece,
+        catalogStore: approval.store, machine: "XEROX", extension: "X", layout: "unknown",
+        sheetsInProduct: approval.sheetsPerUnit, multiplicity: approval.xeroxMultiple,
+      } },
+    };
+    await checkRepairProjection(intent);
+    const backupName = await repairBackup();
+    await writeFile(repairJournal, JSON.stringify({ intent, backupName }), { flag: "wx" });
+    return { intent, backupName };
+  }
+
+  function normalizeRepairSku(sku) {
+    return typeof sku === "string" ? sku.trim().toUpperCase().replace(/\(OZ\)$/u, "") : "";
+  }
+
+  function repairHold(action, requireInactive) {
+    return assemblyService("/api/ritm/catalog-route-hold", JSON.stringify({
+      shipmentId: importedRepair.shipmentId, externalId: importedRepair.externalId,
+      moveId: importedRepair.operationId, action, ...(requireInactive && { requireInactive }),
+    }));
+  }
+
+  async function repairImportedCatalogRoute() {
+    if (closed || !printingRoute) return { status: "repair-unavailable" };
+    const parts = repairParts();
+    if (!parts) return { status: "unconfirmed-imported-supply" };
+    const approval = importedRepair;
+    const { intent, backupName } = await preparedRepair(parts) ?? await prepareImportedRepair(parts);
+    let receipt = printingRoute.readPrintingRouteReceipt({ dbFile: filenames.printing, intent });
+    if (!receipt) {
+      await checkRepairProjection(intent);
+      const position = await repairProof(approval.externalId);
+      required(provedRepairPosition(position, approval.externalId) && position.safe &&
+        (!position.hold || position.hold.moveId === approval.operationId), "Исходная позиция Сборки изменилась.");
+      const held = await repairHold("hold");
+      required(provedRepairPosition(held, approval.externalId) && held.hold?.moveId === approval.operationId &&
+        held.hold.state === "held" && held.position.ready === false, "Сборка не подтвердила блокировку позиции.");
+      receipt = printingRoute.applyPrintingRoute({ dbFile: filenames.printing, intent });
+      if (!["applied", "already-applied"].includes(receipt.status)) {
+        await repairHold("release");
+        return { status: receipt.status, backup: backupName };
+      }
+    }
+    required(["applied", "already-applied"].includes(receipt.status) && receipt.targetRowId === intent.target.row.id,
+      "Не подтверждена квитанция переноса Печати.");
+    confirmedRepairMove(intent);
+    if (running) await running;
+    const synchronized = await sync(true);
+    required(synchronized.assembly.status === "fulfilled" &&
+      ["synced", "already"].includes(synchronized.assembly.value.status), "Сборка ещё не приняла обновлённый состав.");
+    const targetExternal = approval.shipmentId + "|box:" + intent.target.supplyId.split(":").at(-1) +
+      "|uid:" + intent.target.row.rawUid + "|" + approval.article;
+    const [former, next] = await Promise.all([repairProof(approval.externalId), repairProof(targetExternal)]);
+    required(provedRepairPosition(former, approval.externalId) && former.position.active === false &&
+      provedRepairPosition(next, targetExternal) && next.position.active === true && next.position.department === "Бокс",
+      "Сборка ещё не подтвердила позицию в Боксе.");
+    const retired = await repairHold("release", true);
+    required(retired.hold?.state === "retired" && retired.hold.moveId === approval.operationId,
+      "Сборка не подтвердила архив исходной строки.");
+    return { status: receipt.status, article: approval.article, plan: approval.plan,
+      sourceRemoved: true, targetVerified: true, assemblyUpdated: true, backup: backupName };
   }
   const syncPrinting = createPrintingSync({ dbFile: filenames.printing, secret: keys.printing, activatedAt,
     fetcher: (url, init) => {
@@ -1091,7 +1335,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const stillActive=results.filter(row => row.active === 1 || row.visiblePositions === 1).length;
       return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
     }
-    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, ownerPinConfigured, designerPinConfigured,
+    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, repairImportedCatalogRoute, ownerPinConfigured, designerPinConfigured,
       layoutApprovalRecipients, reviewerConfigured: Boolean(reviewerBootstrap), cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {

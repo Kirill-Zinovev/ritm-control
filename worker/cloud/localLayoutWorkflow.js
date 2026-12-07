@@ -11,7 +11,8 @@ import { handoffLayoutBatch } from "./layoutBatchReview.js";
 import { drainLayoutIntake } from "./layoutIntakeQueue.js";
 import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, keepsStandaloneLayoutCode, layoutPair } from "./layout-workflow-store.js";
 import {
-  applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
+  applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, followLayoutCatalogCode,
+  installLayoutWorkflow, importLayoutRegistry,
   lookupApprovedLayouts, readLayoutWorkflow, registerApprovedLayout, takeLayoutTask,
 } from "./layout-workflow.js";
 
@@ -172,13 +173,13 @@ function standalonePair(input) {
   return pair;
 }
 
-async function catalogExtensionsFor(bindings, articles, fetcher, options) {
+async function catalogExtensionsFor(bindings, articles, fetcher, options, readCatalog = readAssemblyProductionCatalog) {
   const keys = [...new Set(articles)];
   const catalog = new Map();
   for (let offset = 0; offset < keys.length; offset += 500) {
     const batch = keys.slice(offset, offset + 500);
     const markets = await Promise.all(["OZON", "WB"].map(market =>
-      readAssemblyProductionCatalog(bindings, market, batch, fetcher, options)));
+      readCatalog(bindings, market, batch, fetcher, options)));
     for (const entry of markets.flat()) {
       const article = canonical(entry.article);
       const extensions = catalog.get(article) || new Set();
@@ -191,6 +192,24 @@ async function catalogExtensionsFor(bindings, articles, fetcher, options) {
 }
 
 const confirmedCatalogExtension = extensions => extensions?.size === 1 ? [...extensions][0] : "";
+
+export async function followLayoutCatalogChanges(bindings, changes, fetcher, readCatalog) {
+  if (!layoutWorkflowEnabled(bindings)) return;
+  const candidates = changes.flatMap(({ id, createdAt, before, after }) => {
+    const article = canonical(after.article).replace(/\s*\(OZ\)$/u, "");
+    const from = canonical(before.printExtension), to = canonical(after.printExtension);
+    if (!article || article.length > 120 || /[\\/<>:"|?*#]/u.test(article) ||
+        canonical(before.article) !== canonical(after.article) || from === to ||
+        !printExtensionPattern.test(from) || !printExtensionPattern.test(to)) return [];
+    return [{ requestId: idempotencyKey("catalog-layout-extension", id, article, from, to), article, from, to, changedAt: createdAt }];
+  });
+  if (!candidates.length) return;
+  const extensions = await catalogExtensionsFor(bindings, candidates.map(pair => pair.article), fetcher, { timeout: 2500 }, readCatalog);
+  for (const candidate of candidates) {
+    if (confirmedCatalogExtension(extensions.get(candidate.article)) === candidate.to)
+      await followLayoutCatalogCode(bindings, candidate);
+  }
+}
 
 async function handoffCatalogCodes(bindings, pairs, fetcher) {
   if (!assemblyV2Configured(bindings)) return new Map();

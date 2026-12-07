@@ -110,7 +110,7 @@ async function saveAssemblyLinks(stageRoot,collectorToken,managerToken) {
   await rename(temp,location);
 }
 
-async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay) {
+async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay,importedCatalogRepair) {
   const sync = await runtime.sync();
   const printing = sync.printing.status === "fulfilled" ? sync.printing.value : {};
   const printVerified = result => result?.status === "fulfilled" && result.value.deferred === false;
@@ -118,7 +118,7 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assem
   const assemblyArchive = await runtime.assemblyArchiveStatus().catch(() => ({ verified:false }));
   const started = {
     host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion, assemblyVersion,
-    catalogPhotoCache:runtime.photoCacheInfo, catalogPhotos, imported, assemblyArchive, catalogRouteReplay,
+    catalogPhotoCache:runtime.photoCacheInfo, catalogPhotos, imported, assemblyArchive, catalogRouteReplay, importedCatalogRepair,
     layoutApprovalRecipients:runtime.layoutApprovalRecipients,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
       cutterConfigured:runtime.cutterConfigured,layoutDesignerConfigured:runtime.designerPinConfigured,
@@ -164,6 +164,8 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   const release = await json(path.join(packageRoot,"staff-release.json"));
   const replayInput = process.env.RITM_LOCAL_CATALOG_REPLAY;
   delete process.env.RITM_LOCAL_CATALOG_REPLAY;
+  const importedRepairRequested = process.env.RITM_LOCAL_IMPORTED_ROUTE_REPAIR === "AD0003.A6031";
+  delete process.env.RITM_LOCAL_IMPORTED_ROUTE_REPAIR;
   const photoTargets = release.catalogPhotoChecks ?? [];
   assert.ok(Array.isArray(photoTargets) && photoTargets.length <= 10 && photoTargets.every(target =>
     typeof target?.sku === "string" && /^[a-z0-9._()-]{1,120}$/i.test(target.sku) &&
@@ -261,8 +263,22 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
         catalogRouteReplay = { status: "replay-check-failed" };
       }
     }
+    let importedCatalogRepair;
+    if (importedRepairRequested) {
+      try {
+        await runtime.sync();
+        importedCatalogRepair = await runtime.repairImportedCatalogRoute();
+      } catch {
+        importedCatalogRepair = { status: "repair-check-failed" };
+      }
+      if (importedCatalogRepair.assemblyUpdated === true) {
+        console.log("AD0003.A6031: перенос 18 шт. в Бокс подтверждён.");
+      } else {
+        console.log("AD0003.A6031: перенос ещё не подтверждён. Итог записан в отчёт запуска.");
+      }
+    }
     ready = true;
-    await recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay);
+    await recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay,importedCatalogRepair);
     console.log("Проверочный стенд запущен. Все операции сохраняются в отдельных копиях.");
     for (const [app,port] of Object.entries(ports)) console.log(`${names[app]}  https://zzz:${port}/`);
     if (!runtime.ownerPinConfigured) console.log("Вход владельца главного РИТМа требует исходного ключа проверки PIN. Менеджеры входят со своими данными из среза.");
