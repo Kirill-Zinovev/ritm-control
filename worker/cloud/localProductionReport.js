@@ -7,6 +7,35 @@ import { localStockPlanRevision, readLocalStockPlans } from "./localStocks.js";
 const partKey = (sourceId, documentId, sheetId) => JSON.stringify([sourceId, documentId, sheetId]);
 const reportRevision = (supply, stock, assembly, printing) =>
   `local:${supply || 0}:${stock ?? "unavailable"}:${assembly}:${printing ?? "unavailable"}`;
+const cachedAssemblyEvents = new WeakMap();
+const maxCachedEvents = 15_000;
+const eventCacheMs = 60_000;
+
+async function localReportAssemblyEvents(bindings, store) {
+  const binding = bindings.DB ?? store.db;
+  const stamp = await store.db.prepare(`SELECT
+    (SELECT count(*) FROM assembly_v2_work_events) AS count,
+    (SELECT hash FROM assembly_v2_work_events ORDER BY rowid DESC LIMIT 1) AS tail`).first();
+  if (!stamp || stamp.count > maxCachedEvents) return readAssemblyV2Events(store);
+  const now = store.now();
+  const cached = cachedAssemblyEvents.get(binding);
+  if (cached?.count === stamp.count && cached.tail === stamp.tail && cached.expiresAt > now)
+    return cached.events;
+
+  // The receiving journal is append-only. A cancellation or a repair is a
+  // separate event. The catalog and the resulting report still run fresh.
+  const entry = { ...stamp, expiresAt: now + eventCacheMs };
+  entry.events = readAssemblyV2Events(store).then(events => {
+    if (events.length !== stamp.count && cachedAssemblyEvents.get(binding) === entry)
+      cachedAssemblyEvents.delete(binding);
+    return events;
+  }, error => {
+    if (cachedAssemblyEvents.get(binding) === entry) cachedAssemblyEvents.delete(binding);
+    throw error;
+  });
+  cachedAssemblyEvents.set(binding, entry);
+  return entry.events;
+}
 
 export async function readLocalProductionReportRevision(bindings, store) {
   const [supply, stock, events, printing] = await Promise.all([
@@ -61,7 +90,7 @@ export async function localProductionReport(bindings, store, baseline, { fetcher
     }
   }
   const [measured, assemblyEvents] = await Promise.all([
-    includeArea ? recoverLocalPrintingArea(source, null, bindings, fetcher) : source, readAssemblyV2Events(store),
+    includeArea ? recoverLocalPrintingArea(source, null, bindings, fetcher) : source, localReportAssemblyEvents(bindings, store),
   ]);
   const production = await readLocalPrintingState(measured, bindings.RITM_LOCAL_PRINTING_STATE, { includeRevision });
   if (includeRevision) {

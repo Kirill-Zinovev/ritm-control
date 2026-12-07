@@ -470,7 +470,8 @@ export function withConfirmedBoxArchiveFacts(positions, facts, probe) {
   if (!Array.isArray(positions)) return positions;
   return positions.map(position => {
     if (position.department !== "box" || position.printed !== null || position.cut !== null ||
-        position.taken !== null || position.cutAvailable !== null) return position;
+        position.taken !== null || position.cutAvailable !== null ||
+        (position.revision !== undefined && position.revision !== 0)) return position;
     const archived = facts.get(boxArchiveKey(position));
     if (!archived || position.article !== archived.article || position.rawUid !== archived.rawUid ||
         position.plan !== archived.plan) return position;
@@ -481,6 +482,29 @@ export function withConfirmedBoxArchiveFacts(positions, facts, probe) {
       return { ...position, revision: current.expectedRevision, archiveHold: archived };
     } catch { return position; }
   });
+}
+
+export async function readPrintingStateSnapshot(db, request) {
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== "https://ritm-print-state.internal" ||
+      url.pathname !== "/snapshot" || url.search) return new Response(null, { status: 404 });
+  const maxPositions = 25_000;
+  const [imported, counters, rows] = await db.batch([
+    db.prepare("SELECT ready FROM printing_import WHERE singleton=1"),
+    db.prepare("SELECT COUNT(*) AS positions, COALESCE(SUM(revision),0) AS revisions FROM printing_positions"),
+    db.prepare(`
+      SELECT s.department, p.supply_id AS supplyId, p.row_id AS rowId,
+        json_extract(p.payload,'$.rawUid') AS rawUid, json_extract(p.payload,'$.article') AS article,
+        json_extract(p.payload,'$.taken') AS taken, p.plan, p.printed, p.cut,
+        p.cut_available AS cutAvailable, p.revision
+      FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
+      ORDER BY p.supply_id,p.row_id LIMIT ?
+    `).bind(maxPositions + 1),
+  ]);
+  if (imported.results?.[0]?.ready !== 1 || !counters.results?.[0] || rows.results.length > maxPositions)
+    return new Response(null, { status: 503 });
+  const { positions, revisions } = counters.results[0];
+  return Response.json({ revision: `${positions}:${revisions}`, positions: rows.results });
 }
 
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
@@ -942,9 +966,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const url = new URL(request.url);
       const areaAction = printingAreaPaths.get(url.pathname);
       if (url.origin !== "https://printing.internal" || (!areaAction && !printingRoutePaths.has(url.pathname))) {
-        const response = await readPrinting(request);
+        const response = url.pathname === "/snapshot"
+          ? await readPrintingStateSnapshot(printingDb, request)
+          : await readPrinting(request);
         if (!boxArchiveFacts || !printingRoute || !response.ok ||
-            url.origin !== "https://ritm-print-state.internal" || url.pathname !== "/positions") return response;
+            url.origin !== "https://ritm-print-state.internal" || !["/positions", "/snapshot"].includes(url.pathname)) return response;
         const data = await response.json();
         return Response.json({ ...data, positions: withConfirmedBoxArchiveFacts(data.positions, boxArchiveFacts, source =>
           printingRoute.inspectPrintingRouteSource({ dbFile: filenames.printing, source })) });

@@ -101,3 +101,17 @@
     flex: auto;
   }
 }
+.arkady-journal { padding: 18px 0; border-top: 1px solid var(--border, #e3eaf2); }
+.arkady-journal summary { cursor: pointer; font-weight: 650; }
+.arkady-journal-body { display: grid; justify-items: start; gap: 12px; padding-top: 13px; }
+.arkady-journal-body h3 { margin: 5px 0 0; }
+.arkady-journal-body ul { width: 100%; padding: 0; margin: 0; list-style: none; }
+.arkady-journal-body li {
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 9px 16px;
+  padding: 11px 0; border-top: 1px solid var(--border, #e3eaf2); overflow-wrap: anywhere;
+}
+.arkady-journal-body li .arkady-badge { display: inline-block; white-space: normal; }
+.arkady-journal-body li small:empty { display: none; }
+@media (max-width: 600px) {
+  .arkady-journal-body li { grid-template-columns: minmax(0, 1fr); }
+}

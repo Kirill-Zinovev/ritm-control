@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
-import { staffHandler } from "../gateway/proxy.mjs";
+import { gunzipSync } from "node:zlib";
+import { staffHandler, versionedClientAssets } from "../gateway/proxy.mjs";
 import { forwardPrintingLayouts, printingLayoutBlock } from "../runtime/staff-runtime.mjs";
 
 test("the Printing gate waives legacy layout status only for out-of-policy catalog rows", () => {
@@ -32,9 +33,9 @@ test("an explicitly disabled layout blocks new printing while started work can f
   assert.equal(printingLayoutBlock(row, { ...options, status: "approved" }), null);
 });
 
-async function openGateway(t,app,port,dispatch) {
+async function openGateway(t,app,port,dispatch,versionedAssets) {
   const host = "zzz:" + port;
-  const server = createServer(staffHandler({app,origin:"https://" + host,dispatch}));
+  const server = createServer(staffHandler({app,origin:"https://" + host,dispatch,versionedAssets}));
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -42,13 +43,61 @@ async function openGateway(t,app,port,dispatch) {
     return new Promise((resolve,reject) => {
       const req=request({hostname:"127.0.0.1",port:server.address().port,path:url,method,
         headers:{host,...headers}}, res => {
-        let body=""; res.setEncoding("utf8"); res.on("data",part => body+=part);
-        res.on("end",() => resolve({status:res.statusCode,headers:res.headers,body}));
+        const parts = [];
+        res.on("data",part => parts.push(part));
+        res.on("end",() => {
+          const bytes = Buffer.concat(parts);
+          resolve({status:res.statusCode,headers:res.headers,body:bytes.toString("utf8"),bytes});
+        });
       });
       req.on("error",reject); req.end(data);
     });
   };
 }
+
+test("the gateway compresses and caches only verified release scripts and styles", async t => {
+  const asset = "/assets/index-k6H8h_aZ.js";
+  const other = "/assets/unlisted-ABCD_123.js";
+  const hash = "b".repeat(64);
+  const body = "const menu = 'РИТМ';\n".repeat(200);
+  const release = { files: [
+    { path:"printing-app/client" + asset, sha256:hash },
+    { path:"printing-app/client/assets/banner-beta2026.png", sha256:hash },
+    { path:"client/assets/another-13sdfs5v.js", sha256:hash },
+    { path:"printing-app/client/assets/broken-ABCD1234.css", sha256:"not-a-hash" },
+  ] };
+  const assets = versionedClientAssets(release, "printing-app/client");
+  assert.deepEqual([...assets], [[asset,hash]]);
+  const call = await openGateway(t,"printing",8673,async (_app,req) => {
+    if (new URL(req.url).pathname === "/") return new Response("<html></html>", {headers:{"content-type":"text/html"}});
+    const ranged = Boolean(req.headers.get("range"));
+    return new Response(req.method !== "HEAD" ? body : null,
+      {status:ranged ? 206 : 200,headers:{"content-type":"text/javascript; charset=utf-8"}});
+  },assets);
+  const zipped = await call(asset,"GET",{"accept-encoding":"br, gzip"});
+  assert.equal(zipped.status,200);
+  assert.match(zipped.headers["cache-control"],/immutable/);
+  assert.equal(zipped.headers["content-encoding"],"gzip");
+  assert.equal(zipped.headers.vary,"Accept-Encoding");
+  assert.equal(gunzipSync(zipped.bytes).toString(),body);
+  const unchanged = await call(asset,"GET",{"accept-encoding":"gzip","if-none-match":zipped.headers.etag});
+  assert.equal(unchanged.status,304);
+  assert.equal(unchanged.body,"");
+  const identity = await call(asset,"GET",{"accept-encoding":"gzip;q=0,*;q=1","if-none-match":zipped.headers.etag});
+  assert.equal(identity.status,200);
+  assert.equal(identity.headers["content-encoding"],undefined);
+  assert.notEqual(identity.headers.etag,zipped.headers.etag);
+  assert.equal(identity.body,body);
+  const head = await call(asset,"HEAD",{"accept-encoding":"gzip"});
+  assert.equal(head.headers["content-encoding"],"gzip");
+  assert.equal(head.headers.etag,zipped.headers.etag);
+  assert.equal(head.bytes.length,0);
+  for (const [path,headers] of [[other,{}],["/",{}],[asset + "?v=test",{}],[asset,{range:"bytes=0-9"}]]) {
+    const plain = await call(path,"GET",{"accept-encoding":"gzip",...headers});
+    assert.equal(plain.headers["cache-control"],"no-store");
+    assert.equal(plain.headers["content-encoding"],undefined);
+  }
+});
 
 test("the rehearsal uses separate browser sessions and forwards only local application calls", async t => {
   const seen = [];

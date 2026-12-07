@@ -22,11 +22,31 @@ const snapshot = { supplies: [order] };
 const report = { includeRevision: true };
 function service(positions, revisions = ["1:0", "1:0"]) {
   let probes = 0;
-  return { fetch: async url => new URL(url).pathname === "/positions"
-    ? Response.json({ positions })
-    : Response.json({ revision: revisions[probes++] }) };
+  return { fetch: async url => {
+    const path = new URL(url).pathname;
+    if (path === "/snapshot") return new Response(null, { status: 404 });
+    if (path === "/positions") return Response.json({ positions });
+    return Response.json({ revision: revisions[probes++] });
+  } };
 }
 const done = row => [row.printProgress, row.cutProgress, row.remainingPrint, row.productionTabComplete];
+
+test("the atomic path retains a verified archive hold without any separate revision probes", async () => {
+  const requested = [];
+  const atomic = (revision, status = 200) => ({ async fetch(url) {
+    requested.push(new URL(url).pathname);
+    return status === 200 ? Response.json({ positions: [native], revision }) : new Response(null, { status });
+  } });
+  const trusted = await readLocalPrintingState(snapshot, atomic("1:0"), report);
+  assert.deepEqual(done(trusted.supplies[0]), [24, 24, 0, true]);
+  assert.equal(trusted.localPrinting.revision, "1:0");
+  const invalid = await readLocalPrintingState(snapshot, atomic("unconfirmed"), report);
+  assert.deepEqual(done(invalid.supplies[0]), [null, null, null, false]);
+  assert.equal(invalid.localPrinting.revision, null);
+  const offline = await readLocalPrintingState(snapshot, atomic(null, 503), report);
+  assert.equal(offline.localPrinting.state, "unavailable");
+  assert.deepEqual(requested, ["/snapshot", "/snapshot", "/snapshot"]);
+});
 
 test("a stable production report recovers only the attested piece counts, preserving stored work and packing", async () => {
   const saved = structuredClone({ order, native });

@@ -270,7 +270,7 @@ export async function createLocalStocks(body, bindings, store, fetcher, manager)
     scope.meta(stateKey, state);
     scope.putOperation(additionKind, { id: body.operationId, hash, operation, manager, added, date: operation.updatedAt });
     if (bindings.RITM_LOCAL_LAYOUTS === "true") scope.putOperation("layout-intake", {
-      id: `stock:${body.operationId}`, sourceKind: "stock", sourceId: body.operationId, status: "pending",
+      id: `stock:${body.operationId}`, sourceKind: "stock", sourceId: body.operationId, sourceName: batchName, status: "pending",
     });
     scope.log("stock", `Локальные запасы. Добавлено позиций: ${added.length}.`, body.operationId);
     return { operation };

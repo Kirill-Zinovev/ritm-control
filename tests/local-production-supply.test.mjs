@@ -11,6 +11,7 @@ import { readLayoutEvents } from "../worker/cloud/layout-workflow.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { validateApi } from "../agent/adapters.js";
 import { localPrintingStateService } from "../scripts/local-printing-state-service.mjs";
+import { readPrintingStateSnapshot } from "../deploy/zzz-staff-stage/runtime/staff-runtime.mjs";
 import { bindings } from "./cloud-env.mjs";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
@@ -272,6 +273,7 @@ test("local stock requests keep their own plans and progress even when their art
   let positions = [];
   const RITM_LOCAL_PRINTING_STATE = {
     async fetch(url) {
+      if (url === "https://ritm-print-state.internal/snapshot") return new Response(null, { status: 404 });
       if (url === "https://ritm-print-state.internal/revision") return Response.json({ revision: `${positions.length}:0` });
       assert.equal(url, "https://ritm-print-state.internal/positions");
       return Response.json({ positions });
@@ -668,9 +670,13 @@ test("native Printing totals update the Main report after local create and corre
   `);
   const service = localPrintingStateService(async () => print);
   let correctDuringRead = false;
+  const printingRequests = [];
   const env = { RITM_LOCAL_PRINTING_STATE: { fetch: async url => {
-    const response = await service(new Request(url));
-    if (correctDuringRead && url.endsWith("/positions")) {
+    printingRequests.push(new URL(url).pathname);
+    const response = url.endsWith("/snapshot")
+      ? await readPrintingStateSnapshot(print, new Request(url))
+      : await service(new Request(url));
+    if (correctDuringRead && url.endsWith("/snapshot")) {
       correctDuringRead = false;
       print.db.prepare("UPDATE printing_positions SET cut=0,cut_available=18,revision=2").run();
     }
@@ -684,6 +690,7 @@ test("native Printing totals update the Main report after local create and corre
   }));
   const reportPath = "/api/printing?view=production-report";
   const initial = await read(reportPath);
+  assert.deepEqual(printingRequests, ["/snapshot"]);
   assert.equal(initial.localPrinting.state, "ready");
   assert.equal(initial.localPrinting.missing, 2);
   const [row] = initial.supplies;
@@ -700,6 +707,10 @@ test("native Printing totals update the Main report after local create and corre
   assert.equal(changed.productionRevision, before.revision);
   correctDuringRead = true;
   const overlapping = await read(reportPath);
+  assert.equal(overlapping.productionRevision, before.revision);
+  assert.equal(overlapping.supplies[0].cutProgress, 12);
+  assert.equal(overlapping.stale, changed.stale);
+  assert.equal(overlapping.refreshInProgress, undefined);
   const after = await read("/api/printing/revision");
   assert.notEqual(after.revision, before.revision);
   assert.notEqual(overlapping.productionRevision, after.revision);
@@ -713,6 +724,7 @@ test("native Printing totals update the Main report after local create and corre
   assert.equal(offline.supplies[0].printProgress, null);
   assert.equal((await read("/api/printing")).stale, false);
   assert.equal((await service(new Request("https://ritm-print-state.internal/positions", { method: "POST" }))).status, 404);
+  assert.equal((await readPrintingStateSnapshot(print, new Request("https://ritm-print-state.internal/snapshot?for=elsewhere"))).status, 404);
 });
 
 test("the report applies signed Assembly work to a new local shipment once on an empty journal baseline", async t => {

@@ -202,7 +202,7 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
       requestHash, supply, lines, result, manager,
     });
     if (bindings.RITM_LOCAL_LAYOUTS === "true") scope.putOperation("layout-intake", {
-      id: payload.operationId, sourceKind: "supply", sourceId: shipmentId, status: "pending",
+      id: payload.operationId, sourceKind: "supply", sourceId: shipmentId, sourceName: payload.name, status: "pending",
     });
     scope.meta("localProductionRevision", revision);
     if (payload.lockAfterCreate) {

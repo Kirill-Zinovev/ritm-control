@@ -4,7 +4,8 @@ import {
   ARKADY_COMPLETION_RECIPIENTS, bitrixConfigured, decryptBitrixConfig, encryptBitrixConfig, sendBitrixNotification,
 } from './bitrixNotifications.js';
 import { listBitrixRecipients, readBitrixRecipient } from './bitrixRecipients.js';
-import { designPeople, isDesignPerson } from './localLayoutWorkflow.js';
+import { designPeople, isDesignPerson, layoutWorkflowEnabled } from './localLayoutWorkflow.js';
+import { readLayoutDeliveryJournal } from './layoutDeliveryJournal.js';
 import {
   cutReminderRecipients, cutReminderRecipientsKey, layoutApprovalRecipientsKey, layoutApprovalRecipientState,
   saveBitrixConfiguration, saveBitrixPreference, saveLayoutApprovalRecipients,
@@ -228,6 +229,13 @@ async function readSettings(bindings, local) {
 
 export async function localBitrixSettings(request, bindings, store, { fetcher = fetch } = {}) {
   const local = localBitrixStore(store);
+  if (new URL(request.url).searchParams.get('view') === 'layout-journal') {
+    if (request.method !== 'GET')
+      throw new CloudError('method_not_allowed', 'Метод запроса не поддерживается.', 405);
+    if (!layoutWorkflowEnabled(bindings))
+      throw new CloudError('layouts_unavailable', 'Журнал макетов пока недоступен.', 503);
+    return readLayoutDeliveryJournal(bindings, store);
+  }
   if (request.method === 'GET') return readSettings(bindings, local);
   if (request.method !== 'POST') throw new CloudError('method_not_allowed', 'Метод запроса не поддерживается.', 405);
   const input = await readJson(request, 1024);

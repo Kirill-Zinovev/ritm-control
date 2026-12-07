@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
 
 const cookieNames = {
   main: ["__Host-ritm_session", "__Host-ritm_owner_session"],
@@ -14,6 +15,30 @@ const layoutAuthViews = new Set(["employee-session", "employee-sign-in", "employ
 const internalMain = /^\/api\/(?:assembly-v2|cloud|bridge|agent|machine-layout-photos)(?:\/|$)|^\/api\/(?:printing-workspace-(?:feed|write)|layout-workflow-internal)$/;
 const internalAssembly = /^\/api\/(?:ritm|backup|legacy|assembly-v2)(?:\/|$)|^\/api\/access\/link(?:\/|$)/;
 const policy = "default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob:; base-uri 'self'; form-action 'self'";
+
+export function versionedClientAssets(release, clientFolder = "client") {
+  const prefix = clientFolder + "/";
+  const assets = new Map();
+  for (const { path, sha256 } of release?.files ?? []) {
+    if (!path.startsWith(prefix) || !/^[a-f0-9]{64}$/u.test(sha256)) continue;
+    const url = "/" + path.slice(prefix.length);
+    if (/^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/u.test(url)) assets.set(url, sha256);
+  }
+  return assets;
+}
+
+function supportsGzip(value) {
+  const codings = new Map(value.toLowerCase().split(",").map(entry => {
+    const [encoding, options] = entry.trim().split(";");
+    const quality = !options ? 1 : Number(/^\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\s*$/u.exec(options)?.[1] ?? 0);
+    return [encoding.trim(), quality];
+  }));
+  return (codings.get("gzip") ?? codings.get("*") ?? 0) > 0;
+}
+
+function hasTag(value, tag) {
+  return value.split(",").some(entry => entry.trim() === "*" || entry.trim().replace(/^W\//u, "") === tag);
+}
 
 function externalCookie(app, native) {
   return "__Host-zzz-stage-" + app + "-" + native.slice("__Host-".length);
@@ -60,7 +85,7 @@ function error(res, status, message) {
   res.end(JSON.stringify({ok:false, message}));
 }
 
-export function staffHandler({app, origin, dispatch}) {
+export function staffHandler({app, origin, dispatch, versionedAssets = new Map()}) {
   const expected = new URL(origin);
   if (!Object.hasOwn(cookieNames, app) || app === "layouts" || expected.protocol !== "https:" || origin !== expected.origin) throw new Error("Invalid stage endpoint");
   return async (req, res) => {
@@ -86,6 +111,11 @@ export function staffHandler({app, origin, dispatch}) {
       }
       const headers = new Headers();
       for (const name of requestHeaders) if (typeof req.headers[name] === "string") headers.set(name, req.headers[name]);
+      const assetHash = read && !url.search && !headers.has("range") && versionedAssets.get(url.pathname);
+      if (assetHash) {
+        headers.delete("if-none-match");
+        headers.delete("if-modified-since");
+      }
       const designSession = app === "printing" && url.pathname === "/api/printing-layouts" &&
         url.searchParams.get("view") !== "status";
       const layoutAuth = designSession && layoutAuthViews.has(url.searchParams.get("view"));
@@ -118,6 +148,21 @@ export function staffHandler({app, origin, dispatch}) {
       }
       const set = responseCookies(layoutAuth ? "layouts" : app, upstream.headers);
       if (set.length) output["set-cookie"] = set;
+      const compressibleAsset = assetHash && upstream.status === 200 && !location &&
+        !upstream.headers.has("set-cookie") && !upstream.headers.has("content-encoding") &&
+        /^(?:text\/(?:css|javascript)|application\/javascript)(?:;|$)/iu.test(output["content-type"] ?? "");
+      if (compressibleAsset) {
+        const gzip = supportsGzip(req.headers["accept-encoding"] ?? "");
+        const tag = `"${assetHash}-${gzip ? "gzip" : "identity"}"`;
+        output["cache-control"] = "private, max-age=31536000, immutable";
+        output.vary = "Accept-Encoding";
+        output.etag = "W/" + tag;
+        if (hasTag(req.headers["if-none-match"] ?? "", tag)) {
+          await upstream.body?.cancel();
+          res.writeHead(304,output); res.end(); return;
+        }
+        if (gzip) output["content-encoding"] = "gzip";
+      }
       if (req.method === "HEAD" || !upstream.body) {res.writeHead(upstream.status,output); res.end(); return;}
       if (app === "main" && !url.pathname.startsWith("/api/") && output["content-type"]?.startsWith("text/html")) {
         const html = (await upstream.text())
@@ -126,7 +171,9 @@ export function staffHandler({app, origin, dispatch}) {
         res.writeHead(upstream.status,output); res.end(html); return;
       }
       res.writeHead(upstream.status, output);
-      await pipeline(Readable.fromWeb(upstream.body),res);
+      const stream = Readable.fromWeb(upstream.body);
+      if (output["content-encoding"] === "gzip") await pipeline(stream,createGzip(),res);
+      else await pipeline(stream,res);
     } catch (cause) {
       if (cause instanceof RangeError && cause.message === "body") {req.resume(); return error(res, 413, "Файл превышает допустимый размер.");}
       error(res, 503, "Приложение временно недоступно на проверочном сервере.");

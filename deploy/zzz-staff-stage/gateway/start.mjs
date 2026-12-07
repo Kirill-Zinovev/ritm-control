@@ -8,7 +8,7 @@ import path from "node:path";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { startStaffRuntime } from "../runtime/staff-runtime.mjs";
-import { staffHandler } from "./proxy.mjs";
+import { staffHandler, versionedClientAssets } from "./proxy.mjs";
 
 const stageIp = "192.168.0.35";
 const ports = { main: 8671, assembly: 8672, printing: 8673 };
@@ -189,13 +189,19 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   const servers = [];
   const assemblyManagerToken = assemblyVersion === "baseline" ? undefined :
     createHmac("sha256",service.assembly).update("zzz-staff-assembly-manager-link:v1").digest("hex");
+  const versionedAssets = {
+    main: versionedClientAssets(mainVersion !== "baseline" ? release.main : undefined),
+    assembly: versionedClientAssets(assemblyManagerToken ? release.assembly : undefined),
+    printing: versionedClientAssets(release.printing, "printing-app/client"),
+  };
   let runtime, ready = false, resolveStop;
   const stopped = new Promise(resolve => {resolveStop = resolve;});
   process.once("SIGINT",resolveStop);
   process.once("SIGTERM",resolveStop);
   try {
     for (const [app, port] of Object.entries(ports)) {
-      const handler = staffHandler({app,origin:`https://zzz:${port}`,dispatch:(...args) => runtime.dispatch(...args)});
+      const handler = staffHandler({app,origin:`https://zzz:${port}`,versionedAssets:versionedAssets[app],
+        dispatch:(...args) => runtime.dispatch(...args)});
       const listener = createServer({pfx,passphrase:passphrase.trim(),minVersion:"TLSv1.2",headersTimeout:20_000,requestTimeout:90_000}, (req,res) => {
         if (ready) return handler(req,res);
         res.writeHead(503,{"content-type":"application/json; charset=utf-8","retry-after":"5","cache-control":"no-store"});

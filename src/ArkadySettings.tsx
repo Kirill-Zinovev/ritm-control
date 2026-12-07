@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useCloudAuth } from './CloudAuth';
+import ArkadyLayoutJournal from './ArkadyLayoutJournal';
 import { Button, Notice } from './ui';
 import './arkadySettings.css';
 
@@ -390,6 +391,7 @@ export default function ArkadySettings() {
         </form>}
       </div>
       <div className="arkady-row"><div><h3>Состояние отправки</h3><p>Ожидают: {settings.pending} · Не подтверждены: {settings.uncertain}</p><small>Неподтверждённые сообщения автоматически не повторяются, чтобы избежать дублей.</small></div><Button onClick={() => void refresh()} disabled={busy}>Обновить</Button></div>
+      {localMode && <ArkadyLayoutJournal />}
       <div className="arkady-actions">
         <Button kind="primary" onClick={sendTest} disabled={busy || !settings.configured}>Отправить тест в личку Кириллу</Button>
         {localMode ? (settings.configured && !editingConnection && <Button onClick={() => openConnectionEditor('connection')} disabled={busy}>Изменить подключение</Button>) :

@@ -7,6 +7,7 @@ import { layoutApprovalRecipientsKey, layoutApprovalRecipientState } from "./bit
 import { ackLayoutEvent, lookupApprovedLayouts, readLayoutEvents, readLayoutWorkflow } from "./layout-workflow.js";
 import { isDesignExtension, isDesignSource } from "./layout-workflow-store.js";
 import { designPeople, isDesignPerson, layoutWorkflowEnabled, reconcileLayoutIntake } from "./localLayoutWorkflow.js";
+import { layoutNoticeDetails } from "./layoutDeliveryJournal.js";
 
 const text = (value, limit = 160) => String(value ?? "").replace(/[\[\]\u0000-\u0008\u000b-\u001f]/gu, "").slice(0, limit);
 const productionDepartments = ["box", "roll"];
@@ -95,10 +96,12 @@ async function sendApprovedLayouts(bindings, outbox, config, events, fetcher) {
     }
     const approvedRecipients = [...destinations.keys()];
     for (const [dialogId, audience] of destinations) {
-      const notice = layoutNotice({ ...event, departments: audience,
-        sources: approvedNoticeSources(event, approved, audience) });
+      const sources = approvedNoticeSources(event, approved, audience);
+      const notice = layoutNotice({ ...event, departments: audience, sources });
       const id = "layout:" + event.id + ":approved:" + dialogId;
-      const record = { id, departments: audience, department: audience[0], createdAt: event.createdAt };
+      const record = { id, departments: audience, department: audience[0], createdAt: event.createdAt,
+        layout: layoutNoticeDetails({ ...event, source: sources[0] }, audience),
+        sendingAt: new Date(outbox.now()).toISOString() };
       const reserved = await outbox.withScope(scope => {
         if (scope.meta("bitrixNotificationsEnabled") !== true) return "disabled";
         const current = layoutApprovalRecipientState(scope.meta(layoutApprovalRecipientsKey));
@@ -113,7 +116,7 @@ async function sendApprovedLayouts(bindings, outbox, config, events, fetcher) {
       const delivery = await sendBitrixLayoutNotice({ ...config, ASSETS: bindings.ASSETS }, dialogId, notice, fetcher,
         { approvedRecipients });
       await outbox.withScope(scope => scope.putOperation("bitrix-notification", {
-        ...record, ...delivery,
+        ...record, ...delivery, updatedAt: new Date(outbox.now()).toISOString(),
       }), { waitMs: 1200 });
       if (delivery.status === "sent") sent++;
     }
@@ -158,19 +161,19 @@ export async function sendLayoutNotifications(bindings, outbox, config, fetcher)
     if (!recipient) continue;
     const notice = layoutNotice(event);
     const id = "layout:" + event.id;
+    const record = { id, department: "roll", createdAt: event.createdAt, layout: layoutNoticeDetails(event, [role]),
+      sendingAt: new Date(outbox.now()).toISOString() };
     const reserved = await outbox.withScope(scope => {
       if (scope.meta("bitrixNotificationsEnabled") !== true) return "disabled";
       if (scope.operations.has("bitrix-notification:" + id)) return "reserved";
-      scope.putOperation("bitrix-notification", {
-        id, status: "sending", department: "roll", createdAt: event.createdAt,
-      });
+      scope.putOperation("bitrix-notification", { ...record, status: "sending" });
       return "ready";
     }, { waitMs: 1200 });
     if (reserved === "disabled") break;
     if (reserved === "ready") {
       const delivery = await sendBitrixLayoutNotice({ ...config, ASSETS: bindings.ASSETS }, recipient, notice, fetcher);
       await outbox.withScope(scope => scope.putOperation("bitrix-notification", {
-        id, department: "roll", createdAt: event.createdAt, ...delivery,
+        ...record, ...delivery, updatedAt: new Date(outbox.now()).toISOString(),
       }), { waitMs: 1200 });
       if (delivery.status === "sent") sent++;
     }

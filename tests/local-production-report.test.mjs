@@ -45,7 +45,7 @@ test("Main retires exactly the imported shipment parts while retaining work and 
       assert.equal(key, "printing");
       return { value: saved, at: Date.parse(checkedAt) };
     },
-    db: { prepare: () => ({ all: async () => ({ results: [] }) }) },
+    db: { prepare: () => ({ first: async () => ({ count: 0, tail: null }), all: async () => ({ results: [] }) }) },
   };
 
   const before = await localProductionBaseline(bindings, store);
@@ -67,4 +67,35 @@ test("Main retires exactly the imported shipment parts while retaining work and 
   assert.deepEqual(afterReport.boxPrinting.cutEvents, [boxCut]);
   assert.deepEqual(afterReport.packing, beforeReport.packing);
   assert.deepEqual(saved.sheets, [roll, neighbour]);
+});
+
+test("parallel reports share immutable Assembly work and pick up a committed cancellation", async () => {
+  const archived = { supplies: [order(roll, "roll-line", shipmentId)], _assemblyStages: { checkedAt } };
+  const work = { kind: "work", id: "packing-1", eventId: "packing-1", shipmentId,
+    positionId: `${shipmentId}|uid:roll-line|${article}`, sku: article, qty: 6,
+    operation: "packing", createdAt: checkedAt };
+  const ledger = [work];
+  let eventReads = 0;
+  const db = { prepare: sql => {
+    if (sql.includes("AS tail")) return { first: async () => ({ count: ledger.length, tail: ledger.at(-1)?.id }) };
+    assert.match(sql, /select payload from assembly_v2_work_events/);
+    return { all: async () => {
+      eventReads++;
+      return { results: ledger.map(payload => ({ payload: JSON.stringify(payload) })) };
+    } };
+  } };
+  const bindings = { DB: db };
+  const store = { db, now: () => Date.parse(checkedAt) };
+  const baseline = { value: archived, historicalCount: 1, hasAssemblyArchive: true, retiredHistory: [] };
+  const read = () => localProductionReport(bindings, store, baseline, { includeArea: false });
+  const [first, concurrent] = await Promise.all([read(), read()]);
+  assert.equal(eventReads, 1);
+  assert.equal(first.supplies[0].packed, 6);
+  assert.deepEqual(concurrent, first);
+  ledger.push({ kind: "cancel", id: "cancel-1", eventId: work.id });
+  const corrected = await read();
+  assert.equal(eventReads, 2);
+  assert.equal(corrected.supplies[0].packed, 0);
+  await read();
+  assert.equal(eventReads, 2);
 });

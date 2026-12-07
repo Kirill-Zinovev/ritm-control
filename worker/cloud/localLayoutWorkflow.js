@@ -8,6 +8,7 @@ import { setLayoutAvailability, setLayoutAvailabilityBatch } from "./layoutCatal
 import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
 import { handoffLayoutBatch } from "./layoutBatchReview.js";
+import { drainLayoutIntake } from "./layoutIntakeQueue.js";
 import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, keepsStandaloneLayoutCode, layoutPair } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
@@ -142,24 +143,8 @@ export async function requestSourceLayouts(bindings, store, kind, id, actor, { q
 
 export async function reconcileLayoutIntake(bindings, store) {
   if (!layoutWorkflowEnabled(bindings)) return;
-  const pending = (await store.readOperationsByKind("layout-intake")).filter(row => row.status === "pending").slice(0, 8);
-  const done = [];
-  for (const row of pending) {
-    try {
-      const saved = await store.db.prepare("SELECT created_at FROM cloud_operations WHERE kind='layout-intake' AND id=?")
-        .bind(row.id).first();
-      if (!saved) continue;
-      await requestSourceLayouts(bindings, store, row.sourceKind, row.sourceId, { id: "local-layout-intake", name: "РИТМ" },
-        { queuedAt: saved.created_at });
-      done.push(row);
-    } catch (error) {
-      if (error?.code === "layout_source_missing") done.push(row);
-    }
-  }
-  if (done.length) await store.withScope(scope => {
-    for (const row of done) if (scope.operations.get(`layout-intake:${row.id}`)?.value.status === "pending")
-      scope.putOperation("layout-intake", { ...row, status: "complete" });
-  }, { waitMs: 1000 });
+  return drainLayoutIntake(store, bindings.DB, (row, queuedAt) =>
+    requestSourceLayouts(bindings, store, row.sourceKind, row.sourceId, { id: "local-layout-intake", name: "РИТМ" }, { queuedAt }));
 }
 
 async function queryLayoutFiles(bindings, route, input) {
