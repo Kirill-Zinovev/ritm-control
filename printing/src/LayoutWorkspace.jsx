@@ -3,7 +3,7 @@ import { ProductPhoto } from './BatchWork.jsx';
 import { LayoutCatalogAvailability, LayoutCatalogState, defaultLayoutDisableReason } from './LayoutCatalogAvailability.jsx';
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { LayoutEmployeeAccess } from './LayoutEmployeeAccess.jsx';
-import { layoutRequest, layoutTaskLabels } from './layout-status.mjs';
+import { LAYOUT_BATCH_SIZE, layoutMoscowDay, layoutRequest, layoutTaskLabels, submitLayoutBatch } from './layout-status.mjs';
 import { RegisterApprovedLayout } from './RegisterApprovedLayout.jsx';
 import './layout-workspace.css';
 
@@ -104,7 +104,8 @@ function CopyLayoutArticle({article}) {
 
 function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch}) {
   const all = useRef(null);
-  const selectable = Math.min(batch?.eligible.size ?? 0,PAGE_SIZE);
+  const eligibleCount = batch?.eligible.size ?? 0;
+  const selectable = catalog ? eligibleCount : Math.min(eligibleCount,LAYOUT_BATCH_SIZE);
   const visibleNoun = catalog ? 'доступные макеты' : 'показанные задания';
   useEffect(() => {
     if (all.current) all.current.indeterminate = batch?.count > 0 && batch.count < selectable;
@@ -112,8 +113,8 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
   return <table className="layout-registry">
     <thead><tr>
       {batch && <th scope="col" className="layout-select-cell">
-        <input ref={all} type="checkbox" aria-label={batch.eligible.size > PAGE_SIZE
-          ? `Выбрать до ${PAGE_SIZE} ${catalog ? 'доступных макетов' : 'показанных заданий'}` : `Выбрать все ${visibleNoun}`}
+        <input ref={all} type="checkbox" aria-label={eligibleCount > selectable
+          ? `Выбрать до ${selectable} показанных заданий` : `Выбрать все ${visibleNoun}`}
           disabled={batch.disabled} checked={batch.count === selectable} onChange={event => batch.onSelectAll(event.target.checked)}/>
       </th>}
       <th scope="col" className="layout-article-cell">Артикул</th>
@@ -127,7 +128,7 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
           if (!event.target.closest('button, input')) onSelect(key);
         }}>
         {batch && <td className="layout-select-cell">{batch.eligible.has(key) && <input type="checkbox" checked={batch.keys.has(key)}
-          disabled={batch.disabled || (batch.count >= PAGE_SIZE && !batch.keys.has(key))}
+          disabled={batch.disabled || (!catalog && batch.count >= selectable && !batch.keys.has(key))}
           aria-label={`Выбрать ${row.article}${displayExtension(row) ? ` · ${displayExtension(row)}` : ''}`}
           onChange={event => batch.onToggle(key,event.target.checked)}/>}</td>}
         <td><div className="layout-article-actions">
@@ -175,7 +176,7 @@ function LayoutBatchResult({outcome,onOpen}) {
     failures.length > 0 && `Требуют внимания ${failures.length}`].filter(Boolean).join(' · ');
   return <div className="notice layout-create-result layout-batch-result">
     <p role="status">{summary}.</p>
-    {failures.length > 0 && <details open>
+    {failures.length > 0 && <details open={failures.length <= LAYOUT_BATCH_SIZE}>
       <summary>{mode === 'disable' ? 'Макеты, которые нужно проверить' : 'Задания, которые нужно проверить'}</summary>
       <ul>{failures.map(({row,message}) => <li key={keyFor(row)}>
         <button className="link" type="button" onClick={() => onOpen(keyFor(row))}>{row.article}</button>
@@ -481,6 +482,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const [sourceKind,setSourceKind] = useState('');
   const [extension,setExtension] = useState('');
   const [availability,setAvailability] = useState('');
+  const [approvalDay,setApprovalDay] = useState(() => layoutMoscowDay(Date.now()));
   const [batchKeys,setBatchKeys] = useState(() => new Set());
   const [fileExtensions,setFileExtensions] = useState(() => new Map());
   const [batchOutcome,setBatchOutcome] = useState(null);
@@ -508,6 +510,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     let active;
     const load = () => {
       if (document.visibilityState === 'hidden') return;
+      const today = layoutMoscowDay(Date.now());
+      setApprovalDay(today);
       active?.abort();
       const request = new AbortController();
       active = request;
@@ -518,6 +522,11 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           const employee = await layoutRequest({view:'employee-session',signal:request.signal}).catch(() => null);
           if (request.signal.aborted) return;
           printingEntry = employee?.role === 'designer';
+        }
+        if (view === 'tasks' && linkedTask) {
+          const task = data.rows?.find(row => keyFor(row) === linkedTask);
+          if (task?.status === 'approved' && layoutMoscowDay(task.approvedAt) !== today)
+            setTab(choice => choice ?? 'catalog');
         }
         setSnapshot(previous => ({view,data,printingEntry,photoRevision:(previous?.photoRevision ?? 0) + 1}));
         setError(null);
@@ -533,7 +542,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       clearInterval(timer);
       window.removeEventListener('focus',load);
     };
-  },[view,reload,accessRevision,fromPrintingMenu]);
+  },[view,reload,accessRevision,fromPrintingMenu,linkedTask]);
 
   const taskCounts = useMemo(() => {
     if (!data || view === 'catalog') {
@@ -554,12 +563,13 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const matching = useMemo(() => {
     const query = searchable(search);
     return rows.filter(row => (tab === 'catalog' || row.status === tab) &&
+      (tab !== 'approved' || layoutMoscowDay(row.approvedAt) === approvalDay) &&
       (tab === 'catalog' || !sourceFilter || sourceMatches(row, sourceFilter)) &&
       (tab === 'catalog' || !sourceKind || row.sources?.some(source => source.kind === sourceKind)) &&
       (!extension || extensionChoice(row) === extension) &&
       (tab !== 'catalog' || !availability || (row.disabled === true) === (availability === 'disabled')) &&
       (!query || searchable([row.article,displayExtension(row),row.extension,sources(row)].join(' ')).includes(query)));
-  },[rows,search,tab,sourceFilter,sourceKind,extension,availability]);
+  },[rows,search,tab,approvalDay,sourceFilter,sourceKind,extension,availability]);
   const visible = matching.slice(0,limit);
   const moreCatalogRows = view === 'catalog' && visible.length < matching.length;
   const autoLoadCatalog = typeof IntersectionObserver === 'function';
@@ -603,33 +613,36 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     setBatchKeys(previous => {
       const next = new Set(candidates.map(keyFor).filter(id => previous.has(id)));
       if (!checked) next.delete(key);
-      else if (next.size < PAGE_SIZE) next.add(key);
+      else if (chooseDisable || next.size < LAYOUT_BATCH_SIZE) next.add(key);
       return next;
     });
     if (!checked && batchRows.length === 1) setBatchDisableReason(null);
   }
 
-  function selectVisible(checked) {
-    const keys = batchRows.map(keyFor);
-    setBatchKeys(checked ? new Set([...new Set([...keys,...candidates.map(keyFor)])].slice(0,PAGE_SIZE)) : new Set());
-    if (!checked) setBatchDisableReason(null);
+  function selectAllCandidates(checked) {
+    if (!checked) {
+      setBatchKeys(new Set());
+      setBatchDisableReason(null);
+      return;
+    }
+    const keys = candidates.map(keyFor);
+    const selection = chooseDisable ? keys : [...new Set([...batchRows.map(keyFor),...keys])].slice(0,LAYOUT_BATCH_SIZE);
+    setBatchKeys(new Set(selection));
   }
 
   async function runBatch(mode, body) {
-    if (busy || error || !batchRows.length || batchRows.length > PAGE_SIZE) return;
+    if (busy || error || !batchRows.length) return;
     setBusy(true);
     setFeedback(null);
     setBatchOutcome(null);
     try {
-      const result = await layoutRequest({body});
-      const answers = mode === 'disable' ? result.results : result.rows;
-      if (!Array.isArray(answers)) throw new Error('Печать не получила результат. Обновите список макетов.');
+      const {answers,failure} = await submitLayoutBatch(body);
       const byPair = new Map(answers.map(row => [pairKey(row),row]));
       const outcome = {mode,done:0,reused:0,failures:[]};
       for (const row of batchRows) {
         const answer = byPair.get(pairKey(row));
         if (answer?.ok === true) outcome[answer.reused ? 'reused' : 'done']++;
-        else outcome.failures.push({row,message:answer?.message || 'Результат по макету неизвестен.'});
+        else outcome.failures.push({row,message:answer?.message || failure?.message || 'Результат по макету неизвестен.'});
       }
       if (mode === 'disable') {
         setSnapshot(value => {
@@ -644,7 +657,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       }
       setBatchOutcome(outcome);
       setBatchKeys(new Set(outcome.failures.map(({row}) => keyFor(row))));
-      refresh();
+      if (failure?.status === 401) setError(failure);
+      else refresh();
     } catch (failure) {
       setBatchOutcome({error:failure.message});
       if (failure.status === 401) setError(failure);
@@ -896,8 +910,9 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
             disabled={busy || Boolean(error) || !batchRows.length} onClick={chooseDisable ? () => setBatchDisableReason(defaultLayoutDisableReason) : handoffBatch}>
             {chooseDisable ? 'Отключить выбранные' : busy ? 'Подождите…' : 'Передать выбранные на проверку'}
           </button>}
-          <small className="quiet" role="status">Выбрано {batchRows.length} из {candidates.length} {chooseDisable ? 'доступных' : 'показанных'}{candidates.length > PAGE_SIZE && ` · До ${PAGE_SIZE} за раз`}</small>
-          {batchRows.length > 0 && <button type="button" className="link" disabled={busy} onClick={() => selectVisible(false)}>Снять выбор</button>}
+          <small className="quiet" role="status">Выбрано {batchRows.length} из {candidates.length} {chooseDisable ? 'доступных' : 'показанных'}
+            {chooseHandoff && candidates.length > LAYOUT_BATCH_SIZE && ` · До ${LAYOUT_BATCH_SIZE} за раз`}</small>
+          {batchRows.length > 0 && <button type="button" className="link" disabled={busy} onClick={() => selectAllCandidates(false)}>Снять выбор</button>}
         </div>}
         {chooseDisable && batchRows.length > 0 && batchDisableReason !== null && <form className="layout-batch-disable" onSubmit={disableBatch}>
           <label>Причина отключения выбранных макетов<input autoFocus required maxLength={240} value={batchDisableReason} disabled={busy}
@@ -915,11 +930,11 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           {error && <p className="notice error" role="alert">{error.message} <button type="button" className="link" onClick={refresh}>Повторить</button></p>}
           {!error && !data && <p className="notice" role="status">Загружаем макеты…</p>}
           {data && !matching.length && <p className="notice">{search || extension || (view === 'catalog' ? availability : sourceKind)
-            ? 'По этому запросу макетов нет.' : 'В этом списке пока нет макетов.'}</p>}
+            ? 'По этому запросу макетов нет.' : tab === 'approved' ? 'Сегодня макеты ещё не подтверждали.' : 'В этом списке пока нет макетов.'}</p>}
           {visible.length > 0 && <LayoutRegistry rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
             photoRevision={snapshot.photoRevision} batch={candidates.length > 0 ? {keys:batchKeys,count:batchRows.length,
               eligible:new Set(candidates.map(keyFor)),disabled:busy || Boolean(error),
-              onToggle:toggleBatch,onSelectAll:selectVisible} : null}
+              onToggle:toggleBatch,onSelectAll:selectAllCandidates} : null}
             onSelect={key => { setSelected(key); setFeedback(null); }}/>}
           {moreCatalogRows && autoLoadCatalog && <div ref={nextCatalogRows} style={{height:1}} aria-hidden="true"/>}
           {matching.length > visible.length && (view !== 'catalog' || !autoLoadCatalog) && <button type="button" className="outline layout-more"

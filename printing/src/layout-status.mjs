@@ -8,6 +8,16 @@ export const layoutTaskLabels = Object.freeze({
 const layoutOwners = {designer:'Кирилл Хохлов',review:'Константин Быков'};
 const legacyLabels = {available:'Есть макет',missing:'Нет макета',unknown:'Не проверено','not-required':'Макет не требуется'};
 const normalize = value => String(value ?? '').normalize('NFC').trim().toLocaleUpperCase('ru-RU');
+const layoutDayFormat = new Intl.DateTimeFormat('sv-SE',{
+  year:'numeric', month:'2-digit', day:'2-digit', timeZone:'Europe/Moscow',
+});
+
+export function layoutMoscowDay(value) {
+  const date = new Date(value ?? NaN);
+  return Number.isFinite(date.getTime()) ? layoutDayFormat.format(date) : null;
+}
+
+export const LAYOUT_BATCH_SIZE = 60;
 
 const layoutKey = row => JSON.stringify([normalize(row.article),normalize(row.extension)]);
 const standalone = row => row.sources?.some(source => source.kind === 'standalone');
@@ -91,4 +101,21 @@ export async function layoutRequest({view, body, signal} = {}) {
     throw Object.assign(new Error(data?.message || 'Загрузка макетов недоступна.'),{status:response.status});
   }
   return data;
+}
+
+export async function submitLayoutBatch(body, send = layoutRequest) {
+  const answers = [];
+  for (let offset = 0; offset < body.rows.length; offset += LAYOUT_BATCH_SIZE) {
+    const rows = body.rows.slice(offset,offset + LAYOUT_BATCH_SIZE);
+    try {
+      const result = await send({body:{...body,rows}});
+      const part = body.action === 'set-availability-batch' ? result.results : result.rows;
+      if (!Array.isArray(part)) throw new Error('Печать не получила результат. Обновите список макетов.');
+      answers.push(...part);
+    } catch (failure) {
+      if (!answers.length) throw failure;
+      return {answers,failure};
+    }
+  }
+  return {answers};
 }

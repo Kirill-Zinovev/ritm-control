@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exactLayoutIndex, layoutBlockReason, layoutLabel, standaloneLayoutIndex, withQueueLayout } from '../src/layout-status.mjs';
+import { exactLayoutIndex, layoutBlockReason, layoutLabel, layoutMoscowDay, standaloneLayoutIndex, submitLayoutBatch, withQueueLayout } from '../src/layout-status.mjs';
 
 test('shows an approved Xerox layout even when design review is optional', () => {
   const requiredExtensions = new Set(['CBI']);
@@ -28,4 +28,44 @@ test('shows a standalone XPA task beside an X position without changing its code
   assert.equal(layoutBlockReason(exact),'');
   const ambiguous = standaloneLayoutIndex([task,{...task,extension:'CBI'}]);
   assert.equal(layoutLabel(withQueueLayout(row,{...config,standaloneVariants:ambiguous})),'Макет не требуется');
+});
+
+test('changes the approval day at midnight in Moscow', () => {
+  assert.equal(layoutMoscowDay('2026-12-07T20:59:59.999Z'),'2026-12-07');
+  assert.equal(layoutMoscowDay('2026-12-07T21:00:00.000Z'),'2026-12-08');
+  assert.equal(layoutMoscowDay('2026-12-08T00:00:00+03:00'),'2026-12-08');
+  assert.equal(layoutMoscowDay(null),null);
+  assert.equal(layoutMoscowDay(undefined),null);
+  assert.equal(layoutMoscowDay('invalid'),null);
+});
+
+test('submits the entire selection through the existing layout availability limit', async () => {
+  const rows = Array.from({length:2630},(_,index) => ({
+    article:`TEST.${index}`, extension:'X', expectedAvailabilityRevision:0,
+  }));
+  const sizes = [];
+  const {answers} = await submitLayoutBatch({
+    action:'set-availability-batch', disabled:true, reason:'Тест', rows,
+  },async ({body}) => {
+    assert.equal(body.disabled,true);
+    assert.equal(body.reason,'Тест');
+    sizes.push(body.rows.length);
+    return {results:body.rows.map(row => ({...row,ok:true}))};
+  });
+  assert.deepEqual(sizes,[...Array(43).fill(60),50]);
+  assert.deepEqual(answers,rows.map(row => ({...row,ok:true})));
+});
+
+test('keeps confirmed layout results if a later request fails', async () => {
+  const rows = Array.from({length:125},(_,index) => ({article:`TEST.${index}`,extension:'X'}));
+  const failure = new Error('Временно недоступно');
+  let requests = 0;
+  const result = await submitLayoutBatch({action:'set-availability-batch',rows},async ({body}) => {
+    requests++;
+    if (requests === 2) throw failure;
+    return {results:body.rows.map(row => ({...row,ok:true}))};
+  });
+  assert.equal(requests,2);
+  assert.equal(result.failure,failure);
+  assert.deepEqual(result.answers,rows.slice(0,60).map(row => ({...row,ok:true})));
 });
