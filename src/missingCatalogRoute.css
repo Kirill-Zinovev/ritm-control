@@ -14,6 +14,7 @@
 .missing-catalog-route .field {
   gap: 3px;
   min-width: 0;
+  margin-bottom: 0;
   font-size: 12px;
   line-height: 16px;
 }
