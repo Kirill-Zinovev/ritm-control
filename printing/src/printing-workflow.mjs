@@ -2,6 +2,16 @@ const EPSILON = 1e-8;
 export const MAX_ROLLS = 500;
 export const normalize = value => String(value ?? '').trim().toLocaleLowerCase('ru');
 
+export function prioritizeUrgentSupplies(supplies) {
+  const urgent = [], regular = [];
+  for (const supply of supplies) {
+    const group = supply.kind !== 'stock' && typeof supply.name === 'string' && supply.name.includes('🔥')
+      ? urgent : regular;
+    group.push(supply);
+  }
+  return [...urgent,...regular];
+}
+
 export function printMachineLabel(value) {
   const label = String(value ?? '').trim();
   const key = normalize(label);

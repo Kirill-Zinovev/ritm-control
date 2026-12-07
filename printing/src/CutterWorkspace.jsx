@@ -3,7 +3,7 @@ import { showAmount } from './BatchWork.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { CopyShipmentTitle, selectionWithinRow, useShipmentTitleCopy } from './ShipmentTitleCopy.jsx';
 import { supplyLabel } from './WorkspaceViews.jsx';
-import { MAX_ROLLS, matchesRoll, rollTitle } from './printing-workflow.mjs';
+import { MAX_ROLLS, matchesRoll, prioritizeUrgentSupplies, rollTitle } from './printing-workflow.mjs';
 import './cutter.css';
 
 const cutterUrl = '/api/printing-cutter';
@@ -265,7 +265,10 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
   },[refresh]);
 
   const stage = stages[stageId];
-  const supplies = useMemo(() => data?.supplies.filter(item => (item.kind === 'stock') === stock) ?? [],[data,stock]);
+  const supplies = useMemo(() => {
+    const matching = data?.supplies.filter(item => (item.kind === 'stock') === stock) ?? [];
+    return stock ? matching : prioritizeUrgentSupplies(matching);
+  },[data,stock]);
   const sourceRolls = useMemo(() => {
     const stockIds = new Set(data?.supplies.filter(item => item.kind === 'stock').map(item => item.id));
     return Object.fromEntries(stageEntries.map(([key]) => [key,

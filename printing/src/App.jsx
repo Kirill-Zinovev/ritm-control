@@ -14,7 +14,7 @@ import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, printMachineLabel, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, printMachineLabel, prioritizeUrgentSupplies, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const unknown = 'Не указано';
 const readiness = row => row.printed == null ? 'Не подтверждена' : row.printed >= row.plan ? 'Готово' : row.printed ? 'В работе' : 'Не начата';
@@ -202,7 +202,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   }, [pendingKey]);
 
   const allSupplies = metadata?.supplies || empty;
-  const supplies = useMemo(() => allSupplies.filter(item => (item.kind === 'stock') === stock),[allSupplies,stock]);
+  const supplies = useMemo(() => {
+    const matching = allSupplies.filter(item => (item.kind === 'stock') === stock);
+    return stock ? matching : prioritizeUrgentSupplies(matching);
+  },[allSupplies,stock]);
   const supplyIds = useMemo(() => new Set(allSupplies.map(item => item.id)),[allSupplies]);
   const pendingWork = currentPending || (supplyIds.has(previousPending?.supplyId) ? previousPending : null);
   const supply = supplies.find(item => item.id === chosenSupplies[stock]) ||
