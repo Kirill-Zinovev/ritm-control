@@ -135,13 +135,18 @@ async function preview(services: CatalogRouteReviewServices, product: Product, d
     const [effective] = await withLayoutMultiplicities([{ ...draft, sku: product.sku }], services.layouts);
     const { sku, rollMultiplicity, xeroxMultiplicity, sheetsPerUnit } = effective;
     const after = { ...route(effective), rollMultiplicity, xeroxMultiplicity, sheetsPerUnit };
-    const response = await services.fetcher.fetch(new Request(previewEndpoint, {
-      method: "POST",
-      body: JSON.stringify({ sku, market: product.market, store: product.store, before, after }),
-      headers: { "content-type": "application/json" },
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-    })).catch(() => { throw new Error(unavailable); });
+    let response: Response;
+    try {
+      response = await services.fetcher.fetch(new Request(previewEndpoint, {
+        method: "POST",
+        body: JSON.stringify({ sku, market: product.market, store: product.store, before, after }),
+        headers: { "content-type": "application/json" },
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000),
+      }));
+    } catch {
+      throw new Error(unavailable);
+    }
     const data: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       check(false, response.status < 500 && record(data) && safeText(data.error, 1, 500) ? data.error : unavailable);

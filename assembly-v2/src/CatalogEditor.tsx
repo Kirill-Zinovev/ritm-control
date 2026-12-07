@@ -83,7 +83,6 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const [routeCheck, setRouteCheck] = useState<RouteCheck>();
   const [routeReview, setRouteReview] = useState<RouteReview>();
   const [checkingRoute, setCheckingRoute] = useState(false);
-  const [retryRoute, setRetryRoute] = useState(0);
   const labelFile = useRef<HTMLInputElement>(null);
   const editorBody = useRef<HTMLDivElement>(null);
   const routeNotice = useRef<HTMLParagraphElement>(null);
@@ -126,7 +125,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const currentRouteCheck = routeCheck?.key === routeKey ? routeCheck : undefined;
   const needsBarcode = !!initialDraft && (!product.barcode.trim() || spreadsheetError(product.barcode));
   useEffect(() => {
-    if (!routeRequest || checkingRoute || routeReview) return;
+    if (!routeRequest || currentRouteCheck || checkingRoute || routeReview) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', routeRequest, controller.signal).then(preview => {
@@ -136,7 +135,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       });
     }, 350);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [routeRequest, routeKey, checkingRoute, routeReview, retryRoute]);
+  }, [routeRequest, routeKey, currentRouteCheck, checkingRoute, routeReview]);
   const set = <K extends keyof ManagedProduct>(key:K,value:ManagedProduct[K]) => {setProduct(p=>({...p,[key]:value}));setChanged(true);};
   function changeMarket(market: ManagedProduct['market']) {
     setBase(undefined);
@@ -289,6 +288,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       return;
     }
     if (routeRequest) {
+      setRouteCheck(undefined);
       setCheckingRoute(true);
       try {
         const preview = await catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', routeRequest);
@@ -299,7 +299,8 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         }
         await saveProduct(createPair, preview.status === 'ready' ? { token: preview.token, choices: [] } : undefined);
       } catch (error) {
-        setError((error as Error).message);
+        setRouteCheck({ key: routeKey, error: (error as Error).message });
+        setTab('Производство');
       } finally {
         setCheckingRoute(false);
       }
@@ -374,7 +375,9 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           } : undefined);
         } catch (error) {
           setRouteReview(undefined);
-          setError((error as Error).message);
+          setRouteCheck({ key: routeKey, error: (error as Error).message });
+          setError('');
+          setTab('Производство');
         } finally {
           setCheckingRoute(false);
         }
@@ -519,7 +522,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         {tab==='Производство' && <>
           {routeChanged && <div className={`catalog-route-message${currentRouteCheck?.error ? ' is-warning' : ''}`}>
             <p role="status" tabIndex={-1} ref={routeNotice}>{routeSummary}</p>
-            {currentRouteCheck?.error && <Button disabled={busy} onClick={() => {setRouteCheck(undefined);setRetryRoute(value => value + 1);}}>Повторить проверку</Button>}
+            {currentRouteCheck?.error && <Button disabled={busy} onClick={() => setRouteCheck(undefined)}>Повторить проверку</Button>}
           </div>}
           <div className="catalog-edit-grid">{productFields.filter(([k])=>!['name','barcode','category'].includes(k)).map(([key,label])=>
             key==='kind' || key==='machine' || key==='packaging' || key==='boxType'

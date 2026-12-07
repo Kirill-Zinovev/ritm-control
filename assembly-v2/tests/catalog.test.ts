@@ -236,6 +236,7 @@ test("route review is read-only and saves exact current print decisions with the
   const services: CatalogRouteReviewServices = { fetcher: { async fetch(request) {
     assert.equal(request.url, "https://ritm-catalog-route.internal/preview");
     assert.equal(request.method, "POST");
+    assert.equal(request.redirect, "manual");
     assert.deepEqual(await request.json(), { sku: product.sku, market: product.market, store: product.store,
       before: { machine: "2-GO", printExtension: "CBI" }, after: draft });
     previewCalls++;

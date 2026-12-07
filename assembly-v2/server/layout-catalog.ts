@@ -29,7 +29,7 @@ async function lookup(fetcher: LayoutCatalogFetcher, rows: LayoutKey[]) {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ rows }),
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(2500),
     }));
     if (!response.ok) return result;
