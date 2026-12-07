@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Box, ExternalLink, FileSpreadsheet, ImageOff, Layers3, PackagePlus, Printer, Trash2 } from 'lucide-react';
+import { ArrowRight, Box, Download, ExternalLink, FileSpreadsheet, ImageOff, Layers3, PackagePlus, Printer, Trash2 } from 'lucide-react';
 import { Button, Notice } from './ui';
-import { parseSupplyWorkbook, type SupplyImportLine } from './supplySpreadsheet';
+import { createSupplyTemplate, formatSupplyLines, readSupplyFile, saveSupplyWorkbook, supplyColumnForHeader, type SupplyImportLine } from './supplySpreadsheet';
 import { runStockRequest } from './stockRecovery';
 import StockTaskHistory from './StockTaskHistory';
 import StockRoutingPreview, { type RoundingDirection, type StockChange as Change } from './StockRoutingPreview';
@@ -27,14 +27,22 @@ const displayStockMessage = (message: string) => message.replace(/«RITM Сбо�
 const articleKey = (value: string) => value.trim().normalize('NFC').toUpperCase().replace(/\(OZ\)$/u, '').trim();
 const draftArticle = (line: string) => line.split(/[;\t,]+/, 1)[0].trim();
 
-function parseLines(text:string):SupplyImportLine[] {
-  const lines=text.split(/\r?\n/).filter(line=>line.trim());
-  if(!lines.length||lines.length>500)throw new Error('Укажите от 1 до 500 строк с артикулом и количеством.');
-  return lines.map((line,index)=>{
-    const parts=line.trim().split(/[;\t,]+/).map(part=>part.trim());
-    const quantity=Number(parts[1]);
-    if(parts.length!==2||!parts[0]||!Number.isSafeInteger(quantity)||quantity<=0)throw new Error(`Проверьте строку ${index+1}: укажите артикул и целое количество через точку с запятой.`);
-    return {article:parts[0],quantity};
+function parseLines(text: string): SupplyImportLine[] {
+  const rows = text.split(/\r?\n/).filter(row => row.trim());
+  const header = rows[0]?.split(/[;\t]/);
+  const hasHeader = header?.length === 2 &&
+    supplyColumnForHeader(header[0]) === 'article' &&
+    supplyColumnForHeader(header[1]) === 'quantity';
+  const lines = hasHeader ? rows.slice(1) : rows;
+  if (!lines.length || lines.length > 500) throw new Error('Укажите от 1 до 500 строк с артикулом и количеством.');
+  return lines.map((line, index) => {
+    const parts = line.trim().split(/[;\t,]+/).map(part => part.trim());
+    const quantity = Number(parts[1]);
+    if (parts.length !== 2 || !parts[0] || !Number.isSafeInteger(quantity) || quantity <= 0) {
+      const row = index + (hasHeader ? 2 : 1);
+      throw new Error(`Проверьте строку ${row}: укажите артикул и целое положительное количество.`);
+    }
+    return { article: parts[0], quantity };
   });
 }
 async function request<T>(path:string,body:unknown):Promise<T>{
@@ -47,6 +55,7 @@ async function request<T>(path:string,body:unknown):Promise<T>{
 export default function StockWorkspace(){
   const { localProduction } = useCloudAuth();
   const [destination,setDestination]=useState<Destination>('warehouse'),[text,setText]=useState(''),[preview,setPreview]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+  const [downloading, setDownloading] = useState(false);
   const [pendingState]=useState(()=>{try{const raw=sessionStorage.getItem('ritm:stock-pending');if(!raw)return {value:null,invalid:false};const value=JSON.parse(raw) as Pending;if(!value||typeof value.operationId!=='string'||typeof value.expectedFingerprint!=='string'||!Array.isArray(value.input?.lines)||!['warehouse','urgent'].includes(value.input.destination))return {value:null,invalid:true};return {value,invalid:false};}catch{return {value:null,invalid:true};}});
   const [pending,setPending]=useState<Pending|null>(pendingState.value);
   const [recovery,setRecovery]=useState<RecoveryOperation|null>(null);
@@ -88,7 +97,29 @@ export default function StockWorkspace(){
     setCheckIssue('');
   }
   const changeInput=(value:string)=>{setText(value);clearPreview();setMessage('');};
-  async function importFile(file:File|undefined){if(!file)return;setBusy(true);try{const lines=await parseSupplyWorkbook(await file.arrayBuffer());changeInput(lines.map(line=>`${line.article}; ${line.quantity}`).join('\n'));}catch(error){setMessage(error instanceof Error?error.message:'Не удалось прочитать файл.');}finally{setBusy(false);}}
+  async function downloadTemplate() {
+    setDownloading(true);
+    setMessage('');
+    try {
+      const bytes = await createSupplyTemplate('Артикулы и количество для запасов');
+      saveSupplyWorkbook(bytes, 'Шаблон_запасов_RITM');
+    } catch {
+      setMessage('Не удалось скачать шаблон. Попробуйте ещё раз.');
+    } finally {
+      setDownloading(false);
+    }
+  }
+  async function importFile(file: File | undefined) {
+    if (!file) return;
+    setBusy(true);
+    try {
+      changeInput(formatSupplyLines(await readSupplyFile(file)));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Не удалось прочитать файл.');
+    } finally {
+      setBusy(false);
+    }
+  }
   async function check(catalogRoute?: CatalogRouteChange) {
     setBusy(true);
     setMessage('');
@@ -199,9 +230,14 @@ export default function StockWorkspace(){
       </div>
       <div className="stock-article-heading">
         <label htmlFor={`${formId}-articles`}>Артикулы и количество</label>
-        <Button type="button" className="stock-excel-action" disabled={inputDisabled} onClick={() => fileInput.current?.click()}>
-          <FileSpreadsheet size={16} aria-hidden="true"/> Загрузить Excel
-        </Button>
+        <div className="stock-excel-actions">
+          <Button type="button" className="stock-excel-action" disabled={inputDisabled || downloading} onClick={() => void downloadTemplate()}>
+            <Download size={16} aria-hidden="true"/> {downloading ? 'Готовим шаблон…' : 'Скачать шаблон'}
+          </Button>
+          <Button type="button" className="stock-excel-action" disabled={inputDisabled} onClick={() => fileInput.current?.click()}>
+            <FileSpreadsheet size={16} aria-hidden="true"/> Загрузить Excel
+          </Button>
+        </div>
         <input ref={fileInput} type="file" accept=".xlsx" hidden disabled={inputDisabled} onChange={event => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = '';
@@ -211,7 +247,7 @@ export default function StockWorkspace(){
       <textarea id={`${formId}-articles`} aria-describedby={`${formId}-hint`} ref={articleInput} rows={3}
         value={text} disabled={inputDisabled} onChange={event => changeInput(event.target.value)}
         placeholder="Артикул; количество" />
-      <p className="stock-input-hint" id={`${formId}-hint`}>Один артикул на строку. Количество — после точки с запятой.</p>
+      <p className="stock-input-hint" id={`${formId}-hint`}>Вставьте две колонки из Excel. При ручном вводе разделяйте артикул и количество точкой с запятой.</p>
       <div className="stock-form-actions">
         <div className="stock-draft-total" aria-live="polite">
           {draftTotals && <strong>{number.format(draftTotals.articles)} {countWord(draftTotals.articles, 'артикул', 'артикула', 'артикулов')} · {number.format(draftTotals.pieces)} шт.</strong>}

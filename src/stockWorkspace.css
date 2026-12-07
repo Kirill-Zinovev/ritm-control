@@ -20,6 +20,7 @@
 .stock-destination-options input:disabled + span { opacity: .55; cursor: not-allowed; }
 .stock-article-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-bottom: 7px; }
 .stock-article-heading label { font-weight: 650; }
+.stock-excel-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
 .stock-excel-action.button { min-height: 34px; padding: 5px 10px; }
 .stock-form > textarea { display: block; min-height: 98px; resize: vertical; background: var(--surface); line-height: 1.55; }
 .stock-input-hint { margin: 6px 0 10px; color: var(--muted); font-size: 13px; }

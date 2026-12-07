@@ -50,6 +50,14 @@ const normalizedHeader = (value: unknown) =>
     .replace(/[.,]/g, "")
     .replace(/\s+/g, " ");
 
+export function supplyColumnForHeader(value: unknown): keyof SupplyImportLine | null {
+  const header = normalizedHeader(value);
+  if (["артикул", "article", "sku"].includes(header)) return "article";
+  if (["количество", "количество шт", "кол во", "qty", "quantity"].includes(header))
+    return "quantity";
+  return null;
+}
+
 export async function parseSupplyWorkbook(
   bytes: ArrayBuffer,
 ): Promise<SupplyImportLine[]> {
@@ -74,14 +82,9 @@ export async function parseSupplyWorkbook(
   let articleColumn = 0;
   let quantityColumn = 0;
   headers.eachCell((cell, column) => {
-    const header = normalizedHeader(cell.value);
-    if (["артикул", "article", "sku"].includes(header)) articleColumn = column;
-    if (
-      ["количество", "количество шт", "кол во", "qty", "quantity"].includes(
-        header,
-      )
-    )
-      quantityColumn = column;
+    const header = supplyColumnForHeader(cell.value);
+    if (header === "article") articleColumn = column;
+    if (header === "quantity") quantityColumn = column;
   });
   if (!articleColumn || !quantityColumn || articleColumn === quantityColumn)
     throw new Error(
@@ -142,17 +145,18 @@ export async function parseSupplyWorkbook(
   return lines;
 }
 
-export async function createSupplyTemplate(): Promise<Uint8Array> {
-  return createSupplyWorkbook([]);
+export async function createSupplyTemplate(subject?: string): Promise<Uint8Array> {
+  return createSupplyWorkbook([], subject);
 }
 
 export async function createSupplyWorkbook(
   lines: SupplyImportLine[],
+  subject = "Артикулы и количество для поставки",
 ): Promise<Uint8Array> {
   const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "RITM";
-  workbook.subject = "Артикулы и количество для поставки";
+  workbook.subject = subject;
   const sheet = workbook.addWorksheet("Товары", {
     views: [{ state: "frozen", ySplit: 1 }],
   });
