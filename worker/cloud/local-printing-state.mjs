@@ -39,6 +39,6 @@ export async function readLocalPrintingState(snapshot, service, { includeRevisio
   // read, the client can use the rows but must verify again against the probe.
   const after = includeRevision && state === "ready" ? await localPrintingRevision(service) : null;
   const revision = before === after ? after : null;
-  const result = projectLocalPrintingProgress(snapshot, positions);
+  const result = projectLocalPrintingProgress(snapshot, positions, { allowArchiveHolds: includeRevision && revision !== null });
   return { ...result, localPrinting: { ...result.localPrinting, state, ...(includeRevision && { revision }) } };
 }

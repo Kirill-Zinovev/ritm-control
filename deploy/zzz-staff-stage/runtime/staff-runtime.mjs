@@ -258,7 +258,8 @@ export async function printingReleaseBindings(printingReleaseRoot) {
   required(stat.isFile() && stat.size > 0 && stat.size <= sizeLimit, "Некорректный файл выпуска Печати.");
   const bytes = await readFile(file);
   required(bytes.length === stat.size, "Размер файла выпуска Печати изменился.");
-  const {layoutRegistry, boxRecovery, layoutWorkflowSeed} = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+  const {layoutRegistry, boxRecovery, boxArchiveFacts, layoutWorkflowSeed} =
+    JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
   if (layoutWorkflowSeed !== undefined) {
     required(layoutWorkflowSeed?.version === 1 && typeof layoutWorkflowSeed.capturedAt === "string" &&
       Number.isFinite(Date.parse(layoutWorkflowSeed.capturedAt)) && Array.isArray(layoutWorkflowSeed.rows) &&
@@ -266,6 +267,7 @@ export async function printingReleaseBindings(printingReleaseRoot) {
     "Некорректный перенос подтверждённых макетов.");
   }
   return {...layoutRegistryBindings(layoutRegistry), ...boxRecoveryBindings(boxRecovery),
+    ...(boxArchiveFacts !== undefined && { boxArchiveFacts: readBoxArchiveFacts(boxArchiveFacts) }),
     ...(layoutWorkflowSeed && { layoutWorkflowSeed })};
 }
 
@@ -440,6 +442,47 @@ function boxRecoveryBindings(recovery) {
   return { PRINTING_BOX_RECOVERY: serialized };
 }
 
+const boxArchiveKey = ({ supplyId, rowId }) => JSON.stringify([supplyId, rowId]);
+
+function readBoxArchiveFacts(facts) {
+  const error = "Некорректное подтверждение исторических фактов Xerox.";
+  required(facts?.version === 1 && Object.keys(facts).sort().join(",") === "rows,version" &&
+    Array.isArray(facts.rows) && facts.rows.length > 0 && facts.rows.length <= 100, error);
+  const records = new Map();
+  for (const row of facts.rows) {
+    required(row && Object.keys(row).sort().join(",") === "article,cut,plan,printed,rawUid,reason,rowId,supplyId", error);
+    const { supplyId, rowId, rawUid, article, plan, printed, cut, reason } = row;
+    const identity = typeof supplyId === "string" && /^[\w-]{20,100}:(\d{1,15})$/.exec(supplyId);
+    required(identity && typeof rawUid === "string" && /^[\w.-]{1,140}$/.test(rawUid) &&
+      typeof rowId === "string" && rowId.startsWith(`${identity[1]}::${rawUid}:`) &&
+      /^\d{1,6}$/.test(rowId.slice(`${identity[1]}::${rawUid}:`.length)) &&
+      typeof article === "string" && /^[A-Z0-9.()-]{1,120}$/.test(article) &&
+      reason === "packed-ahead-of-source-cut" && Number.isSafeInteger(plan) && plan > 0 &&
+      printed === plan && cut === plan, error);
+    const key = boxArchiveKey(row);
+    required(!records.has(key), error);
+    records.set(key, row);
+  }
+  return records;
+}
+
+export function withConfirmedBoxArchiveFacts(positions, facts, probe) {
+  if (!Array.isArray(positions)) return positions;
+  return positions.map(position => {
+    if (position.department !== "box" || position.printed !== null || position.cut !== null ||
+        position.taken !== null || position.cutAvailable !== null) return position;
+    const archived = facts.get(boxArchiveKey(position));
+    if (!archived || position.article !== archived.article || position.rawUid !== archived.rawUid ||
+        position.plan !== archived.plan) return position;
+    try {
+      const current = probe({ supplyId: archived.supplyId, rowId: archived.rowId });
+      if (current?.expectedRevision !== 0 || current.hasWork !== false || current.machine !== "XEROX" ||
+          current.article !== archived.article || current.plan !== archived.plan) return position;
+      return { ...position, revision: current.expectedRevision, archiveHold: archived };
+    } catch { return position; }
+  });
+}
+
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
   assemblyReleaseRoot, assemblyManagerToken, stockSeed,
   retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin,
@@ -467,7 +510,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const filenames = {};
   for (const [name, config] of Object.entries(settings)) filenames[name] = await seededDatabase(config.d1Persist, stageRoot);
   const printFolder = printingReleaseRoot ? path.join(printingReleaseRoot, "printing-app") : path.join(programRoot, "printing");
-  const { layoutWorkflowSeed, ...printingBindings } = await printingReleaseBindings(printingReleaseRoot);
+  const { layoutWorkflowSeed, boxArchiveFacts, ...printingBindings } = await printingReleaseBindings(printingReleaseRoot);
   const printSyncFolder = printingReleaseRoot ?? path.join(programRoot, "office");
   const { createPrintingSync } = await import(pathToFileURL(path.join(printSyncFolder, "office-printing-sync.mjs")));
   const printingRoutePath = path.join(printSyncFolder, "office-print-route.mjs");
@@ -898,8 +941,14 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       if (!printingDb) return new Response(null, { status: 503 });
       const url = new URL(request.url);
       const areaAction = printingAreaPaths.get(url.pathname);
-      if (url.origin !== "https://printing.internal" ||
-          (!areaAction && !printingRoutePaths.has(url.pathname))) return readPrinting(request);
+      if (url.origin !== "https://printing.internal" || (!areaAction && !printingRoutePaths.has(url.pathname))) {
+        const response = await readPrinting(request);
+        if (!boxArchiveFacts || !printingRoute || !response.ok ||
+            url.origin !== "https://ritm-print-state.internal" || url.pathname !== "/positions") return response;
+        const data = await response.json();
+        return Response.json({ ...data, positions: withConfirmedBoxArchiveFacts(data.positions, boxArchiveFacts, source =>
+          printingRoute.inspectPrintingRouteSource({ dbFile: filenames.printing, source })) });
+      }
       if (!printingRoute || request.method !== "POST" || url.search) return new Response(null, { status: 404 });
       try {
         const content = await request.text();

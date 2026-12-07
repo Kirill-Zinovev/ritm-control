@@ -8,7 +8,7 @@ import { setLayoutAvailability, setLayoutAvailabilityBatch } from "./layoutCatal
 import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
 import { handoffLayoutBatch } from "./layoutBatchReview.js";
-import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, layoutPair } from "./layout-workflow-store.js";
+import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, keepsStandaloneLayoutCode, layoutPair } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, installLayoutWorkflow, importLayoutRegistry,
   lookupApprovedLayouts, readLayoutWorkflow, registerApprovedLayout, takeLayoutTask,
@@ -207,16 +207,17 @@ async function catalogExtensionsFor(bindings, articles, fetcher, options) {
 
 const confirmedCatalogExtension = extensions => extensions?.size === 1 ? [...extensions][0] : "";
 
-async function handoffCatalogCodes(bindings, articles, fetcher) {
+async function handoffCatalogCodes(bindings, pairs, fetcher) {
   if (!assemblyV2Configured(bindings)) return new Map();
-  const candidates = articles.filter(article => article.length <= 120);
-  const extensions = await catalogExtensionsFor(bindings, candidates, fetcher, { timeout: 2500 }).catch(() => {
+  const states = await lookupApprovedLayouts(bindings, pairs);
+  const candidates = states.filter(({ article, task }) => article.length <= 120 && task && !keepsStandaloneLayoutCode(task));
+  const extensions = await catalogExtensionsFor(bindings, candidates.map(pair => pair.article), fetcher, { timeout: 2500 }).catch(() => {
     throw new CloudError("layout_catalog_unavailable", "Не удалось сверить код печати со справочником. Повторите передачу на проверку.", 503);
   });
   const codes = new Map();
-  for (const [article, values] of extensions) {
-    const extension = confirmedCatalogExtension(values);
-    if (printExtensionPattern.test(extension)) codes.set(article, extension);
+  for (const pair of candidates) {
+    const extension = confirmedCatalogExtension(extensions.get(pair.article));
+    if (printExtensionPattern.test(extension)) codes.set(pairKey(pair), extension);
   }
   return codes;
 }
@@ -362,8 +363,8 @@ async function applyLocalLayoutAction(bindings, store, input, actor, fetcher) {
   }
   let catalogExtension;
   if (input.action === "handoff" && actor.role === "designer") {
-    const { article } = layoutPair(input, true);
-    catalogExtension = (await handoffCatalogCodes(bindings, [article], fetcher)).get(article);
+    const pair = layoutPair(input, true);
+    catalogExtension = (await handoffCatalogCodes(bindings, [pair], fetcher)).get(pairKey(pair));
   }
   let clearMissingFilePath = false;
   if (input.action === "approve" && actor.role === "reviewer") {
@@ -436,7 +437,7 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
   if (input?.action === "create-standalone") return Object.hasOwn(input, "rows")
     ? createStandaloneLayoutBatch(bindings, input, actor, fetcher) : createStandaloneLayout(bindings, input, actor, fetcher);
   if (input?.action === "handoff-batch") return handoffLayoutBatch(input, actor, {
-    catalogCodes: articles => handoffCatalogCodes(bindings, articles, fetcher),
+    catalogCodes: pairs => handoffCatalogCodes(bindings, pairs, fetcher),
     findFiles: targets => findLayoutBatchFiles(bindings, targets),
     commit: (action, findFile, catalogExtension) => applyLayoutAction(bindings,
       { ...action, requestId: layoutActionId(actor, action) }, { actor, findFile, catalogExtension }),
@@ -485,6 +486,7 @@ export async function readLayoutWorkspace(bindings, url, role, fetcher) {
       const catalogExtension = confirmedCatalogExtension(extensions.get(row.article));
       return {
         ...row, status: row.status || "approved",
+        ...(row.status !== "approved" && keepsStandaloneLayoutCode(row) && { keepStandaloneCode: true }),
         ...(catalogExtension && catalogExtension !== row.extension && { catalogExtension }),
         photoUrl: "/api/printing-layouts?view=photo&article=" + encodeURIComponent(row.article),
       };

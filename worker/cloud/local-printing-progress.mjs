@@ -50,6 +50,39 @@ function match(order, matches, mainIndex, localIndex) {
   return { missing: true };
 }
 
+// A Box import held some verified Xerox facts because packing ran ahead.
+// The local bridge attests individual import receipts. Current work, including
+// a corrected zero, always takes precedence over that historical evidence.
+function progressFromImportHold(order, row) {
+  const hold = row.archiveHold;
+  if (hold?.reason !== "packed-ahead-of-source-cut" || row.department !== "box" ||
+      row.revision !== 0 || row.printed !== null || row.cut !== null ||
+      row.taken !== null || row.cutAvailable !== null || order.sourceId !== "box-printing" ||
+      order.archived || asText(order.sourceMachine).toUpperCase() !== "XEROX") return row;
+
+  const plan = order.quantity;
+  const uid = `${order.sheetId}::${order.rawUid}`;
+  const rowId = `${uid}:${order.row}`;
+  const supplyId = `${order.spreadsheetId}:${order.sheetId}`;
+  if (!asText(order.spreadsheetId) || !Number.isSafeInteger(order.sheetId) || order.sheetId < 0 ||
+      !asText(order.rawUid) || !Number.isSafeInteger(order.row) || order.row <= 0 ||
+      order.uid !== uid || row.supplyId !== supplyId || hold.supplyId !== supplyId ||
+      row.rowId !== rowId || hold.rowId !== rowId || row.rawUid !== order.rawUid ||
+      hold.rawUid !== order.rawUid || row.article !== order.article || hold.article !== order.article ||
+      row.plan !== plan || hold.plan !== plan || hold.printed !== plan || hold.cut !== plan) return row;
+
+  // The archived per-piece totals must also agree with both physical sheet
+  // counts. Packing, including any overage, cannot establish printing or cutting.
+  const { multiplicity, sheetsInProduct, planningPrinted, planningCut } = order;
+  const factors = [plan, multiplicity, sheetsInProduct, planningPrinted, planningCut];
+  if (order.productionTabComplete !== true || order.planningPhysicalUnits !== true ||
+      order.printProgress !== plan || order.cutProgress !== plan || order.remainingPrint !== 0 ||
+      !factors.every(value => Number.isSafeInteger(value) && value > 0) ||
+      planningPrinted !== planningCut ||
+      BigInt(planningPrinted) * BigInt(multiplicity) !== BigInt(plan) * BigInt(sheetsInProduct)) return row;
+  return { ...row, printed: hold.printed, cut: hold.cut };
+}
+
 function withProgress(order, row) {
   const printed = progress(row.printed);
   const cut = progress(row.cut);
@@ -71,12 +104,12 @@ function withProgress(order, row) {
 
 // printing_positions keeps current piece totals after corrections. Journal
 // deliveries can be replayed independently for employee reporting.
-export function projectLocalPrintingProgress(snapshot, nativePositions) {
+export function projectLocalPrintingProgress(snapshot, nativePositions, { allowArchiveHolds = false } = {}) {
   const targets = [];
   function identify(orders, stockDepartment) {
     return orders.map(order => {
       const department = stockDepartment || departmentBySource.get(order.sourceId);
-      const target = { order, department, matches: mainIdentity(order, department) };
+      const target = { order, department, stockDepartment, matches: mainIdentity(order, department) };
       if (department) targets.push(target);
       return target;
     });
@@ -96,7 +129,8 @@ export function projectLocalPrintingProgress(snapshot, nativePositions) {
   }
 
   const localPrinting = { applied: 0, missing: 0, conflicts: 0, incomplete: 0 };
-  function project({ order, department, result }) {
+  function project(target) {
+    const { order, department, result } = target;
     if (!result) return order;
     if (result.conflict || result.row && used.get(result.row) > 1) {
       localPrinting.conflicts++;
@@ -104,8 +138,13 @@ export function projectLocalPrintingProgress(snapshot, nativePositions) {
       localPrinting.missing++;
     } else {
       localPrinting.applied++;
-      if (progress(result.row.printed) === null || progress(result.row.cut) === null) localPrinting.incomplete++;
-      return withProgress(order, result.row);
+      let row = result.row;
+      if (allowArchiveHolds && row.archiveHold && !target.stockDepartment && target.matches.length === 2 &&
+          target.matches.every(key => mainIndex.get(key) === target && localIndex.get(key) === row)) {
+        row = progressFromImportHold(order, row);
+      }
+      if (progress(row.printed) === null || progress(row.cut) === null) localPrinting.incomplete++;
+      return withProgress(order, row);
     }
     // Legacy rows can keep their historical snapshot when there is no native
     // identity. A local row reserved for Printing must not show a cached zero.

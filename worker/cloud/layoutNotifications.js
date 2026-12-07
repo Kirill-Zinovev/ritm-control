@@ -124,11 +124,13 @@ async function sendApprovedLayouts(bindings, outbox, config, events, fetcher) {
 
 export async function sendLayoutNotifications(bindings, outbox, config, fetcher) {
   if (!layoutWorkflowEnabled(bindings) || !bitrixConfigured(config)) return 0;
-  const [approved, events] = await Promise.all([
+  const [approved, personal, requests] = await Promise.all([
     readLayoutEvents(bindings, { limit: 12, kind: "approved" }),
     readLayoutEvents(bindings, { limit: 12, excludeKind: "approved" }),
+    readLayoutEvents(bindings, { limit: 12, kind: "request" }),
   ]);
   let sent = await sendApprovedLayouts(bindings, outbox, config, approved, fetcher);
+  const events = [...new Map([...personal, ...requests].map(event => [event.id, event])).values()];
   if (!events.length) return sent;
   const pairKey = ({ article, extension }) => JSON.stringify([article, extension]);
   const review = events.some(event => event.articles.some(row => !isDesignExtension(row.extension)));

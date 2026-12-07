@@ -35,12 +35,12 @@ export async function handoffLayoutBatch(input, actor, { findFiles, commit, cata
     } catch (error) { rows[index] = fail(identity, error); }
   }
 
-  const currentCodes = await catalogCodes([...jobs.values()].filter(job => !job.conflicting).map(job => job.pair.article));
+  const currentCodes = await catalogCodes([...jobs.values()].filter(job => !job.conflicting).map(job => job.pair));
   const targets = new Map();
   for (const job of jobs.values()) {
     if (job.conflicting) continue;
     const { pair, action } = job;
-    job.catalogExtension = currentCodes.get(pair.article);
+    job.catalogExtension = currentCodes.get(pairKey(pair));
     const target = { article: pair.article, extension: action.fileExtension || job.catalogExtension || pair.extension };
     targets.set(pairKey(target), target);
   }

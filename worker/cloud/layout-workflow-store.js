@@ -7,6 +7,8 @@ export const isDesignExtension = extension => designExtensions.includes(String(e
 export const isDesignSource = (extension, source) => isDesignExtension(extension) || source.catalogMissing === true ||
   source.catalogRecoded === true || (!extension && source.kind === "standalone");
 export const isDesignTask = task => task.sources.some(source => isDesignSource(task.extension, source));
+export const keepsStandaloneLayoutCode = task => Boolean(task.extension && task.sources.length &&
+  task.sources.every(source => source.kind === "standalone"));
 
 const tables = [
   `CREATE TABLE IF NOT EXISTS ritm_layout_workflow (

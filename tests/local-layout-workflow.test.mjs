@@ -771,6 +771,42 @@ test("an existing layout is handed off with the current catalog code from either
     [second.article, "X", file(second.article, "X")], [fallback.article, "CP", file(fallback.article, "CP")]]);
 });
 
+test("the standalone layout keeps its assigned XPA file even when Printing catalog uses X", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const principal = { id: "manager", role: "manager" };
+  const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
+  const rows = ["TEST35.A0350", "TEST35.A0351"].map(article => ({ article, extension: "XPA" }));
+  const path = article => String.raw`\\ZZZ\печать\Бокс\!НОВЫЙ FBO` + `\\${article}(XPA).cdr`;
+  const requested = [];
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", ...assemblyCatalog,
+    RITM_LOCAL_LAYOUT_FILES: { fetch: async (_target, init) => {
+      const request = JSON.parse(init.body);
+      const files = (request.rows || [request]).map(pair => {
+        requested.push(pair);
+        return { ...pair, found: pair.extension === "XPA", path: path(pair.article) };
+      });
+      return Response.json(request.rows ? { rows: files } : files[0]);
+    } },
+  };
+  const fetcher = async (_url, init) => Response.json({ ok: true,
+    entries: JSON.parse(init.body).articles.map(article => ({ article, printExtension: "X" })) });
+  const invoke = (actor, input) => localLayoutApi({ bindings, principal: actor, input, fetcher,
+    url: new URL("https://zzz:8671/api/layout-workflow") });
+  const { created } = await invoke(principal, { action: "create-standalone", rows });
+  assert.equal(created, 2);
+  const { rows: view } = await invoke(principal);
+  assert.deepEqual(view.map(({ extension, catalogExtension, keepStandaloneCode }) => [extension, catalogExtension, keepStandaloneCode]),
+    [["XPA", "X", true], ["XPA", "X", true]]);
+  const actions = rows.map(row => ({ ...row, expectedRevision: 1 }));
+  const { task } = await invoke(designer, { ...actions[0], action: "handoff" });
+  const { rows: batch } = await invoke(designer, { action: "handoff-batch", rows: [actions[1]] });
+  assert.deepEqual(requested, rows);
+  assert.deepEqual([task, batch[0].task].map(row => [row.status, row.extension, row.filePath]),
+    rows.map(({ article }) => ["review", "XPA", path(article)]));
+});
+
 test("a standalone batch groups new work and links pending tasks without repeating notifications", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());

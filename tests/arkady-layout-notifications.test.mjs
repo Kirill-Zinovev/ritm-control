@@ -349,6 +349,33 @@ test("Arkady skips old out-of-scope requests and keeps explicitly routed new pro
   assert.deepEqual(await readLayoutEvents(bindings), []);
 });
 
+test("standalone notices reach the designer even when earlier reviews await their recipient", async t => {
+  const { bindings, create, send } = await fixture(t);
+  const createdAt = "2026-01-01T00:00:00.000Z";
+  for (let index = 0; index < 12; index++) {
+    const event = { id: "waiting-review-" + index, kind: "review", createdAt, articles: [pair], filePath };
+    await bindings.DB.prepare("INSERT INTO ritm_layout_events (id,kind,created_at,payload) VALUES (?,?,?,?)")
+      .bind(event.id, event.kind, event.createdAt, JSON.stringify(event)).run();
+  }
+  await create([pair], { kind: "standalone", id: "standalone-new", name: "Без поставки" });
+  const delivered = [];
+  const fetcher = async (url, init) => {
+    if (url.endsWith("user.get")) return Response.json({ result: [users[0]] });
+    if (url.endsWith("message.add")) {
+      delivered.push(JSON.parse(init.body));
+      return Response.json({ result: 50 });
+    }
+    throw new Error("Unexpected test request");
+  };
+  assert.equal(await send(fetcher, null), 1);
+  assert.equal(await send(fetcher, null), 0);
+  assert.deepEqual(delivered.map(notice => notice.DIALOG_ID), ["101"]);
+  assert.match(delivered[0].MESSAGE, /Отдельное задание/u);
+  const pending = await readLayoutEvents(bindings);
+  assert.equal(pending.length, 12);
+  assert.ok(pending.every(event => event.kind === "review"));
+});
+
 test("standalone layout requests and review show only a verified exact CDR name", () => {
   const presentation = layoutNoticePresentation({ kind: "request",
     source: { kind: "standalone", name: "Без поставки" }, articles: [pair] });
