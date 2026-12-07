@@ -12,7 +12,7 @@ import {
   type RitmStatus,
   type RitmIssue,
 } from "../shared/ritm";
-import { findCatalogAliases, requireCatalog as check } from "./catalog-store";
+import { findCatalogAliases, readCatalogSizeEdits, requireCatalog as check } from "./catalog-store";
 import { hmac } from "./access";
 import { arkadyCatalogApi } from "./arkady-catalog";
 import { syncSourcePhotos } from "./source-photos";
@@ -563,7 +563,7 @@ export async function ritmApi(
     let input;
     try { input = JSON.parse(await request.text()); }
     catch { return json({error:"Ожидается JSON."},400); }
-    const {market, articles, includePhotos, includeProductDetails} = input ?? {};
+    const {market, articles, includePhotos, includeProductDetails, includeSizeEdits} = input ?? {};
     if ((market !== "OZON" && market !== "WB") || !Array.isArray(articles) ||
         articles.length < 1 || articles.length > 500 ||
         articles.some(article => typeof article !== "string" || !article.trim() || article.length > 120))
@@ -574,6 +574,9 @@ export async function ritmApi(
     if (!catalog?.activeCatalogId) return json({error:"Справочник RITM Сборка не подключён."},503);
     const found = await findCatalogAliases(store, market, [...new Set(articles.map(catalogKey))]);
     const catalogRows = found.map(row => ({row, entry: JSON.parse(row.data) as CatalogEntry}));
+    const sizeEdits = includeProductDetails === true && includeSizeEdits === true
+      ? await readCatalogSizeEdits(store, catalogRows.map(({ entry }) => entry))
+      : null;
     const codes = [...new Set(catalogRows.flatMap(({entry}) => entry.aliases))];
     const extensions = codes.length ? await store.all<{sku:string;extension:string}>(
       `select sku,extension from av2_print_extensions where sku in(select value from json_each(?))`,
@@ -596,6 +599,7 @@ export async function ritmApi(
     const effective = await withLayoutMultiplicities(products.map(({entry}) => entry), env.RITM_LOCAL_LAYOUT_CATALOG);
     const entries = products.map(({row}, index) => {
       const entry = effective[index];
+      const sizeEditedAt = sizeEdits?.get(entry.id);
       const primaryPhoto = entry.photoUrl || (entry.photoId ? photoById.get(entry.photoId) : "");
       const photo = primaryPhoto && photoAllowed(primaryPhoto) ? primaryPhoto : entry.layoutPhotoUrl;
       return {
@@ -606,11 +610,13 @@ export async function ritmApi(
         ...(includeProductDetails === true ? {
           name: entry.name, kind: entry.kind, size: entry.size, printFolder: entry.printFolder,
           boxType: entry.boxType, unitsPerBox: entry.unitsPerBox,
+          ...(sizeEditedAt && { sizeEditedAt }),
         } : {}),
         ...(includePhotos === true ? {photoUrl: typeof photo === "string" && photoAllowed(photo) ? photo : ""} : {}),
       };
     });
-    return json({ok:true,entries,...(includeProductDetails === true ? {productDetailsVersion:1} : {})});
+    return json({ok:true,entries,...(includeProductDetails === true ? {productDetailsVersion:1} : {}),
+      ...(sizeEdits && { sizeEditsVersion:1 })});
   }
   if (url.pathname === "/api/ritm/retire-shipments") {
     if (actor !== "ritm-service" || request.method !== "POST")

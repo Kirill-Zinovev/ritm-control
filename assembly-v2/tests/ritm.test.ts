@@ -704,6 +704,57 @@ test("the production catalog returns updated product details via the existing se
   assert.equal((await (await call("ritm-service", false)).json()).entries[0].name, undefined);
 });
 
+test("the production catalog reports audited size edits only for the requested card and current size", async t => {
+  const first = { ...catalog("SKU-A(OZ)", "1"), aliases: ["SKU-A(OZ)", "SKU-A"], size: "100x20" };
+  const second = { ...first, id: JSON.stringify(["OZON", "2", first.sku]), store: "2" };
+  const wb = { ...catalog("SKU-A", "1"), id: JSON.stringify(["WB", "1", "SKU-A"]), market: "WB" as const, size: "100x40" };
+  const c = await context([first, second, wb]);
+  t.after(() => c.db.sqlite.close());
+
+  const read = async (market: "OZON" | "WB", includeSizeEdits: boolean, includeProductDetails = true) => {
+    const response = await ritmApi(new Request("https://assembly.test/api/ritm/production-catalog", {
+      method: "POST",
+      body: JSON.stringify({ market, articles: ["SKU-A", "SKU-A(OZ)"], includeProductDetails, includeSizeEdits }),
+    }), c.db.store, c.db, "ritm-service", {});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const save = (product: CatalogEntry, revision: number) => c.cmd("catalog.save", {
+    id: product.id, revision, importId: "TEST-CATALOG", product,
+  });
+  const before = await read("OZON", true);
+  assert.equal(before.sizeEditsVersion, 1);
+  assert(before.entries.every((entry: object) => !Object.hasOwn(entry, "sizeEditedAt")));
+
+  const resized = { ...first, size: "100x30" };
+  await save(resized, 0);
+  const change = c.db.sqlite.prepare("select created_at from av2_quality_repairs where kind='catalog.edit' and entity_id=?")
+    .get(`${first.id}:1`)?.created_at;
+  assert.equal(typeof change, "string");
+  await save({ ...resized, name: "Проверено" }, 1);
+  await save({ ...wb, size: "100x50" }, 0);
+
+  const ozon = await read("OZON", true);
+  assert.deepEqual(ozon.entries.filter((row: { store: string }) => row.store === "1")
+    .map((row: { size: string; sizeEditedAt?: string }) => [row.size, row.sizeEditedAt]),
+  [["100x30", change], ["100x30", change]]);
+  assert(ozon.entries.some((row: { store: string; size: string; sizeEditedAt?: string }) =>
+    row.store === "2" && row.size === "100x20" && row.sizeEditedAt === undefined));
+  const wildberries = await read("WB", true);
+  assert.equal(wildberries.entries[0].size, "100x50");
+  assert.equal(typeof wildberries.entries[0].sizeEditedAt, "string");
+  for (const result of [await read("OZON", false), await read("OZON", true, false)]) {
+    assert.equal(result.sizeEditsVersion, undefined);
+    assert(result.entries.every((entry: object) => !Object.hasOwn(entry, "sizeEditedAt")));
+  }
+
+  await save({ ...resized, size: "100x60" }, 2);
+  c.db.sqlite.prepare("update av2_catalog_products set data=json_set(data,'$.size',?) where entry_id=?")
+    .run(resized.size, resized.id);
+  const withoutMatchingAudit = await read("OZON", true);
+  assert(withoutMatchingAudit.entries.every((entry: object) => !Object.hasOwn(entry, "sizeEditedAt")));
+});
+
 test("catalog reads use confirmed layout multiplicities by exact card and extension without writing them", async t => {
   const roll = { ...catalog("SKU-A", "1"), printExtension: "CBI", rollMultiplicity: "6", xeroxMultiplicity: "7" };
   const xerox = catalog("SKU-B", "2");

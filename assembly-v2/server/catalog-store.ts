@@ -160,6 +160,39 @@ export async function findCatalogAliases(
   ), [...params, ...params, ...params]);
 }
 
+export async function readCatalogSizeEdits(store: SqlStore, entries: CatalogEntry[]): Promise<Map<string, string>> {
+  if (!entries.length) return new Map();
+  const cards = new Map(entries.map(({ id, market, store, sku, size }) => [id, { id, market, store, sku, size }]));
+  const latest = await store.all<{ id: string; createdAt: string }>(`
+    with cards as (
+      select json_extract(value,'$.id') id, json_extract(value,'$.market') market,
+        json_extract(value,'$.store') store, json_extract(value,'$.sku') sku,
+        json_extract(value,'$.size') size
+      from json_each(?)
+    ), edits as (
+      select card.id, card.size, audit.created_at,
+        json_extract(audit."after",'$.size') after_size,
+        json_extract(audit."before",'$.id') = card.id
+          and json_extract(audit."before",'$.market') = card.market
+          and json_extract(audit."before",'$.store') = card.store
+          and json_extract(audit."before",'$.sku') = card.sku as same_identity,
+        row_number() over (partition by card.id order by json_extract(audit."after",'$.editRevision') desc) as newest
+      from cards card join av2_quality_repairs audit
+        on audit.kind='catalog.edit' and audit.entity_id>=card.id||':' and audit.entity_id<card.id||';'
+      where json_extract(audit."after",'$.id')=card.id and json_extract(audit."after",'$.market')=card.market
+        and json_extract(audit."after",'$.store')=card.store and json_extract(audit."after",'$.sku')=card.sku
+        and json_type(audit."after",'$.editRevision')='integer'
+        and audit.entity_id=card.id||':'||json_extract(audit."after",'$.editRevision')
+        and (json_extract(audit."before",'$.size') is not json_extract(audit."after",'$.size')
+          or json_extract(audit."before",'$.id') is not card.id)
+    )
+    select id, created_at from edits where newest=1 and same_identity and after_size=size`,
+    [JSON.stringify([...cards.values()])]);
+  return new Map(latest.filter(({ createdAt }) =>
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(createdAt) && Number.isFinite(Date.parse(createdAt)),
+  ).map(({ id, createdAt }) => [id, createdAt]));
+}
+
 // An unlinked position can use an unambiguous card for norms and display.
 // Keep its shop, barcode, carton capacity, and historical catalog binding intact.
 export function positionWorkCatalogSql(history = false, includeStoreReview = false): string {
