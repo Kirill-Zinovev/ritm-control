@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { showAmount } from './BatchWork.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
+import { CopyShipmentTitle, selectionWithinRow, useShipmentTitleCopy } from './ShipmentTitleCopy.jsx';
 import { supplyLabel } from './WorkspaceViews.jsx';
 import { MAX_ROLLS, matchesRoll, rollTitle } from './printing-workflow.mjs';
 import './cutter.css';
@@ -73,16 +74,26 @@ async function cutterRequest(signal, payload) {
 
 function ShipmentList({supplies, selected, onSelect, stock, onChangeSource, blocked}) {
   const remaining = supplies.reduce((sum,supply) => sum+supply.remaining,0);
+  const copy = useShipmentTitleCopy();
+  function shipment(supply) {
+    const label = supplyLabel(supply);
+    const copyable = stock && Boolean(supply.id);
+    const row = <button type="button" className="outline cutter-shipment" aria-pressed={selected === supply.id}
+      onClick={event => {
+        if (!copyable || !selectionWithinRow(event)) onSelect(supply.id);
+      }}>
+      <span>{label}</span><strong>{showAmount(supply.remaining)}</strong>
+    </button>;
+    return copyable ? <div key={supply.id} className="cutter-shipment-copyable">
+      {row}<CopyShipmentTitle id={supply.id} label={label} stock={stock} copy={copy}/>
+    </div> : <React.Fragment key={supply.id}>{row}</React.Fragment>;
+  }
   return <aside className="cutter-shipments" aria-labelledby="cutter-shipments-title">
     <JobSourceTabs stock={stock} onChange={onChangeSource} disabled={blocked}/>
     <h2 id="cutter-shipments-title">{stock ? 'Списки запасов' : 'Поставки'}</h2>
     <p className="quiet">Рулонов к порезке</p>
     <nav aria-label={stock ? 'Фильтр по спискам запасов' : 'Фильтр по поставкам'}>
-      {[{id:'',name:stock ? 'Все запасы' : 'Все поставки',remaining},...supplies].map(supply => <button key={supply.id}
-        type="button" className="outline cutter-shipment" aria-pressed={selected === supply.id}
-        onClick={() => onSelect(supply.id)}>
-        <span>{supplyLabel(supply)}</span><strong>{showAmount(supply.remaining)}</strong>
-      </button>)}
+      {[{id:'',name:stock ? 'Все запасы' : 'Все поставки',remaining},...supplies].map(shipment)}
     </nav>
   </aside>;
 }

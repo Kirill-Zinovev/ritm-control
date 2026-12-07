@@ -103,6 +103,10 @@
   flex: none;
   font-variant-numeric: tabular-nums;
 }
+.cutter-shipment-copyable { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; min-width: 0; }
+.cutter-shipment-copyable .shipment-copy { position: relative; inset: auto; }
+.cutter-shipment-copyable .cutter-shipment > span { user-select: text; cursor: text; }
+.cutter-shipment-copyable .error { grid-column: 1 / -1; }
 .cutter-shipments .cutter-shipment[aria-pressed="true"] {
   font-weight: 700;
 }
@@ -263,6 +267,7 @@
   .cutter-shipments { border-inline-end: 0; border-block-end: 1px solid var(--line); }
   .cutter-shipments > nav { display: flex; overflow-x: auto; padding: 3px 3px 6px; }
   .cutter-shipment { flex: none; max-width: 75vw; }
+  .cutter-shipment-copyable { flex: none; max-width: 75vw; }
 }
 @media (max-width: 440px) {
   .cutter-tabs { justify-self: stretch; }

@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { PrintExtension, ProductPhoto, showAmount } from './BatchWork.jsx';
 import { Meter } from './InlineWork.jsx';
 import { JobSourceTabs, SearchField } from './PrintingChrome.jsx';
+import { CopyShipmentTitle, selectionWithinRow, useShipmentTitleCopy } from './ShipmentTitleCopy.jsx';
 import { sortJobRowsByArticle } from './job-filters.mjs';
 import { layoutBlockReason, layoutLabel, layoutOwner } from './layout-status.mjs';
 import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, localTotal, matchesRoll, normalize, printMachineLabel, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
@@ -141,8 +142,7 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
   const currentTab = current?.status === 'completed' ? 'completed' : 'open';
   const [status, setStatus] = useState(currentTab);
   const [query, setQuery] = useState('');
-  const [copied, setCopied] = useState(null);
-  const [copyError, setCopyError] = useState(null);
+  const copy = useShipmentTitleCopy();
   useEffect(() => { setStatus(currentTab); }, [current?.id,currentTab]);
   const words = normalize(query).split(/\s+/).filter(Boolean);
   const matches = supply => {
@@ -155,17 +155,6 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
   const visible = (status === 'open' ? open : completed).filter(matches);
   const unconfirmed = !isRoll && status === 'open' ? supplies.filter(item => item.status === 'unknown' && matches(item)) : [];
 
-  async function copyTitle(supply, label) {
-    setCopied(null);
-    setCopyError(null);
-    try {
-      await navigator.clipboard.writeText(label);
-      setCopied(supply.id);
-    } catch {
-      setCopyError(supply.id);
-    }
-  }
-
   function item(supply) {
     const selected = supply.id === current?.id;
     const label = supplyLabel(supply);
@@ -173,12 +162,10 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
     const complete = progress?.total > 0 && progress.printed === progress.total && (isRoll || progress.cut === progress.total);
     const incompleteData = progress?.total > 0 && (progress.printKnown < progress.total ||
       (!isRoll && (progress.cutKnown < progress.total || progress.cutAvailabilityUnknown > 0)));
-    return <li key={supply.id} className={stock ? undefined : 'shipment-copyable'}>
+    return <li key={supply.id} className="shipment-copyable">
       <button className="shipment-row" type="button" aria-current={selected ? 'true' : undefined} disabled={busy}
         onClick={event => {
-          const selection = window.getSelection();
-          if (event.detail && selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return;
-          onPick(supply);
+          if (!selectionWithinRow(event)) onPick(supply);
         }}>
         <span className="shipment-name">{label}</span>
         <span className="shipment-caret" aria-hidden="true"/>
@@ -196,12 +183,7 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
           </>}
         </span>
       </button>
-      {!stock && <button className="shipment-copy" type="button" data-copied={copied === supply.id}
-        aria-label={'Скопировать название поставки '+label}
-        title={copied === supply.id ? 'Название скопировано' : 'Скопировать название'}
-        onClick={() => copyTitle(supply,label)}>{copied === supply.id && <span aria-hidden="true">✓</span>}</button>}
-      {copied === supply.id && <span className="sr-only" role="status">Название скопировано</span>}
-      {copyError === supply.id && <small className="error" role="alert">Выделите название и нажмите Ctrl+C.</small>}
+      <CopyShipmentTitle id={supply.id} label={label} stock={stock} copy={copy}/>
     </li>;
   }
 
