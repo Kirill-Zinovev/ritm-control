@@ -11,6 +11,7 @@ import { formatRows, grouped, status } from "./workspace-data.mjs";
 import { rollCutAvailable, shipmentOrderFacts, summarizeShipment } from "./shipment-progress.mjs";
 import { validSupplyId } from "./workspace-write.mjs";
 import { projectLayoutMultiplicities } from "./layout-multiplicity.mjs";
+import { readLocalPrintingDeadlines } from "./supply-deadlines.mjs";
 import { isDesignExtension } from "../layout-workflow-store.js";
 
 const managed = /^RITM-SUPPLY-[a-f0-9-]{36}$/i;
@@ -209,6 +210,13 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
     throw new CloudError("zzz_supply_forbidden", "Служебный доступ ZZZ не подтверждён.", 403);
   }
   const values = new URL(request.url).searchParams;
+  if (values.has("deadlines")) {
+    const department = values.get("department");
+    if (values.size !== 2 || values.get("deadlines") !== "1" || !isPrintingDepartment(department)) {
+      throw new CloudError("zzz_deadlines_query_invalid", "Укажите только участок для чтения сроков.", 400);
+    }
+    return json(await readLocalPrintingDeadlines(bindings, store, department));
+  }
   if (values.has("catalogRouting")) return localCatalogRoutingFeed(values, bindings, fetcher);
   const department = values.get("department");
   const id = values.get("supply");

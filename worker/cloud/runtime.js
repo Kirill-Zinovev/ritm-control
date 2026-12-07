@@ -727,7 +727,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
     }
     if (path === '/api/printing-workspace-feed') {
       methods(request,['GET']);
-      if (url.searchParams.has("catalogRouting") ||
+      if (url.searchParams.has("catalogRouting") || url.searchParams.has("deadlines") ||
           (!request.headers.has("authorization") && !request.headers.has("x-ritm-bridge-id") && hasSupplyReadSignature(request))) {
         const store = new CloudStore(bindings.DB);
         try {

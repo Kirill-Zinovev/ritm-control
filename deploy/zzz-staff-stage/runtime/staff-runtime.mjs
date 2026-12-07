@@ -242,6 +242,33 @@ function signed(key, method, route, body) {
     "x-assembly-v2-signature": hmac(key, JSON.stringify(fields)) };
 }
 
+export async function withPrintingSupplyDeadlines(request, response, readDeadlines) {
+  const { pathname, searchParams } = new URL(request.url);
+  const department = searchParams.get("department");
+  if (request.method !== "GET" || pathname !== "/api/printing-workspace" || !response.ok ||
+      !response.headers.get("content-type")?.includes("application/json") ||
+      !["box", "roll"].includes(department) ||
+      ["supply", "search", "journal"].some(param => searchParams.has(param))) return response;
+
+  try {
+    const data = await response.clone().json();
+    if (!Array.isArray(data?.supplies) || !data.supplies.some(supply => supply.kind !== "stock")) return response;
+    const deadlines = await readDeadlines(department);
+    if (!Array.isArray(deadlines) || !deadlines.length) return response;
+    const byId = new Map(deadlines.map(({ id, readyAt }) => [id, readyAt]));
+    const supplies = data.supplies.map(supply => {
+      const deadline = byId.get(supply.id);
+      return supply.kind !== "stock" && typeof deadline === "string" && Number.isFinite(Date.parse(deadline))
+        ? { ...supply, printDeadline: deadline } : supply;
+    });
+    const headers = new Headers(response.headers);
+    for (const name of ["content-length", "content-encoding", "etag"]) headers.delete(name);
+    return Response.json({ ...data, supplies }, { status: response.status, headers });
+  } catch {
+    return response;
+  }
+}
+
 // The imported roster predates the local source. Retire only explicit IDs.
 export function stageFeed(feed, active, activatedAt, retired = new Set(),
   { currentSupply, knownShipmentIds = [] } = {}) {
@@ -623,6 +650,23 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
 
   function asLocal(response) {
     return new LocalResponse(response.body, { status: response.status, headers: response.headers });
+  }
+
+  const deadlineReads = new Map();
+  function readPrintingDeadlines(department) {
+    const cached = deadlineReads.get(department);
+    const now = Date.now();
+    if (cached?.expiresAt > now) return cached.result;
+    const route = "/api/printing-workspace-feed?" + new URLSearchParams({ department, deadlines: "1" });
+    const result = fetchWorker("main", new Request(mainOrigin + route, {
+      headers: signed(keys.printing, "GET", route),
+      signal: AbortSignal.timeout(2500),
+    })).then(async response => {
+      if (!response.ok) return null;
+      return (await response.json()).deadlines;
+    }).catch(() => null);
+    deadlineReads.set(department, { expiresAt: now + 10_000, result });
+    return result;
   }
 
   function layoutService(method, query = "", payload, cookie = "", ip) {
@@ -1306,7 +1350,9 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         const localImage = await media.image(app,browser);
         if (localImage) return localImage;
       }
-      return media.decorate(app,req,await fetchWorker(app,req,safe));
+      const response = await fetchWorker(app,req,safe);
+      const prepared = app === "printing" ? await withPrintingSupplyDeadlines(req, response, readPrintingDeadlines) : response;
+      return media.decorate(app,req,prepared);
     }
     async function importStatus() {
       if (!currentSupply) return undefined;

@@ -607,6 +607,79 @@ test("retiring a local supply removes its whole roster, retains position history
   assert.deepEqual(resumed.retiredShipmentIds, [shipmentId]);
 });
 
+test("the signed Printing deadline projection reads current and imported production dates by physical supply", async t => {
+  const { db, api, open, signed, ownerRequest } = setup(t);
+  const store = new CloudStore(db);
+  const deadline = "2026-12-10T12:00:00.000Z";
+  const override = "2026-12-11T13:00:00.000Z";
+  const shipping = "2026-12-12T08:00:00.000Z";
+  const input = {
+    ...base, operationId: randomUUID(), planning: { readyAt: deadline, packingAt: null, shipAt: shipping },
+    lines: base.lines.map(line => ({ ...line, quantity: 20 })),
+  };
+  const { preview } = await body(await open("/api/roll-supplies/preview", input));
+  await body(await open("/api/roll-supplies", { ...input, previewId: preview.id }));
+  const { snapshot } = await localProductionSource(store);
+  const [rollOrder, boxOrder] = ["roll-printing", "box-printing"].map(source =>
+    snapshot.value.supplies.find(order => order.sourceId === source));
+  const shipmentId = rollOrder.assemblyShipmentId;
+  const name = input.name;
+  const legacyBox = { sourceId: "box-printing", spreadsheetId: "verified-archive-box-book", sheetId: 19, name };
+  const legacyRoll = { sourceId: "roll-printing", spreadsheetId: "verified-archive-roll-book", sheetId: 81, name };
+  const collidingBox = { ...legacyBox, sheetId: 21 };
+  const secondBox = { ...collidingBox, spreadsheetId: "verified-another-box-book" };
+  const linkedBox = { ...legacyBox, sheetId: 31 };
+  const conflictedBox = { ...legacyBox, sheetId: 32, assemblyShipmentId: shipmentId };
+  const linkedShipment = "RITM-SUPPLY-" + randomUUID();
+  const differentShipment = "RITM-SUPPLY-" + randomUUID();
+  await store.withScope(async scope => {
+    await store.saveSnapshot("printing", {
+      sheets: [legacyBox, legacyRoll, collidingBox, secondBox, linkedBox, conflictedBox],
+      supplies: [
+        { ...linkedBox, assemblyShipmentId: linkedShipment },
+        { ...conflictedBox, assemblyShipmentId: differentShipment },
+      ],
+    }, scope.lease);
+    scope.meta("productionPlanning", [{ deadlines: {
+      "sheet:box-printing:19": { readyAt: override, shipAt: shipping },
+      "sheet:box-printing:21": { readyAt: override },
+      "shipment:RITM-ROLL-81": { shipAt: shipping },
+      [`shipment:${linkedShipment}`]: { readyAt: deadline },
+    } }]);
+  });
+  const path = department => `/api/printing-workspace-feed?department=${department}&deadlines=1`;
+  const read = async department => Object.fromEntries(
+    (await body(await signed(path(department)))).deadlines.map(({ id, readyAt }) => [id, readyAt]));
+  assert.deepEqual(await read("roll"), { [rollOrder.printingSupplyId]: deadline });
+  assert.deepEqual(await read("box"), {
+    [`${legacyBox.spreadsheetId}:19`]: override,
+    [`${linkedBox.spreadsheetId}:31`]: deadline,
+    [boxOrder.printingSupplyId]: deadline,
+  });
+
+  await store.withScope(scope => {
+    const [saved] = scope.meta("productionPlanning");
+    saved.deadlines[`shipment:${shipmentId}`] = { readyAt: override };
+    saved.deadlines["shipment:RITM-ROLL-81"] = { readyAt: deadline };
+    scope.meta("productionPlanning", [saved]);
+  });
+  assert.deepEqual(await read("roll"), {
+    [`${legacyRoll.spreadsheetId}:81`]: deadline, [rollOrder.printingSupplyId]: override,
+  });
+  await store.withScope(scope => {
+    const [saved] = scope.meta("productionPlanning");
+    saved.deadlines[`shipment:${shipmentId}`] = { readyAt: null, shipAt: shipping };
+    scope.meta("productionPlanning", [saved]);
+  });
+  assert.deepEqual(await read("roll"), { [`${legacyRoll.spreadsheetId}:81`]: deadline });
+  await body(await api(ownerRequest(path("box"))), 403);
+  await body(await signed(path("box"), assemblySecret), 403);
+  for (const bad of [path("cutter"), path("box") + "&stock=1", path("box") + "&department=box", path("roll").replace("deadlines=1", "deadlines=0")]) {
+    await body(await signed(bad), 400);
+  }
+  await body(await signed(path("box"), feedSecret, { RITM_LOCAL_D1_PRODUCTION: "false" }), 503);
+});
+
 test("an imported supply can be retired by its confirmed identity across local feeds", async t => {
   const { db, api, ownerRequest, signed, outbound } = setup(t);
   const store = new CloudStore(db);
@@ -626,6 +699,7 @@ test("an imported supply can be retired by its confirmed identity across local f
       { department: "roll", documentId: roll.spreadsheetId, sheetId: roll.sheetId },
       { department: "box", documentId: box.spreadsheetId, sheetId: box.sheetId },
     ] }]);
+    scope.meta("productionPlanning", [{ deadlines: { [`shipment:${shipmentId}`]: { readyAt: "2026-12-11T13:00:00.000Z" } } }]);
   });
   const localEnv = { RITM_LOCAL_STOCK_SEED: JSON.stringify({ operationalUpdate: { archive: {
     sheets: [box], supplies: [order(box, "box-done")], events: [], cutEvents: [],
@@ -636,6 +710,10 @@ test("an imported supply can be retired by its confirmed identity across local f
   assert.deepEqual(preflight.production.importedSupplies.find(supply => supply.id === shipmentId)?.parts,
     [{ department: "roll", documentId: roll.spreadsheetId, sheetId: 81 }, { department: "box", documentId: box.spreadsheetId, sheetId: 19 }]);
   assert.equal((await body(await open("/api/printing"))).supplies.length, 3);
+  const deadlinePath = "/api/printing-workspace-feed?department=box&deadlines=1";
+  assert.deepEqual((await body(await signed(deadlinePath, feedSecret, localEnv))).deadlines, [
+    { id: `${box.spreadsheetId}:19`, readyAt: "2026-12-11T13:00:00.000Z" },
+  ]);
 
   const input = { action: "deleteSupply", explicitWriteApproval: true, operationId: randomUUID(), shipmentId, name };
   await body(await open("/api/roll-supplies", { ...input, name: "Другая поставка" }), 404);
@@ -654,6 +732,7 @@ test("an imported supply can be retired by its confirmed identity across local f
   assert.deepEqual(assemblyFeed.retiredShipmentIds, ["RITM-BOX-19", shipmentId]);
   assert.deepEqual((await body(await signed("/api/printing-workspace-feed?department=roll"))).retiredSupplyIds, [`${roll.spreadsheetId}:81`]);
   assert.deepEqual((await body(await signed("/api/printing-workspace-feed?department=box"))).retiredSupplyIds, [`${box.spreadsheetId}:19`]);
+  assert.deepEqual((await body(await signed(deadlinePath, feedSecret, localEnv))).deadlines, []);
   assert.deepEqual(outbound, []);
 });
 
