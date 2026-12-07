@@ -1,0 +1,106 @@
+.printing-department.box-printing-report {
+  --box-hero-start: #315742;
+  --box-hero-end: #142c22;
+  --box-hero-ink: #fbf8ee;
+  --box-hero-muted: #e0eadf;
+  --box-hero-rule: #ffffff52;
+  --box-hero-copper: #f0bf88;
+  --box-active: #245139;
+  min-width: 0;
+  padding: 0;
+}
+
+:root[data-ritm-theme]:not([data-ritm-theme="light"], [data-ritm-wallpaper="botanical"]) .box-printing-report {
+  --box-hero-start: color-mix(in srgb, var(--primary) 47%, #192325);
+  --box-hero-end: color-mix(in srgb, var(--primary) 20%, #131b1c);
+  --box-active: var(--primary);
+}
+
+.box-report-hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px clamp(18px, 3.2vw, 64px);
+  min-height: clamp(112px, 8.1vw, 148px);
+  margin-bottom: 12px;
+  padding: 17px clamp(16px, 3vw, 54px);
+  overflow: hidden;
+  border: 1px solid #ffffff20;
+  border-radius: 14px;
+  background: linear-gradient(112deg, var(--box-hero-start), var(--box-hero-end) 75%);
+  color: var(--box-hero-ink);
+}
+
+:root[data-ritm-wallpaper="botanical"] .box-report-hero::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 61%;
+  background: var(--ritm-theme-wallpaper) right 35% / cover no-repeat;
+  mask-image: linear-gradient(to left, #000, transparent);
+  opacity: .20;
+  content: "";
+  pointer-events: none;
+}
+
+.box-report-identity {
+  display: flex;
+  align-items: center;
+  gap: clamp(9px, 1.4vw, 24px);
+  min-width: 0;
+}
+
+.box-report-icon { display: grid; place-items: center; flex-shrink: 0; color: var(--box-hero-copper); }
+.box-report-identity h2 { margin: 0; color: inherit; font-size: clamp(26px, 2.3vw, 42px); line-height: 1.1; }
+.box-report-kpis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.box-report-metric {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 3px 4px 3px clamp(10px, 2vw, 30px);
+  border-inline-start: 1px solid var(--box-hero-rule);
+}
+
+.box-report-metric > span, .box-report-metric > small { color: var(--box-hero-muted); font-size: 13px; }
+.box-report-metric > strong { color: inherit; font-size: clamp(24px, 2.5vw, 42px); line-height: 1.1; font-variant-numeric: tabular-nums; }
+.box-printing-report .box-report-metric a.box-daily-missing { color: var(--box-hero-copper); white-space: normal; }
+.box-report-metric a:focus-visible, .box-report-sheet:focus-visible { outline: 2px solid var(--box-hero-copper); outline-offset: 3px; }
+.box-report-sheet {
+  position: relative;
+  padding-inline-end: 22px;
+  border-block: 0;
+  border-inline-end: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.box-report-sheet:hover, .box-report-sheet[aria-expanded="true"] { background: #ffffff13; }
+.box-report-sheet > svg { position: absolute; inset-inline-end: 4px; top: calc(50% - 9px); }
+.box-report-sheet[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.box-printing-report :is(.box-summary-table, .box-daily-table, .box-sheet-report-table) { background: var(--surface); }
+.box-printing-report .table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
+.box-printing-report .fbo-supply-article-table > table { min-width: 340px; }
+.box-printing-report > .box-area-diagnostics { margin-bottom: 12px; }
+.box-printing-report .box-view-tabs { background: var(--surface); }
+.box-printing-report .box-view-tabs button.is-active { background: var(--box-active); box-shadow: none; }
+.box-printing-report .box-view-tabs button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.box-report-operation-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; color: var(--text); }
+.box-report-operation-line > strong { font-size: 17px; }
+
+@media (max-width: 740px) {
+  .box-report-hero { grid-template-columns: minmax(0, 1fr); align-content: center; padding: 15px 12px; }
+  .box-report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row; }
+  .box-report-metric > strong { font-size: clamp(19px, 5vw, 31px); }
+  .box-report-sheet { grid-column: 1 / -1; }
+  .box-printing-report .box-summary-table > table { min-width: 0; }
+  .box-printing-report .box-summary-table > table > thead th:first-child { width: 36%; }
+  .box-printing-report .box-summary-table > table > :is(thead, tbody) > tr > :is(th, td) { padding: 8px 6px; }
+  .box-printing-report .box-summary-table .printing-employee-toggle { flex-wrap: wrap; overflow-wrap: anywhere; }
+  .box-printing-report .box-summary-table .box-comment-badge { margin: 0; white-space: normal; }
+}

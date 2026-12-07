@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { ClipboardCheck, RefreshCw } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { ChevronRight, ClipboardCheck, RefreshCw, Search } from 'lucide-react';
 import { Button, Modal, Notice } from './ui';
 import { runStockRequest } from './stockRecovery';
 import { stockCloseBatchSize } from '../shared/stockCloseBatch.js';
@@ -9,12 +9,16 @@ type Task = Source & { id: string; article: string; quantity: number };
 type CloseTask = Task & { operationId: string };
 type Stage = 'done' | 'partial' | 'not_started' | 'unknown';
 type WorkTask = Task & { print: Stage; cut: Stage };
-type History = WorkTask & { date: string; manager: string | null; event?: 'close'; closedAt?: string; readyId?: string };
-type StockTasks = { entries: History[]; active?: WorkTask[]; ready: Task[]; checking: CloseTask[]; unavailable: Source[] };
+type History = WorkTask & { date: string; manager: string | null; event?: 'close'; closedAt?: string; readyId?: string; currentPlan?: number | null };
+type StockTasks = { entries: History[]; active?: WorkTask[]; completed?: History[]; ready: Task[]; checking: CloseTask[]; unavailable: Source[] };
 type CloseBatch = { tasks: CloseTask[]; next: number; issues: { id: string; article: string; batchName?: string; message: string }[] };
 type CloseReceipt = { id: string; status: 'verified' | 'not_saved' | 'uncertain' | 'writing'; message?: string };
 
 const labels: Record<Stage, string> = {done:'Готово',partial:'Частично',not_started:'Не начато',unknown:'Нет данных'};
+const views = [['active', 'В работе'], ['completed', 'Завершённые']] as const;
+const readinessOptions = [['all', 'Все'], ['not_started', 'Не начаты'], ['in_progress', 'В процессе'], ['ready', 'Готовы к завершению']] as const;
+type View = typeof views[number][0];
+type Readiness = typeof readinessOptions[number][0];
 const dateFormat = new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Moscow'});
 const sourceLabel = ({department,destination,batchName}: Source) => {
   const name = batchName || (destination === 'warehouse' ? 'Запасы склад' : 'Срочные 2 этаж');
@@ -22,6 +26,18 @@ const sourceLabel = ({department,destination,batchName}: Source) => {
 };
 const pieces = (number: number) => `${number.toLocaleString('ru-RU')} шт.`;
 const pendingKey = 'ritm:stock-close-batch';
+const isClosed = (entry: History) => Boolean(entry.closedAt || entry.event === 'close');
+
+function showActiveTask(task: WorkTask, readiness: Readiness) {
+  if (readiness === 'all') return true;
+  if (readiness === 'not_started') return task.print === 'not_started' && task.cut === 'not_started';
+  if (readiness !== 'in_progress' || (task.print === 'done' && task.cut === 'done')) return false;
+  return task.print === 'partial' || task.print === 'done' || task.cut === 'partial' || task.cut === 'done';
+}
+
+function StageBadge({ stage }: { stage: Stage }) {
+  return <span className={`stock-history-status stock-history-status--${stage}`}>{labels[stage]}</span>;
+}
 
 function readCloseBatch(): CloseBatch | null {
   try {
@@ -62,10 +78,14 @@ async function closeTasks(tasks: CloseTask[]) {
   return {operation:pending||{status:'verified'},results:data.results};
 }
 
-export default function StockTaskHistory({ blocked, setBusy, revision, localProduction, articleSearch = '' }: {
-  blocked:boolean; setBusy:(busy:boolean)=>void; revision:number; localProduction:boolean; articleSearch?:string;
+export default function StockTaskHistory({ blocked, setBusy, revision, localProduction }: {
+  blocked:boolean; setBusy:(busy:boolean)=>void; revision:number; localProduction:boolean;
 }) {
   const [tasks,setTasks] = useState<StockTasks>({entries:[],ready:[],checking:[],unavailable:[]});
+  const [view, setView] = useState<View>('active');
+  const [readiness, setReadiness] = useState<Readiness>('all');
+  const [articleSearch, setArticleSearch] = useState('');
+  const viewId = useId();
   const [loading,setLoading] = useState(true);
   const [loadError,setLoadError] = useState('');
   const [closeError,setCloseError] = useState('');
@@ -163,28 +183,39 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
     }
   }
 
+  function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, current: View) {
+    const key = event.key;
+    if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
+    event.preventDefault();
+    const next = key === 'Home' ? 'active' : key === 'End' ? 'completed' : current === 'active' ? 'completed' : 'active';
+    setView(next);
+    event.currentTarget.ownerDocument.getElementById(`${viewId}-${next}-tab`)?.focus();
+  }
+
   const disabled=blocked || loading || !!loadError;
   const readyById=new Map(tasks.ready.map(task=>[task.id,task]));
   const query = articleSearch.trim().normalize('NFC').toUpperCase().replace(/\(OZ\)$/u, '').trim();
   const matches = ({ article }: Task) => article.normalize('NFC').toUpperCase().includes(query);
-  const ready = tasks.ready.filter(matches);
-  const checking = tasks.checking.filter(matches);
-  const active = tasks.active?.filter(matches) ?? [];
+  const ready = readiness === 'all' || readiness === 'ready' ? tasks.ready.filter(matches) : [];
+  const checking = readiness === 'all' ? tasks.checking.filter(matches) : [];
+  const active = (tasks.active ?? tasks.entries.flatMap(entry => !isClosed(entry) && !entry.readyId ?
+    [{ ...entry, quantity: entry.currentPlan ?? entry.quantity }] : []))
+    .filter(task => matches(task) && showActiveTask(task, readiness));
+  const completed = (tasks.completed ?? tasks.entries).filter(entry => isClosed(entry) && matches(entry));
   const entries = tasks.entries.filter(matches);
+  const showActions = ready.length > 0 || checking.length > 0;
+  const activeEmpty = loading ? localProduction ? 'Проверяем задания…' : 'Проверяем рабочие листы…'
+    : query || readiness !== 'all' ? 'Нет позиций по выбранным условиям.' : 'Нет открытых заданий.';
   const sourceHeading = localProduction ? 'Заявка / участок' : 'Назначение / участок';
   return <>
-    <section className="stock-history" aria-labelledby="stock-ready-title">
-      <div className="stock-history-heading">
-        <div>
-          <h3 id="stock-ready-title">Готовые к завершению</h3>
-          <p>Печать и порезка подтверждены по всему плану позиции.</p>
+    <section className="stock-history" aria-label="Задания запасов">
+      <div className="stock-task-heading">
+        <div className="stock-task-tabs" role="tablist" aria-label="Статус заданий">
+          {views.map(([id, title]) => <button key={id} type="button" role="tab" id={`${viewId}-${id}-tab`}
+            aria-selected={view === id} aria-controls={`${viewId}-${id}-panel`} tabIndex={view === id ? 0 : -1}
+            onClick={() => setView(id)} onKeyDown={event => navigateTabs(event, id)}>{title}</button>)}
         </div>
-        <div className="stock-history-actions">
-          <Button disabled={loading || running} onClick={()=>void reload(true)}><RefreshCw size={15}/> {loading?'Обновляем…':'Обновить'}</Button>
-          <Button kind="primary" disabled={disabled || !!batch || !ready.length} onClick={()=>setConfirmation({tasks:ready,all:true})}>
-            <ClipboardCheck size={16}/> {query ? 'Завершить найденные' : 'Завершить всё'}{ready.length > 0 ? ` · ${ready.length}` : ''}
-          </Button>
-        </div>
+        <Button type="button" disabled={loading || running} onClick={()=>void reload(true)}><RefreshCw size={15}/> {loading?'Обновляем…':'Обновить'}</Button>
       </div>
       {loadError && <Notice tone="warning">{loadError}</Notice>}
       {!!tasks.unavailable.length && !loadError && <Notice tone="warning">Не удалось проверить {tasks.unavailable.map(sourceLabel).join(', ')}. {!localProduction && 'Здесь показаны позиции из проверенных листов.'}</Notice>}
@@ -201,50 +232,76 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
         <strong>Завершено {result.tasks.length-result.issues.length} из {result.tasks.length}</strong>
         {!!result.issues.length && <ul>{result.issues.map(item=><li key={item.id}><strong>{item.article}</strong>{item.batchName && ` · ${item.batchName}`} · {item.message}</li>)}</ul>}
       </div></div>}
-      {ready.length || checking.length ? <div className="stock-table-wrap"><table>
-        <thead><tr><th>Артикул</th><th>{sourceHeading}</th><th>План</th><th>Действие</th></tr></thead>
+      <div className="stock-task-toolbar">
+        <label className="stock-article-search">
+          <Search size={16} aria-hidden="true" />
+          <input type="search" aria-label="Поиск по артикулу в заданиях" placeholder="Поиск по артикулу"
+            value={articleSearch} onChange={event => setArticleSearch(event.target.value)} />
+        </label>
+        {view === 'active' && <>
+          <div className="stock-task-readiness" role="group" aria-label="Готовность">
+            <span>Готовность</span>
+            {readinessOptions.map(([id, title]) => <Button key={id} type="button" aria-pressed={readiness === id}
+              onClick={() => setReadiness(id)}>{title}</Button>)}
+          </div>
+          <Button type="button" kind="primary" className="stock-task-close" disabled={disabled || !!batch || !ready.length}
+            onClick={()=>setConfirmation({tasks:ready,all:true})}>
+            <ClipboardCheck size={16}/> {query ? 'Завершить найденные' : 'Завершить всё'}{ready.length > 0 ? ` · ${ready.length}` : ''}
+          </Button>
+        </>}
+      </div>
+      <div id={`${viewId}-active-panel`} role="tabpanel" aria-labelledby={`${viewId}-active-tab`} hidden={view !== 'active'}>
+      {view === 'active' && (showActions || active.length > 0 ? <div className="stock-table-wrap stock-task-table"><table>
+        <thead><tr><th scope="col">Артикул</th><th scope="col">{sourceHeading}</th><th scope="col">План</th>
+          <th scope="col">Печать</th><th scope="col">Порезка</th>{showActions && <th scope="col">Действие</th>}</tr></thead>
         <tbody>
           {ready.map(task=><tr key={task.id}>
             <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
+            <td><StageBadge stage="done" /></td><td><StageBadge stage="done" /></td>
             <td><Button disabled={disabled || !!batch} onClick={()=>setConfirmation({tasks:[task],all:false})}>Завершить</Button></td>
           </tr>)}
           {checking.map(task=><tr key={task.operationId}>
             <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
+            <td><StageBadge stage="unknown" /></td><td><StageBadge stage="unknown" /></td>
             <td><Button disabled={disabled || !!batch} onClick={()=>void finish({tasks:[task],next:0,issues:[]})}>Проверить завершение</Button></td>
           </tr>)}
+          {active.map(task => <tr key={task.id}>
+            <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
+            <td><StageBadge stage={task.print} /></td><td><StageBadge stage={task.cut} /></td>{showActions && <td />}
+          </tr>)}
         </tbody>
-      </table></div> : !loadError && <p className="stock-history-note">{localProduction
-        ? loading ? 'Проверяем задания…' : query ? 'Готовых позиций по этому артикулу нет.' : 'Нет позиций, готовых к завершению.'
-        : loading ? 'Проверяем рабочие листы…' : 'В проверенных листах нет позиций, готовых к завершению.'}</p>}
-    </section>
-    {!!tasks.active?.length && <section className="stock-history" aria-labelledby="stock-active-title">
-      <div className="stock-history-heading"><h3 id="stock-active-title">Запасы в работе</h3></div>
-      {active.length ? <div className="stock-table-wrap"><table>
-        <thead><tr><th>Артикул</th><th>{sourceHeading}</th><th>План</th><th>Печать</th><th>Порезка</th></tr></thead>
-        <tbody>{active.map(task => <tr key={task.id}>
+      </table></div> : !loadError && <p className="stock-history-note">{activeEmpty}</p>)}
+      </div>
+      <div id={`${viewId}-completed-panel`} role="tabpanel" aria-labelledby={`${viewId}-completed-tab`} hidden={view !== 'completed'}>
+      {view === 'completed' && (completed.length ? <div className="stock-table-wrap stock-task-table"><table>
+        <thead><tr><th scope="col">Артикул</th><th scope="col">{sourceHeading}</th><th scope="col">Количество</th>
+          <th scope="col">Завершено</th><th scope="col">Менеджер</th></tr></thead>
+        <tbody>{completed.map(task => <tr key={task.id}>
           <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
-          <td><span className={`stock-history-status stock-history-status--${task.print}`}>{labels[task.print]}</span></td>
-          <td><span className={`stock-history-status stock-history-status--${task.cut}`}>{labels[task.cut]}</span></td>
+          <td><time dateTime={task.closedAt || task.date}>{dateFormat.format(new Date(task.closedAt || task.date))}</time></td>
+          <td>{task.manager || 'Не указан'}</td>
         </tr>)}</tbody>
-      </table></div> : <p className="stock-history-note">Позиций в работе по этому артикулу нет.</p>}
-    </section>}
-    <section className="stock-history" aria-labelledby="stock-history-title">
-      <div className="stock-history-heading"><div><h3 id="stock-history-title">История заданий</h3><p>Добавления и завершения за последние 7 дней</p></div></div>
-      {entries.length ? <div className="stock-table-wrap"><table>
+      </table></div> : !loadError && <p className="stock-history-note">{loading ? 'Загружаем задания…' : query ?
+        'Завершённых позиций по этому артикулу нет.' : 'Нет завершённых заданий.'}</p>)}
+      </div>
+    </section>
+    <details className="stock-task-history">
+      <summary><ChevronRight size={16} aria-hidden="true" />История заданий <small>За последние 7 дней</small></summary>
+      {entries.length ? <div className="stock-table-wrap stock-task-table"><table>
         <thead><tr><th>Дата</th><th>Менеджер</th><th>Артикул</th><th>{sourceHeading}</th><th>Количество</th><th>Печать</th><th>Порезка</th><th>Задание</th></tr></thead>
         <tbody>{entries.map(item=>{
           const task=item.readyId ? readyById.get(item.readyId) : undefined;
           return <tr key={item.id}>
             <td>{dateFormat.format(new Date(item.date))}</td><td>{item.manager||'Не указан'}</td><td><strong>{item.article}</strong></td>
             <td>{sourceLabel(item)}</td><td>{pieces(item.quantity)}{item.event==='close'?' · план':''}</td>
-            <td><span className={`stock-history-status stock-history-status--${item.print}`}>{labels[item.print]}</span></td>
-            <td><span className={`stock-history-status stock-history-status--${item.cut}`}>{labels[item.cut]}</span></td>
+            <td><StageBadge stage={item.print} /></td>
+            <td><StageBadge stage={item.cut} /></td>
             <td>{item.closedAt ? `Завершено ${dateFormat.format(new Date(item.closedAt))}` : task
               ? <Button disabled={disabled || !!batch} onClick={()=>setConfirmation({tasks:[task],all:false})}>Завершить</Button> : '—'}</td>
           </tr>;
         })}</tbody>
       </table></div> : !loadError && <p className="stock-history-note">{loading ? 'Загружаем историю…' : query ? 'Записей по этому артикулу нет.' : 'За последние 7 дней записей нет.'}</p>}
-    </section>
+    </details>
     {confirmation && <Modal open onClose={()=>setConfirmation(null)}
       title={confirmation.all ? query ? 'Завершить найденные позиции?' : 'Завершить все готовые позиции?' : `Завершить ${confirmation.tasks[0].article}?`}
       description={localProduction ? 'Позиции уйдут из списка заданий. Записи печати и порезки сохранятся в журналах.' : 'Позиции уйдут из рабочих листов запасов. Записи печати и порезки сохранятся в журналах.'}>

@@ -44,18 +44,25 @@ export function resolveReadyStockEntry(id, source, snapshot) {
   return entry;
 }
 
-export function readyStockEntries(source, snapshot, rollHistory, pendingKeys) {
+export function stockWorkspaceEntries(source, snapshot, rollHistory, pendingKeys) {
   const ready = [];
+  const active = [];
   for(const row of snapshot.rows) {
-    if(!stockRowUid(snapshot,row.row)) continue;
+    const entry = sheetEntry(source,snapshot,row);
+    if(pendingKeys.has(stockTaskKey(entry))) continue;
+    let status = {print:'unknown',cut:'unknown'};
     try {
-      const state = stockTaskReadiness(source,row,snapshot,rollHistory);
-      if(state.print !== 'done' || state.cut !== 'done') continue;
-      const entry = sheetEntry(source,snapshot,row);
-      if(pendingKeys.has(stockTaskKey(entry))) continue;
-      stockClosePlan({entry,snapshot,readiness:state});
-      ready.push(entry);
+      if(entry.uid) {
+        status = stockTaskReadiness(source,row,snapshot,rollHistory);
+        if(status.print === 'done' && status.cut === 'done') {
+          stockClosePlan({entry,snapshot,readiness:status});
+          ready.push(entry);
+          continue;
+        }
+      }
     } catch { /* Unconfirmed rows must not be offered for completion. */ }
+    const {id,article,quantity,department,destination} = entry;
+    active.push({id,article,quantity,department,destination,...status});
   }
-  return ready;
+  return {ready,active};
 }

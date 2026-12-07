@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from "react";
+import { CaretDown, CaretRight } from "./icons";
 import { countWord } from "./machineWorkloadData";
 import { num, periodStart, type Period } from "./model";
 import "./box-fbo-supply-overview.css";
@@ -207,35 +208,73 @@ function SupplyArticleDetails({ supply }: { supply: SupplySheets }) {
   const [completedOnly, setCompletedOnly] = useState(false);
   const visible = completedOnly ? supply.articles.filter(article => article.completed) : supply.articles;
   return (
-    <details className="fbo-supply-articles">
-      <summary>Артикулы</summary>
-      <div className="fbo-supply-article-detail">
-        <p>Факт FBO за период — акрил {sheetCount(supply.periodActual.acrylic)}, ПЭТ {sheetCount(supply.periodActual.pet)}.</p>
-        {supply.articles.length > 0 && (
-          <div className="box-view-tabs" role="group" aria-label="Выпуск по артикулам">
-            <button type="button" className={!completedOnly ? "is-active" : ""} aria-pressed={!completedOnly}
-              onClick={() => setCompletedOnly(false)}>Печатали за период</button>
-            <button type="button" className={completedOnly ? "is-active" : ""} aria-pressed={completedOnly}
-              onClick={() => setCompletedOnly(true)}>Завершили печать</button>
+    <div className="fbo-supply-article-detail">
+      <h4>Артикулы</h4>
+      <p>Факт FBO за период — акрил {sheetCount(supply.periodActual.acrylic)}, ПЭТ {sheetCount(supply.periodActual.pet)}.</p>
+      {supply.articles.length > 0 && (
+        <div className="box-view-tabs" role="group" aria-label="Выпуск по артикулам">
+          <button type="button" className={!completedOnly ? "is-active" : ""} aria-pressed={!completedOnly}
+            onClick={() => setCompletedOnly(false)}>Печатали за период</button>
+          <button type="button" className={completedOnly ? "is-active" : ""} aria-pressed={completedOnly}
+            onClick={() => setCompletedOnly(true)}>Завершили печать</button>
+        </div>
+      )}
+      {visible.length ? (
+        <div className="table-wrap printing-employee-table fbo-supply-article-table">
+          <table>
+            <thead><tr><th scope="col">Артикул</th><th scope="col">Материал</th><th scope="col">Выпуск, шт.</th><th scope="col">Печать</th></tr></thead>
+            <tbody>{visible.map(article => (
+              <tr key={article.rowId}>
+                <th scope="row">{article.article}</th>
+                <td>{article.material ? materialLabels[article.material] : "Материал не указан"}</td>
+                <td>{printPieces.format(article.quantity)}</td>
+                <td>{article.completed ? "Завершили" : "Записан выпуск"}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      ) : <p>{completedOnly ? "За период нет подтверждённых завершений печати." : "За период нет записей печати по артикулам."}</p>}
+    </div>
+  );
+}
+
+function SupplyRow({ supply }: { supply: SupplySheets }) {
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const datedName = /^(.*?)\s+\((\d{2}\.\d{2}\.(?:\d{4}|\d{2}))\)$/u.exec(supply.name);
+  const completed = supply.articles.filter(article => article.completed).length;
+
+  return (
+    <>
+      <tr className="fbo-supply-row">
+        <th scope="row">
+          <button type="button" className="fbo-supply-toggle" onClick={() => setExpanded(!expanded)}
+            aria-expanded={expanded} aria-controls={detailsId}>
+            <CaretRight size={17} aria-hidden />
+            <span><strong>{datedName?.[1] ?? supply.name}</strong>{datedName && <small>{datedName[2]}</small>}</span>
+          </button>
+        </th>
+        {materials.map(material => {
+          const plan = supply.plan?.[material];
+          return <td key={material} className="fbo-supply-number">
+            <span>{num(supply.actual[material])}</span> / {plan == null
+              ? <><span aria-hidden="true">—</span><span className="sr-only">план не внесён</span></> : num(plan)}
+          </td>;
+        })}
+        <td className="fbo-supply-number fbo-supply-completed"><strong>{num(completed)}</strong> арт.</td>
+      </tr>
+      <tr id={detailsId} className="fbo-supply-detail-row" hidden={!expanded}>
+        <td colSpan={4}>
+          <div className="fbo-supply-detail-materials">
+            {materials.map(material => (
+              <SupplyMaterialProgress key={material} name={supply.name} material={material}
+                plan={supply.plan?.[material] ?? null} actual={supply.actual[material]} />
+            ))}
           </div>
-        )}
-        {visible.length ? (
-          <div className="table-wrap printing-employee-table fbo-supply-article-table">
-            <table>
-              <thead><tr><th scope="col">Артикул</th><th scope="col">Материал</th><th scope="col">Выпуск, шт.</th><th scope="col">Печать</th></tr></thead>
-              <tbody>{visible.map(article => (
-                <tr key={article.rowId}>
-                  <th scope="row">{article.article}</th>
-                  <td>{article.material ? materialLabels[article.material] : "Материал не указан"}</td>
-                  <td>{printPieces.format(article.quantity)}</td>
-                  <td>{article.completed ? "Завершили" : "Записан выпуск"}</td>
-                </tr>
-              ))}</tbody>
-            </table>
-          </div>
-        ) : <p>{completedOnly ? "За период нет подтверждённых завершений печати." : "За период нет записей печати по артикулам."}</p>}
-      </div>
-    </details>
+          <SupplyArticleDetails supply={supply} />
+        </td>
+      </tr>
+    </>
   );
 }
 
@@ -246,6 +285,8 @@ export function BoxFboSupplyOverview({ entries, supplyReport, period, failed = f
   failed?: boolean;
 }) {
   const title = useId();
+  const summaryId = useId();
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
   const totals = sumSheets(entries);
   const { supplies, unallocated } = supplyReport;
   return (
@@ -258,31 +299,33 @@ export function BoxFboSupplyOverview({ entries, supplyReport, period, failed = f
           <div><dt>ПЭТ</dt><dd>{sheetCount(totals.petFbo)}</dd></div>
           <div><dt>Без распределения</dt><dd>{sheetCount(unallocated.acrylic + unallocated.pet)}</dd></div>
         </dl>
-        <details className="fbo-supply-summary">
-          <summary>Сводка FBS/FBO</summary>
+        <button type="button" className="fbo-supply-summary" aria-expanded={summaryExpanded} aria-controls={summaryId}
+          onClick={() => setSummaryExpanded(!summaryExpanded)}>
+          <CaretDown size={17} aria-hidden /> Сводка FBS/FBO
+        </button>
+        <div id={summaryId} className="fbo-supply-summary-content" hidden={!summaryExpanded}>
           <BoxFbsFboSummary entries={entries} />
           <p>Без распределения — акрил {sheetCount(unallocated.acrylic)}, ПЭТ {sheetCount(unallocated.pet)}.</p>
-        </details>
+        </div>
       </div>
       <div className="fbo-supply-board">
-        <h3 id={title}>План и расход по поставкам</h3>
-        <p>Накопительный факт по поставке на конец выбранного периода</p>
+        <header className="fbo-supply-board-heading">
+          <h3 id={title}>План и расход по поставкам</h3>
+          <p>Факт / план, листы</p>
+        </header>
         {supplies.length ? (
-          <div className="fbo-supply-grid">
-            {supplies.map(supply => (
-              <article className="fbo-supply-card" key={supply.id}>
-                <div className="fbo-supply-card-heading"><h4>{supply.name}</h4><small>Факт / план</small></div>
-                {materials.map(material => (
-                  <SupplyMaterialProgress key={material} name={supply.name} material={material}
-                    plan={supply.plan?.[material] ?? null} actual={supply.actual[material]} />
-                ))}
-                <div className="fbo-supply-card-footer">
-                  <SupplyArticleDetails supply={supply} />
-                  <span>Завершили {period === "day" ? "за день" : "за период"} <strong>{num(supply.articles.filter(article => article.completed).length)} арт.</strong></span>
-                </div>
-              </article>
-            ))}
-          </div>
+          <table className="fbo-supply-table" aria-labelledby={title}>
+            <caption className="sr-only">Накопительный расход по поставкам на конец выбранного периода</caption>
+            <thead>
+              <tr>
+                <th scope="col">Поставка</th>
+                <th scope="col">Акрил</th>
+                <th scope="col">ПЭТ</th>
+                <th scope="col">Завершено {period === "day" ? "за день" : "за период"}</th>
+              </tr>
+            </thead>
+            <tbody>{supplies.map(supply => <SupplyRow key={supply.id} supply={supply} />)}</tbody>
+          </table>
         ) : <p>За выбранный период нет планов или записей по поставкам.</p>}
       </div>
     </section>

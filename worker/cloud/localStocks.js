@@ -550,6 +550,7 @@ export async function readLocalStockHistory(store, service, seed) {
   const cutoff = store.now() - 7 * dayMs;
   return {
     entries: [...entries, ...closed].filter(row => Date.parse(row.date) >= cutoff).sort((a, b) => b.date.localeCompare(a.date)),
+    completed: closed.sort((a, b) => b.date.localeCompare(a.date)),
     active, ready, checking: [],
     unavailable: positions ? [] : stockLists.map(({ department, destination }) => ({ department, destination })),
   };

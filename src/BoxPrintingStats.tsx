@@ -6,6 +6,7 @@ import { useBoxSheetReport } from "./useBoxSheetReport";
 import { printingSnapshotTime } from "./printingSnapshotRefresh";
 import { BoxAreaDiagnostics } from "./BoxAreaDiagnostics";
 import { BoxFbsSheetStats } from "./BoxFbsSheetStats";
+import "./box-printing-report.css";
 
 const goodsNumber = (value: number) => num(value);
 const boxDate = (value: string) =>
@@ -159,32 +160,34 @@ export function BoxPrintingStats({
   return (
     <>
       <section
-        className="panel printing-department printing-department--box"
+        className="printing-department printing-department--box box-printing-report"
         aria-label="Печать бокса"
       >
-        <div className="printing-department-heading">
-          <div className="printing-department-title">
-            <span className="printing-department-icon">
-              <Package size={30} />
+        <div className="box-report-hero">
+          <div className="box-report-identity">
+            <span className="box-report-icon">
+              <Package size={29} aria-hidden />
             </span>
-            <div>
-              <h2>Бокс</h2>
-              <p>
-                Итоги по отображённым сотрудникам · отменённые записи исключены
-              </p>
-            </div>
+            <h2>Бокс</h2>
           </div>
           {(source?.status === "available" || showSheetMetric) && (
-            <div className={`printing-kpis${showSheetMetric ? " printing-kpis--box-sheets" : ""}`}>
+            <div className="box-report-kpis">
               {source?.status === "available" && (
-                <div><span>Площадь печати</span><strong>{num(total.area, 2)} м²</strong>
+                <div className="box-report-metric"><span>Площадь печати</span><strong>{num(total.area, 2)} м²</strong>
                   {total.missing > 0 && <a className="box-daily-missing box-area-help-link" href={`#${areaHelpId}`}>
                     Без площади: {num(total.missing)} · Как исправить
                   </a>}
                 </div>
               )}
+              {source?.status === "available" && (
+                <div className="box-report-metric"><span>Площадь порезки</span><strong>{num(totalCut.area, 2)} м²</strong>
+                  {totalCut.missing > 0 && <a className="box-daily-missing box-area-help-link" href={`#${areaHelpId}`}>
+                    Без площади: {num(totalCut.missing)} · Как исправить
+                  </a>}
+                </div>
+              )}
               {showSheetMetric && (
-                <button type="button" className="box-sheet-kpi" aria-expanded={showSheetReport}
+                <button type="button" className="box-report-metric box-report-sheet" aria-expanded={showSheetReport}
                   aria-controls={sheetReportId} onClick={() => {
                     if (!showSheetReport && loadSheetReport) refreshSheetCounts();
                     setShowSheetReport(!showSheetReport);
@@ -197,13 +200,6 @@ export function BoxPrintingStats({
                       : "Читаем таблицу…"}</small>
                   <CaretRight size={18} aria-hidden />
                 </button>
-              )}
-              {source?.status === "available" && (
-                <div><span>Площадь порезки</span><strong>{num(totalCut.area, 2)} м²</strong>
-                  {totalCut.missing > 0 && <a className="box-daily-missing box-area-help-link" href={`#${areaHelpId}`}>
-                    Без площади: {num(totalCut.missing)} · Как исправить
-                  </a>}
-                </div>
               )}
             </div>
           )}
@@ -258,13 +254,12 @@ export function BoxPrintingStats({
             />
             <div
               className="box-view-tabs"
-              role="tablist"
+              role="group"
               aria-label="Отчёт бокса"
             >
               <button
                 type="button"
-                role="tab"
-                aria-selected={view === "employees"}
+                aria-pressed={view === "employees"}
                 className={view === "employees" ? "is-active" : ""}
                 onClick={() => setView("employees")}
               >
@@ -272,8 +267,7 @@ export function BoxPrintingStats({
               </button>
               <button
                 type="button"
-                role="tab"
-                aria-selected={view === "days"}
+                aria-pressed={view === "days"}
                 className={view === "days" ? "is-active" : ""}
                 onClick={() => setView("days")}
               >
@@ -282,12 +276,9 @@ export function BoxPrintingStats({
             </div>
             {view === "employees" ? (
               <>
-                <p className="box-stat-explainer">
-                  По каждому сотруднику за выбранный период. Нажмите на имя,
-                  чтобы увидеть артикулы и комментарии.
-                </p>
                 <div className="table-wrap printing-employee-table box-summary-table">
                   <table>
+                    <caption className="sr-only">Итоги по сотрудникам за выбранный период. Отменённые записи исключены.</caption>
                     <thead>
                       <tr>
                         <th scope="col">Сотрудник</th>
@@ -304,21 +295,16 @@ export function BoxPrintingStats({
                           commentCount = [...rows, ...cuts].filter((e) => e.comment?.trim()).length,
                           open = employee === name;
                         const operation = (
-                          label: string,
                           records: BoxPrintingEvent[],
                           result: ReturnType<typeof totals>,
                         ) =>
                           records.length ? (
                             <div className="box-operation-summary">
-                              <strong>
-                                {result.missing === records.length
-                                  ? "Площадь не определена"
-                                  : `${num(result.area, 2)} м²`}
-                              </strong>
-                              <span>
-                                {label}:{" "}
-                                <b>{goodsNumber(result.quantity)} шт.</b>
-                              </span>
+                              <div className="box-report-operation-line">
+                                <strong>{result.missing === records.length
+                                  ? "Площадь не определена" : `${num(result.area, 2)} м²`}</strong>
+                                <span>· {goodsNumber(result.quantity)} шт.</span>
+                              </div>
                               {result.sheets > 0 && (
                                 <span>
                                   Листов Xerox:{" "}
@@ -356,8 +342,8 @@ export function BoxPrintingStats({
                                   {commentCount > 0 && <span className="box-comment-badge">💬 Комментарии: {commentCount}</span>}
                                 </button>
                               </th>
-                              <td>{operation("Напечатано", rows, t)}</td>
-                              <td>{operation("Порезано", cuts, cut)}</td>
+                              <td>{operation(rows, t)}</td>
+                              <td>{operation(cuts, cut)}</td>
                             </tr>
                             {open && (
                               <tr>

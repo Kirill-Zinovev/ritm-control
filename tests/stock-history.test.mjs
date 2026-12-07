@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {stockHistoryEntries, loadStockHistory, loadStockWorkspace} from '../worker/cloud/stockHistory.js';
+import {readLocalStockHistory} from '../worker/cloud/localStocks.js';
 import {parseReadyStockId, resolveReadyStockEntry} from '../worker/cloud/stockCompletion.js';
 import {readStockSnapshot} from '../agent/stockSheets.js';
 import {readRollStockHistory} from '../agent/stockReadiness.js';
@@ -53,11 +54,37 @@ test('current completed Box and roll positions are offered even without a recent
   assert.deepEqual(view.entries,[]);
   assert.deepEqual(view.unavailable,[]);
   assert.deepEqual(view.ready.map(({article,quantity})=>[article,quantity]),[['ROLL-READY',300],['A1',20]]);
+  assert.deepEqual(view.active.map(({article,print,cut})=>[article,print,cut]),[['BOX-PARTIAL','done','partial']]);
   const {id}=view.ready[0], source=parseReadyStockId(id);
   const snapshot=await readStockSnapshot(f.reader,'roll','warehouse');
   assert.equal(resolveReadyStockEntry(id,source,snapshot).uid,'roll-uid');
   snapshot.rows[0].quantity=310;
   assert.throws(()=>resolveReadyStockEntry(id,source,snapshot),/количество изменились/);
+});
+
+test('completed tab retains verified closures outside the recent activity window', async()=>{
+  const closedAt='2026-10-25T10:00:00Z';
+  const archived={batchId:'test',id:'local-list',department:'box',destination:'warehouse',sheetId:1,orders:[
+    {rawUid:'one',article:'CLOSED',row:5,quantity:8,closedAt,closedBy:'Менеджер',archived:true},
+    {rawUid:'two',article:'ARCHIVED',row:6,quantity:4,archived:true},
+  ]};
+  const localStore={now:()=>now,readMeta:async()=>({lists:[archived]}),operationReadScope:async()=>({operations:new Map()})};
+  const local=await readLocalStockHistory(localStore);
+  assert.deepEqual(local.entries,[]);
+  assert.deepEqual(local.active,[]);
+  assert.deepEqual(local.completed.map(({article,manager,print,cut})=>[article,manager,print,cut]),[
+    ['CLOSED','Менеджер','done','done'],
+  ]);
+
+  const f=stockBooks();
+  const closure={id:'old',article:'OLD',quantity:8,uid:'legacy-local',row:7,sheetId:1,department:'box',
+    destination:'urgent',closedBy:'Менеджер',closedAt,status:'verified'};
+  const legacy=await loadStockWorkspace({...f,operations:[
+    {kind:'stock-close',value:closure},
+    {kind:'stock-close',value:{...closure,id:'pending',uid:'pending',status:'uncertain'}},
+  ]});
+  assert.deepEqual(legacy.entries,[]);
+  assert.deepEqual(legacy.completed.map(({article})=>article),['OLD']);
 });
 
 test('pending closure is shown for verification, then retained in history without an addition record',async()=>{

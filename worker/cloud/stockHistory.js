@@ -1,7 +1,7 @@
 import { readStockSnapshot } from '../../agent/stockSheets.js';
 import { readRollStockHistory } from '../../agent/stockReadiness.js';
 import { stockArticleKey, stockRowUid } from '../../agent/stockClosePlan.js';
-import { readyStockEntries, stockCloseIsPending, stockSourceKey, stockTaskKey, stockTaskReadiness } from './stockCompletion.js';
+import { stockCloseIsPending, stockSourceKey, stockTaskKey, stockTaskReadiness, stockWorkspaceEntries } from './stockCompletion.js';
 
 const unknown = { print:'unknown', cut:'unknown' };
 const stockSources = ['warehouse','urgent'].flatMap(destination => ['roll','box'].map(department => ({department,destination})));
@@ -29,10 +29,14 @@ export function stockNotificationBatches(operations, now = Date.now()) {
   }).filter(batch => Number.isFinite(Date.parse(batch.date)) && Date.parse(batch.date) <= now + 60000);
 }
 
+function verifiedStockClosures(operations) {
+  return new Map(operations.filter(row=>row.kind==='stock-close' && row.value?.status==='verified' && row.value?.uid && Number.isFinite(Date.parse(row.value.closedAt)))
+    .map(({value})=>[stockTaskKey(value),value]));
+}
+
 export function stockHistoryEntries(operations, now = Date.now(), {includeOlder = false} = {}) {
   const all=[...operations];
-  const closed=new Map(all.filter(row=>row.kind==='stock-close' && row.value?.status==='verified' && row.value?.uid && Number.isFinite(Date.parse(row.value.closedAt)))
-    .map(({value})=>[stockTaskKey(value),value]));
+  const closed=verifiedStockClosures(all);
   const linked=new Set();
   const entries=all.filter(row => row.kind === 'stock' && row.value?.status === 'verified')
     .map(row => ({ operation:row.value, date:row.value.createdAt || row.createdAt }))
@@ -99,14 +103,36 @@ export async function loadStockWorkspace({ operations, reader, boxId, rollId, no
   const pending=all.filter(row=>row.kind==='stock-close' && stockCloseIsPending(row.value)).map(row=>row.value);
   const pendingKeys=new Set(pending.map(stockTaskKey));
   const data=await readStockSources(stockSources.map(stockSourceKey),reader,boxId,rollId);
-  const ready=[], unavailable=[];
+  const ready=[], active=[], unavailable=[];
   for(const source of stockSources) {
     const snapshot=data.snapshots.get(stockSourceKey(source));
     if(!snapshot || (source.department==='roll' && !data.rollHistory)) unavailable.push(source);
-    else ready.push(...readyStockEntries(source,snapshot,data.rollHistory,pendingKeys));
+    if(!snapshot) continue;
+    const workspace=stockWorkspaceEntries(source,snapshot,data.rollHistory,pendingKeys);
+    ready.push(...workspace.ready);
+    active.push(...workspace.active);
+  }
+  const recentEntries=stockHistoryEntries(all,now);
+  const confirmed=verifiedStockClosures(all);
+  const completed=[...confirmed.values()].flatMap(({id,article,quantity,department,destination,closedAt,closedBy}) =>
+    id && article && Number.isSafeInteger(quantity) && quantity>0 ? [{
+      id:`closed:${id}`,article,quantity,department,destination,date:closedAt,closedAt,manager:closedBy||null,
+      print:'done',cut:'done',event:'close',
+    }] : []);
+  const completedIds=new Set(completed.map(item=>item.id));
+  for(const entry of stockHistoryEntries(all,now,{includeOlder:true})) {
+    if(!entry.closedAt) continue;
+    const receipt=confirmed.get(stockTaskKey(entry));
+    const id=receipt?.id ? `closed:${receipt.id}` : entry.id;
+    if(completedIds.has(id)) continue;
+    const {article,quantity,department,destination,closedAt,manager}=entry;
+    completed.push({id,article,quantity,department,destination,date:closedAt,closedAt,
+      manager:receipt?.closedBy||manager,print:'done',cut:'done',event:'close'});
+    completedIds.add(id);
   }
   return {
-    entries:describeHistory(stockHistoryEntries(all,now),data,new Map(ready.map(item=>[stockTaskKey(item),item]))),
+    entries:describeHistory(recentEntries,data,new Map(ready.map(item=>[stockTaskKey(item),item]))),
+    active, completed:completed.sort((a,b)=>Date.parse(b.closedAt)-Date.parse(a.closedAt)),
     ready:ready.map(({id,article,quantity,department,destination})=>({id,article,quantity,department,destination})),
     checking:pending.map(({id,entryId,article,quantity,department,destination})=>({id:entryId,operationId:id,article,quantity,department,destination})),
     unavailable,

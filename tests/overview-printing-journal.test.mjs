@@ -122,7 +122,7 @@ test("the Box sheets report follows the same work-day, week, and month start bou
   assert.equal(periodStart("2026-12-02", "month"), "2026-12-01");
 });
 
-test("the supply sheet cards distinguish period FBO, cumulative overage, and completed articles", () => {
+test("the supply table keeps FBO and completed articles while collapsing the supply and FBS/FBO details", () => {
   const entries = [{ acrylicFbs: 14, acrylicFbo: 36, petFbs: 10, petFbo: 20 }];
   const supplyReport = { unallocated: { acrylic: 8, pet: 5 }, supplies: [{
     id: "RITM_LOCAL_D1_BOX_PRINTING:8", name: "OZON Москва", market: "OZON",
@@ -133,8 +133,12 @@ test("the supply sheet cards distinguish period FBO, cumulative overage, and com
   const result = renderToStaticMarkup(createElement(BoxFboSupplyOverview, { entries, supplyReport, period: "week" }));
   assert.match(result, /FBO за период/);
   assert.match(result, /Без распределения<\/dt><dd>13 листов/);
+  assert.match(result, /class="fbo-supply-summary" aria-expanded="false"/);
+  assert.match(result, /class="fbo-supply-toggle" aria-expanded="false"/);
+  assert.match(result, /class="fbo-supply-detail-row" hidden=""/);
+  assert.match(result, /Завершено за период<\/th>/);
+  assert.match(result, /fbo-supply-completed"><strong>1<\/strong> арт\./);
   assert.match(result, /Осталось 30 листов/);
   assert.match(result, /Перерасход 2 листа/);
-  assert.match(result, /Завершили за период <strong>1 арт/);
   assert.match(result, /Материал не указан/);
 });

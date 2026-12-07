@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Box, ClipboardCheck, ExternalLink, FileSpreadsheet, ImageOff, Layers3, PackagePlus, Printer, Search, Trash2 } from 'lucide-react';
+import { ArrowRight, Box, ClipboardCheck, ExternalLink, FileSpreadsheet, ImageOff, Layers3, PackagePlus, Printer, Trash2 } from 'lucide-react';
 import { Button, Field, Notice } from './ui';
 import { parseSupplyWorkbook, type SupplyImportLine } from './supplySpreadsheet';
 import { runStockRequest } from './stockRecovery';
@@ -50,7 +50,6 @@ export default function StockWorkspace(){
   const recoveryStarted=useRef(false);
   const [historyRevision,setHistoryRevision]=useState(0);
   const [savedLayoutSource,setSavedLayoutSource]=useState<string | null>(null);
-  const [articleSearch, setArticleSearch] = useState('');
   const [checkedInput,setCheckedInput]=useState<StockInput|null>(null);
   const [rounding, setRounding] = useState(() => new Map<string, RoundingDirection>());
   const [checkIssue, setCheckIssue] = useState('');
@@ -162,9 +161,6 @@ export default function StockWorkspace(){
   return <section className="panel stock-workspace"><div className="stock-header">
     <div className="stock-header-icon"><PackagePlus size={24}/></div>
     <div><h2>Запасы для производства</h2><p className="stock-workspace-intro">Добавьте товары на склад или на срочный второй этаж. Артикулы распределятся между боксом и рулонной печатью.</p></div>
-    {localProduction && <label className="stock-article-search"><Search size={17} aria-hidden="true" />
-      <input type="search" aria-label="Поиск по артикулу в заданиях" placeholder="Поиск по артикулу" value={articleSearch} onChange={event => setArticleSearch(event.target.value)} />
-    </label>}
   </div>
     {pendingState.invalid&&<Notice tone="warning">Не удалось прочитать состояние предыдущего запроса. Добавление заблокировано до проверки результата.</Notice>}
     <div ref={routeStage} className={`stock-layout${localProduction ? ' stock-layout--local' : ''}${localProduction && preview ? ' stock-layout--routed' : ''}`}>
@@ -278,6 +274,6 @@ export default function StockWorkspace(){
     </div>}
     {message&&<Notice tone="warning">{displayStockMessage(message)}</Notice>}
     {localProduction && savedLayoutSource && <LayoutWorkflowCard key={savedLayoutSource} sourceKind="stock" sourceId={savedLayoutSource} />}
-    <StockTaskHistory blocked={busy} setBusy={setBusy} revision={historyRevision} localProduction={localProduction} articleSearch={articleSearch} />
+    <StockTaskHistory blocked={busy} setBusy={setBusy} revision={historyRevision} localProduction={localProduction} />
   </section>;
 }
