@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ArrowLeft, ChevronRight, Download, FileSpreadsheet, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronRight, Download, FileSpreadsheet, Package, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { dateTime, number, type Market } from "../shared/model";
 import { ozonExternalTemplateLimit, ozonExternalTemplateType, ozonTemplateCartonScope } from "../shared/ozon-external-template";
 import {
@@ -10,7 +10,7 @@ import {
 } from "../shared/wb-external-shipment";
 import { CatalogArticleLink } from "./CatalogArticleLink";
 import { useDirty, useDraftNavigation } from "./DraftGuard";
-import { Button, Dialog, Field, NativeSelect } from "./ui";
+import { Button, Dialog, Empty, Field, NativeSelect } from "./ui";
 import { request } from "./useWorkspace";
 import "./wb-external-shipments.css";
 
@@ -21,6 +21,8 @@ interface CartonImport {
   cartons: WbExternalCarton[];
   template?: ArrayBuffer;
 }
+
+type ExternalStep = "products" | "cartons";
 
 function sendShipment(url: string, body: WbExternalCreate | WbExternalSave | { revision: number }) {
   return request<WbExternalShipment>(url, {
@@ -51,11 +53,12 @@ async function attachShipmentTemplate(path: string, revision: number, buffer: Ar
   if (!response.ok) throw await templateError(response, "Не удалось сохранить шаблон Ozon. Повторите попытку.");
 }
 
-export function ExternalShipments({ market, startNew, refreshKey, disabled, onActiveChange }: {
+export function ExternalShipments({ market, startNew, refreshKey, disabled, showEmpty, onActiveChange }: {
   market: Market;
   startNew: number;
   refreshKey: number;
   disabled: boolean;
+  showEmpty: boolean;
   onActiveChange: (value: boolean) => void;
 }) {
   const isOzon = market === "OZON";
@@ -65,6 +68,7 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, onAc
   const [stores, setStores] = useState<number[]>([]);
   const [creating, setCreating] = useState(false);
   const [selected, setSelected] = useState<WbExternalShipment | null>(null);
+  const [selectedStep, setSelectedStep] = useState<ExternalStep | null>(null);
   const [listing, setListing] = useState(true);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
@@ -92,13 +96,22 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, onAc
 
   useEffect(() => {
     onActiveChange(active);
-    if (active) section.current?.focus();
-  }, [active, onActiveChange]);
+    if (!active) return;
+    const target = selectedStep && section.current?.querySelector<HTMLElement>(`[data-external-step="${selectedStep}"]`);
+    if (target) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "start" });
+    } else section.current?.focus();
+  }, [active, onActiveChange, selectedStep]);
 
-  async function open(id: string) {
+  async function open(id: string, step: ExternalStep | null = null) {
     setOpening(true);
     setError("");
-    try { setSelected(await request<WbExternalShipment>(`${path}/${encodeURIComponent(id)}`)); }
+    try {
+      const shipment = await request<WbExternalShipment>(`${path}/${encodeURIComponent(id)}`);
+      setSelectedStep(step);
+      setSelected(shipment);
+    }
     catch (cause) { setError(errorText(cause)); }
     finally { setOpening(false); }
   }
@@ -114,7 +127,16 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, onAc
     setCreating(false);
   }
 
-  if (!active && !shipments.length && !error) return null;
+  if (!active && !shipments.length && !error) {
+    return showEmpty && !listing ? <Empty title="Пока нет отгрузок WB">
+      Начните новую подготовку для внешних коробов или коробов из РИТМа.
+    </Empty> : null;
+  }
+  if (!isOzon && !active) return <section className="wb-external-dashboard" aria-label="Внешние короба WB">
+    {error && <p className="field-error" role="alert">{error}</p>}
+    {shipments.length > 0 && <WbExternalOverview shipments={shipments} disabled={disabled || opening}
+      onOpen={(id, step) => void open(id, step)} />}
+  </section>;
   return (
     <section className="wb-external" aria-label={`Внешние короба ${name}`} ref={section} tabIndex={-1}>
       <header className="wb-external-heading">
@@ -122,6 +144,7 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, onAc
           {active && <Button className="wb-external-back" disabled={disabled} onClick={() => keepDraft(() => {
             setCreating(false);
             setSelected(null);
+            setSelectedStep(null);
           })}><ArrowLeft size={16} aria-hidden="true" />К отгрузкам {name}</Button>}
           <h2>{creating ? "Новая подготовка · Внешние короба" : selected?.destination ?? `Внешние короба ${name}`}</h2>
           {selected && <p className="muted">Внешние короба {name} · Магазин {selected.store} · {dateTime(selected.createdAt)} МСК</p>}
@@ -153,6 +176,71 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, onAc
         )}
     </section>
   );
+}
+
+function WbExternalOverview({ shipments, disabled, onOpen }: {
+  shipments: WbExternalShipmentSummary[];
+  disabled: boolean;
+  onOpen: (id: string, step: ExternalStep) => void;
+}) {
+  const boxes = shipments.reduce((total, shipment) => total + shipment.cartonCount, 0);
+  const units = shipments.reduce((total, shipment) => total + shipment.unitCount, 0);
+  const mappedCount = shipments.filter((shipment) => shipment.status === "mapped").length;
+  return <>
+    <div className="ozon-overview">
+      <div className="ozon-batch-select wb-external-overview-title"><h2>Внешние короба WB</h2></div>
+      <div className="ozon-metric"><span>Подготовки</span><strong>{number(shipments.length)}</strong></div>
+      <div className="ozon-metric"><span>Короба</span><strong>{number(boxes)}</strong></div>
+      <div className="ozon-metric"><span>Изделия</span><strong>{number(units)}</strong></div>
+      <div className="ozon-metric ozon-metric-progress">
+        <span>Привязки сохранены</span>
+        <div>
+          <strong>{number(mappedCount)} из {number(shipments.length)}</strong>
+          <progress aria-label="Подготовки с сохранёнными привязками" value={mappedCount} max={shipments.length} />
+        </div>
+      </div>
+    </div>
+    <div className="table-scroll ozon-table-wrap" role="region" aria-label="Сохранённые внешние подготовки WB" tabIndex={0}>
+      <table className="ozon-table wb-external-overview-table">
+        <thead><tr>
+          <th scope="col">Назначение</th>
+          <th scope="col">Магазин</th>
+          <th scope="col">Короба / шт.</th>
+          <th scope="col">
+            <span className="ozon-step-title"><FileSpreadsheet size={18} aria-hidden="true" />1. Товары и количество</span>
+            <small>Баркоды из справочника</small>
+          </th>
+          <th scope="col">
+            <span className="ozon-step-title"><Package size={18} aria-hidden="true" />2. Состав коробов</span>
+            <small>Коды коробов из WB</small>
+          </th>
+        </tr></thead>
+        <tbody>{shipments.map((entry) => {
+          const mapped = entry.status === "mapped";
+          return <tr className="ozon-cluster-row" key={entry.id}>
+            <th scope="row"><strong>{entry.destination}</strong><small>{dateTime(entry.createdAt)} МСК</small></th>
+            <td data-label="Магазин">Магазин {entry.store}</td>
+            <td data-label="Короба / шт."><strong className="ozon-quantity">{number(entry.cartonCount)} / {number(entry.unitCount)}</strong></td>
+            <td data-label="1. Товары и количество">
+              <Button className="ozon-excel-button" disabled={disabled} onClick={() => onOpen(entry.id, "products")}>
+                <FileSpreadsheet size={17} aria-hidden="true" />Открыть товары
+              </Button>
+            </td>
+            <td data-label="2. Состав коробов">
+              <span className="ozon-status" data-tone={mapped ? "ready" : "waiting"}>
+                {mapped ? "Привязки сохранены" : "Черновик"}
+              </span>
+              <div className="ozon-actions ozon-cargo-download">
+                <Button disabled={disabled} onClick={() => onOpen(entry.id, "cartons")}>
+                  {mapped ? "Открыть состав коробов" : "Привязать короба"}<ChevronRight size={17} aria-hidden="true" />
+                </Button>
+              </div>
+            </td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+  </>;
 }
 
 function CreateExternalShipment({ path, market, stores, disabled, onSaved }: {
@@ -415,7 +503,7 @@ function ExternalShipmentDetails({ path, market, shipment, disabled, onSaved }: 
 
   return (
     <div className="wb-external-steps">
-      <section className="wb-external-step" aria-label={`Товары для ${name}`}>
+      <section className="wb-external-step" aria-label={`Товары для ${name}`} data-external-step="products" tabIndex={-1}>
         <div className="wb-external-step-head">
           <div>
             <h3>{isOzon ? "1. Товары для заявки Ozon" : "1. Товары для WB"}</h3>
@@ -464,7 +552,7 @@ function ExternalShipmentDetails({ path, market, shipment, disabled, onSaved }: 
       {error && <p className="field-error" role="alert">{error}</p>}
       {notice && <p className="wb-external-notice" role="status">{notice}</p>}
 
-      <section className="wb-external-step" aria-label={`Состав ${packaging} ${name}`}>
+      <section className="wb-external-step" aria-label={`Состав ${packaging} ${name}`} data-external-step="cartons" tabIndex={-1}>
         <div className="wb-external-step-head">
           <div>
             <h3>2. Состав {packaging} {name}</h3>

@@ -116,12 +116,13 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
     try {
       await workspace.command(action, {
         dispatchId: group.dispatch.id, previousLabelId: group.labels?.id ?? null, ...payload,
-      }, "Пары коробов и грузомест сохранены.");
+      }, isWb ? "Коды коробов WB сохранены." : "Пары коробов и грузомест сохранены.");
       try {
         await load(group.batchId);
         setBatches((await readBatches()).batches);
       } catch {
-        setError("Пары сохранены. Нажмите «Обновить», чтобы загрузить актуальные данные.");
+        setError(isWb ? "Коды коробов сохранены. Нажмите «Обновить», чтобы загрузить актуальные данные."
+          : "Пары сохранены. Нажмите «Обновить», чтобы загрузить актуальные данные.");
       }
     } finally {
       setBusy(false);
@@ -230,10 +231,11 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
       </Dialog>}
 
       <ExternalShipments market={market} startNew={newExternal} refreshKey={externalRefresh}
-        disabled={disabled} onActiveChange={setExternalActive} />
+        disabled={disabled} showEmpty={isWb && !loading && !batch && !error} onActiveChange={setExternalActive} />
       {!externalActive && !creating && error && <p className="field-error" role="alert">{error}</p>}
       {!externalActive && (loading ? <p role="status">Загружаем отгрузки {name}…</p> : batch ? (
         <>
+          {isWb && <h2 className="wb-internal-title">Короба из РИТМа</h2>}
           <OzonBatchOverview batch={batch} batches={batches} selectedId={selectedId} isWb={isWb}
             disabled={disabled} onSelect={(id) => void run(() => load(id))} />
           <div className="table-scroll ozon-table-wrap" role="region" aria-label={isWb ? "Отгрузки WB по направлениям" : "Отгрузки по кластерам"} tabIndex={0}>
@@ -275,7 +277,7 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
             </table>
           </div>
         </>
-      ) : !error ? <Empty title="Отгрузок из коробов РИТМа пока нет">
+      ) : !isWb && !error ? <Empty title="Отгрузок из коробов РИТМа пока нет">
         Подготовьте состав по номерам коробов.
       </Empty> : null)}
     </div>
@@ -310,7 +312,7 @@ function OzonBatchOverview({ batch, batches, selectedId, disabled, isWb, onSelec
         <span>{isWb ? "Коды коробов" : "ШК грузомест"}</span>
         <div>
           <strong>{number(labels)} из {number(boxes)}</strong>
-          <progress aria-label="Загружено штрихкодов грузомест" value={labels} max={boxes} />
+          <progress aria-label={isWb ? "Привязано кодов коробов" : "Загружено штрихкодов грузомест"} value={labels} max={boxes} />
         </div>
       </div>
     </section>
