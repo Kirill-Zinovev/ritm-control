@@ -204,13 +204,69 @@ test('uses the original row ID for a reviewed stock format change within one lis
   assert.equal(proof.plan,20);
 });
 
+function geometryFixture(t) {
+  const { dbFile, sourceRow, intent:request } = stockFixture(t, { baseline:true, legacyUid:true });
+  const original = { ...sourceRow, name:'Исходное название', catalogStore:'1', size:'100 × 20',
+    sheetsInProduct:1, multiplicity:10, areaPerPiece:0.2, layout:'available' };
+  open(dbFile, db => db.prepare('UPDATE printing_positions SET payload=?').run(JSON.stringify(original)));
+  const source = { ...request.source, catalogStore:'1' };
+  const target = { supplyId:source.supplyId, department:source.department,
+    row:{ id:source.rowId, rawUid:source.rawUid, article, plan:source.plan, machine:' 2-go ', extension:'cbi',
+      store:'1', size:'100 × 30', sheetsInProduct:1, plannedArea:source.plan * 0.3 } };
+  return { dbFile, original, request:{ ...request, geometryOnly:true, source, target } };
+}
+
+test('updates exact stock geometry without changing the route, count, or other payload fields', t => {
+  const { dbFile, original, request } = geometryFixture(t);
+  const { source, target } = request;
+  const probe = inspectPrintingRouteSource({ dbFile, source });
+  assert.equal(probe.stockGeometrySupported,true);
+  assert.equal(probe.catalogStore,'1');
+  assert.equal(probe.size,'100 × 20');
+  assert.equal(probe.areaPerPiece,0.2);
+  assert.equal(readPrintingRouteReceipt({ dbFile, intent:request }),null);
+  assert.deepEqual(applyPrintingRoute({ dbFile, intent:request }),
+    { operationId:request.operationId, status:'applied', targetRowId:source.rowId });
+  assert.deepEqual(readPrintingRouteReceipt({ dbFile, intent:request }),
+    { operationId:request.operationId, status:'already-applied', targetRowId:source.rowId });
+  const saved = open(dbFile,db => db.prepare('SELECT * FROM printing_positions').get());
+  assert.deepEqual(JSON.parse(saved.payload),{ ...original, size:'100 × 30', areaPerPiece:0.3 });
+  assert.deepEqual([saved.row_id,saved.plan,saved.printed,saved.cut,saved.cut_available,saved.revision],
+    [source.rowId,16,0,0,null,1]);
+  const reviewed = { ...request, geometryOnly:false, reviewedPlan:20,
+    target:{ ...target, row:{ ...target.row,id:source.rawUid,plan:20,multiplicity:10 } } };
+  assert.equal(applyPrintingRoute({ dbFile, intent:reviewed }).status,'operation-conflict');
+  assert.equal(applyPrintingRoute({ dbFile, intent:request }).status,'already-applied');
+  assert.equal(applyPrintingRoute({ dbFile, intent:{ ...request, operationId:randomUUID() } }).status,'source-changed');
+});
+
+test('blocks stock geometry changes for a different store, inconsistent area, and started work', t => {
+  const { dbFile, original, request } = geometryFixture(t);
+  const { source, target } = request;
+  const apply = (sourceFields, targetFields) => applyPrintingRoute({ dbFile,
+    intent:{ ...request, source:{ ...source,...sourceFields }, target:{ ...target,row:{ ...target.row,...targetFields } } } });
+  assert.equal(apply({catalogStore:'2'},{store:'2'}).status,'source-changed');
+  assert.equal(apply({},{plannedArea:0.2 * source.plan}).status,'source-changed');
+  assert.equal(apply({},{sheetsInProduct:2}).status,'source-changed');
+  assert.throws(() => apply({},{plan:17}),/реквизиты/);
+  assert.throws(() => apply({},{rawUid:randomUUID()}),/реквизиты/);
+  assert.throws(() => apply({},{machine:'УФ'}),/реквизиты/);
+  assert.throws(() => apply({},{extension:'CP'}),/реквизиты/);
+  open(dbFile,db => db.exec('UPDATE printing_positions SET printed=1'));
+  assert.equal(apply().status,'source-work-exists');
+  const saved = open(dbFile,db => db.prepare('SELECT payload,revision FROM printing_positions').get());
+  assert.deepEqual(JSON.parse(saved.payload),original);
+  assert.equal(saved.revision,0);
+});
+
 test('moving an untouched stock row creates its counterpart, archives source, and survives subsequent stock sync',t => {
   const { dbFile, intent:request, sourceRow } = stockFixture(t);
   const { source:fromStock, target:toStock } = request;
   const probe = inspectPrintingRouteSource({ dbFile, source:{ ...fromStock, kind:'stock' } });
   assert.deepEqual(probe,{ article, plan:16, machine:source.machine, extension:'CBI', expectedRevision:0, hasWork:false,
     kind:'stock', destination:'warehouse', listName:request.shipmentName, createdAt:stockCreatedAt,
-    sortOrder:-6, rawUid:fromStock.rawUid });
+    sortOrder:-6, rawUid:fromStock.rawUid, stockGeometrySupported:true, catalogStore:'',
+    size:'', sheetsInProduct:null, areaPerPiece:null });
   const args = { dbFile, intent:request };
   assert.deepEqual(applyPrintingRoute(args),{ operationId:request.operationId, status:'applied', targetRowId:toStock.row.id });
   assert.equal(applyPrintingRoute(args).status,'already-applied');

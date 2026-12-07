@@ -14,12 +14,14 @@ const titleKey = value => String(value ?? '').trim().normalize('NFC').toLocaleLo
 const empty = value => value == null || value === 0;
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
 const positive = value => Number.isFinite(value) && value > 0;
+const stockStore = value => /^[12]$/.test(String(value ?? '')) ? String(value) : '';
+const formatKey = value => String(value ?? '').normalize('NFC').trim().toUpperCase().replace(/\s+/gu, ' ');
 const validUid = value => typeof value === 'string' && value.length > 0 && value.length <= 240 &&
   value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
 const validDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value;
 
-function prepareStock({ shipmentName, market, source, target, destination }) {
+function prepareStock({ shipmentName, market, source, target, destination, geometryOnly }) {
   const sourceBatch = stockBatch.exec(source.supplyId);
   const targetBatch = stockBatch.exec(target.supplyId);
   const prefix = stockTitles[destination] + ' · Заявка №';
@@ -34,7 +36,8 @@ function prepareStock({ shipmentName, market, source, target, destination }) {
   const createdAt = target.list?.createdAt ?? null;
   const sortOrder = target.list?.sortOrder ?? null;
   if (market !== 'OZON' || !Object.hasOwn(stockTitles, destination) || (!batch && !baseline) ||
-      !validUid(source.rowId) || !validUid(uid) || target.row.id !== uid || target.row.rawUid !== uid ||
+      !validUid(source.rowId) || !validUid(uid) || target.row.id !== (geometryOnly ? source.rowId : uid) ||
+      target.row.rawUid !== uid ||
       (createdAt !== null && (!batch || !validDate(createdAt))) ||
       (sortOrder !== null && !Number.isSafeInteger(sortOrder))) {
     throw new Error('Не подтверждены реквизиты переноса задания запасов.');
@@ -42,16 +45,37 @@ function prepareStock({ shipmentName, market, source, target, destination }) {
   return { destination, uid, batch: Boolean(batch), createdAt, sortOrder };
 }
 
+function stockGeometry(source, row) {
+  const store = stockStore(source.catalogStore);
+  const size = typeof row.size === 'string' ? row.size.trim() : '';
+  const [width, height] = size.length <= 160 ? sizeInMeters(size) : [];
+  const unitArea = width * height;
+  const areaPerPiece = row.areaPerPiece ?? row.plannedArea / source.plan;
+  const planArea = row.plannedArea ?? areaPerPiece * source.plan;
+  if (!store || stockStore(row.catalogStore ?? row.store) !== store ||
+      (row.store !== undefined && stockStore(row.store) !== store) ||
+      (row.sheetsInProduct !== undefined && !positiveInt(row.sheetsInProduct)) ||
+      !positive(width) || !positive(height) || !positive(unitArea) || !positive(areaPerPiece) ||
+      !positive(planArea) || planArea > Number.MAX_SAFE_INTEGER ||
+      !sameMeasurement(areaPerPiece, planArea / source.plan) ||
+      row.article !== source.article || row.plan !== source.plan || typeof row.extension !== 'string' ||
+      formatKey(row.machine) !== formatKey(source.machine) || formatKey(row.extension) !== formatKey(source.extension)) {
+    throw new Error('Не подтверждены размер, площадь или реквизиты задания запасов.');
+  }
+  return { store, size, areaPerPiece, unitArea, sheetsInProduct:row.sheetsInProduct ?? null };
+}
+
 function prepare(intent) {
-  const { operationId, shipmentName, market, source, target, kind = 'supply', reviewedPlan } = intent || {};
+  const { operationId, shipmentName, market, source, target, kind = 'supply', reviewedPlan, geometryOnly = false } = intent || {};
   const row = target?.row;
   const sameList = source?.supplyId === target?.supplyId;
   const reviewed = positiveInt(reviewedPlan) && reviewedPlan === row?.plan;
   const updateStock = sameList && kind === 'stock';
-  if (!uuid.test(operationId || '') || typeof shipmentName !== 'string' || !titleKey(shipmentName) ||
+  if (!row || !uuid.test(operationId || '') || typeof shipmentName !== 'string' || !titleKey(shipmentName) ||
       !['OZON', 'WB'].includes(market) || !['supply', 'stock'].includes(kind) ||
+      typeof geometryOnly !== 'boolean' || (geometryOnly && (!updateStock || reviewedPlan !== undefined)) ||
       !departments.has(source?.department) || !departments.has(target?.department) ||
-      (source.department === target.department) !== sameList || (sameList && !reviewed) ||
+      (source.department === target.department) !== sameList || (sameList && !reviewed && !geometryOnly) ||
       !supplyId.test(source.supplyId || '') || !supplyId.test(target.supplyId || '') ||
       !source.rowId || source.rowId.length > 240 || typeof source.machine !== 'string' ||
       typeof source.extension !== 'string' || !Number.isSafeInteger(source.expectedRevision) || source.expectedRevision < 0 ||
@@ -62,7 +86,8 @@ function prepare(intent) {
     throw new Error('Не подтверждены реквизиты переноса задания Печати.');
   }
   const stock = kind === 'stock' ? prepareStock(intent) : null;
-  const xerox = target.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim());
+  const geometry = geometryOnly ? stockGeometry(source, row) : null;
+  const xerox = !geometry && target.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim());
   if (xerox && (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
     throw new Error('Для задания Xerox нужны подтверждённые листы на изделие и кратность.');
   }
@@ -72,15 +97,17 @@ function prepare(intent) {
   if (reviewed && target.department === 'roll' && (!positiveInt(row.multiplicity) || row.plan % row.multiplicity !== 0)) {
     throw new Error('Количество не соответствует кратности рулонной печати.');
   }
-  const normalized = normalizedRow({ ...row, ...(updateStock && { id: source.rowId }), printed: 0, cut: 0, taken: 0,
-    rolls: target.department === 'roll' ? [] : undefined }, { id: target.supplyId }, target.department);
+  const normalized = geometry ? { id:source.rowId, rawUid:stock.uid } :
+    normalizedRow({ ...row, ...(updateStock && { id: source.rowId }), printed: 0, cut: 0, taken: 0,
+      rolls: target.department === 'roll' ? [] : undefined }, { id: target.supplyId }, target.department);
   const fingerprint = createHash('sha256').update(JSON.stringify([
     shipmentName, market, source.supplyId, source.rowId, source.department, source.article, source.plan,
     source.expectedRevision, source.machine, source.extension, target.supplyId, target.department, normalized,
     ...(stock ? [kind, stock.destination, stock.createdAt, stock.sortOrder] : []),
     ...(reviewed ? [reviewedPlan] : []),
+    ...(geometry ? ['stock-geometry-v1', geometry] : []),
   ])).digest('hex');
-  return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock, sameList, updateStock };
+  return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock, sameList, updateStock, geometry };
 }
 
 function referencesRow(value, rowId) {
@@ -123,7 +150,10 @@ export function inspectPrintingRouteSource({ dbFile, source }) {
     const supply = db.prepare('SELECT * FROM printing_supplies WHERE id=?').get(source.supplyId);
     if (source.kind === 'stock' && (supply?.kind !== 'stock' || supply.retired !== 0 || supply.status !== 'open')) return null;
     const stock = supply?.kind === 'stock' ? { kind:'stock', destination:supply.stock_destination, listName:supply.name,
-      createdAt:supply.stock_created_at ?? null, sortOrder:supply.sort_order, rawUid:row.rawUid || row.id } : null;
+      createdAt:supply.stock_created_at ?? null, sortOrder:supply.sort_order, rawUid:row.rawUid || row.id,
+      stockGeometrySupported:true, catalogStore:stockStore(row.catalogStore),
+      size:typeof row.size === 'string' ? row.size : '', sheetsInProduct:row.sheetsInProduct ?? null,
+      areaPerPiece:positive(row.areaPerPiece) ? row.areaPerPiece : null } : null;
     const work = hasProductionWork(db,{ ...source, article:row.article, rawUid:stock?.rawUid },stored,row);
     db.exec('COMMIT');
     return { article:row.article, plan:stored.plan, machine:row.machine, extension:row.extension ?? '',
@@ -291,7 +321,7 @@ function stockCounterpart(db, { shipmentName, market, source, target, stock }, f
 }
 
 function checkQueue(db, change) {
-  const { shipmentName, market, source, target, normalized, stock, sameList } = change;
+  const { shipmentName, market, source, target, normalized, stock, sameList, geometry } = change;
   const findSupply = db.prepare('SELECT * FROM printing_supplies WHERE id=?');
   const from = findSupply.get(source.supplyId);
   const to = findSupply.get(target.supplyId);
@@ -322,6 +352,13 @@ function checkQueue(db, change) {
   if (hasProductionWork(db,source,old,row)) {
     return { status:'source-work-exists' };
   }
+  if (geometry) {
+    const sheets = row.sheetsInProduct;
+    if (stockStore(row.catalogStore) !== geometry.store || observedStore(row) !== geometry.store ||
+        !positiveInt(sheets) || (geometry.sheetsInProduct !== null && geometry.sheetsInProduct !== sheets) ||
+        !sameMeasurement(geometry.areaPerPiece, geometry.unitArea * sheets)) return { status:'source-changed' };
+    return { status:'ready', old, row };
+  }
   const destination = db.prepare('SELECT row_id,payload FROM printing_positions WHERE supply_id=?').all(target.supplyId);
   if (destination.some(item => {
     if (sameList && item.row_id === source.rowId) return false;
@@ -336,7 +373,7 @@ function checkQueue(db, change) {
 
 export function applyPrintingRoute({ dbFile, intent }) {
   const change = prepare(intent);
-  const { operationId, fingerprint, source, target, normalized, stock, updateStock, shipmentName, market } = change;
+  const { operationId, fingerprint, source, target, normalized, stock, updateStock, shipmentName, market, geometry } = change;
   return routeTransaction(dbFile,false,db => {
     const prior = routeOutcome(db,change);
     if (prior) return prior;
@@ -360,18 +397,25 @@ export function applyPrintingRoute({ dbFile, intent }) {
     }
     const sourceWhere = `WHERE supply_id=? AND row_id=? AND revision=? AND payload=?${stock ? ' AND stock_archived=0' : ''}`;
     const sourceArgs = [source.supplyId,source.rowId,source.expectedRevision,checked.old.payload];
-    const payload = JSON.stringify(normalized);
-    const cutAvailable = availableToCut(normalized,target.department);
     let updated;
-    if (updateStock) {
-      updated = db.prepare(`UPDATE printing_positions SET payload=?,plan=?,cut_available=?,revision=revision+1 ${sourceWhere}`)
-        .run(payload,normalized.plan,cutAvailable,...sourceArgs);
+    if (geometry) {
+      const { size, areaPerPiece } = geometry;
+      const payload = JSON.stringify({ ...checked.row, size, areaPerPiece });
+      updated = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1 ${sourceWhere}`)
+        .run(payload,...sourceArgs);
     } else {
-      db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
-        VALUES(?,?,(SELECT ifnull(max(sort_order),-1)+1 FROM printing_positions WHERE supply_id=?),?,?,?,?,?)`)
-        .run(target.supplyId,normalized.id,target.supplyId,payload,normalized.plan,normalized.printed,normalized.cut,cutAvailable);
-      const removeSource = stock ? 'UPDATE printing_positions SET stock_archived=1,revision=revision+1' : 'DELETE FROM printing_positions';
-      updated = db.prepare(`${removeSource} ${sourceWhere}`).run(...sourceArgs);
+      const payload = JSON.stringify(normalized);
+      const cutAvailable = availableToCut(normalized,target.department);
+      if (updateStock) {
+        updated = db.prepare(`UPDATE printing_positions SET payload=?,plan=?,cut_available=?,revision=revision+1 ${sourceWhere}`)
+          .run(payload,normalized.plan,cutAvailable,...sourceArgs);
+      } else {
+        db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
+          VALUES(?,?,(SELECT ifnull(max(sort_order),-1)+1 FROM printing_positions WHERE supply_id=?),?,?,?,?,?)`)
+          .run(target.supplyId,normalized.id,target.supplyId,payload,normalized.plan,normalized.printed,normalized.cut,cutAvailable);
+        const removeSource = stock ? 'UPDATE printing_positions SET stock_archived=1,revision=revision+1' : 'DELETE FROM printing_positions';
+        updated = db.prepare(`${removeSource} ${sourceWhere}`).run(...sourceArgs);
+      }
     }
     if (updated.changes !== 1) throw new Error('Исходное задание изменилось во время переноса.');
     if (stock && !updateStock) {

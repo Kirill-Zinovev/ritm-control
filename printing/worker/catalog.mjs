@@ -52,7 +52,7 @@ export async function decorateRows(db, group, rows) {
     const exact=scoped.filter(card=>card.sku===sku(row.article));
     const card=exact.length===1 ? exact[0] : scoped.length===1 ? scoped[0] : null;
     return card ? {...row,name:card.name||row.name,photo:validPhoto(card.photo)||row.photo,
-      extension:row.extension||card.extension,size:clean(card.size)} : row;
+      extension:row.extension||card.extension,size:(group.kind==='stock' && clean(row.size)) || clean(card.size)} : row;
   });
 }
 

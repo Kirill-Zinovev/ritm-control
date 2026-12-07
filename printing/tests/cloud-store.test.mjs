@@ -1202,6 +1202,21 @@ test('catalog upgrade refreshes sizes and keeps the existing market and store sc
   assert.deepEqual(result.value.rows.map(({id,size})=>[id,size]),[['b','40х60 мм'],['c',undefined]]);
 });
 
+test('a stock row displays the saved size until it needs a catalog fallback', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(true),h.admin);
+  const {cookie}=await h.login('roll');
+  const readRows=async()=> (await h.call(list+'roll&supply='+encodeURIComponent(rollSupply),null,use(cookie))).value.rows;
+  h.sql.prepare("UPDATE printing_supplies SET kind='stock',stock_destination='warehouse' WHERE id=?").run(rollSupply);
+  h.sql.prepare("UPDATE printing_positions SET payload=json_set(payload,'$.size','100 × 30','$.areaPerPiece',0.3) WHERE row_id='b'").run();
+  const cache=h.sql.prepare("INSERT INTO printing_catalog_cards(id,market,sku,sku_key,store,name,extension,photo,photo_id,import_id,size) VALUES(?, 'OZON', ?, ?, '1','', '', '', '', 'catalog-v1', ?)");
+  cache.run('stale','SKU-B(OZ)','SKU-B','100x20');
+  cache.run('fallback','SKU-C(OZ)','SKU-C','60x30');
+  assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100 × 30'],['c','60x30']]);
+  h.sql.prepare("UPDATE printing_supplies SET kind='supply',stock_destination=NULL WHERE id=?").run(rollSupply);
+  assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100x20'],['c','60x30']]);
+});
+
 test('catalog retry remains pending during backoff and resumes after a temporary upstream error', async t=>{
   const h=host(t);
   await transferPrinting(snapshot(),h.admin);
