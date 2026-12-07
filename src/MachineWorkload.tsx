@@ -18,7 +18,7 @@ import { useCloudAuth } from "./CloudAuth";
 import { localPrintingDepartmentUrls, localPrintingUrl } from "./localRitmLinks";
 import type { ForecastRow } from "./productionForecastModel";
 import { num } from "./model";
-import { productionFact, type Fact } from "./productionData";
+import { productionFact, reconcileProductionSelection, type Fact } from "./productionData";
 import { rollCut, rollPrinted } from "./liveSupplyProgress";
 import { PageErrorBoundary } from "./PageErrorBoundary";
 import {
@@ -454,6 +454,22 @@ type MachineWorkloadProps = {
   autoRecover?: boolean;
 };
 
+function WorkloadSourceNotice({ live, error }: Pick<MachineWorkloadProps, "live" | "error">) {
+  if (!error && !live?.stale) return null;
+  return (
+    <Notice tone="warning">
+      {(live?.stale && live.staleReason) || error ||
+        "Показан предыдущий снимок. Источник пока не подтвердил обновление."}
+    </Notice>
+  );
+}
+
+function workloadSupplyUrl(supply: WorkloadSupply) {
+  if (supply.stock) return "/?page=reserves";
+  const identity = [supply.sourceId, supply.spreadsheetId, supply.sheetId].filter(value => value !== undefined).join(":");
+  return `/?page=supplies&supplySheet=${encodeURIComponent(identity)}`;
+}
+
 export function MachineWorkload(props: MachineWorkloadProps) {
   const [tab, setTab] = useState(() =>
     parameter("tab", "current") === "forecast" ? "forecast" : "current",
@@ -492,6 +508,7 @@ export function MachineWorkload(props: MachineWorkloadProps) {
           <CalendarDays size={17} /> Календарь
         </Button>
       </div>
+      {calendar && <WorkloadSourceNotice live={props.live} error={props.error} />}
       <div className={calendar ? "mw-page-grid is-calendar" : "mw-page-grid"}>
         <div hidden={calendar}>
           <CurrentMachineWorkload
@@ -734,11 +751,7 @@ function StationOverview({
                 <div className="mw-station-supply-detail">
                   <a
                     className="mw-open-supply"
-                    href={
-                      supply.stock
-                        ? "/?page=reserves"
-                        : `/?page=supplies&supplySheet=${encodeURIComponent(`${supply.sourceId}:${supply.sheetId}`)}`
-                    }
+                    href={workloadSupplyUrl(supply)}
                   >
                     {supply.stock ? "Открыть запасы" : "Открыть поставку"}{" "}
                     <ArrowSquareOut size={15} aria-hidden="true" />
@@ -792,19 +805,27 @@ function CurrentMachineWorkload({
     () => buildMachineWorkload(live, { includeStock: true }),
     [live],
   );
+  const stockSelectionUnconfirmed = supply.startsWith("stock:") &&
+    [live?.stockRoll, live?.stockBox].some(plan => plan?.status !== "available" || plan.workspaceReady === false);
+  const activeSupply = reconcileProductionSelection(stockSelectionUnconfirmed ? null : live,
+    supply, all.map((item) => item.key));
+  const activeWork = all.find((item) => item.key === activeSupply);
+  const activeMachine = activeWork?.machines.length
+    ? reconcileProductionSelection(live, machineId, activeWork.machines.map((item) => item.id))
+    : machineId;
   useEffect(() => {
-    if (live && supply !== "all" && !all.some((item) => item.key === supply))
-      setSupply("all");
-  }, [all, live, supply]);
+    if (activeSupply !== supply) setSupply(activeSupply);
+    if (activeMachine !== machineId) setMachineId(activeMachine);
+  }, [activeSupply, activeMachine, supply, machineId]);
   useEffect(() => {
     const url = new URL(location.href);
     for (const [key, value] of Object.entries({
       view,
       scope,
       market,
-      supply,
+      supply: activeSupply,
       department,
-      machine: machineId,
+      machine: activeMachine,
       state,
       q: search,
     })) {
@@ -820,7 +841,7 @@ function CurrentMachineWorkload({
       else url.searchParams.set(`mw_${key}`, value);
     }
     history.replaceState(null, "", url);
-  }, [view, scope, market, supply, department, machineId, state, search]);
+  }, [view, scope, market, activeSupply, department, activeMachine, state, search]);
   const filtered = useMemo(() => {
     const q = search.trim().toLocaleLowerCase("ru-RU");
     return all
@@ -828,14 +849,14 @@ function CurrentMachineWorkload({
         (item) =>
           (scope === "all" || (scope === "stock" ? item.stock : !item.stock)) &&
           (market === "all" || item.market === market) &&
-          (supply === "all" || item.key === supply),
+          (activeSupply === "all" || item.key === activeSupply),
       )
       .map((item) => {
         const machines = item.machines
           .filter(
             (m) =>
               (department === "all" || department === m.department) &&
-              (machineId === "all" || machineId === m.id),
+              (activeMachine === "all" || activeMachine === m.id),
           )
           .map((m) => {
             const rows = m.rows.filter(
@@ -871,7 +892,7 @@ function CurrentMachineWorkload({
         };
       })
       .filter((item) => item.machines.length);
-  }, [all, scope, market, supply, department, machineId, state, search]);
+  }, [all, scope, market, activeSupply, department, activeMachine, state, search]);
   const machines = useMemo(() => {
     const groups = new Map<string, WorkloadMachine[]>();
     for (const m of filtered.flatMap((item) => item.machines))
@@ -927,15 +948,16 @@ function CurrentMachineWorkload({
     setState("active");
     setSearch("");
   };
+  const snapshotAt = live?.snapshotAt || live?.updatedAt;
   const updated =
-    live?.updatedAt && Number.isFinite(Date.parse(live.updatedAt))
+    snapshotAt && Number.isFinite(Date.parse(snapshotAt))
       ? new Intl.DateTimeFormat("ru-RU", {
           day: "2-digit",
           month: "2-digit",
           hour: "2-digit",
           minute: "2-digit",
           timeZone: "Europe/Moscow",
-        }).format(new Date(live.updatedAt))
+        }).format(new Date(snapshotAt))
       : null;
   return (
     <div className="mw-dashboard">
@@ -1043,7 +1065,7 @@ function CurrentMachineWorkload({
           </select>
           <select
             aria-label="Задание загрузки станков"
-            value={supply}
+            value={activeSupply}
             onChange={(event) => setSupply(event.target.value)}
           >
             <option value="all">Все поставки и запасы</option>
@@ -1061,7 +1083,7 @@ function CurrentMachineWorkload({
           </select>
           <select
             aria-label="Станок"
-            value={machineId}
+            value={activeMachine}
             onChange={(event) => setMachineId(event.target.value)}
           >
             <option value="all">Все станки</option>
@@ -1095,13 +1117,7 @@ function CurrentMachineWorkload({
           запасов · {num(positionCount)} поз.
         </span>
       </div>
-      {(error || live?.stale) && (
-        <Notice tone="warning">
-          {error ||
-            "Показан предыдущий снимок. Источник пока не подтвердил обновление."}
-          {live && " Состав и готовность могут быть неактуальны."}
-        </Notice>
-      )}
+      <WorkloadSourceNotice live={live} error={error} />
       {missingStock.length > 0 && !demo && (
         <Notice tone="warning">
           Загрузка запасов подтверждена частично. Нет данных участка:{" "}
@@ -1179,11 +1195,7 @@ function CurrentMachineWorkload({
                     </span>
                     <a
                       className="mw-open-supply"
-                      href={
-                        item.stock
-                          ? "/?page=reserves"
-                          : `/?page=supplies&supplySheet=${encodeURIComponent(`${item.sourceId}:${item.sheetId}`)}`
-                      }
+                      href={workloadSupplyUrl(item)}
                     >
                       {item.stock ? "Открыть запасы" : "Открыть поставку"}{" "}
                       <ArrowSquareOut size={15} aria-hidden="true" />

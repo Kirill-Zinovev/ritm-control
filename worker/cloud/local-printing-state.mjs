@@ -17,9 +17,10 @@ export async function localPrintingRevision(service) {
   return null;
 }
 
-export async function readLocalPrintingState(snapshot, service) {
+export async function readLocalPrintingState(snapshot, service, { includeRevision = false } = {}) {
   let positions = [];
   let state = "unavailable";
+  const before = includeRevision ? await localPrintingRevision(service) : null;
   if (service) {
     try {
       const response = await service.fetch(bridge + "/positions");
@@ -34,6 +35,10 @@ export async function readLocalPrintingState(snapshot, service) {
       // Unknown work remains unknown until the persisted positions can be read.
     }
   }
+  // The positions and revision are served separately. If a write overlaps the
+  // read, the client can use the rows but must verify again against the probe.
+  const after = includeRevision && state === "ready" ? await localPrintingRevision(service) : null;
+  const revision = before === after ? after : null;
   const result = projectLocalPrintingProgress(snapshot, positions);
-  return { ...result, localPrinting: { ...result.localPrinting, state } };
+  return { ...result, localPrinting: { ...result.localPrinting, state, ...(includeRevision && { revision }) } };
 }

@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { LiveOrder, LivePrinting } from "../src/livePrinting";
+import { buildDispatchPositions, dispatchSupplyIds } from "../src/dispatchControlData";
 import {
   buildProductionGroups,
   productionPackingFact,
   productionStoreCoverage,
   productionStoreName,
+  reconcileProductionSelection,
 } from "../src/productionData";
 
 const order = (overrides: Partial<LiveOrder>): LiveOrder => ({
@@ -118,6 +120,57 @@ test("same shipment names with different identities are never merged", () => {
     ],
   );
   assert.equal(buildProductionGroups(data).length, 2);
+});
+
+test("linked sheets with the same number still count each position in its own department", () => {
+  const shipmentId = "RITM-SUPPLY-00000000-0000-4000-8000-000000000001";
+  const sheets = [
+    { sheetId: 10, sourceId: "roll-printing", assemblyShipmentId: shipmentId, name: "OZON Москва" },
+    { sheetId: 10, sourceId: "box-printing", assemblyShipmentId: shipmentId, name: "OZON Москва" },
+  ];
+  const [group] = buildProductionGroups(live([
+    order({ article: "ROLL", quantity: 7 }),
+    order({ article: "BOX", sourceId: "box-printing", quantity: 13 }),
+  ], sheets));
+  assert.equal(group.plan, 20);
+  assert.deepEqual(group.departments.map(item => [item.id, item.plan, item.rows.map(row => row.article)]), [
+    ["roll", 7, ["ROLL"]],
+    ["box", 13, ["BOX"]],
+  ]);
+});
+
+test("identical sheet numbers in different documents do not mix or restore archived orders", () => {
+  const sourceId = "roll-printing";
+  const a = { sheetId: 10, sourceId, spreadsheetId: "first-book", name: "OZON Первая" };
+  const b = { sheetId: 10, sourceId, spreadsheetId: "second-book", name: "OZON Вторая" };
+  const data = live([
+    order({ article: "FIRST", spreadsheetId: "first-book", quantity: 5 }),
+    order({ article: "SECOND", spreadsheetId: "second-book", quantity: 9 }),
+    order({ article: "ARCHIVED", spreadsheetId: "first-book", quantity: 99, archived: true }),
+    order({ article: "AMBIGUOUS", quantity: 100 }),
+  ], [a, b]);
+  const groups = buildProductionGroups(data);
+  assert.equal(new Set(groups.map(group => group.key)).size, 2);
+  assert.deepEqual(groups.map(group => [group.name, group.plan, group.rows[0].article]), [
+    [a.name, 5, "FIRST"],
+    [b.name, 9, "SECOND"],
+  ]);
+  const dispatch = buildDispatchPositions(data);
+  assert.equal(new Set(dispatch.map(position => position.supplyId)).size, 2);
+  assert.deepEqual(dispatchSupplyIds(dispatch), []);
+});
+
+test("a missing selected supply resets on confirmed data and remains selected during partial reads", () => {
+  const fresh = live([], []);
+  const selected = "shipment:removed";
+  assert.equal(reconcileProductionSelection(fresh, selected, ["shipment:other"]), "all");
+  assert.equal(reconcileProductionSelection(fresh, selected, [selected]), selected);
+  assert.equal(reconcileProductionSelection({ ...fresh, stale: true, productionRevision: "local:1:0:0:unavailable" },
+    selected, ["shipment:other"]), "all");
+  for (const previous of [null, { ...fresh, stale: true }, { ...fresh, refreshInProgress: true },
+    { ...fresh, quality: { status: "partial", invalidRecords: 2 } }]) {
+    assert.equal(reconcileProductionSelection(previous, selected, ["shipment:other"]), selected);
+  }
 });
 
 test("article totals conserve quantities, keep over-plan work and retain incomplete facts", () => {

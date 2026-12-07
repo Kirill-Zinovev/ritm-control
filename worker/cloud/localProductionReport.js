@@ -1,13 +1,25 @@
 import { overlayPrintingV2, readAssemblyV2Events } from "./assemblyV2Events.js";
-import { readLocalPrintingState } from "./local-printing-state.mjs";
+import { localPrintingRevision, readLocalPrintingState } from "./local-printing-state.mjs";
 import { recoverLocalPrintingArea } from "./localPrintingArea.js";
 import { localProductionSource, withImportedProduction } from "./localProduction.js";
-import { readLocalStockPlans } from "./localStocks.js";
+import { localStockPlanRevision, readLocalStockPlans } from "./localStocks.js";
 
 const partKey = (sourceId, documentId, sheetId) => JSON.stringify([sourceId, documentId, sheetId]);
+const reportRevision = (supply, stock, assembly, printing) =>
+  `local:${supply || 0}:${stock ?? "unavailable"}:${assembly}:${printing ?? "unavailable"}`;
+
+export async function readLocalProductionReportRevision(bindings, store) {
+  const [supply, stock, events, printing] = await Promise.all([
+    store.readMeta("localProductionRevision"),
+    localStockPlanRevision(store),
+    store.db.prepare("select count(*) as count from assembly_v2_work_events").first("count"),
+    localPrintingRevision(bindings.RITM_LOCAL_PRINTING_STATE),
+  ]);
+  return reportRevision(supply, stock, events, printing);
+}
 
 export async function localProductionBaseline(bindings, store) {
-  const [{ snapshot, scope, retirements }, previous] = await Promise.all([
+  const [{ snapshot, scope, retirements, savedRevision }, previous] = await Promise.all([
     localProductionSource(store),
     store.snapshot("printing"),
   ]);
@@ -20,6 +32,7 @@ export async function localProductionBaseline(bindings, store) {
   const retiredHistory = (saved.supplies || []).filter(isRetired);
   return {
     localSupplies: scope.meta("productionSupplies"),
+    savedRevision,
     historicalCount: historicalSupplies.length,
     hasAssemblyArchive: Boolean(saved._assemblyStages),
     retiredHistory,
@@ -36,14 +49,37 @@ export async function localProductionBaseline(bindings, store) {
   };
 }
 
-export async function localProductionReport(bindings, store, baseline, { fetcher, includeArea = true } = {}) {
-  const stockPlans = includeArea ? await readLocalStockPlans(store, bindings.RITM_LOCAL_STOCK_SEED).catch(() => ({})) : {};
+export async function localProductionReport(bindings, store, baseline, { fetcher, includeArea = true, includeRevision = false } = {}) {
+  const { stockPlanRevision, ...stockPlans } = includeArea
+    ? await readLocalStockPlans(store, bindings.RITM_LOCAL_STOCK_SEED, { includeConfirmedLists: includeRevision }).catch(() => ({})) : {};
   const source = { ...baseline.value };
   for (const [key, plan] of Object.entries(stockPlans)) source[key] = { ...source[key], ...plan };
+  const missingStocks = ["stockRoll", "stockBox"].filter(key => !stockPlans[key]);
+  if (includeRevision) {
+    for (const key of missingStocks) {
+      source[key] = { status: "unavailable", orders: [], reason: "Не удалось подтвердить актуальный состав запасов." };
+    }
+  }
   const [measured, assemblyEvents] = await Promise.all([
     includeArea ? recoverLocalPrintingArea(source, null, bindings, fetcher) : source, readAssemblyV2Events(store),
   ]);
-  const production = await readLocalPrintingState(measured, bindings.RITM_LOCAL_PRINTING_STATE);
+  const production = await readLocalPrintingState(measured, bindings.RITM_LOCAL_PRINTING_STATE, { includeRevision });
+  if (includeRevision) {
+    production.productionRevision = reportRevision(baseline.savedRevision, stockPlanRevision, assemblyEvents.length,
+      production.localPrinting.revision);
+    const unavailable = [
+      production.localPrinting.state !== "ready" && "факты печати и порезки",
+      [stockPlans.stockRoll, stockPlans.stockBox].some(plan => !plan?.workspaceReady) && "полный состав запасов",
+    ].filter(Boolean);
+    if (unavailable.length) {
+      production.stale = true;
+      production.staleReason = `Не удалось подтвердить ${unavailable.join(" и ")}. Отчёт обновится после восстановления связи.`;
+    } else if (production.localPrinting.revision === null) {
+      production.stale = true;
+      production.refreshInProgress = true;
+      production.staleReason = "Данные печати изменились во время сверки. Обновляем отчёт.";
+    }
+  }
   if (baseline.hasAssemblyArchive) {
     if (!baseline.retiredHistory.length) return overlayPrintingV2(production, assemblyEvents);
     // Historical Assembly work still needs its original position identities.

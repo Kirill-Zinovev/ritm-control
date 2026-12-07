@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowSquareOut,
   CaretDown,
@@ -23,6 +23,7 @@ import { useCloudAuth } from "./CloudAuth";
 import { localPrintingDepartmentUrls } from "./localRitmLinks";
 import {
   buildProductionGroups as buildGroups,
+  reconcileProductionSelection,
   productionFact as fact,
   productionPackingFact,
   productionStoreCoverage,
@@ -319,17 +320,23 @@ function ProductionWork({
       ),
     [groups],
   );
+  const activeSupply = reconcileProductionSelection(live, supply, groups.map((group) => group.key));
+  const activeStore = reconcileProductionSelection(live, store, stores);
+  useEffect(() => {
+    if (activeSupply !== supply) setSupply(activeSupply);
+    if (activeStore !== store) setStore(activeStore);
+  }, [activeSupply, activeStore, supply, store]);
   const visibleGroups = groups
     .filter(
       (group) =>
         market === "all" ||
         (market === "unknown" ? !group.market : group.market === market),
     )
-    .filter((group) => supply === "all" || group.key === supply)
+    .filter((group) => activeSupply === "all" || group.key === activeSupply)
     .map((group) => {
       const rows = group.rows.filter(
         (row) =>
-          (store === "all" || row.store === store) &&
+          (activeStore === "all" || row.store === activeStore) &&
           `${group.name} ${row.article} ${row.store} ${row.department === "roll" ? "рулон рулонная печать" : "бокс"}`
             .toLocaleLowerCase("ru-RU")
             .includes(search.trim().toLocaleLowerCase("ru-RU")),
@@ -374,7 +381,8 @@ function ProductionWork({
   const area = plannedAreaTotal(selectedOrders);
   const remaining =
     packed.complete && packed.value !== null ? plan - packed.value : null;
-  const updated = live?.updatedAt
+  const snapshotAt = live?.snapshotAt || live?.updatedAt;
+  const updated = snapshotAt && Number.isFinite(Date.parse(snapshotAt))
     ? new Intl.DateTimeFormat("ru-RU", {
         day: "2-digit",
         month: "2-digit",
@@ -382,16 +390,16 @@ function ProductionWork({
         hour: "2-digit",
         minute: "2-digit",
         timeZone: "Europe/Moscow",
-      }).format(new Date(live.updatedAt))
+      }).format(new Date(snapshotAt))
     : null;
 
   return (
     <div className="production-dashboard">
       <div className="production-overview-line">
         <span>
-          <i className={live && !live.stale ? "is-fresh" : ""} />
+          <i className={live && !live.stale && !error ? "is-fresh" : ""} />
           {live
-            ? `Данные листов · обновлено ${updated}`
+            ? updated ? `Данные листов · обновлено ${updated}` : "Дата обновления не указана"
             : loading
               ? "Загружаю рабочие данные…"
               : "Нет проверенных данных"}
@@ -420,7 +428,7 @@ function ProductionWork({
           <span>Магазин</span>
           <select
             aria-label="Магазин"
-            value={store}
+            value={activeStore}
             onChange={(event) => setStore(event.target.value)}
           >
             <option value="all">Все магазины</option>
@@ -435,7 +443,7 @@ function ProductionWork({
           <span>Поставка</span>
           <select
             aria-label="Поставка"
-            value={supply}
+            value={activeSupply}
             onChange={(event) => setSupply(event.target.value)}
           >
             <option value="all">Все поставки</option>
@@ -448,18 +456,11 @@ function ProductionWork({
         </label>
       </section>
 
-      {live?.stale && (
-        <div className="production-alert">
+      {(live?.stale || error) && (
+        <div className="production-alert" role="status">
           <Warning size={17} />
-          Показан предыдущий проверенный снимок. Последнее обновление источника
-          не завершилось.
-        </div>
-      )}
-      {error && (
-        <div className="production-alert">
-          <Warning size={17} />
-          {error}
-          {live && " Показаны последние полученные данные."}
+          {(live?.stale && live.staleReason) || error ||
+            "Показан предыдущий проверенный снимок. Последнее обновление источника не завершилось."}
         </div>
       )}
       {live?.quality?.status === "partial" && (

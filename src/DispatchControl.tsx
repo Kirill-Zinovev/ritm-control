@@ -488,7 +488,7 @@ export function DispatchControl({
       : "";
   const incomplete = totals.incomplete || !checked;
   const pending = productionLoading || loading;
-  const warning = error || productionError;
+  const warning = (live?.stale && live.staleReason) || error || productionError;
   const hasPrevious = !!checked && (!!stale || !!warning || !!live?.stale);
   const label = (value: number, partial = incomplete) =>
     partial

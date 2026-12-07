@@ -138,15 +138,22 @@ export async function readLocalStockLists(store, department, seed, { includeRout
   };
 }
 
-export async function readLocalStockPlans(store, seed) {
-  const state = await loadLocalStockState(store, await store.readMeta(stateKey), seed);
-  const report = {};
+export async function localStockPlanRevision(store) {
+  return (await store.readMeta(stateKey))?.revision ?? 0;
+}
+
+export async function readLocalStockPlans(store, seed, { includeConfirmedLists = false } = {}) {
+  const saved = await store.readMeta(stateKey);
+  const state = await loadLocalStockState(store, saved, seed);
+  const report = { stockPlanRevision: saved?.revision ?? 0 };
   for (const department of departments) {
-    const lists = state.lists.filter(list => list.department === department);
-    const baseline = lists.filter(list => !list.batchId);
-    if (baseline.length === 2 && baseline.every(list => list.baselineConfirmed)) {
+    const departmentLists = state.lists.filter(list => list.department === department);
+    const baseline = departmentLists.filter(list => !list.batchId);
+    const workspaceReady = baseline.length === 2 && baseline.every(list => list.baselineConfirmed);
+    const lists = workspaceReady ? departmentLists : departmentLists.filter(list => list.batchId || list.baselineConfirmed);
+    if (workspaceReady || (includeConfirmedLists && lists.length)) {
       report[department === "box" ? "stockBox" : "stockRoll"] = {
-        status: "available", workspaceReady: true,
+        status: "available", workspaceReady,
         sheets: lists.map(list => ({ gid: list.sheetId, name: list.name })),
         orders: lists.flatMap(activeOrders),
       };

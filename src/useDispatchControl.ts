@@ -81,7 +81,10 @@ export function useDispatchControl(live: LivePrinting | null) {
     const supplyIds = JSON.parse(ids) as string[];
     if (!supplyIds.length) return;
     const controller = new AbortController();
+    let loading = false;
     const load = () => {
+      if (loading) return;
+      loading = true;
       setState((previous) => ({
         ids,
         facts: previous.ids === ids ? previous.facts : [],
@@ -113,7 +116,8 @@ export function useDispatchControl(live: LivePrinting | null) {
                 ? error.message
                 : "Не удалось прочитать историю отгрузок. Обновите отчёт.",
           }));
-        });
+        })
+        .finally(() => { loading = false; });
     };
     load();
     const timer = window.setInterval(() => {

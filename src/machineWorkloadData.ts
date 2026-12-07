@@ -76,6 +76,7 @@ export type WorkloadSupply = {
   market: "Ozon" | "WB" | null;
   sourceId: string;
   sheetId: number;
+  spreadsheetId?: string;
   machines: WorkloadMachine[];
   plan: number;
   printed: Fact;
@@ -373,6 +374,7 @@ export function buildMachineWorkload(
         market: supply.market,
         sourceId: supply.sourceId,
         sheetId: supply.sheetId,
+        spreadsheetId: supply.spreadsheetId,
         machines,
         plan: supply.plan,
         printed: supply.printed,

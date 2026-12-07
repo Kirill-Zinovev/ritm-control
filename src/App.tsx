@@ -246,6 +246,7 @@ function AppShell() {
   );
   const live = useLivePrinting(page !== "intelligence" && page !== "help" && page !== "printing-parameters", {
     refreshOnOpen: page === "overview" && mode === "imported",
+    localReportPage: cloudAuth.localProduction && (page === "machines" || page === "production") ? page : undefined,
   });
   const d1PrintingWork = useD1PrintingWork((page === "printing" || page === "overview") && mode === "imported", date, period);
   const printingReport = useMemo(() => printingWorkView(live.value, d1PrintingWork), [live.value, d1PrintingWork]);

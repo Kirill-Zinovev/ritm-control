@@ -30,13 +30,12 @@ import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
 import { runLocalCatalogRouteTick, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
 import { previewCatalogRoute } from "./catalogRouteReview.mjs";
-import { localProductionBaseline, localProductionReport } from "./localProductionReport.js";
+import { localProductionBaseline, localProductionReport, readLocalProductionReportRevision } from "./localProductionReport.js";
 import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, layoutWorkflowEnabled,
   localLayoutApi, printingLayoutCatalog, readLayoutWorkspace, requestSourceLayouts,
 } from "./localLayoutWorkflow.js";
 import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory, readLocalStockPlans } from "./localStocks.js";
-import { localPrintingRevision } from "./local-printing-state.mjs";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
 import { assertSameOrigin, changeManagerPin, createManagerUser, listManagerUsers, loginWithPin, logoutWithPin, readOwnerPinSettings, removeOwnerPin, resetManagerPin, resolvePrincipal, ritmOwnerAccount, saveOwnerPin, setManagerStatus } from "./auth.js";
 import { createServices } from "./services.js";
@@ -1068,11 +1067,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       }
       if (path === "/api/printing/revision") {
         methods(request, ["GET"]);
-        const [revision, printingRevision] = await Promise.all([
-          store.readMeta("localProductionRevision"),
-          localPrintingRevision(bindings.RITM_LOCAL_PRINTING_STATE),
-        ]);
-        return json({ ok: true, revision: `${revision || 0}:${printingRevision || "unavailable"}`, refreshNeeded: false });
+        return json({ ok: true, revision: await readLocalProductionReportRevision(bindings, store), refreshNeeded: false });
       }
       if (path === "/api/printing") {
         methods(request, ["GET"]);
@@ -1091,7 +1086,9 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           return json(await recoverLocalPrintingArea(source, work, bindings, fetcher));
         }
         if (view === "box-sheets") return json({ status: "unavailable", entered: 0, total: null, rows: [] });
-        return json(await localProductionReport(bindings, store, await localProductionBaseline(bindings, store), { fetcher }));
+        return json(await localProductionReport(bindings, store, await localProductionBaseline(bindings, store), {
+          fetcher, includeRevision: view === "production-report",
+        }));
       }
       // This local adapter has no write path to Google and no fallback to the former sources.
       throw localRouteUnavailable();

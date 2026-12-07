@@ -143,6 +143,7 @@ function shipmentId(order: LiveOrder, groupKey: string) {
   if (order.assemblyShipmentId) return order.assemblyShipmentId;
   if (groupKey.startsWith("shipment:"))
     return groupKey.slice("shipment:".length);
+  if (/^sheet:(?:roll|box)-printing:\d+:/.test(groupKey)) return groupKey;
   return `RITM-${order.sourceId === "box-printing" ? "BOX" : "ROLL"}-${order.sheetId}`;
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dataset, Period, Roll } from "./model";
 import { printingRefreshDelay } from "./printingSnapshotRefresh";
+import { syncLocalPrintingRevision } from "./localPrintingRevision";
 export const PRINTING_URL = import.meta.env.VITE_PRINTING_SOURCE_URL || "";
 export const ROLL_PRINTING_URL =
   import.meta.env.VITE_ROLL_PRINTING_SOURCE_URL || "";
@@ -104,6 +105,8 @@ export type LivePrinting = {
   schemaVersion: 2;
   updatedAt: string;
   snapshotAt?: string;
+  productionRevision?: string;
+  localPrinting?: { state: "ready" | "unavailable"; applied: number; missing: number; conflicts: number; incomplete: number };
   stale?: boolean;
   sourceStatus?: string;
   refreshFailed?: boolean;
@@ -132,8 +135,8 @@ export type LivePrinting = {
   boxSheetReport?: BoxSheetReport;
   events: LiveEvent[];
   cutEvents?: LiveEvent[];
-  stockRoll?: {status:string;orders:LiveOrder[];reason?:string|null};
-  stockBox?: {status:string;orders:LiveOrder[];reason?:string|null};
+  stockRoll?: {status:string;orders:LiveOrder[];reason?:string|null;workspaceReady?:boolean};
+  stockBox?: {status:string;orders:LiveOrder[];reason?:string|null;workspaceReady?:boolean};
   supplies: LiveOrder[];
   issues: { source: string; row: number; message: string }[];
   sheets: {
@@ -350,15 +353,25 @@ export function printingDataset(
     rolls,
   };
 }
-export function useLivePrinting(enabled = true, { refreshOnOpen = false } = {}) {
-  const [value, setValue] = useState<LivePrinting | null>(null),
+type PrintingRefreshOptions = { refreshOnOpen?: boolean; localReportPage?: "production" | "machines" };
+
+export function useLivePrinting(enabled = true, { refreshOnOpen = false, localReportPage }: PrintingRefreshOptions = {}) {
+  const [general, setGeneral] = useState<LivePrinting | null>(null),
+    [productionReport, setProductionReport] = useState<LivePrinting | null>(null),
     [loading, setLoading] = useState(false),
     [error, setError] = useState("");
+  const productionView = Boolean(localReportPage);
+  const value = productionView ? productionReport : general;
+  const currentView = useRef(productionView);
+  currentView.current = productionView;
+  const activeView = useRef(productionView);
   const active = useRef<AbortController | null>(null);
   const retryTimer = useRef<number | null>(null);
   const pending = useRef(false);
   const pendingForce = useRef(false);
   const displayed = useRef(false);
+  const displayedSnapshot = useRef<{revision: string | null; fresh: boolean} | null>(null);
+  const [revisionError, setRevisionError] = useState("");
   const queuedResolvers = useRef<(() => void)[]>([]);
   const reloadRef = useRef<(force?: boolean) => Promise<void>>(async () => {});
   const scheduleRetry = useCallback((delayMs: number) => {
@@ -381,12 +394,15 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false } = {}) 
       retryTimer.current = null;
     }
     const controller = new AbortController();
+    const report = currentView.current;
+    activeView.current = report;
     active.current = controller;
     setLoading(true);
     setError("");
     try {
-      const r = await fetch(
-        force ? "/api/printing?refresh=1" : displayed.current ? "/api/printing" : "/api/printing?view=last-confirmed",
+      const path = report ? "/api/printing?view=production-report" + (force ? "&refresh=1" : "")
+        : force ? "/api/printing?refresh=1" : displayed.current ? "/api/printing" : "/api/printing?view=last-confirmed";
+      const r = await fetch(path,
         {
           cache: "no-store",
           signal: AbortSignal.any([
@@ -457,9 +473,17 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false } = {}) 
         )
       )
         throw new Error("source");
-      if (!controller.signal.aborted) {
-        displayed.current = true;
-        setValue({ ...j, cutEvents });
+      if (!controller.signal.aborted && report === currentView.current) {
+        if (report) {
+          displayedSnapshot.current = {
+            revision: typeof j.productionRevision === "string" ? j.productionRevision : null,
+            fresh: j.stale !== true && j.refreshInProgress !== true,
+          };
+          setProductionReport({ ...j, cutEvents });
+        } else {
+          displayed.current = true;
+          setGeneral({ ...j, cutEvents });
+        }
         if (j.refreshOnOpen === true) pending.current = true;
         if (j.stale === true) {
           // A valid stale response has its own notice. Only failed requests
@@ -484,7 +508,7 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false } = {}) 
         }
       }
     } catch (cause) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && report === currentView.current) {
         const message = cause instanceof Error
           ? cause.message
           : "Таблица временно недоступна. Повторяю проверку.";
@@ -519,6 +543,7 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false } = {}) 
   }, [enabled, reload, value?.snapshotAt, value?.updatedAt, value?.stale, value?.refreshInProgress]);
   useEffect(() => {
     if (!enabled) return;
+    if (active.current && activeView.current !== productionView) active.current.abort();
     const updateIfVisible = () => {
       if (document.visibilityState === "visible") void reload(false);
     };
@@ -540,28 +565,42 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false } = {}) 
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
       retryTimer.current = null;
     };
-  }, [reload, enabled, refreshOnOpen]);
+  }, [reload, enabled, refreshOnOpen, productionView]);
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (!enabled) return;
     const abort = new AbortController();
     let checking = false, observed: string | null = null, delay = 5000;
     let timer: number | undefined;
+    const unavailable = () => {
+      if (localReportPage && !abort.signal.aborted) {
+        setRevisionError("Не удалось проверить обновления на ZZZ. Повторяю проверку.");
+      }
+    };
     const check = async () => {
       if (checking || abort.signal.aborted || document.visibilityState !== "visible") return;
       window.clearTimeout(timer);
       checking = true;
       try {
         const response = await fetch("/api/printing/revision", {cache:"no-store",signal:AbortSignal.any([abort.signal,AbortSignal.timeout(10000)])});
-        if (!response.ok) return;
+        if (!response.ok) { unavailable(); return; }
         const data = await response.json();
-        if (typeof data.revision !== "string") return;
+        if (abort.signal.aborted) return;
+        if (typeof data.revision !== "string" || !data.revision) { unavailable(); return; }
+        if (localReportPage) {
+          setRevisionError("");
+          if (!active.current) {
+            observed = await syncLocalPrintingRevision(data.revision, observed,
+              () => displayedSnapshot.current, () => reload(false));
+          }
+          return;
+        }
         const changed = observed !== null && observed !== data.revision;
         delay = refreshOnOpen || changed || data.refreshNeeded || observed === null ? 5000 : Math.min(delay + 5000, 20000);
         if (changed || data.refreshNeeded === true) {
           if (!active.current) { observed = data.revision; void reload(false); }
         } else observed = data.revision;
-      } catch { /* Preserve the loaded snapshot; the next visible poll retries. */ }
+      } catch { unavailable(); }
       finally {
         checking = false;
         if (!abort.signal.aborted) timer = window.setTimeout(() => void check(), delay);
@@ -571,7 +610,14 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false } = {}) 
     const visible = () => {if(document.visibilityState === "visible") void check();};
     document.addEventListener("visibilitychange",visible);
     window.addEventListener("online",visible);
-    return () => {abort.abort();window.clearTimeout(timer);document.removeEventListener("visibilitychange",visible);window.removeEventListener("online",visible);};
-  },[enabled,reload,refreshOnOpen]);
-  return { value, loading, error, reload };
+    if (localReportPage) window.addEventListener("focus",visible);
+    return () => {
+      abort.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange",visible);
+      window.removeEventListener("online",visible);
+      window.removeEventListener("focus",visible);
+    };
+  },[enabled,reload,refreshOnOpen,localReportPage]);
+  return { value, loading, error: error || (localReportPage ? revisionError : ""), reload };
 }

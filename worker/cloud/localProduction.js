@@ -298,7 +298,8 @@ export async function localProductionSource(store, { includeRetired = false } = 
   const { active, operations, retirements } = supplyState(source);
   const selected = includeRetired ? operations : active;
   const registry = active.map(operation => operation.supply);
-  const revision = source.meta("localProductionRevision") || store.now();
+  const savedRevision = source.meta("localProductionRevision") || 0;
+  const revision = savedRevision || store.now();
   const at = new Date(revision).toISOString();
   const localIds = new Set(registry.map(supply => supply.id));
   const localLocks = [...source.operations].filter(([, row]) => row.kind === "production-shipment-lock" && localIds.has(row.value.shipmentId));
@@ -329,5 +330,5 @@ export async function localProductionSource(store, { includeRetired = false } = 
     supplies: projectLocalCatalogRoutes(selected.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
       .filter(line => line.department === part.department).map((line, index) => localOrder(operation, part, line, index)))), source.operations),
   };
-  return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements };
+  return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements, savedRevision };
 }

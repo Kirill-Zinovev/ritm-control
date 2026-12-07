@@ -272,11 +272,13 @@ test("local stock requests keep their own plans and progress even when their art
   let positions = [];
   const RITM_LOCAL_PRINTING_STATE = {
     async fetch(url) {
+      if (url === "https://ritm-print-state.internal/revision") return Response.json({ revision: `${positions.length}:0` });
       assert.equal(url, "https://ritm-print-state.internal/positions");
       return Response.json({ positions });
     },
   };
   const stockApi = (path, input) => api(ownerRequest(path, input), { RITM_LOCAL_PRINTING_STATE });
+  const reportPath = "/api/printing?view=production-report";
   const stockFeed = (department, suffix = "") => signed("/api/printing-workspace-feed?stock=1&department=" + department + suffix);
   for (const department of ["roll", "box"]) {
     const list = await body(await stockFeed(department));
@@ -322,6 +324,11 @@ test("local stock requests keep their own plans and progress even when their art
   assert.equal((await body(await open("/api/stocks", repeat))).operation.batchName, "Запасы склад · Заявка №2");
   const nextRoll = await readBatch("roll", repeat.operationId);
   const nextBox = await readBatch("box", repeat.operationId);
+  const beforeClose = await body(await stockApi(reportPath));
+  assert.equal(beforeClose.productionRevision, (await body(await stockApi("/api/printing/revision"))).revision);
+  for (const [plan, previous, next] of [[beforeClose.stockRoll, roll, nextRoll], [beforeClose.stockBox, box, nextBox]]) {
+    assert.deepEqual(plan.orders.map(row => row.rawUid), [previous.rows[0].rawUid, next.rows[0].rawUid]);
+  }
   await new CloudStore(db).withScope(scope => {
     const state = scope.meta("localStockState");
     for (const list of state.lists) if (list.batchId === first.operation.id) delete list.createdAt;
@@ -358,6 +365,11 @@ test("local stock requests keep their own plans and progress even when their art
   }
   assert.deepEqual((await readBatch("roll", repeat.operationId)).rows, nextRoll.rows);
   assert.deepEqual((await readBatch("box", repeat.operationId)).rows, nextBox.rows);
+  const afterClose = await body(await stockApi(reportPath));
+  assert.notEqual(afterClose.productionRevision, beforeClose.productionRevision);
+  assert.equal(afterClose.productionRevision, (await body(await stockApi("/api/printing/revision"))).revision);
+  assert.deepEqual(afterClose.stockRoll.orders.map(row => row.rawUid), [nextRoll.rows[0].rawUid]);
+  assert.deepEqual(afterClose.stockBox.orders.map(row => row.rawUid), [nextBox.rows[0].rawUid]);
   assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-stock'").get().count, 2);
 });
 
@@ -536,6 +548,10 @@ test("retiring a local supply removes its whole roster, retains position history
   }
   const { shipmentId, name } = await create();
   const { snapshot: before } = await localProductionSource(store);
+  const reportPath = "/api/printing?view=production-report";
+  const beforeReport = await body(await open(reportPath));
+  assert.equal(beforeReport.productionRevision, (await body(await open("/api/printing/revision"))).revision);
+  assert.ok(beforeReport.supplies.some(row => row.assemblyShipmentId === shipmentId));
   const input = { action: "deleteSupply", explicitWriteApproval: true, operationId: randomUUID(), shipmentId, name };
   const observed = "/api/assembly-v2/feed";
   const { sourceRevision } = await body(await signed(observed));
@@ -560,6 +576,11 @@ test("retiring a local supply removes its whole roster, retains position history
   assert.deepEqual(writer.production.supplies, []);
   assert.equal(writer.production.operations[0].action, "deleteSupply");
   assert.deepEqual((await body(await open("/api/printing"))).supplies, []);
+  const afterReport = await body(await open(reportPath));
+  assert.deepEqual(afterReport.supplies, []);
+  assert.deepEqual(afterReport.sheets, []);
+  assert.notEqual(afterReport.productionRevision, beforeReport.productionRevision);
+  assert.equal(afterReport.productionRevision, (await body(await open("/api/printing/revision"))).revision);
   const after = await body(await signed(observed));
   assert.ok(after.sourceRevision > sourceRevision);
   assert.deepEqual(after.activeShipmentIds, []);
@@ -646,14 +667,23 @@ test("native Printing totals update the Main report after local create and corre
     INSERT INTO printing_import VALUES (1,1);
   `);
   const service = localPrintingStateService(async () => print);
-  const env = { RITM_LOCAL_PRINTING_STATE: { fetch: url => service(new Request(url)) } };
+  let correctDuringRead = false;
+  const env = { RITM_LOCAL_PRINTING_STATE: { fetch: async url => {
+    const response = await service(new Request(url));
+    if (correctDuringRead && url.endsWith("/positions")) {
+      correctDuringRead = false;
+      print.db.prepare("UPDATE printing_positions SET cut=0,cut_available=18,revision=2").run();
+    }
+    return response;
+  } } };
   const read = path => api(ownerRequest(path), env).then(response => body(response));
   const next = { ...base, operationId: randomUUID(), lockAfterCreate: false };
   const { preview } = await body(await open("/api/roll-supplies/preview", next));
   await body(await open("/api/roll-supplies", {
     ...next, previewId: preview.id, rollRounding: [{ article: "TEST01.A0001", direction: "up" }],
   }));
-  const initial = await read("/api/printing");
+  const reportPath = "/api/printing?view=production-report";
+  const initial = await read(reportPath);
   assert.equal(initial.localPrinting.state, "ready");
   assert.equal(initial.localPrinting.missing, 2);
   const [row] = initial.supplies;
@@ -662,16 +692,26 @@ test("native Printing totals update the Main report after local create and corre
   print.db.prepare("INSERT INTO printing_supplies VALUES (?,'roll')").run(group);
   print.db.prepare("INSERT INTO printing_positions VALUES (?,?,?,20,18,12,6,1)")
     .run(group, position, JSON.stringify({ article: row.article, rawUid: row.rawUid }));
-  const changed = await read("/api/printing");
+  const changed = await read(reportPath);
   assert.equal(changed.localPrinting.applied, 1);
   assert.equal(changed.localPrinting.missing, 1);
   assert.deepEqual(changed.supplies.slice(0, 1).map(r => [r.printProgress, r.cutProgress]), [[18, 12]]);
   const before = await read("/api/printing/revision");
-  print.db.prepare("UPDATE printing_positions SET cut=0,cut_available=18,revision=2 WHERE supply_id=? AND row_id=?")
-    .run(group, position);
+  assert.equal(changed.productionRevision, before.revision);
+  correctDuringRead = true;
+  const overlapping = await read(reportPath);
   const after = await read("/api/printing/revision");
   assert.notEqual(after.revision, before.revision);
-  assert.deepEqual((await read("/api/printing")).supplies.slice(0, 1).map(r => [r.printProgress, r.cutProgress]), [[18, 0]]);
+  assert.notEqual(overlapping.productionRevision, after.revision);
+  const corrected = await read(reportPath);
+  assert.equal(corrected.productionRevision, after.revision);
+  assert.deepEqual(corrected.supplies.slice(0, 1).map(r => [r.printProgress, r.cutProgress]), [[18, 0]]);
+  print.db.prepare("UPDATE printing_import SET ready=0").run();
+  const offline = await read(reportPath);
+  assert.equal(offline.stale, true);
+  assert.match(offline.staleReason, /факты печати и порезки/);
+  assert.equal(offline.supplies[0].printProgress, null);
+  assert.equal((await read("/api/printing")).stale, false);
   assert.equal((await service(new Request("https://ritm-print-state.internal/positions", { method: "POST" }))).status, 404);
 });
 
@@ -683,6 +723,7 @@ test("the report applies signed Assembly work to a new local shipment once on an
     ...next, previewId: preview.id, rollRounding: [{ article: "TEST01.A0001", direction: "up" }],
   }));
   const feed = await body(await signed("/api/assembly-v2/feed"));
+  const before = (await body(await open("/api/printing/revision"))).revision;
   const position = feed.supplies[0].positions.find(row => row.sku === "TEST01.A0001");
   const id = "av2:" + randomUUID();
   const route = "/api/assembly-v2/events";
@@ -699,7 +740,10 @@ test("the report applies signed Assembly work to a new local shipment once on an
     } }));
     assert.deepEqual((await body(response)).acceptedIds, [id]);
   }
-  const report = await body(await open("/api/printing"));
+  const report = await body(await open("/api/printing?view=production-report"));
+  const after = (await body(await open("/api/printing/revision"))).revision;
+  assert.notEqual(after, before);
+  assert.equal(report.productionRevision, after);
   assert.deepEqual(report.supplies.map(row => [row.article, row.packed]), [["TEST01.A0001", 3], ["TEST02.A0002", 0]]);
   assert.equal(report.assemblyV2.events, 1);
 });
