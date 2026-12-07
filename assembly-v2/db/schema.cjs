@@ -1,5 +1,6 @@
 const {
   sqliteTable,
+  check,
   text,
   integer,
   index,
@@ -13,6 +14,22 @@ const managerAccess=sqliteTable("av2_manager_access",{
 const managerAttempts=sqliteTable("av2_manager_attempts",{
   id:text("id").primaryKey(),window:integer("window").notNull(),attempts:integer("attempts").notNull(),
 });
+const wbExternalShipments = sqliteTable("av2_wb_external_shipments", {
+  id: text("id").notNull().primaryKey(),
+  store: integer("store").notNull(),
+  destination: text("destination").notNull(),
+  status: text("status").notNull(),
+  revision: integer("revision").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+  createdBy: text("created_by").notNull(),
+  updatedBy: text("updated_by").notNull(),
+  lines: text("lines").notNull(),
+  cartons: text("cartons").notNull(),
+}, (table) => [
+  check("av2_wb_external_shipments_status", sql`${table.status} in ('draft','mapped')`),
+  index("av2_wb_external_shipments_date").on(table.updatedAt, table.id),
+]);
 const meta = sqliteTable("av2_meta", {
   id: integer("id").primaryKey(),
   revision: integer("revision").notNull(),
@@ -571,4 +588,5 @@ module.exports = {
   qualityRepairs,
   managerAccess,
   managerAttempts,
+  wbExternalShipments,
 };

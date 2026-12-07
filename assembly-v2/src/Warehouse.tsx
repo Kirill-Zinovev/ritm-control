@@ -5,6 +5,7 @@ import type { Carton, Dispatch, Snapshot } from "../shared/model";
 import { countLabel, dateTime, number, sameScope } from "../shared/model";
 import type { Workspace } from "./useWorkspace";
 import { request } from "./useWorkspace";
+import { useDraftNavigation } from "./DraftGuard";
 import { filterWarehouseCartons, warehouseCity } from "../shared/warehouse-filter";
 import { Button, Dialog, Empty, NativeSelect, Pagination, Search } from "./ui";
 import { CartonDetails } from "./Cartons";
@@ -17,6 +18,7 @@ const ExportDialog = lazy(() => import("./exports/ExportDialog"));
 const MarketplaceShipments = lazy(() => import("./MarketplaceShipments"));
 const DispatchHistory = lazy(() => import("./DispatchHistory"));
 export function Warehouse({ workspace: w }: { workspace: Workspace }) {
+  const confirmNavigation = useDraftNavigation();
   const [tab, setTab] = useState(() => {
     const initial = new URLSearchParams(location.search).get("warehouse");
     return initial === "ozon" || initial === "wb" || initial === "history" || initial === "stock" || initial === "draft" ? initial : "ready";
@@ -183,7 +185,7 @@ export function Warehouse({ workspace: w }: { workspace: Workspace }) {
             key={key}
             className="tab"
             aria-pressed={tab === key}
-            onClick={() => selectTab(key)}
+            onClick={() => tab === "wb" && key !== tab ? confirmNavigation(() => selectTab(key)) : selectTab(key)}
           >
             {label}
           </button>

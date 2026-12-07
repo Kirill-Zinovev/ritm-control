@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
-import { Download, FileSpreadsheet, Plus, RefreshCw, ScanBarcode, Upload } from "lucide-react";
+import { ChevronRight, Download, FileSpreadsheet, Package, Plus, RefreshCw, ScanBarcode, Upload } from "lucide-react";
 import { countLabel, dateTime, number, type Market } from "../shared/model";
 import {
   ozonArticle, ozonProductBarcodes, readOzonCargoCodes, summarizeOzonProducts,
@@ -8,6 +8,8 @@ import {
 import { Button, Dialog, Empty } from "./ui";
 import { request, type Workspace } from "./useWorkspace";
 import { WbShipmentRow, type WbPairSelection } from "./WbShipmentRow";
+import { WbExternalShipments } from "./WbExternalShipments";
+import { useDraftNavigation } from "./DraftGuard";
 import "./ozon-shipments.css";
 
 const message = (error: unknown) => error instanceof Error ? error.message : "Операция не выполнена. Повторите запрос.";
@@ -23,6 +25,10 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
   const prefix = isWb ? "wb" : "ozon";
   const shipmentPath = `/api/${prefix}/shipments`;
   const [creating, setCreating] = useState(Boolean(initialNumbers));
+  const [choosingSource, setChoosingSource] = useState(false);
+  const [newExternal, setNewExternal] = useState(0);
+  const [externalActive, setExternalActive] = useState(false);
+  const [externalRefresh, setExternalRefresh] = useState(0);
   const [numbers, setNumbers] = useState(initialNumbers);
   const [preview, setPreview] = useState<OzonPreview | null>(null);
   const [clusters, setClusters] = useState<Record<string, string>>({});
@@ -33,6 +39,7 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const disabled = busy || loading || workspace.busy;
+  const confirmNavigation = useDraftNavigation();
 
   useEffect(() => {
     const abort = new AbortController();
@@ -132,17 +139,42 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
         <h1>Отгрузки {name}</h1>
         <div className="ozon-actions">
           <Button className="ozon-refresh" disabled={disabled} aria-label="Обновить"
-            title="Обновить" onClick={() => void run(refresh)}><RefreshCw size={17} /></Button>
-          {isWb ? <Button disabled={disabled} onClick={onPrepared}>К подготовленным</Button>
+            title="Обновить" onClick={() => {
+              if (isWb) setExternalRefresh((value) => value + 1);
+              if (!externalActive) void run(refresh);
+            }}><RefreshCw size={17} /></Button>
+          {isWb ? <Button disabled={disabled} onClick={() => confirmNavigation(onPrepared)}>К подготовленным</Button>
             : <Button disabled={disabled || !batch} onClick={() => void run(async () => {
             if (batch) await (await import("./exports/ozon-excel")).downloadOzonControl(batch);
             })}><Download size={18} />Контрольный Excel</Button>}
-          <Button primary disabled={disabled} onClick={() => {
+          <Button primary disabled={disabled || externalActive} onClick={() => {
             setError("");
-            setCreating(true);
+            if (isWb) setChoosingSource(true);
+            else setCreating(true);
           }}><Plus size={20} />Новая подготовка</Button>
         </div>
       </header>
+
+      {choosingSource && <Dialog title="Новая подготовка WB" className="wb-external-source-dialog"
+        onClose={() => setChoosingSource(false)} initialFocusId="wb-prepare-internal">
+        <button id="wb-prepare-internal" type="button" className="wb-external-source" onClick={() => {
+          setChoosingSource(false);
+          setCreating(true);
+        }}>
+          <Package size={22} aria-hidden="true" />
+          <span><strong>Короба из РИТМа</strong><small>Найдите состав по номерам коробов РИТМа.</small></span>
+          <ChevronRight size={18} aria-hidden="true" />
+        </button>
+        <button type="button" className="wb-external-source" onClick={() => {
+          setChoosingSource(false);
+          setExternalActive(true);
+          setNewExternal((value) => value + 1);
+        }}>
+          <FileSpreadsheet size={22} aria-hidden="true" />
+          <span><strong>Внешние короба</strong><small>Загрузите Excel с артикулами и количеством.</small></span>
+          <ChevronRight size={18} aria-hidden="true" />
+        </button>
+      </Dialog>}
 
       {creating && <Dialog title="Подготовить состав заявки" className="ozon-prepare-dialog"
         initialFocusId="ozon-box-numbers" busy={disabled} onClose={() => {
@@ -198,8 +230,10 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
         )}
       </Dialog>}
 
-      {!creating && error && <p className="field-error" role="alert">{error}</p>}
-      {loading ? <p role="status">Загружаем отгрузки {name}…</p> : batch ? (
+      {isWb && <WbExternalShipments startNew={newExternal} refreshKey={externalRefresh}
+        disabled={disabled} onActiveChange={setExternalActive} />}
+      {!externalActive && !creating && error && <p className="field-error" role="alert">{error}</p>}
+      {!externalActive && (loading ? <p role="status">Загружаем отгрузки {name}…</p> : batch ? (
         <>
           <OzonBatchOverview batch={batch} batches={batches} selectedId={selectedId} isWb={isWb}
             disabled={disabled} onSelect={(id) => void run(() => load(id))} />
@@ -242,7 +276,9 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
             </table>
           </div>
         </>
-      ) : !error ? <Empty title={`Отгрузок ${name} пока нет`}>Подготовьте состав по номерам коробов.</Empty> : null}
+      ) : !error ? <Empty title={isWb ? "Отгрузок из коробов РИТМа пока нет" : `Отгрузок ${name} пока нет`}>
+        Подготовьте состав по номерам коробов.
+      </Empty> : null)}
     </div>
   );
 }
