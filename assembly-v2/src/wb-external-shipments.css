@@ -96,6 +96,22 @@
 .wb-external-add-article { display: flex; align-items: center; gap: 7px; max-width: 360px; }
 .wb-external-carton ul + .wb-external-add-article { margin-top: 10px; }
 .wb-external-add-article select { text-overflow: ellipsis; }
+.wb-external-checkbox { display: flex; align-items: flex-start; gap: 8px; width: fit-content; }
+.wb-external-checkbox input { margin-top: 3px; }
+.wb-external-checkbox small { display: block; margin-top: 3px; }
+.wb-external-ozon-options { display: grid; gap: 8px; }
+.wb-external-ozon-options .field-wrap { max-width: 360px; }
+.wb-external-ozon-row-details {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(138px, .7fr);
+  gap: 8px;
+  max-width: 440px;
+  margin-bottom: 5px;
+}
+.wb-external-ozon-row-details label { min-width: 0; color: var(--muted); font-size: 13px; }
+.wb-external-ozon-row-details .field { margin-top: 3px; }
+.wb-external-ozon-row-details input[type="date"].field { width: 100%; }
 
 @media (max-width: 630px) {
   .wb-external-form { grid-template-columns: minmax(0, 1fr); }
@@ -105,4 +121,5 @@
   .wb-external-summary .wb-external-list-count { grid-row: 2; }
   .wb-external-summary > svg { grid-column: 2; justify-self: end; }
   .wb-external .wb-external-step { padding: 10px; }
+  .wb-external-ozon-row-details { grid-template-columns: minmax(0, 1fr); }
 }

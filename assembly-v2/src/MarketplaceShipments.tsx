@@ -8,7 +8,7 @@ import {
 import { Button, Dialog, Empty } from "./ui";
 import { request, type Workspace } from "./useWorkspace";
 import { WbShipmentRow, type WbPairSelection } from "./WbShipmentRow";
-import { WbExternalShipments } from "./WbExternalShipments";
+import { ExternalShipments } from "./ExternalShipments";
 import { useDraftNavigation } from "./DraftGuard";
 import "./ozon-shipments.css";
 
@@ -140,7 +140,7 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
         <div className="ozon-actions">
           <Button className="ozon-refresh" disabled={disabled} aria-label="Обновить"
             title="Обновить" onClick={() => {
-              if (isWb) setExternalRefresh((value) => value + 1);
+              setExternalRefresh((value) => value + 1);
               if (!externalActive) void run(refresh);
             }}><RefreshCw size={17} /></Button>
           {isWb ? <Button disabled={disabled} onClick={() => confirmNavigation(onPrepared)}>К подготовленным</Button>
@@ -149,15 +149,14 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
             })}><Download size={18} />Контрольный Excel</Button>}
           <Button primary disabled={disabled || externalActive} onClick={() => {
             setError("");
-            if (isWb) setChoosingSource(true);
-            else setCreating(true);
+            setChoosingSource(true);
           }}><Plus size={20} />Новая подготовка</Button>
         </div>
       </header>
 
-      {choosingSource && <Dialog title="Новая подготовка WB" className="wb-external-source-dialog"
-        onClose={() => setChoosingSource(false)} initialFocusId="wb-prepare-internal">
-        <button id="wb-prepare-internal" type="button" className="wb-external-source" onClick={() => {
+      {choosingSource && <Dialog title={`Новая подготовка ${name}`} className="wb-external-source-dialog"
+        onClose={() => setChoosingSource(false)} initialFocusId="external-prepare-internal">
+        <button id="external-prepare-internal" type="button" className="wb-external-source" onClick={() => {
           setChoosingSource(false);
           setCreating(true);
         }}>
@@ -230,8 +229,8 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
         )}
       </Dialog>}
 
-      {isWb && <WbExternalShipments startNew={newExternal} refreshKey={externalRefresh}
-        disabled={disabled} onActiveChange={setExternalActive} />}
+      <ExternalShipments market={market} startNew={newExternal} refreshKey={externalRefresh}
+        disabled={disabled} onActiveChange={setExternalActive} />
       {!externalActive && !creating && error && <p className="field-error" role="alert">{error}</p>}
       {!externalActive && (loading ? <p role="status">Загружаем отгрузки {name}…</p> : batch ? (
         <>
@@ -276,7 +275,7 @@ export default function MarketplaceShipments({ workspace, market, initialNumbers
             </table>
           </div>
         </>
-      ) : !error ? <Empty title={isWb ? "Отгрузок из коробов РИТМа пока нет" : `Отгрузок ${name} пока нет`}>
+      ) : !error ? <Empty title="Отгрузок из коробов РИТМа пока нет">
         Подготовьте состав по номерам коробов.
       </Empty> : null)}
     </div>

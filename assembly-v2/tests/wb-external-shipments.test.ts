@@ -127,3 +127,72 @@ test("общие баркоды двух карточек или двух ука
   assert.equal(duplicate.lines[0].barcode, null);
   assert.match(duplicate.lines[0].issue!, /несколькими артикулами/);
 });
+
+test("внешняя поставка Ozon изолирована от WB и хранит артикул продавца, зону и срок годности", async (t) => {
+  const { db, card, call, create } = await fixture(t);
+  const ozon = "/api/ozon/external-shipments";
+  db.sqlite.exec("drop table av2_ozon_external_shipments");
+  const tableCount = () => db.sqlite.prepare("select count(*) n from sqlite_schema where name='av2_ozon_external_shipments'").get()!.n;
+  assert.equal((await call(undefined, ozon, "collector")).status, 403);
+  assert.deepEqual(await (await call(undefined, ozon)).json(), { shipments: [], stores: [1, 2] });
+  assert.equal(tableCount(), 0);
+  card("SKU-A", "0012345678901");
+  card("Sku-A(OZ)", "OZN9076543210", "1", ["SKU-A(OZ)"], "OZON");
+  card("SKU-A(OZ)", "OZN9076543211", "2", ["SKU-A(OZ)"], "OZON");
+  const wb = await create("SKU-A");
+  const itemProps = { expiry: "2040-01-03", zone: "Сортируемый товар" };
+  const form = {
+    id: wb.id, store: 1, destination: "Москва", extended: true,
+    lines: [{ sku: "SKU-A", qty: 10, ...itemProps }],
+  };
+  const [first, retry] = await Promise.all([call(form, ozon), call(form, ozon)]);
+  assert.deepEqual([first.status, retry.status], [200, 200]);
+  let shipment = await first.json() as WbExternalShipment;
+  assert.deepEqual(await retry.json(), shipment);
+  assert.equal(tableCount(), 1);
+  assert.equal(shipment.extended, true);
+  assert.deepEqual(shipment.lines, [{
+    sku: "SKU-A", qty: 10, ...itemProps, title: "Карточка Sku-A(OZ)",
+    barcode: "OZN9076543210", capacity: 10, issue: null, sellerSku: "Sku-A(OZ)",
+  }]);
+  assert.equal((await call({ ...form, extended: false }, ozon)).status, 409);
+  shipment = await (await call({ revision: shipment.revision }, `${ozon}/${shipment.id}/refresh`)).json();
+  assert.equal(shipment.lines[0].expiry, itemProps.expiry);
+  assert.equal(shipment.lines[0].zone, itemProps.zone);
+  const cartons = [{ code: "1000", printCode: null, codeKind: "cargoId", items: [{ sku: "SKU-A", qty: 10, ...itemProps }] }];
+  const saved = await call({ revision: shipment.revision, cartons, confirm: true }, `${ozon}/${shipment.id}`);
+  assert.equal(saved.status, 200);
+  const mapped = await saved.json() as WbExternalShipment;
+  assert.deepEqual(mapped.cartons, cartons);
+  assert.deepEqual(await (await call(undefined, `${path}/${wb.id}`)).json(), wb);
+  const { shipments } = await (await call(undefined, ozon)).json() as { shipments: WbExternalShipmentSummary[] };
+  assert.deepEqual(shipments.map(({ cartonCount, extended, status }) => [cartonCount, extended, status]), [[1, true, "mapped"]]);
+  for (const table of ["av2_dispatches", "av2_exports", "av2_cartons", "av2_warehouse_receipts"])
+    assert.equal(db.sqlite.prepare(`select count(*) n from ${table}`).get()!.n, 0);
+});
+
+test("Ozon проверяет лимит коробов и уникальность ШК, а локальные ID грузомест допускаются в разных заявках", async (t) => {
+  const { card, call } = await fixture(t);
+  const ozon = "/api/ozon/external-shipments";
+  card("SKU-A(OZ)", "OZN9076543210", "1", ["SKU-A(OZ)"], "OZON");
+  const createOzon = async (count: number, extended = false) => {
+    const response = await call({ id: crypto.randomUUID(), store: 1, destination: "Москва", extended, lines: [{ sku: "SKU-A", qty: count }] }, ozon);
+    assert.equal(response.status, 200);
+    return await response.json() as WbExternalShipment;
+  };
+  const carton = (code: string, codeKind: WbExternalCarton["codeKind"]): WbExternalCarton =>
+    ({ code, printCode: null, codeKind, items: [{ sku: "SKU-A", qty: 1 }] });
+  const save = (shipment: WbExternalShipment, cartons: WbExternalCarton[]) =>
+    call({ revision: shipment.revision, cartons, confirm: true }, `${ozon}/${shipment.id}`);
+  const codes = Array.from({ length: 31 }, (_, index) => carton(String(index + 1), "cargoId"));
+  const tooLarge = await save(await createOzon(codes.length), codes);
+  assert.equal(tooLarge.status, 409);
+  assert.match((await tooLarge.json()).error, /до 30 коробов/);
+  assert.equal((await save(await createOzon(codes.length, true), codes)).status, 200);
+  assert.equal((await save(await createOzon(1), [codes[0]])).status, 200);
+  const barcode = carton("000000000000123456", "barcode");
+  assert.equal((await save(await createOzon(1), [barcode])).status, 200);
+  const reused = await save(await createOzon(1), [barcode]);
+  assert.equal(reused.status, 409);
+  assert.match((await reused.json()).error, /другой отгрузке Ozon/);
+});

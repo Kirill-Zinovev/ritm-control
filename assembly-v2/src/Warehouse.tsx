@@ -185,7 +185,8 @@ export function Warehouse({ workspace: w }: { workspace: Workspace }) {
             key={key}
             className="tab"
             aria-pressed={tab === key}
-            onClick={() => tab === "wb" && key !== tab ? confirmNavigation(() => selectTab(key)) : selectTab(key)}
+            onClick={() => (tab === "wb" || tab === "ozon") && key !== tab
+              ? confirmNavigation(() => selectTab(key)) : selectTab(key)}
           >
             {label}
           </button>

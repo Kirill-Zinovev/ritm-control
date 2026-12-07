@@ -4,7 +4,7 @@ import type { DispatchHistoryDetail, DispatchHistoryPage } from "../shared/dispa
 import type { OzonBatch, OzonBatchSummary, OzonPreview } from "../shared/ozon-shipment";
 import type { WarehouseNumberPreview, WarehouseNumberScope } from "../shared/warehouse";
 import { collectorActions, managerActions } from "./access";
-import type { wbExternalShipments } from "./wb-external-shipments";
+import type { externalMarketplaceShipments } from "./external-marketplace-shipments";
 export interface Database {
   ozon?: {
     preview(input: string): Promise<OzonPreview>;
@@ -12,7 +12,8 @@ export interface Database {
     batch(id: string): Promise<OzonBatch | null>;
   };
   wb?: Database["ozon"];
-  wbExternal?: ReturnType<typeof wbExternalShipments>;
+  wbExternal?: ReturnType<typeof externalMarketplaceShipments>;
+  ozonExternal?: ReturnType<typeof externalMarketplaceShipments>;
   warehouse?(url: URL): Promise<unknown>;
   warehouseNumberPreview?(numbers: string, scope?: WarehouseNumberScope): Promise<WarehouseNumberPreview>;
   readyCartonExport?(ids: unknown): Promise<{ cartons: Carton[] }>;
@@ -66,11 +67,12 @@ export async function api(
   )
     return json({ error: "Недопустимый источник запроса." }, 403);
   try {
-    const externalWbPath = "/api/wb/external-shipments";
-    if (url.pathname === externalWbPath || url.pathname.startsWith(externalWbPath + "/")) {
+    const externalMarket = /^\/api\/(wb|ozon)\/external-shipments(?:\/|$)/u.exec(url.pathname)?.[1];
+    if (externalMarket) {
       if (role !== "owner" && role !== "manager")
         return json({ error: "Отгрузки доступны руководителю." }, 403);
-      if (db.wbExternal) return await db.wbExternal(request, actor);
+      const externalShipments = externalMarket === "wb" ? db.wbExternal : db.ozonExternal;
+      if (externalShipments) return await externalShipments(request, actor);
     }
     if (request.method === "GET" && url.pathname === "/api/dispatches/prepared" && db.preparedDispatches) {
       if (role === "collector") return json({ error: "Подготовленные отгрузки доступны руководителю." }, 403);

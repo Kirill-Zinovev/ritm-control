@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import {
   isOzonCargoCode, ozonArticle, ozonProductBarcodes, readOzonCargoCodes, summarizeOzonProducts,
-  type OzonBatch, type OzonGroup,
+  type OzonBatch, type OzonGroup, type OzonProduct,
 } from "../../shared/ozon-shipment";
 import { downloadWorkbook } from "./excel";
 
@@ -20,37 +20,40 @@ function workbook(createdAt: string) {
   book.created = new Date(createdAt);
   return book;
 }
-export function ozonProductsWorkbook(group: OzonGroup) {
-  const book = workbook(group.dispatch.createdAt);
+export function writeOzonProductsWorkbook(createdAt: string, products: readonly OzonProduct[]) {
+  const book = workbook(createdAt);
   const sheet = book.addWorksheet("Sheet1");
   sheet.addRow(productHeaders);
   sheet.getColumn(1).width = 24;
   sheet.getColumn(2).width = 50;
   sheet.getColumn(3).width = 15;
-  for (const { sku, name, qty } of summarizeOzonProducts(group.boxes, ozonArticle)) sheet.addRow([sku, name, qty]);
+  for (const { sku, name, qty } of products) sheet.addRow([sku, name, qty]);
   return book;
 }
 
-export function ozonCargoWorkbook(group: OzonGroup) {
-  const labels = group.labels;
-  if (!labels || labels.codes.length !== group.boxes.length)
-    throw Error("Сначала сохраните пары коробов и штрихкодов.");
-  const productCodes = ozonProductBarcodes(labels);
-  const book = workbook(group.dispatch.createdAt);
+export function ozonProductsWorkbook(group: OzonGroup) {
+  return writeOzonProductsWorkbook(group.dispatch.createdAt, summarizeOzonProducts(group.boxes, ozonArticle));
+}
+
+type OzonCargoRow = [
+  barcode: string,
+  sku: string,
+  qty: number,
+  zone: string | null,
+  expiry: string | null,
+  code: string,
+  type: string,
+];
+
+export function writeOzonCargoWorkbook(createdAt: string, rows: readonly OzonCargoRow[]) {
+  const book = workbook(createdAt);
   const sheet = book.addWorksheet("Состав ГМ поставки");
   sheet.addRow(cargoHeaders);
   const widths = [21, 25, 17, 24, 47, 24, 22];
   widths.forEach((width, index) => { sheet.getColumn(index + 1).width = width; });
   sheet.getCell("E1").alignment = { wrapText: true };
   sheet.getRow(1).height = 32;
-  for (const [index, box] of group.boxes.entries()) {
-    for (const { sku, qty } of summarizeOzonProducts([box], ozonArticle)) {
-      const barcode = productCodes.get(sku);
-      if (barcode === null) throw Error("Укажите однозначный ШК товара " + sku + ".");
-      if (!barcode) throw Error("Укажите ШК товара " + sku + ".");
-      sheet.addRow([barcode, sku, qty, sortZone, null, labels.codes[index], cargoType]);
-    }
-  }
+  for (const row of rows) sheet.addRow(row);
   const instructions = book.addWorksheet("Инструкция");
   instructions.getColumn(2).width = 94;
   instructions.addRows([
@@ -63,6 +66,23 @@ export function ozonCargoWorkbook(group: OzonGroup) {
   ]);
   instructions.getColumn(2).alignment = { wrapText: true };
   return book;
+}
+
+export function ozonCargoWorkbook(group: OzonGroup) {
+  const labels = group.labels;
+  if (!labels || labels.codes.length !== group.boxes.length)
+    throw Error("Сначала сохраните пары коробов и штрихкодов.");
+  const productCodes = ozonProductBarcodes(labels);
+  const rows: OzonCargoRow[] = [];
+  for (const [index, box] of group.boxes.entries()) {
+    for (const { sku, qty } of summarizeOzonProducts([box], ozonArticle)) {
+      const barcode = productCodes.get(sku);
+      if (barcode === null) throw Error("Укажите однозначный ШК товара " + sku + ".");
+      if (!barcode) throw Error("Укажите ШК товара " + sku + ".");
+      rows.push([barcode, sku, qty, sortZone, null, labels.codes[index], cargoType]);
+    }
+  }
+  return writeOzonCargoWorkbook(group.dispatch.createdAt, rows);
 }
 
 function safeName(value: string) {
@@ -106,7 +126,7 @@ export function downloadOzonControl(batch: OzonBatch) {
   return downloadWorkbook(ozonControlWorkbook(batch), "Ozon — короба — " + batch.groups[0].dispatch.label + ".xlsx");
 }
 
-const headerKey = (value: string) => value.trim().toLocaleLowerCase("ru-RU").replace(/[\s._-]+/gu, " ");
+export const ozonWorkbookHeader = (value: string) => value.trim().toLocaleLowerCase("ru-RU").replace(/[\s._-]+/gu, " ");
 const cargoHeader = /^(?:шк|штрихкод) (?:гм|грузоместа?|грузового места|грузовых мест|короба)(?:$|[\s(:,/])/u;
 function candidateCode(cell: ExcelJS.Cell) {
   const value = cell.value;
@@ -125,7 +145,7 @@ export async function readOzonBarcodeWorkbook(buffer: ArrayBuffer, cluster?: str
   for (const sheet of sheets) {
     for (let rowIndex = 1; rowIndex <= Math.min(sheet.rowCount, 12); rowIndex++) {
       const headers = new Map<string, number>();
-      sheet.getRow(rowIndex).eachCell((cell, column) => headers.set(headerKey(cell.text), column));
+      sheet.getRow(rowIndex).eachCell((cell, column) => headers.set(ozonWorkbookHeader(cell.text), column));
       const codeColumn = [...headers].find(([key]) => cargoHeader.test(key))?.[1];
       if (!codeColumn) continue;
       const clusterColumn = headers.get("кластер") ?? headers.get("кластер назначения");
@@ -133,7 +153,7 @@ export async function readOzonBarcodeWorkbook(buffer: ArrayBuffer, cluster?: str
       const codes: string[] = [];
       for (let index = rowIndex + 1; index <= sheet.rowCount; index++) {
         const row = sheet.getRow(index);
-        if (cluster && clusterColumn && headerKey(row.getCell(clusterColumn).text) !== headerKey(cluster)) continue;
+        if (cluster && clusterColumn && ozonWorkbookHeader(row.getCell(clusterColumn).text) !== ozonWorkbookHeader(cluster)) continue;
         const cell = row.getCell(codeColumn);
         if (cell.value === null || cell.value === "") continue;
         const code = candidateCode(cell);

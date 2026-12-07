@@ -14,7 +14,7 @@ const managerAccess=sqliteTable("av2_manager_access",{
 const managerAttempts=sqliteTable("av2_manager_attempts",{
   id:text("id").primaryKey(),window:integer("window").notNull(),attempts:integer("attempts").notNull(),
 });
-const wbExternalShipments = sqliteTable("av2_wb_external_shipments", {
+const externalShipmentColumns = () => ({
   id: text("id").notNull().primaryKey(),
   store: integer("store").notNull(),
   destination: text("destination").notNull(),
@@ -26,9 +26,18 @@ const wbExternalShipments = sqliteTable("av2_wb_external_shipments", {
   updatedBy: text("updated_by").notNull(),
   lines: text("lines").notNull(),
   cartons: text("cartons").notNull(),
-}, (table) => [
+});
+const wbExternalShipments = sqliteTable("av2_wb_external_shipments", externalShipmentColumns(), (table) => [
   check("av2_wb_external_shipments_status", sql`${table.status} in ('draft','mapped')`),
   index("av2_wb_external_shipments_date").on(table.updatedAt, table.id),
+]);
+const ozonExternalShipments = sqliteTable("av2_ozon_external_shipments", {
+  ...externalShipmentColumns(),
+  extended: integer("extended").notNull().default(0),
+}, (table) => [
+  check("av2_ozon_external_shipments_status", sql`${table.status} in ('draft','mapped')`),
+  check("av2_ozon_external_shipments_extended", sql`${table.extended} in (0,1)`),
+  index("av2_ozon_external_shipments_date").on(table.updatedAt, table.id),
 ]);
 const meta = sqliteTable("av2_meta", {
   id: integer("id").primaryKey(),
@@ -589,4 +598,5 @@ module.exports = {
   managerAccess,
   managerAttempts,
   wbExternalShipments,
+  ozonExternalShipments,
 };

@@ -33,7 +33,7 @@ import { ritmShipmentId, type RitmSupply } from "../shared/ritm";
 import { nextCartonLabel } from "../shared/carton-number";
 import { cancelWarehouseWorkPlan, previewWarehouseNumbers, readWarehouse, warehouseExportSelectionLimit, warehousePlan } from "./warehouse";
 import { marketplaceShipments } from "./marketplace-shipments";
-import { wbExternalShipments } from "./wb-external-shipments";
+import { externalMarketplaceShipments } from "./external-marketplace-shipments";
 import { readDispatchHistoryDetail, readDispatchHistoryPage } from "./dispatch-history";
 import { planCartonReturn, planDeparture, readPreparedDispatches } from "./dispatch-departure";
 import { readWorkHistory } from "./work-history";
@@ -1162,7 +1162,8 @@ export function createDatabase(store: SqlStore, onCatalogCommit?: () => void, ro
   return {
     ozon,
     wb,
-    wbExternal: wbExternalShipments(store),
+    wbExternal: externalMarketplaceShipments(store, "WB"),
+    ozonExternal: externalMarketplaceShipments(store, "OZON"),
     preparedDispatches: () => readPreparedDispatches(store),
     dispatchHistory: {
       page: (page, query) => readDispatchHistoryPage(store, page, query),

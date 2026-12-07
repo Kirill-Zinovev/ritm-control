@@ -57,7 +57,7 @@ function positiveQuantity(cell: ExcelJS.Cell) {
   return qty;
 }
 
-export async function readWbExternalProducts(buffer: ArrayBuffer): Promise<WbExternalLine[]> {
+export async function readExternalSkuWorkbook(buffer: ArrayBuffer, market: "WB" | "OZON"): Promise<WbExternalLine[]> {
   let book: ExcelJS.Workbook;
   try {
     book = await readTemplate(buffer);
@@ -88,6 +88,14 @@ export async function readWbExternalProducts(buffer: ArrayBuffer): Promise<WbExt
   if (!layouts.length) throw Error("Добавьте в Excel колонки «Артикул» и «Количество».");
   if (layouts.length > 1) throw Error("В Excel несколько списков товаров. Оставьте один лист с товарами.");
   const [{ sheet, start, sku, qty }] = layouts;
+  const ozonColumns = { expiry: 0, zone: 0 };
+  if (market === "OZON" && start > 1) {
+    sheet.getRow(start - 1).eachCell((cell, index) => {
+      const key = wbHeaderKey(cell.text);
+      if (/^срок годности(?:$|[\s(:,/])/u.test(key)) ozonColumns.expiry = index;
+      if (key === "зона размещения") ozonColumns.zone = index;
+    });
+  }
   const items: WbExternalLine[] = [];
   for (let index = start; index <= sheet.rowCount; index++) {
     const row = sheet.getRow(index);
@@ -96,9 +104,22 @@ export async function readWbExternalProducts(buffer: ArrayBuffer): Promise<WbExt
     if (isBlank(skuCell.value) && isBlank(qtyCell.value)) continue;
     const article = identifier(skuCell);
     if (!article) throw Error(`Укажите артикул в ячейке ${skuCell.address}.`);
-    items.push({ sku: article, qty: positiveQuantity(qtyCell) });
+    const metadata: Pick<WbExternalLine, "expiry" | "zone"> = {};
+    if (ozonColumns.expiry) {
+      const cell = row.getCell(ozonColumns.expiry);
+      if (!isBlank(cell.value)) {
+        metadata.expiry = cell.value instanceof Date && Number.isFinite(cell.value.getTime())
+          ? cell.value.toISOString().slice(0, 10) : cell.text.trim();
+      }
+    }
+    if (ozonColumns.zone) metadata.zone = row.getCell(ozonColumns.zone).text.trim();
+    items.push({ sku: article, qty: positiveQuantity(qtyCell), ...metadata });
   }
-  return normalizeWbExternalLines(items);
+  return normalizeWbExternalLines(items, market);
+}
+
+export async function readWbExternalProducts(buffer: ArrayBuffer): Promise<WbExternalLine[]> {
+  return readExternalSkuWorkbook(buffer, "WB");
 }
 
 export async function readWbExternalCartons(
