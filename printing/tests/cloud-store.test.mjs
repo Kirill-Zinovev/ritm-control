@@ -1813,6 +1813,7 @@ test('batch print, cutter take and completion handle several articles and rolls 
   assert.deepEqual(ready.map(roll=>[roll.name,roll.number,roll.quantity,roll.items.length]),[['д3',1,4,2],['д3',2,1,1]]);
   const {recorded_at:printedAt}=h.sql.prepare('SELECT recorded_at FROM printing_receipts WHERE id=?').get(printing.requestId);
   assert.deepEqual(ready.map(roll=>roll.printedAt),[printedAt,printedAt]);
+  assert.deepEqual(ready.map(roll=>[roll.displayDate,roll.displayDateSource]),[[printedAt,'print'],[printedAt,'print']]);
   rows=(await detail()).value.rows;
   const oldCutting={command:'work-many',requestId:randomUUID(),operation:'cut',items:rows.flatMap(row=>rollBatchEntries(row,'cut'))};
   assert.equal((await send(oldCutting)).status,403);
@@ -1871,7 +1872,7 @@ test('batch print, cutter take and completion handle several articles and rolls 
   assert.ok(work.every(entry=>entry.area===entry.pieces*0.04));
 });
 
-test('cutter recovers a grouped printing date only from matching history before later corrections', async t=>{
+test('cutter displays a grouped journal date after print corrections without restoring the exact print date', async t=>{
   const h=host(t);
   await transferPrinting(snapshot(true),h.admin);
   const update=h.sql.prepare(`UPDATE printing_positions SET payload=json_set(payload,'$.rolls',json(?),'$.printed',?),
@@ -1888,16 +1889,29 @@ test('cutter recovers a grouped printing date only from matching history before 
   const cutterLogin=await h.login('cutter');
   const rollLogin=await h.login('roll');
   const read=async()=> (await h.call(cutter,null,use(cutterLogin.cookie))).value.ready;
-  const correct=(revision,patch)=>h.call(write,{department:'roll',supplyId:rollSupply,command:'correct',requestId:randomUUID(),
+  const correct=(revision,patch,requestId=randomUUID())=>h.call(write,{department:'roll',supplyId:rollSupply,command:'correct',requestId,
     items:[{rowId:'b',revision,...patch}]},use(rollLogin.cookie));
   assert.deepEqual((await read()).map(roll=>roll.printedAt),[last]);
   assert.equal((await correct(0,{rollId:'roll-b',printed:0})).status,200);
   assert.deepEqual(await read(),[]);
-  assert.equal((await correct(1,{rollId:'roll-b',printed:2})).status,200);
-  assert.deepEqual((await read()).map(roll=>roll.printedAt),[null]);
+  const correctionId=randomUUID();
+  assert.equal((await correct(1,{rollId:'roll-b',printed:2},correctionId)).status,200);
+  const {recorded_at:correctedAt}=h.sql.prepare('SELECT recorded_at FROM printing_receipts WHERE id=?').get(correctionId);
+  const displayDate=[last,correctedAt].sort().at(-1);
+  const dates=async()=> (await read()).map(roll=>[roll.printedAt,roll.displayDate,roll.displayDateSource]);
+  assert.deepEqual(await dates(),[[null,displayDate,'correction']]);
   h.sql.prepare(`UPDATE printing_positions SET payload=json_remove(payload,'$.rolls[0].printedAt')
     WHERE supply_id=? AND row_id='b'`).run(rollSupply);
-  assert.deepEqual((await read()).map(roll=>roll.printedAt),[null]);
+  assert.deepEqual(await dates(),[[null,displayDate,'correction']]);
+
+  h.sql.prepare(`UPDATE printing_positions SET payload=json_set(payload,'$.rolls[0].id','unknown-roll')
+    WHERE supply_id=? AND row_id='b'`).run(rollSupply);
+  const positions=h.sql.prepare('SELECT * FROM printing_positions ORDER BY supply_id,row_id');
+  const journal=h.sql.prepare('SELECT * FROM printing_receipts ORDER BY id');
+  const before=positions.all(), receipts=journal.all();
+  assert.deepEqual(await dates(),[[null,last,'partial']]);
+  assert.deepEqual(positions.all(),before);
+  assert.deepEqual(journal.all(),receipts);
 });
 
 test('cutter loads legacy history and records a selection across supplies with separate journal receipts', async t=>{
@@ -1916,15 +1930,21 @@ test('cutter loads legacy history and records a selection across supplies with s
   amend.run(JSON.stringify(first),2,2,1,1,rollSupply,'b');
   add.run(other,'b',0,JSON.stringify(current('b',[additional])),1,1,0,1,0);
   const importCut=h.sql.prepare('INSERT INTO printing_receipts VALUES (?,?,?,?,?,?,?,?)');
-  importCut.run(randomUUID(),rollSupply,'imported',at,'[]','{}',
+  const cutAt='2026-11-25T10:00:00.000Z';
+  importCut.run(randomUUID(),rollSupply,'imported',cutAt,'[]','{}',
     JSON.stringify([{operation:'cut',pieces:1,rollId:historical.id}]),'sqlite-import');
+  const sourceDate='2026-11-24T10:00:00.000Z';
+  importCut.run(randomUUID(),other,'current',sourceDate,'[]','{}','[]','live-receipt');
   const login=await h.login('cutter');
   const read=()=>h.call(cutter,null,use(login.cookie));
   const initial=(await read()).value;
   assert.deepEqual(initial.supplies.map(s=>s.remaining),[1,1]);
-  assert.deepEqual(initial.completed.map(({name,completedAt,printedAt})=>[name,completedAt,printedAt]),[['п2',at,null]]);
+  assert.deepEqual(initial.completed.map(({name,completedAt,printedAt,displayDate,displayDateSource})=>
+    [name,completedAt,printedAt,displayDate,displayDateSource]),[['п2',cutAt,null,cutAt,'cut']]);
   assert.equal(initial.ready.length,2);
   assert.notEqual(initial.ready[0].id,initial.ready[1].id);
+  assert.deepEqual(initial.ready.filter(roll=>roll.supplyId===rollSupply).map(roll=>[roll.displayDate,roll.displayDateSource]),[[at,'import']]);
+  assert.deepEqual(initial.ready.filter(roll=>roll.supplyId===other).map(roll=>[roll.displayDate,roll.displayDateSource]),[[sourceDate,'supply']]);
   const oldRequest={requestId:randomUUID(),rolls:[{
     id:initial.completed[0].id,revision:fingerprint([['b',historical.id,1,1,0]]),
   }]};
@@ -1941,6 +1961,7 @@ test('cutter loads legacy history and records a selection across supplies with s
   assert.deepEqual(activeFeed.supplies.map(s=>s.remaining),[1,1]);
   assert.equal(activeFeed.ready.length,0);
   assert.equal(activeFeed.inProgress.length,2);
+  assert.ok(activeFeed.inProgress.every(roll=>roll.displayDate===roll.startedAt && roll.displayDateSource==='cut'));
   const input={action:'cut',requestId:randomUUID(),rolls:rollSelection(activeFeed.inProgress)};
   const result=await h.call(cutterWork,input,use(login.cookie));
   assert.equal(result.status,200);
@@ -2002,10 +2023,11 @@ test('cutter works on each imported warehouse roll separately when labels match'
   const warehouse='fixture-stock-roll-warehouse:3';
   const urgent='fixture-stock-roll-urgent-001:4';
   const supply=h.sql.prepare(`INSERT INTO printing_supplies
-    (id,name,department,status,sort_order,market,kind,stock_destination)
-    VALUES (?,?,'roll','open',2,'OZON','stock',?)`);
-  supply.run(warehouse,'Запасы склад','warehouse');
-  supply.run(urgent,'Срочные 2 этаж','urgent');
+    (id,name,department,status,sort_order,market,kind,stock_destination,stock_created_at)
+    VALUES (?,?,'roll','open',2,'OZON','stock',?,?)`);
+  const stockCreatedAt='2026-11-28T10:00:00.000Z';
+  supply.run(warehouse,'Запасы склад','warehouse',stockCreatedAt);
+  supply.run(urgent,'Срочные 2 этаж','urgent',null);
   const insert=h.sql.prepare(`INSERT INTO printing_positions
     (supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available)
     VALUES (?,?,0,?,?,?,0,?)`);
@@ -2037,6 +2059,7 @@ test('cutter works on each imported warehouse roll separately when labels match'
   assert.deepEqual(named.map(roll=>roll.remaining).sort((a,b)=>a-b),[11,72,90]);
   assert.equal(new Set(named.map(roll=>roll.id)).size,3);
   assert.ok(named.every(roll=>roll.name==='п382' && roll.number===1));
+  assert.ok(named.every(roll=>roll.displayDate===stockCreatedAt && roll.displayDateSource==='supply'));
   assert.equal(named.find(roll=>roll.remaining===11).id,warehouse+'/'+fingerprint(JSON.stringify(['п382',1])));
   assert.deepEqual(initial.ready.filter(roll=>roll.supplyId===urgent).map(roll=>roll.remaining),[15]);
 

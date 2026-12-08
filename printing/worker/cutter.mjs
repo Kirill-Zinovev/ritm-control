@@ -124,15 +124,14 @@ const printTimeKey = (supplyId,rowId,rollId) => JSON.stringify([supplyId,rowId,r
 async function historicPrintTimes(db, groups) {
   const pending=new Map();
   for (const {summary,positions} of groups) for (const {position:{row},roll} of positions) {
-    // Explicit null marks an edit or incomplete print. Only old rows without the field need journal lookup.
-    if (!finishedPrinting(roll) || Object.hasOwn(roll,'printedAt')) continue;
+    if (!finishedPrinting(roll) || isoTime(roll.printedAt)) continue;
     if (!pending.has(summary.supplyId)) pending.set(summary.supplyId,new Map());
     const rows=pending.get(summary.supplyId);
     if (!rows.has(row.id)) rows.set(row.id,new Map());
     rows.get(row.id).set(roll.id,roll);
   }
-  const times=new Map();
-  if (!pending.size) return times;
+  const confirmed=new Map(), corrections=new Map();
+  if (!pending.size) return {confirmed,corrections};
   const {results}=await db.prepare(`
     SELECT supply_id AS supplyId, recorded_at AS at, payload, facts, commit_token AS token
     FROM printing_receipts
@@ -145,12 +144,20 @@ async function historicPrintTimes(db, groups) {
     const rows=pending.get(receipt.supplyId);
     const savedFacts=JSON.parse(receipt.facts);
     const facts=Array.isArray(savedFacts) ? savedFacts : [];
+    const at=isoTime(receipt.at);
     if (command==='correct') {
       const [item]=Array.isArray(third) ? third : [];
       const rolls=rows.get(item?.rowId);
       if (item?.reset==='print') rows.delete(item.rowId);
       else if (rolls?.has(item?.rollId) && facts.some(fact=>fact?.rollId===item.rollId &&
         (fact.operation==='print' || fact.operation==='roll-edit' && fact.before!==fact.after))) {
+        const roll=rolls.get(item.rollId);
+        const matchesCurrent=facts.some(fact=>fact?.rollId===roll.id && fact.correction===true && (
+          fact.operation==='print' && fact.after===roll.printed ||
+          fact.operation==='roll-edit' && fact.before!==fact.after && fact.after===roll.quantity));
+        if (receipt.token!=='sqlite-import' && at && matchesCurrent) {
+          corrections.set(printTimeKey(receipt.supplyId,item.rowId,roll.id),at);
+        }
         rolls.delete(item.rollId);
       }
       continue;
@@ -162,22 +169,54 @@ async function historicPrintTimes(db, groups) {
       if (!roll) continue;
       // The newest print record must match the current part and complete its exact quantity.
       rolls.delete(roll.id);
-      const at=isoTime(receipt.at);
-      if (receipt.token!=='sqlite-import' && at && item.expectedQuantity===roll.quantity &&
+      // Only a legacy part without the field can recover an exact print time.
+      if (!Object.hasOwn(roll,'printedAt') && receipt.token!=='sqlite-import' && at && item.expectedQuantity===roll.quantity &&
         count(item.expectedActual) && item.expectedActual<roll.quantity && count(item.quantity) && item.quantity>0 &&
         item.expectedActual+item.quantity===roll.printed && facts.some(fact=>fact?.operation==='print' &&
           !fact.correction && fact.rollId===roll.id && fact.pieces===item.quantity)) {
-        times.set(printTimeKey(receipt.supplyId,item.rowId,roll.id),at);
+        confirmed.set(printTimeKey(receipt.supplyId,item.rowId,roll.id),at);
       }
     }
   }
-  return times;
+  return {confirmed,corrections};
 }
 
-function printTimeForGroup({summary,positions}, times) {
-  const dates=positions.map(({position:{row},roll})=>finishedPrinting(roll) && (
-    Object.hasOwn(roll,'printedAt') ? isoTime(roll.printedAt) : times.get(printTimeKey(summary.supplyId,row.id,roll.id))));
-  return dates.every(Boolean) ? dates.sort().at(-1) : null;
+function rollWithDate({summary,positions,stage}, cutTimes, {confirmed,corrections}) {
+  const dates=positions.map(({position:{row},roll})=>{
+    const key=printTimeKey(summary.supplyId,row.id,roll.id);
+    const exact=finishedPrinting(roll) ? isoTime(roll.printedAt) ?? confirmed.get(key) : null;
+    return {exact,recorded:exact ?? corrections.get(key)};
+  });
+  const cutDates=positions.map(({roll})=>isoTime(roll.cutAt) ??
+    isoTime(cutTimes.get(JSON.stringify([summary.supplyId,roll.id])))).filter(Boolean);
+  const lastCut=cutDates.sort().at(-1) ?? null;
+  const group={...summary, completedAt:stage==='completed' ? lastCut : null, printedAt:null};
+  if (dates.every(({exact})=>exact)) {
+    const at=dates.map(({exact})=>exact).sort().at(-1);
+    return {...group,printedAt:at,displayDate:at,displayDateSource:'print'};
+  }
+  const recorded=dates.map(part=>part.recorded).filter(Boolean);
+  if (recorded.length) {
+    return {...group,displayDate:recorded.sort().at(-1),displayDateSource:recorded.length===dates.length ? 'correction' : 'partial'};
+  }
+  const cutterDate=lastCut ?? isoTime(summary.startedAt);
+  return cutterDate ? {...group,displayDate:cutterDate,displayDateSource:'cut'} : group;
+}
+
+async function supplyDates(db, summaries, supplies) {
+  const undated=[...new Set(summaries.filter(roll=>!roll.displayDate).map(roll=>roll.supplyId))];
+  const dates=new Map(undated.map(id=>[id,isoTime(supplies.get(id).stock_created_at)]));
+  const missing=undated.filter(id=>!dates.get(id));
+  if (missing.length) {
+    const {results}=await db.prepare(`
+      SELECT supply_id AS id, min(recorded_at) AS at FROM printing_receipts
+      WHERE supply_id IN (SELECT value FROM json_each(?)) AND commit_token<>'sqlite-import'
+        AND julianday(recorded_at) IS NOT NULL GROUP BY supply_id`).bind(JSON.stringify(missing)).all();
+    for (const {id,at} of results) dates.set(id,isoTime(at));
+  }
+  const imported=undated.some(id=>!dates.get(id))
+    ? isoTime((await db.prepare('SELECT captured_at FROM printing_import WHERE singleton=1').first())?.captured_at) : null;
+  return {dates,imported};
 }
 
 async function decorateRollItems(db, supplies, rolls) {
@@ -213,19 +252,22 @@ async function cutterFeed(db) {
   }
   const {ready,inProgress,completed}=byStage;
   const groups=[...ready,...inProgress,...completed];
-  const [times,printTimes]=await Promise.all([
-    historicCutTimes(db,completed),historicPrintTimes(db,groups).catch(()=>new Map()),decorateRollItems(db,data,groups),
+  const [cutTimes,printTimes]=await Promise.all([
+    historicCutTimes(db,completed),historicPrintTimes(db,groups).catch(()=>({confirmed:new Map(),corrections:new Map()})),
+    decorateRollItems(db,data,groups),
   ]);
-  const withPrintTime=group=>({...group.summary,printedAt:printTimeForGroup(group,printTimes)});
-  const history=completed.map(({summary,positions})=>{
-    const timesForRoll=positions.map(({roll})=>
-      roll.cutAt || times.get(JSON.stringify([summary.supplyId,roll.id]))).filter(Boolean);
-    return {...withPrintTime({summary,positions}),completedAt:timesForRoll.sort().at(-1)??null};
-  });
+  const dated=new Map(groups.map(group=>[group.summary.id,rollWithDate(group,cutTimes,printTimes)]));
+  const fallback=await supplyDates(db,[...dated.values()],data);
+  const withDate=({summary:{id}})=>{
+    const roll=dated.get(id);
+    if (roll.displayDate) return roll;
+    const at=fallback.dates.get(roll.supplyId);
+    return {...roll,displayDate:at ?? fallback.imported,displayDateSource:at ? 'supply' : fallback.imported ? 'import' : null};
+  };
+  const history=completed.map(withDate);
   const byName=(left,right)=>compareText(left.name,right.name) || left.number-right.number;
   history.sort((left,right)=>compareText(right.completedAt??'',left.completedAt??'') || byName(left,right));
-  return {supplies,ready:ready.map(withPrintTime).sort(byName),
-    inProgress:inProgress.map(withPrintTime).sort(byName),completed:history};
+  return {supplies,ready:ready.map(withDate).sort(byName),inProgress:inProgress.map(withDate).sort(byName),completed:history};
 }
 
 function validInput(body) {

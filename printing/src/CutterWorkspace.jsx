@@ -22,23 +22,35 @@ const completedFormat = new Intl.DateTimeFormat('ru-RU', {
 const moscowDate = {
   day:'2-digit', month:'2-digit', year:'numeric', timeZone:'Europe/Moscow',
 };
-const printedDateFormat = new Intl.DateTimeFormat('ru-RU', moscowDate);
-const printedDayFormat = new Intl.DateTimeFormat('sv-SE', moscowDate);
-const printedTimeFormat = new Intl.DateTimeFormat('ru-RU', {
+const rollDateFormat = new Intl.DateTimeFormat('ru-RU', moscowDate);
+const rollDayFormat = new Intl.DateTimeFormat('sv-SE', moscowDate);
+const rollTimeFormat = new Intl.DateTimeFormat('ru-RU', {
   hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZone:'Europe/Moscow',
 });
+const rollDateSourceLabels = {
+  correction:'С учётом правки',
+  partial:'По части позиций',
+  cut:'По отметке порезки',
+  supply:'По поставке',
+  import:'Дата импорта',
+};
 
-function parsePrintedAt(value) {
+function parseDate(value) {
   if (!value) return null;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date : null;
 }
 
-function matchesPrintRange(roll, {from, to}) {
+function rollDate(roll) {
+  const date = parseDate(roll.displayDate);
+  return date ? {date, source:roll.displayDateSource} : {date:parseDate(roll.printedAt), source:'print'};
+}
+
+function matchesDateRange(roll, {from, to}) {
   if (!from && !to) return true;
-  const printed = parsePrintedAt(roll.printedAt);
-  if (!printed) return false;
-  const day = printedDayFormat.format(printed);
+  const {date} = rollDate(roll);
+  if (!date) return false;
+  const day = rollDayFormat.format(date);
   return (!from || day >= from) && (!to || day <= to);
 }
 
@@ -106,8 +118,10 @@ function RollRows({roll, stage, selected, blocked, onToggle, onWork}) {
   const title = rollTitle(roll);
   const supply = rollSupplyLabel(roll);
   const description = [title,supply].join(', ');
-  const printed = parsePrintedAt(roll.printedAt);
-  const completed = roll.completedAt && new Date(roll.completedAt);
+  const {date, source} = rollDate(roll);
+  const dateSource = source === 'supply' && roll.kind === 'stock' ? 'По заявке' : rollDateSourceLabels[source];
+  const dateOnly = source === 'supply' || source === 'import';
+  const completed = parseDate(roll.completedAt);
   return <>
     <tr className="cutter-roll-row" data-selected={selected || expanded}>
       {!isComplete && <td className="cutter-check-cell"><input type="checkbox" aria-label={'Выбрать рулон '+description}
@@ -118,12 +132,15 @@ function RollRows({roll, stage, selected, blocked, onToggle, onWork}) {
         <span className="cutter-chevron" aria-hidden="true"/>{title}
       </button></th>
       <td>{supply}</td>
-      <td className="cutter-time">{printed
-        ? <time dateTime={printed.toISOString()}>{printedDateFormat.format(printed)}
-          <span className="cutter-time-secondary">{' · '}{printedTimeFormat.format(printed)}</span>
-        </time> : '—'}</td>
+      <td className="cutter-time">{date ? <>
+        <time dateTime={date.toISOString()} title={source === 'print' ? 'Время окончания печати' : undefined}>
+          {rollDateFormat.format(date)}
+          {!dateOnly && <span className="cutter-time-secondary">{' · '}{rollTimeFormat.format(date)}</span>}
+        </time>
+        {dateSource && <small className="cutter-date-source">{dateSource}</small>}
+      </> : <span className="cutter-time-secondary">Дата неизвестна</span>}</td>
       <td className="cutter-number">{showAmount(isComplete ? roll.cut : roll.remaining)}</td>
-      {isComplete ? <td className="cutter-time">{completed && Number.isFinite(+completed)
+      {isComplete ? <td className="cutter-time">{completed
         ? <time dateTime={completed.toISOString()}>{completedFormat.format(completed)}</time> : '—'}</td>
         : <td className="cutter-row-action"><button type="button" className="outline" aria-label={stage.actionLabel+' · '+description}
           onClick={() => onWork([roll])} disabled={blocked}>{stage.actionLabel}</button></td>}
@@ -159,7 +176,7 @@ function RollTable({rolls, stage, selected, blocked, onToggle, onToggleAll, onWo
         {!isComplete && <th scope="col" className="cutter-check-cell"><input type="checkbox" ref={selectAll}
           aria-label="Выбрать все показанные рулоны" checked={allSelected} onChange={() => onToggleAll(rolls,!allSelected)} disabled={blocked}/></th>}
         <th scope="col">Рулон</th><th scope="col">{stock ? 'Список запасов' : 'Поставка'}</th>
-        <th scope="col" className="cutter-time">Напечатан <span className="cutter-time-secondary">МСК</span></th>
+        <th scope="col" className="cutter-time">Дата рулона <span className="cutter-time-secondary">МСК</span></th>
         <th scope="col" className="cutter-number">{isComplete ? 'Порезано, шт.' : 'К порезке, шт.'}</th>
         {isComplete ? <th scope="col" className="cutter-time">Завершён</th> : <th scope="col"><span className="sr-only">Действие</span></th>}
       </tr></thead>
@@ -208,14 +225,14 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
   const [supplyId,setSupplyId] = useState('');
   const [stageId,setStageId] = useState('ready');
   const [query,setQuery] = useState('');
-  const [printRange,setPrintRange] = useState({from:'',to:''});
+  const [dateRange,setDateRange] = useState({from:'',to:''});
   const [selected,setSelected] = useState(() => new Map());
   const [loading,setLoading] = useState(true);
   const [loadError,setLoadError] = useState('');
   const [notice,setNotice] = useState(null);
   const [pending,setPending] = useState(savedRequest);
   const [saving,setSaving] = useState(false);
-  const printRangeId = useId();
+  const dateRangeId = useId();
   const tabButtons = useRef({});
   const mounted = useRef(false);
   const writing = useRef(false);
@@ -284,11 +301,11 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
   const scopedRolls = useMemo(() => Object.fromEntries(stageEntries.map(([key]) => [key,
     supplyId ? sourceRolls[key].filter(roll => roll.supplyId === supplyId) : sourceRolls[key],
   ])),[sourceRolls,supplyId]);
-  const dateFiltered = Boolean(printRange.from || printRange.to);
-  const invalidRange = Boolean(printRange.from && printRange.to && printRange.from > printRange.to);
+  const dateFiltered = Boolean(dateRange.from || dateRange.to);
+  const invalidRange = Boolean(dateRange.from && dateRange.to && dateRange.from > dateRange.to);
   const datedRolls = useMemo(() => dateFiltered ? Object.fromEntries(stageEntries.map(([key]) => [key,
-    scopedRolls[key].filter(roll => matchesPrintRange(roll,printRange)),
-  ])) : scopedRolls,[scopedRolls,dateFiltered,printRange]);
+    scopedRolls[key].filter(roll => matchesDateRange(roll,dateRange)),
+  ])) : scopedRolls,[scopedRolls,dateFiltered,dateRange]);
   const stageRolls = datedRolls[stageId];
   const rolls = useMemo(() => query.trim() ? stageRolls.filter(roll => matchesRoll(roll,query)) : stageRolls,[stageRolls,query]);
   const selectableRolls = dateFiltered ? rolls : sourceRolls[stageId];
@@ -296,9 +313,9 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
     ? selectableRolls.filter(roll => selected.get(roll.id) === roll.revision) : [],[stage,selectableRolls,selected]);
   const blocked = saving || loggingOut || !!pending;
 
-  function changePrintRange(next) {
-    const stillVisible = new Set(rolls.filter(roll => matchesPrintRange(roll,next)).map(roll => roll.id));
-    setPrintRange(next);
+  function changeDateRange(next) {
+    const stillVisible = new Set(rolls.filter(roll => matchesDateRange(roll,next)).map(roll => roll.id));
+    setDateRange(next);
     setSelected(previous => new Map([...previous].filter(([id]) => stillVisible.has(id))));
   }
 
@@ -423,16 +440,16 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
             </div>}
             <div className="cutter-controls">
               <SearchField className="cutter-search" label="Название рулона" value={query} onChange={event => setQuery(event.target.value)}/>
-              <div className="cutter-date-filter" role="group" aria-labelledby={printRangeId}>
-                <strong id={printRangeId}>Дата печати <span className="cutter-time-secondary">МСК</span></strong>
-                <label>С <input type="date" aria-label="Дата печати с" value={printRange.from}
+              <div className="cutter-date-filter" role="group" aria-labelledby={dateRangeId}>
+                <strong id={dateRangeId}>Дата рулона <span className="cutter-time-secondary">МСК</span></strong>
+                <label>С <input type="date" aria-label="Дата рулона с" value={dateRange.from}
                   aria-invalid={invalidRange || undefined} disabled={blocked}
-                  onChange={event => changePrintRange({...printRange,from:event.target.value})}/></label>
-                <label>По <input type="date" aria-label="Дата печати по" value={printRange.to}
+                  onChange={event => changeDateRange({...dateRange,from:event.target.value})}/></label>
+                <label>По <input type="date" aria-label="Дата рулона по" value={dateRange.to}
                   aria-invalid={invalidRange || undefined} disabled={blocked}
-                  onChange={event => changePrintRange({...printRange,to:event.target.value})}/></label>
-                {dateFiltered && <button className="link" type="button" aria-label="Сбросить фильтр по дате печати"
-                  disabled={blocked} onClick={() => changePrintRange({from:'',to:''})}>Сбросить</button>}
+                  onChange={event => changeDateRange({...dateRange,to:event.target.value})}/></label>
+                {dateFiltered && <button className="link" type="button" aria-label="Сбросить фильтр по дате рулона"
+                  disabled={blocked} onClick={() => changeDateRange({from:'',to:''})}>Сбросить</button>}
                 {invalidRange && <p className="error" role="status">Дата начала позже даты окончания.</p>}
               </div>
             </div>
