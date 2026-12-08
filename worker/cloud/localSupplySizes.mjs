@@ -7,18 +7,26 @@ const startKey = "localSupplySizeUpdatesStartedAt";
 const checkedKey = "localSupplySizeUpdatesCheckedAt";
 const scanInterval = 120_000;
 const article = value => String(value ?? "").trim().normalize("NFC").toUpperCase();
-const sku = (market, value) => market === "OZON" ? article(value).replace(/\(OZ\)$/u, "").trim() : article(value);
 const machine = value => article(value).replace(/\s+/gu, " ");
+const sku = (market, value) => market === "OZON" ? article(value).replace(/\(OZ\)$/u, "").trim() : article(value);
 const integer = value => Number.isSafeInteger(value) && value > 0;
 const close = (left, right) => Number.isFinite(left) && Math.abs(left - right) < 1e-9;
 
-function changedSize(row, cards, startedAt, now) {
-  const matches = cards.filter(entry => entry.store === row.catalogStore &&
-    sku(row.market, entry.article) === sku(row.market, row.article));
+export function acceptCatalogGeometryRevision(scope, card) {
+  if (!card) return true;
+  const key = "localCatalogGeometryRevision:" + JSON.stringify([card.market, card.store, sku(card.market, card.article)]);
+  const previous = scope.meta(key);
+  if (Number.isSafeInteger(previous) && previous > card.editRevision) return false;
+  if (previous !== card.editRevision) scope.meta(key, card.editRevision);
+  return true;
+}
+
+function changedSize(row, cards, startedAt, now, confirmed) {
+  const matches = cards.filter(entry => entry.store === row.catalogStore);
   if (matches.length !== 1) return null;
   const [entry] = matches;
   const editedAt = Date.parse(entry.sizeEditedAt);
-  if (!(editedAt > startedAt && editedAt <= now) || machine(entry.machine) !== machine(row.machine) ||
+  if ((!confirmed && !(editedAt > startedAt && editedAt <= now)) || machine(entry.machine) !== machine(row.machine) ||
       article(entry.printExtension) !== article(row.extension)) return null;
   const size = parsePrintingCatalogSize(entry.size);
   const sheetsInProduct = Number(entry.sheetsPerUnit);
@@ -46,16 +54,17 @@ function prepare(row, geometry) {
 }
 
 export async function runLocalSupplySizes(bindings, store, {
-  fetcher = fetch, sendPrinting, readCatalog = readAssemblyProductionCatalog,
+  fetcher = fetch, sendPrinting, readCatalog = readAssemblyProductionCatalog, catalogCard,
 } = {}) {
   return store.withScope(async scope => {
+    if (!acceptCatalogGeometryRevision(scope, catalogCard)) return 0;
     const now = store.now();
     const startedAt = scope.meta(startKey);
     if (!Number.isSafeInteger(startedAt)) {
       // Existing supply lines need an explicit repair. The scheduled job follows later edits.
       scope.meta(startKey, now);
       await scope.checkpoint();
-      return 0;
+      if (!catalogCard) return 0;
     }
     let changed = 0;
     async function settle(operation, result) {
@@ -78,12 +87,14 @@ export async function runLocalSupplySizes(bindings, store, {
       const { result } = await sendPrinting(bindings, "route-cancel", { intent: value.intent });
       await settle(value, result);
     }
-    if (now - (scope.meta(checkedKey) || 0) < scanInterval) return changed;
-    const { rows } = await sendPrinting(bindings, "route-geometry-candidates", {});
+    if (!catalogCard && now - (scope.meta(checkedKey) || 0) < scanInterval) return changed;
+    const filter = catalogCard && { market: catalogCard.market, store: catalogCard.store, article: catalogCard.article };
+    const { rows } = await sendPrinting(bindings, "route-geometry-candidates", filter ? { filter } : {});
     if (!Array.isArray(rows) || rows.length > 4_000)
       throw new CloudError("local_supply_size_unconfirmed", "Не удалось сверить состав поставок Печати.", 503);
-    const candidates = rows.filter(row => row?.department === "roll" && ["OZON", "WB"].includes(row.market) &&
-      ["1", "2"].includes(row.catalogStore) && typeof row.article === "string" && row.article.length > 0 &&
+    const candidates = rows.filter(row => ["roll", "box"].includes(row?.department) && ["OZON", "WB"].includes(row.market) &&
+      (!filter || filter.market === row.market && filter.store === row.catalogStore &&
+        sku(row.market, row.article) === sku(row.market, filter.article)) && ["1", "2"].includes(row.catalogStore) && typeof row.article === "string" && row.article.length > 0 &&
       row.article.length <= 120 && integer(row.plan) && Number.isSafeInteger(row.revision) && row.revision >= 0);
     for (const market of ["OZON", "WB"]) {
       const current = candidates.filter(row => row.market === market);
@@ -91,16 +102,18 @@ export async function runLocalSupplySizes(bindings, store, {
       for (let offset = 0; offset < articles.length; offset += 500) {
         const batch = articles.slice(offset, offset + 500);
         const wanted = new Set(batch);
-        const cards = await readCatalog(bindings, market, batch, fetcher, { includeProductDetails: true, includeSizeEdits: true });
+        const cards = catalogCard
+          ? batch.map(requested => ({ ...catalogCard, article: requested }))
+          : await readCatalog(bindings, market, batch, fetcher, { includeProductDetails: true, includeSizeEdits: true });
         const bySku = new Map();
         for (const entry of cards) {
-          const key = sku(market, entry.article);
+          const key = article(entry.article);
           if (!bySku.has(key)) bySku.set(key, []);
           bySku.get(key).push(entry);
         }
         for (const row of current) {
           if (!wanted.has(article(row.article))) continue;
-          const geometry = changedSize(row, bySku.get(sku(market, row.article)) ?? [], startedAt, now);
+          const geometry = changedSize(row, bySku.get(article(row.article)) ?? [], startedAt, now, Boolean(catalogCard));
           if (!geometry) continue;
           const operation = prepare(row, geometry);
           scope.putOperation(localSupplySizeKind, operation);
@@ -110,7 +123,7 @@ export async function runLocalSupplySizes(bindings, store, {
         }
       }
     }
-    scope.meta(checkedKey, now);
+    if (!catalogCard) scope.meta(checkedKey, now);
     return changed;
   }, { waitMs: 1000 });
 }

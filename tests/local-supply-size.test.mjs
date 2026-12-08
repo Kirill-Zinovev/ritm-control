@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { projectLocalCatalogRoutes, localSupplySizeKind } from "../worker/cloud/localCatalogRouteProjection.mjs";
+import { syncLocalCatalogGeometry } from "../worker/cloud/localCatalogRouteTick.mjs";
 import { runLocalSupplySizes } from "../worker/cloud/localSupplySizes.mjs";
 import { CloudStore } from "../worker/cloud/store.js";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
@@ -102,3 +103,65 @@ for (const [label, overrides] of [
     assert.equal(result.savedRow, undefined);
   });
 }
+
+test("a confirmed saved card immediately sends the same dimensions to each exact Box and Roll line", async t => {
+  const { store } = setup(t);
+  const scope = { market: "OZON", store: "1", article: "SAMPLE.A0001(OZ)", size: "22x30",
+    sheetsPerUnit: "5", machine: "2-GO", printExtension: "CBI", editRevision: 4 };
+  const box = { ...row, market: "OZON", department: "box", article: "SAMPLE.A0001",
+    supplyId: "RITM_LOCAL_D1_BOX_PRINTING:11", rowId: "11::box:5", rawUid: "box" };
+  const roll = { ...row, market: "OZON", article: "SAMPLE.A0001(OZ)" };
+  const foreign = { ...roll, rowId: "12::foreign:5", catalogStore: "2" };
+  const positions = [box, roll, foreign];
+  const mutations = [];
+  let reads = 0;
+  const readCatalog = async (_bindings, market, requested) => {
+    reads++;
+    assert.equal(market, "OZON");
+    assert.deepEqual(requested, [scope.article]);
+    return [scope, { ...scope, store: "2" }];
+  };
+  const sendPrinting = async (_bindings, action, input) => {
+    if (action === "route-geometry-candidates") {
+      assert.deepEqual(input.filter, { market: "OZON", store: "1", article: scope.article });
+      return { rows: positions };
+    }
+    assert.equal(action, "route-apply");
+    mutations.push(input.intent);
+    return { result: { status: "applied", operationId: input.intent.operationId, targetRowId: input.intent.source.rowId } };
+  };
+  assert.deepEqual(await syncLocalCatalogGeometry({}, store, scope, { sendPrinting, readCatalog }),
+    { ok: true, status: "applied", suppliesUpdated: 2, stockUpdated: 0 });
+  assert.equal(reads, 1);
+  assert.deepEqual(mutations.map(({ target }) => [target.department, target.row.id, target.row.plan, target.row.sheetsInProduct]),
+    [["box", box.rowId, 18, 5], ["roll", roll.rowId, 18, 5]]);
+  assert.ok(mutations.every(intent => intent.target.row.size === "22 × 30"));
+  assert.deepEqual(await syncLocalCatalogGeometry({}, store, { ...scope, editRevision: 3 }, { sendPrinting, readCatalog }),
+    { ok: true, status: "superseded" });
+  assert.equal(await runLocalSupplySizes({}, store, { sendPrinting, catalogCard: { ...scope, editRevision: 3 } }), 0);
+  assert.equal(mutations.length, 2);
+});
+
+test("periodic fallback keeps exact OZON aliases distinct in the same batch", async t => {
+  const { store, tick, saveSize } = setup(t);
+  await tick();
+  saveSize();
+  const base = { ...row, market: "OZON" };
+  const suffixed = { ...base, article: base.article + "(OZ)", rowId: "10::another:6", rawUid: "another" };
+  const seen = [];
+  const advanced = new CloudStore(store.db, { now: () => store.now() + 121_000 });
+  await runLocalSupplySizes({}, advanced, {
+    readCatalog: async (_bindings, market, requested) => {
+      assert.equal(market, "OZON");
+      assert.deepEqual(requested, [base.article, suffixed.article]);
+      return requested.map(article => ({ article, store: "1", size: "22x30", sheetsPerUnit: "1",
+        machine: "2-GO", printExtension: "CBI", sizeEditedAt: new Date(store.now() + 1000).toISOString() }));
+    },
+    sendPrinting: async (_bindings, action, input) => {
+      if (action === "route-geometry-candidates") return { rows: [base, suffixed] };
+      seen.push(input.intent.source.article);
+      return { result: { status: "applied", operationId: input.intent.operationId, targetRowId: input.intent.source.rowId } };
+    },
+  });
+  assert.deepEqual(seen, [base.article, suffixed.article]);
+});

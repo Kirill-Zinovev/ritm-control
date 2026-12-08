@@ -28,7 +28,7 @@ import { printingAreaRepair, printingAreaRepairPath } from "./printingAreaRepair
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
 import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
-import { runLocalCatalogRouteTick, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
+import { runLocalCatalogRouteTick, syncLocalCatalogGeometry, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
 import { previewCatalogRoute } from "./catalogRouteReview.mjs";
 import { localProductionBaseline, localProductionReport, readLocalProductionReportRevision } from "./localProductionReport.js";
 import {
@@ -703,6 +703,13 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       methods(request, ["POST"]);
       requireMaintenance(request, bindings, "RITM_LOCAL_ARKADY_KEY");
       return json(await runLocalArkady(bindings, new CloudStore(bindings.DB), { fetcher }));
+    }
+    if (path === "/api/printing-catalog-geometry-internal") {
+      if (!localProduction || bindings.RITM_LOCAL_SUPPLY_SIZE_SYNC !== "true") throw localRouteUnavailable();
+      methods(request, ["POST"]);
+      requireMaintenance(request, bindings, "RITM_LOCAL_PRINTING_ROUTE_KEY");
+      const input = await readJson(request, 3000);
+      return json(await syncLocalCatalogGeometry(bindings, new CloudStore(bindings.DB), input, { fetcher }));
     }
     if (path === "/api/catalog-route-review-internal") {
       if (!localProduction) throw localRouteUnavailable();

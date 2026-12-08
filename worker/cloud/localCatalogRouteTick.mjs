@@ -7,7 +7,8 @@ import { localCatalogRouteKind, projectLocalCatalogRoutes } from "./localCatalog
 import { localProductionSource } from "./localProduction.js";
 import { followLayoutCatalogChanges } from "./localLayoutWorkflow.js";
 import { runLocalStockRoutes } from "./localStocks.js";
-import { runLocalSupplySizes } from "./localSupplySizes.mjs";
+import { acceptCatalogGeometryRevision, runLocalSupplySizes } from "./localSupplySizes.mjs";
+import { parsePrintingCatalogSize } from "./localPrintingArea.js";
 
 const startKey = "localCatalogRouteStartedAt";
 const cursorKey = "localCatalogRouteCursor";
@@ -107,6 +108,39 @@ export async function runLocalCatalogRouteTick(bindings, store, options = {}) {
     ...routeOptions, reviewOnly: bindings.RITM_LOCAL_CATALOG_ROUTE_REVIEW_ACTIVE === "true" });
   const sizes = bindings.RITM_LOCAL_SUPPLY_SIZE_SYNC === "true" && await runLocalSupplySizes(bindings, store, routeOptions);
   return { ...supplies, ...(stocks && { stockApplied: stocks.applied }), ...(sizes !== false && { supplySizeApplied: sizes }) };
+}
+
+export async function syncLocalCatalogGeometry(bindings, store, input, {
+  fetcher = fetch, sendPrinting = printingRequest, readCatalog = readAssemblyProductionCatalog,
+} = {}) {
+  const { market, store: shop, article, size, sheetsPerUnit, machine, printExtension, editRevision } = input ?? {};
+  if (!["OZON", "WB"].includes(market) || !["1", "2"].includes(shop) ||
+      typeof article !== "string" || !article.trim() || article.length > 120 ||
+      ![size, sheetsPerUnit, machine, printExtension].every(value => typeof value === "string" && value.length <= 160) ||
+      !Number.isSafeInteger(editRevision) || editRevision < 1)
+    throw new CloudError("local_catalog_geometry_invalid", "Не подтверждены реквизиты изменения справочника.", 400);
+  const target = article.trim().normalize("NFC").toUpperCase();
+  const found = await readCatalog(bindings, market, [target], fetcher,
+    { includeProductDetails: true, includeSizeEdits: true });
+  const exact = found.filter(row => row.store === shop && key(row.article) === target);
+  if (exact.length !== 1)
+    throw new CloudError("local_catalog_geometry_unconfirmed", "Не удалось сверить карточку для Печати.", 503);
+  const [card] = exact;
+  if (Number.isSafeInteger(card.editRevision) && card.editRevision > editRevision) return { ok: true, status: "superseded" };
+  if (card.editRevision !== editRevision || card.size !== size || Number(card.sheetsPerUnit) !== Number(sheetsPerUnit) ||
+      key(card.machine) !== key(machine) || key(card.printExtension) !== key(printExtension))
+    throw new CloudError("local_catalog_geometry_unconfirmed", "Справочник изменился при обновлении Печати.", 409);
+  const sheets = Number(card.sheetsPerUnit);
+  const catalogCard = { ...card, market };
+  if (!parsePrintingCatalogSize(card.size) || !Number.isSafeInteger(sheets) || sheets < 1) {
+    await store.withScope(scope => acceptCatalogGeometryRevision(scope, catalogCard), { waitMs: 1000 });
+    return { ok: true, status: "incomplete" };
+  }
+  const options = { catalogCard, fetcher, sendPrinting };
+  const suppliesUpdated = await runLocalSupplySizes(bindings, store, options);
+  const stock = market === "OZON" && bindings.RITM_LOCAL_STOCK_ROUTING === "true"
+    ? await runLocalStockRoutes(bindings, store, { ...options, reviewOnly: true }) : { applied: 0 };
+  return { ok: true, status: "applied", suppliesUpdated, stockUpdated: stock.applied };
 }
 
 async function runSupplyCatalogRoutes(bindings, store, {

@@ -7,6 +7,8 @@ import { ASSEMBLY_STOCK_ID } from "./assemblyStock.js";
 import { stockCloseBatchInput } from "./stockCloseBatch.js";
 import { awaitingLayoutLookup } from "./layout-workflow-store.js";
 import { shipmentOrderFacts } from "./printing-workspace/shipment-progress.mjs";
+import { parsePrintingCatalogSize } from "./localPrintingArea.js";
+import { acceptCatalogGeometryRevision } from "./localSupplySizes.mjs";
 
 const stateKey = "localStockState";
 const additionKind = "local-stock";
@@ -359,25 +361,30 @@ function reviewedRouteId(review, sourceTargetFingerprint, retries) {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
-function changedStockDimensions(order, entries, startedAt, now) {
+function changedStockDimensions(order, entries, startedAt, now, confirmed) {
   const shop = String(order.shop ?? "").trim();
   if (!["1", "2"].includes(shop) || order.shopCatalogStatus !== "matched" || !isQty(order.sheetsInProduct)) return null;
   const matches = entries.filter(entry => entry.store === shop && articleKey(entry.article) === articleKey(order.article));
   if (matches.length !== 1) return null;
   const [entry] = matches;
   const editedAt = Date.parse(entry.sizeEditedAt);
-  if (!(editedAt > startedAt && editedAt <= now) || routeMachine(entry.machine) !== routeMachine(order.machine) ||
-      routeCode(entry.printExtension) !== routeCode(order.extension) || Number(entry.sheetsPerUnit) !== order.sheetsInProduct ||
-      typeof entry.size !== "string" || !/^\s*\d+(?:[.,]\d{1,3})?\s*[xх×]\s*\d+(?:[.,]\d{1,3})?\s*$/iu.test(entry.size)) return null;
-  const dimensions = stockDimensions(entry.size, order.sheetsInProduct, order.quantity);
-  return dimensions.areaKnown && (dimensions.widthM !== order.widthM || dimensions.heightM !== order.heightM)
-    ? dimensions : null;
+  if ((!confirmed && !(editedAt > startedAt && editedAt <= now)) || routeMachine(entry.machine) !== routeMachine(order.machine) ||
+      routeCode(entry.printExtension) !== routeCode(order.extension)) return null;
+  const size = parsePrintingCatalogSize(entry.size);
+  const sheetsInProduct = Number(entry.sheetsPerUnit);
+  if (!size || !isQty(sheetsInProduct)) return null;
+  const { widthM, heightM } = size;
+  const plannedArea = widthM * heightM * sheetsInProduct * order.quantity;
+  if (!Number.isFinite(plannedArea) || plannedArea <= 0 || plannedArea > Number.MAX_SAFE_INTEGER ||
+      widthM === order.widthM && heightM === order.heightM && sheetsInProduct === order.sheetsInProduct) return null;
+  return { widthM, heightM, sheetsInProduct, plannedArea, areaKnown: true };
 }
 
 export async function runLocalStockRoutes(bindings, store, {
-  fetcher = fetch, sendPrinting, readCatalog = readAssemblyProductionCatalog, reviewOnly = false,
+  fetcher = fetch, sendPrinting, readCatalog = readAssemblyProductionCatalog, reviewOnly = false, catalogCard,
 } = {}) {
   return store.withScope(async scope => {
+    if (!acceptCatalogGeometryRevision(scope, catalogCard)) return { applied: 0 };
     const state = await loadLocalStockState(store, scope.meta(stateKey), bindings.RITM_LOCAL_STOCK_SEED);
     const now = store.now();
     const savedStart = scope.meta(stockSizeUpdatesStartKey);
@@ -420,6 +427,8 @@ export async function runLocalStockRoutes(bindings, store, {
     const positions = await printingFacts(bindings.RITM_LOCAL_PRINTING_STATE);
     if (!positions) return { applied };
     const candidates = state.lists.filter(list => list.baselineConfirmed).flatMap(list => activeOrders(list).flatMap(order => {
+      if (catalogCard && (catalogCard.market !== "OZON" || catalogCard.store !== order.shop ||
+          articleKey(catalogCard.article) !== articleKey(order.article))) return [];
       const position = positions.get(`${list.id}:${order.rawUid}`);
       return position?.department === list.department && position.article === order.article &&
         position.plan === order.quantity && position.printed === 0 && position.cut === 0 && !position.taken &&
@@ -429,8 +438,9 @@ export async function runLocalStockRoutes(bindings, store, {
     const articles = [...new Set(candidates.map(({ order }) => articleKey(order.article)))];
     const catalogByArticle = new Map();
     for (let offset = 0; offset < articles.length; offset += 500) {
-      const entries = await readCatalog(bindings, "OZON", articles.slice(offset, offset + 500), fetcher,
-        { includePhotos: true, includeProductDetails: true, includeSizeEdits: true });
+      const entries = catalogCard ? [catalogCard]
+        : await readCatalog(bindings, "OZON", articles.slice(offset, offset + 500), fetcher,
+          { includePhotos: true, includeProductDetails: true, includeSizeEdits: true });
       for (const entry of entries) {
         if (!validArticle(entry?.article)) continue;
         const key = articleKey(entry.article);
@@ -442,11 +452,11 @@ export async function runLocalStockRoutes(bindings, store, {
       const { list, order, position } = candidate;
       const article = articleKey(order.article), shop = String(order.shop ?? "").trim();
       const entries = catalogByArticle.get(article) ?? [];
-      const pendingReview = reviews.get(reviewKey(article, shop));
+      const pendingReview = catalogCard ? null : reviews.get(reviewKey(article, shop));
       const choice = pendingReview?.choices.find(item => item.sourceSupplyId === list.id && item.sourceRowId === position.rowId);
       const review = pendingReview && reviewedStockRoute(pendingReview, choice, candidate) ? pendingReview : null;
-      const geometry = review ? null : changedStockDimensions(order, entries, stockSizeUpdatesStartedAt, now);
-      if (!geometry && (pendingReview && !review || reviewOnly && !review || !shop && reviewedArticles.has(article))) continue;
+      const geometry = review ? null : changedStockDimensions(order, entries, stockSizeUpdatesStartedAt, now, Boolean(catalogCard));
+      if (!geometry && (catalogCard || pendingReview && !review || reviewOnly && !review || !shop && reviewedArticles.has(article))) continue;
       const catalog = review ? entries.filter(entry => entry.store === shop)
         .map(entry => ({ ...entry, article: order.article.trim().normalize("NFC").toUpperCase() })) : entries;
       const quantity = review ? choice.quantity : order.quantity;
@@ -475,12 +485,15 @@ export async function runLocalStockRoutes(bindings, store, {
       if (review ? fact.expectedRevision !== choice.sourceRevision || routeMachine(fact.machine) !== routeMachine(order.machine) ||
           routeCode(fact.extension) !== routeCode(order.extension)
         : fact.machine !== order.machine || fact.extension !== (order.extension ?? "")) continue;
-      if (geometry && (fact.stockGeometrySupported !== true || fact.catalogStore !== shop)) continue;
+      const updateSheets = Boolean(geometry && geometry.sheetsInProduct !== order.sheetsInProduct);
+      if (geometry && (fact.stockGeometrySupported !== true || fact.catalogStore !== shop ||
+          updateSheets && fact.stockGeometrySheetsSupported !== true)) continue;
       const createdAt = target.createdAt ?? list.createdAt ?? fact.createdAt;
       const next = geometry ? { ...order, ...geometry } : newOrder(target, { ...change, article: order.article }, row, order.rawUid);
       const intent = { kind: "stock", shipmentName: list.name, market: "OZON", destination: list.destination,
         ...(review && { reviewedPlan: quantity }),
         ...(geometry && { geometryOnly: true }),
+        ...(updateSheets && { updateSheets: true }),
         source: { supplyId: list.id, department: list.department, rowId: position.rowId, rawUid: order.rawUid,
           article: order.article, plan: order.quantity, expectedRevision: fact.expectedRevision,
           machine: fact.machine, extension: fact.extension, ...(geometry && { catalogStore: shop }) },

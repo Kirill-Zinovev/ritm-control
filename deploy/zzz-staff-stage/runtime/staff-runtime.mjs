@@ -20,6 +20,7 @@ const assemblyFeed = "/api/assembly-v2/feed";
 const arkadyTickPath = "/api/arkady/local-tick";
 const catalogRouteTickPath = "/api/printing-workspace-route-tick";
 const catalogRoutePreviewPath = "/api/catalog-route-review-internal";
+const catalogGeometryPath = "/api/printing-catalog-geometry-internal";
 const layoutInternalPath = "/api/layout-workflow-internal";
 const layoutRoot = "\\\\ZZZ\\печать\\Бокс\\!НОВЫЙ FBO";
 const printingRoutePaths = new Set(["/route-probe", "/route-apply", "/route-receipt", "/route-cancel", "/route-geometry-candidates"]);
@@ -628,6 +629,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
   let printingDb, assemblyDb, media, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
+  let catalogRevision = Date.now();
   let assemblyFeedFailure;
   let catalogRouteFailure;
   function start(app, folder, module, dbSettings, config) {
@@ -1229,6 +1231,19 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         RITM_ASSEMBLY_V2_FEED_URL: mainOrigin + assemblyFeed, RITM_ASSEMBLY_V2_FEED_SECRET: keys.assembly,
       },
       serviceBindings: {
+        ...(typeof printingRoute?.listPrintingSupplyGeometryCandidates === "function" && {
+          RITM_LOCAL_PRINTING_CATALOG_SYNC: async request => {
+            if (request.method !== "POST" || request.url !== "https://ritm-print-catalog.internal/sync")
+              return new LocalResponse(null, { status: 404 });
+            const body = await request.text();
+            if (Buffer.byteLength(body) > 3000) return new LocalResponse(null, { status: 413 });
+            return asLocal(await fetchWorker("main", new Request(mainOrigin + catalogGeometryPath, {
+              method: "POST",
+              headers: { authorization: "Bearer " + catalogRouteKey, "content-type": "application/json" },
+              body,
+            })));
+          },
+        }),
         ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUT_CATALOG: async request => {
           if (request.method !== "POST" || request.url !== "https://ritm-layout.internal/catalog")
             return new LocalResponse(null, { status: 404 });
@@ -1277,7 +1292,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         }
         if (url.pathname === "/route-geometry-candidates") {
           if (typeof printingRoute.listPrintingSupplyGeometryCandidates !== "function") return new Response(null, { status: 503 });
-          return Response.json({ ok: true, rows: printingRoute.listPrintingSupplyGeometryCandidates({ dbFile }) });
+          return Response.json({ ok: true, rows: printingRoute.listPrintingSupplyGeometryCandidates({ dbFile, filter: value.filter }) });
         }
         if (url.pathname === "/route-probe") {
           return Response.json({ ok: true, source: printingRoute.inspectPrintingRouteSource({ dbFile, source: value.source }) });
@@ -1288,7 +1303,9 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         if (url.pathname === "/route-cancel") {
           return Response.json({ ok: true, result: printingRoute.cancelPrintingRoute({ dbFile, intent: value.intent }) });
         }
-        return Response.json({ ok: true, result: printingRoute.applyPrintingRoute({ dbFile, intent: value.intent }) });
+        const result = printingRoute.applyPrintingRoute({ dbFile, intent: value.intent });
+        if (value.intent?.geometryOnly === true && result.status === "applied") catalogRevision = Math.max(Date.now(), catalogRevision + 1);
+        return Response.json({ ok: true, result });
       } catch {
         const code = areaAction ? "printing-area-unavailable" : "printing-route-unavailable";
         return Response.json({ ok: false, code }, { status: 409 });
@@ -1334,7 +1351,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     async function dispatch(app, req, remoteAddress, layoutPrintingCookie) {
       if (closed || !apps.has(app)) return new Response(null, { status: 503 });
       const url = new URL(req.url);
-      if ((app === "main" && (url.pathname === arkadyTickPath || url.pathname === catalogRouteTickPath || url.pathname === catalogRoutePreviewPath || url.pathname === layoutInternalPath ||
+      if ((app === "main" && (url.pathname === arkadyTickPath || url.pathname === catalogRouteTickPath || url.pathname === catalogRoutePreviewPath || url.pathname === catalogGeometryPath || url.pathname === layoutInternalPath ||
         /^\/api\/assembly-v2\//.test(url.pathname) ||
         /^\/api\/printing-workspace-(feed|write)$/.test(url.pathname))) ||
         (app === "assembly" && signedAssemblyPaths.has(url.pathname)) ||
@@ -1342,6 +1359,14 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const safe = new Headers();
       for (const [key, value] of req.headers) if (browserHeaders.has(key)) safe.set(key, value);
       if (typeof remoteAddress === "string" && isIP(remoteAddress)) safe.set("cf-connecting-ip", remoteAddress);
+      if (app === "printing" && req.method === "GET" && url.searchParams.get("catalogRevision") === "1" &&
+          ["/api/printing-workspace", "/api/printing-cutter"].includes(url.pathname)) {
+        const department = url.pathname === "/api/printing-cutter" ? "cutter" : url.searchParams.get("department");
+        const current = await printingSession(fetchWorker, url, safe.get("cookie"));
+        if (!["box", "roll", "cutter"].includes(department) || current?.department !== department)
+          return new Response(null, { status: 401 });
+        return Response.json({ catalogRevision: String(catalogRevision) });
+      }
       if (app === "printing" && url.pathname === "/api/printing-layouts") {
         return layoutWorkflowSeed ? forwardPrintingLayouts(req, safe, layoutPrintingCookie, {
           fetchWorker, layoutService, media, reconcilePrintingLayoutFormats,
