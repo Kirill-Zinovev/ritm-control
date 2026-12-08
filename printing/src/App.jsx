@@ -97,6 +97,19 @@ function rowRecords(work, id, rowId) {
   return work.filter(entry => entry.supplyId === id && entry.rowId === rowId);
 }
 
+function boxQueueChoice(row, records, action, working, scope) {
+  if (row.stockArchived) return {error:'Задание в архиве.'};
+  return action === 'take' ? {error:boxTakeBlockReason(row,records,working)} : boxWorkEntry(row,records,action,working,scope);
+}
+
+function visibleBoxRow(row, action, choice) {
+  return !choice.error || (action === 'take' && Boolean(layoutBlockReason(row)));
+}
+
+function QueueCount({count}) {
+  return count == null ? null : <span className="tab-count">{count.toLocaleString('ru-RU')}</span>;
+}
+
 export function App({department, onSessionExpired, onLogout, loggingOut, switchingArea, accessError, themeControl, areaControl,
   initialStock = false, initialJobLink = null}) {
   const pendingKey = previousPendingKey+':'+department;
@@ -362,12 +375,30 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const machines = useMemo(() => isRoll ? empty : [...new Set(queueSourceRows.map(row => printMachineLabel(row.machine)).filter(Boolean))]
     .sort((a,b) => a.localeCompare(b,'ru')),[isRoll,queueSourceRows]);
 
-  const boxChoices = useMemo(() => showTake || showBoxWork ? new Map(matchingRows.map(row => {
-    if (row.stockArchived) return [row.id,{error:'Задание в архиве.'}];
-    const records = rowRecords(draftWork,id,row.id);
-    return [row.id,showTake ? {error:boxTakeBlockReason(row,records,working)} :
-      boxWorkEntry(row,records,boxOperation,working,boxScope)];
-  })) : null,[showTake,showBoxWork,matchingRows,draftWork,id,working,boxOperation,boxScope]);
+  const boxChoices = useMemo(() => showTake || showBoxWork ? new Map(matchingRows.map(row => [row.id,
+    boxQueueChoice(row,rowRecords(draftWork,id,row.id),boxAction,working,boxScope),
+  ])) : null,[showTake,showBoxWork,matchingRows,draftWork,id,working,boxAction,boxScope]);
+  const boxCounts = useMemo(() => {
+    if (isRoll || !loadedDetails || loadedDetails.partial) return null;
+    const counts = {take:0, work:0, correct:0, print:0, cut:0};
+    for (const row of rows) {
+      const records = rowRecords(draftWork,id,row.id);
+      const complete = boxWorkComplete(row,records);
+      if (complete) counts.correct++;
+      if (!editable) {
+        if (!complete) counts.take++;
+        continue;
+      }
+      const appears = action => visibleBoxRow(row,action,boxQueueChoice(row,records,action,working,boxScope));
+      const print = appears('print');
+      const cut = appears('cut');
+      if (appears('take')) counts.take++;
+      if (print) counts.print++;
+      if (cut) counts.cut++;
+      if (print || cut) counts.work++;
+    }
+    return counts;
+  },[isRoll,loadedDetails,rows,draftWork,id,editable,working,boxScope]);
   const rollChoices = useMemo(() => editable && isRoll
     ? new Map(rows.map(row => {
       const choice = rollWorkChoice(row,rollQuery,working,{includeCut:false});
@@ -403,8 +434,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     })
     .map(row => row.id)),[selectable,queueRows,isRoll,rollStages,rollChoices,boxChoices,waitsForBoxLayout]);
   const queueOperation = showBoxWork ? boxOperation : '';
-  const visible = boxChoices ? queueRows.filter(row => eligible.has(row.id) ||
-    (waitsForBoxLayout && layoutBlockReason(row) && (showTake || !boxChoices.get(row.id)?.error))) : queueRows;
+  const visible = boxChoices ? queueRows.filter(row => visibleBoxRow(row,boxAction,boxChoices.get(row.id))) : queueRows;
   const needsBoxIntake = showBoxWork && boxOperation === 'print' && !visible.length &&
     matchingRows.some(row => boxPrintUsesIntake(row,boxScope) && !row.stockArchived &&
       !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
@@ -1004,20 +1034,20 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
                         <button key={stage} type="button" aria-pressed={rollStage === stage} disabled={busy}
                           onClick={() => chooseRollStage(stage)}>
                           {label}
-                          {rollStageCounts && <span className="tab-count">{rollStageCounts[stage].toLocaleString('ru-RU')}</span>}
+                          <QueueCount count={rollStageCounts?.[stage]}/>
                         </button>)}
                     </div>
                   </div>}
                   {!isRoll && (editable || canCorrect) && <div className="queue-mode-controls">
-                    <div className="segments" aria-label="Режим бокса">
+                    <div className="segments box-queue-tabs" role="group" aria-label="Режим бокса">
                       <button type="button" disabled={busy || !canBrowseBoxWork} aria-pressed={activeBoxMode === 'take'}
-                        onClick={() => chooseBoxMode('take')}>В работу</button>
+                        onClick={() => chooseBoxMode('take')}>В работу<QueueCount count={boxCounts?.take}/></button>
                       <button type="button" disabled={busy || !editable} aria-pressed={showBoxWork}
-                        onClick={() => chooseBoxMode('work')}>Печать и порезка</button>
+                        onClick={() => chooseBoxMode('work')}>Печать и порезка<QueueCount count={boxCounts?.work}/></button>
                       {canCorrect && <button type="button" disabled={busy} aria-pressed={boxCorrections}
-                        onClick={() => chooseBoxMode('correct')}>Исправления</button>}
+                        onClick={() => chooseBoxMode('correct')}>Исправления<QueueCount count={boxCounts?.correct}/></button>}
                     </div>
-                    {showBoxWork && <div className="segments" role="group" aria-label="Массовая операция">
+                    {showBoxWork && <div className="segments box-queue-tabs" role="group" aria-label="Массовая операция">
                       {['print','cut'].map(operation => <button type="button" key={operation} disabled={busy}
                         aria-pressed={boxOperation === operation} onClick={() => {
                           if (boxOperation !== operation) {
@@ -1029,7 +1059,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
                             setEmployee('');setBoxOperation(operation);
                             queuePane.current?.scrollTo(0,0);
                           }
-                        }}>{operationNames[operation]}</button>)}
+                        }}>{operationNames[operation]}<QueueCount count={boxCounts?.[operation]}/></button>)}
                     </div>}
                   </div>}
               </div>
