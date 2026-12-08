@@ -23,6 +23,11 @@ export function parsePrintingCatalogSize(value) {
   return positive(widthM) && positive(heightM) ? { widthM, heightM } : null;
 }
 
+export function parsePrintingCatalogSheets(value) {
+  const sheets = Number(String(value ?? "").trim().replace(",", "."));
+  return Number.isSafeInteger(sheets) && sheets > 0 ? sheets : null;
+}
+
 function dimensionsFrom(card, order) {
   const size = parsePrintingCatalogSize(card?.size);
   if (!size) return null;

@@ -119,7 +119,7 @@ test("a confirmed saved card immediately sends the same dimensions to each exact
     reads++;
     assert.equal(market, "OZON");
     assert.deepEqual(requested, [scope.article]);
-    return [scope, { ...scope, store: "2" }];
+    return [{ ...scope, sheetsPerUnit: "5,0" }, { ...scope, store: "2" }];
   };
   const sendPrinting = async (_bindings, action, input) => {
     if (action === "route-geometry-candidates") {
@@ -154,7 +154,7 @@ test("periodic fallback keeps exact OZON aliases distinct in the same batch", as
     readCatalog: async (_bindings, market, requested) => {
       assert.equal(market, "OZON");
       assert.deepEqual(requested, [base.article, suffixed.article]);
-      return requested.map(article => ({ article, store: "1", size: "22x30", sheetsPerUnit: "1",
+      return requested.map(article => ({ article, store: "1", size: "22x30", sheetsPerUnit: "1,0",
         machine: "2-GO", printExtension: "CBI", sizeEditedAt: new Date(store.now() + 1000).toISOString() }));
     },
     sendPrinting: async (_bindings, action, input) => {

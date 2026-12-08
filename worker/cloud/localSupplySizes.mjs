@@ -1,7 +1,7 @@
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { localSupplySizeKind } from "./localCatalogRouteProjection.mjs";
-import { parsePrintingCatalogSize } from "./localPrintingArea.js";
+import { parsePrintingCatalogSheets, parsePrintingCatalogSize } from "./localPrintingArea.js";
 
 const startKey = "localSupplySizeUpdatesStartedAt";
 const checkedKey = "localSupplySizeUpdatesCheckedAt";
@@ -29,8 +29,8 @@ function changedSize(row, cards, startedAt, now, confirmed) {
   if ((!confirmed && !(editedAt > startedAt && editedAt <= now)) || machine(entry.machine) !== machine(row.machine) ||
       article(entry.printExtension) !== article(row.extension)) return null;
   const size = parsePrintingCatalogSize(entry.size);
-  const sheetsInProduct = Number(entry.sheetsPerUnit);
-  if (!size || !integer(sheetsInProduct)) return null;
+  const sheetsInProduct = parsePrintingCatalogSheets(entry.sheetsPerUnit);
+  if (!size || sheetsInProduct === null) return null;
   const { widthM, heightM } = size;
   const areaPerPiece = widthM * heightM * sheetsInProduct;
   const plannedArea = areaPerPiece * row.plan;

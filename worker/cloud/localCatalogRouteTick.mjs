@@ -8,7 +8,7 @@ import { localProductionSource } from "./localProduction.js";
 import { followLayoutCatalogChanges } from "./localLayoutWorkflow.js";
 import { runLocalStockRoutes } from "./localStocks.js";
 import { acceptCatalogGeometryRevision, runLocalSupplySizes } from "./localSupplySizes.mjs";
-import { parsePrintingCatalogSize } from "./localPrintingArea.js";
+import { parsePrintingCatalogSheets, parsePrintingCatalogSize } from "./localPrintingArea.js";
 
 const startKey = "localCatalogRouteStartedAt";
 const cursorKey = "localCatalogRouteCursor";
@@ -127,12 +127,13 @@ export async function syncLocalCatalogGeometry(bindings, store, input, {
     throw new CloudError("local_catalog_geometry_unconfirmed", "Не удалось сверить карточку для Печати.", 503);
   const [card] = exact;
   if (Number.isSafeInteger(card.editRevision) && card.editRevision > editRevision) return { ok: true, status: "superseded" };
-  if (card.editRevision !== editRevision || card.size !== size || Number(card.sheetsPerUnit) !== Number(sheetsPerUnit) ||
+  const sheets = parsePrintingCatalogSheets(card.sheetsPerUnit);
+  const sameSheets = sheets === null ? card.sheetsPerUnit === sheetsPerUnit : sheets === parsePrintingCatalogSheets(sheetsPerUnit);
+  if (card.editRevision !== editRevision || card.size !== size || !sameSheets ||
       key(card.machine) !== key(machine) || key(card.printExtension) !== key(printExtension))
     throw new CloudError("local_catalog_geometry_unconfirmed", "Справочник изменился при обновлении Печати.", 409);
-  const sheets = Number(card.sheetsPerUnit);
   const catalogCard = { ...card, market };
-  if (!parsePrintingCatalogSize(card.size) || !Number.isSafeInteger(sheets) || sheets < 1) {
+  if (!parsePrintingCatalogSize(card.size) || sheets === null) {
     await store.withScope(scope => acceptCatalogGeometryRevision(scope, catalogCard), { waitMs: 1000 });
     return { ok: true, status: "incomplete" };
   }

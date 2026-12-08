@@ -7,7 +7,7 @@ import { ASSEMBLY_STOCK_ID } from "./assemblyStock.js";
 import { stockCloseBatchInput } from "./stockCloseBatch.js";
 import { awaitingLayoutLookup } from "./layout-workflow-store.js";
 import { shipmentOrderFacts } from "./printing-workspace/shipment-progress.mjs";
-import { parsePrintingCatalogSize } from "./localPrintingArea.js";
+import { parsePrintingCatalogSheets, parsePrintingCatalogSize } from "./localPrintingArea.js";
 import { acceptCatalogGeometryRevision } from "./localSupplySizes.mjs";
 
 const stateKey = "localStockState";
@@ -371,8 +371,8 @@ function changedStockDimensions(order, entries, startedAt, now, confirmed) {
   if ((!confirmed && !(editedAt > startedAt && editedAt <= now)) || routeMachine(entry.machine) !== routeMachine(order.machine) ||
       routeCode(entry.printExtension) !== routeCode(order.extension)) return null;
   const size = parsePrintingCatalogSize(entry.size);
-  const sheetsInProduct = Number(entry.sheetsPerUnit);
-  if (!size || !isQty(sheetsInProduct)) return null;
+  const sheetsInProduct = parsePrintingCatalogSheets(entry.sheetsPerUnit);
+  if (!size || sheetsInProduct === null) return null;
   const { widthM, heightM } = size;
   const plannedArea = widthM * heightM * sheetsInProduct * order.quantity;
   if (!Number.isFinite(plannedArea) || plannedArea <= 0 || plannedArea > Number.MAX_SAFE_INTEGER ||
