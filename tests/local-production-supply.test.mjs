@@ -88,6 +88,48 @@ async function body(response, status = 200) {
   return data;
 }
 
+test("a manager can cancel only a still-skipped position without changing the saved production plan", async t => {
+  const { db, api, open, ownerRequest, outbound, catalog } = setup(t);
+  catalog[0].rollMultiplicity = "1";
+  catalog[1].machine = "";
+  const store = new CloudStore(db);
+  const input = { ...base, operationId: randomUUID(), name: "OZON Казань · отмена пропуска" };
+  const { preview } = await body(await open("/api/roll-supplies/preview", input));
+  const { operation: created } = await body(await open("/api/roll-supplies", { ...input, previewId: preview.id }));
+  const accepted = input.lines[0], skipped = input.lines[1];
+  assert.equal(created.rows, 1);
+  assert.deepEqual(created.skippedLines.map(({ article, quantity }) => ({ article, quantity })), [skipped]);
+  assert.equal(created.canCancelSkipped, true);
+
+  const before = await localProductionSource(store);
+  const calls = outbound.length;
+  const deliveries = db.db.prepare("select count(*) as count from assembly_v2_supply_deliveries").get().count;
+  const cancel = { action: "cancelSkipped", operationId: created.id, lines: [skipped], explicitWriteApproval: true };
+  await body(await api(ownerRequest("/api/roll-supplies", cancel, false)), 401);
+  assert.equal((await body(await open("/api/roll-supplies", { ...cancel, lines: [skipped, accepted] }), 409)).error,
+    "production_skipped_changed");
+  assert.equal((await body(await open("/api/roll-supplies", {
+    ...cancel, lines: [{ ...skipped, quantity: skipped.quantity + 1 }],
+  }), 409)).error, "production_skipped_changed");
+  const status = async () => (await body(await open("/api/roll-supplies/status"))).production.operations
+    .find(operation => operation.id === created.id);
+  assert.equal((await status()).skippedLines.length, 1);
+
+  const { operation } = await body(await open("/api/roll-supplies", cancel));
+  assert.equal(operation.rows, 1);
+  assert.deepEqual(operation.skippedLines, []);
+  assert.equal(operation.canCancelSkipped, undefined);
+  assert.deepEqual((await body(await open("/api/roll-supplies", cancel))).operation, operation);
+  assert.deepEqual(await status(), operation);
+
+  const after = await localProductionSource(store);
+  assert.deepEqual(after.snapshot.value.supplies, before.snapshot.value.supplies);
+  assert.deepEqual(after.snapshot.value.sheets, before.snapshot.value.sheets);
+  assert.equal(after.savedRevision, before.savedRevision);
+  assert.equal(db.db.prepare("select count(*) as count from assembly_v2_supply_deliveries").get().count, deliveries);
+  assert.equal(outbound.length, calls);
+});
+
 test("the normal supply and stock forms save unconfirmed layouts with the exact source and original plan", async t => {
   const { db, api, ownerRequest, signed, catalog } = setup(t);
   const layout = { DB: db, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };

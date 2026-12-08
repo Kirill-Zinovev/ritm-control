@@ -594,6 +594,59 @@ test("skipped items survive restart and are rechecked and appended to the same s
   );
 });
 
+test("cancelling selected skipped items persists without changing any supply, sheet or original operation", async () => {
+  const f = fixture();
+  const p = payload();
+  p.lines.push({ article: "MISSING", quantity: 2 }, { article: "OTHER", quantity: 3 });
+  const preview = await f.service.preview(p);
+  const operation = await f.service.execute({ ...p, previewId: preview.id });
+  assert.equal(operation.canCancelSkipped, true);
+  const history = f.store.meta("productionSupplyOperations");
+  const registry = f.store.meta("productionSupplies");
+  const action = { action: "cancelSkipped", operationId: operation.id, explicitWriteApproval: true };
+  const cancel = lines => f.service.cancelSkipped({ ...action, lines }, "manager");
+
+  assert.throws(() => cancel([{ article: "MISSING", quantity: 4 }]), { code: "production_skipped_changed" });
+  assert.throws(() => cancel([{ article: "ROLL", quantity: 1 }]), { code: "production_skipped_changed" });
+  const result = cancel([{ article: "MISSING", quantity: 2 }]);
+  assert.deepEqual(result.skippedLines.map(line => line.article), ["OTHER"]);
+  assert.equal(result.canCancelSkipped, true);
+  assert.deepEqual(cancel([{ article: "MISSING", quantity: 2 }]), result);
+
+  const restarted = f.createService();
+  assert.deepEqual(restarted.state().operations.find(op => op.id === operation.id), result);
+  const finished = restarted.cancelSkipped({ ...action, lines: [{ article: "OTHER", quantity: 3 }] }, "manager");
+  assert.deepEqual(finished.skippedLines, []);
+  assert.equal(finished.canCancelSkipped, undefined);
+  assert.deepEqual(f.store.meta("productionSupplyOperations"), history);
+  assert.deepEqual(f.store.meta("productionSupplies"), registry);
+  assert.equal(f.writers.roll.writes, 1);
+  assert.equal(f.writers.box.writes, 1);
+});
+
+test("skipped cancellation waits for an uncertain append to the same supply and refuses an already added item", async () => {
+  const f = fixture();
+  const p = payload();
+  p.lines.push({ article: "MISSING", quantity: 2 });
+  const preview = await f.service.preview(p);
+  const operation = await f.service.execute({ ...p, previewId: preview.id });
+  const request = { action: "cancelSkipped", operationId: operation.id, explicitWriteApproval: true,
+    lines: [{ article: "MISSING", quantity: 2 }] };
+  const [original] = f.store.meta("productionSupplyOperations");
+  const append = { id: randomUUID(), shipmentId: original.shipmentId, action: "append", status: "partial",
+    steps: [{ department: "box", lines: [{ article: "MISSING", quantity: 2 }] }] };
+  f.store.meta("productionSupplyOperations", [original, append]);
+  assert.throws(() => f.service.cancelSkipped(request), { code: "production_skipped_busy" });
+  f.store.meta("productionSupplyOperations", [original, { ...append, status: "verified" }]);
+  assert.throws(() => f.service.cancelSkipped(request), { code: "production_skipped_changed" });
+  f.store.meta("productionSupplyOperations", [original]);
+  f.store.meta("productionSupplies", []);
+  assert.throws(() => f.service.cancelSkipped(request), { code: "production_operation_missing" });
+  assert.deepEqual(f.service.state().operations.find(op => op.id === operation.id).skippedLines, []);
+  assert.equal(f.writers.roll.writes, 1);
+  assert.equal(f.writers.box.writes, 1);
+});
+
 test("two destinations are preflighted before writes; fresh catalog routing must match preview", async () => {
   const f = fixture(),
     p = payload(),
@@ -849,7 +902,7 @@ test("the hosted catalog is the only source for append previews and confirmation
     lines: [{ article: "ADD", quantity: 3 }, { article: "MISSING", quantity: 4 }] };
   const preview = await f.service.preview(append);
   assert.equal(preview.lines[0].department, "box");
-  assert.match(preview.lines[1].issue, /не найден.*справочнике Assembly/);
+  assert.match(preview.lines[1].issue, /не найден.*справочнике РИТМ Сборки/);
   const result = await f.service.execute({ ...append, previewId: preview.id });
   assert.equal(result.status, "verified");
   assert.deepEqual(f.service.operations().find(op => op.id === append.operationId).steps[1].lines,

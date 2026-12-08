@@ -16,6 +16,7 @@ import { privateGoogleSource } from "../worker/privateGoogleConfig.js";
 import { xeroxPlanRounding, xeroxSheetCount } from "./xeroxQuantity.js";
 import { quantityRounding } from "./quantityRounding.js";
 import { selectSupplyCatalogEntries, supplyCatalogShop } from "./productionCatalogSheet.js";
+import { remainingSkippedLines, selectSkippedCancellation, validateSkippedCancellation } from "./productionSkipped.js";
 
 export const CATALOG_ID = privateGoogleSource("catalogId");
 export const DEPARTMENTS = Object.freeze({
@@ -32,6 +33,7 @@ export const DEPARTMENTS = Object.freeze({
 });
 const operationsKey = "productionSupplyOperations";
 const registryKey = "productionSupplies";
+const skippedCancellationKey = operationId => `productionSkippedCancellations:${operationId}`;
 const digest = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const fail = (code, message, status = 409) => {
@@ -479,8 +481,11 @@ export class ProductionSupplyService {
     ]);
     if (op.status === 'verified') this.onVerified?.(op);
   }
-  remainingSkipped(op, history) {
+  remainingSkipped(op, history, activeShipments) {
     if (!op.skippedLines?.length) return [];
+    if (op.status === "verified" && !(activeShipments ?? new Set(
+      (this.store.meta(registryKey) || []).map(supply => supply.id),
+    )).has(op.shipmentId)) return [];
     const index = history.findIndex((item) => item.id === op.id);
     const addedLater = new Set(
       history
@@ -489,15 +494,17 @@ export class ProductionSupplyService {
           (item) =>
             item.status === "verified" && item.shipmentId === op.shipmentId,
         )
-        .flatMap((item) => item.steps.flatMap((step) => step.lines))
+        .flatMap((item) => item.steps?.flatMap((step) => step.lines || []) || [])
         .map((line) => articleKey(line.article)),
     );
-    return (op.skippedLines || []).filter(
-      (line) => !addedLater.has(articleKey(line.article)),
+    return remainingSkippedLines(
+      op.skippedLines.filter((line) => !addedLater.has(articleKey(line.article))),
+      this.store.meta(skippedCancellationKey(op.id)) || [],
     );
   }
-  publicOperation(op, history = this.operations()) {
+  publicOperation(op, history = this.operations(), activeShipments) {
     const accepted = (op.steps || []).flatMap((step) => step.lines || []);
+    const skippedLines = this.remainingSkipped(op, history, activeShipments);
     return {
       id: op.id,
       action: op.action,
@@ -508,7 +515,10 @@ export class ProductionSupplyService {
         op.steps.find((s) => s.department === "roll")?.plan?.sheetId ||
         null,
       rows: accepted.length,
-      skippedLines: this.remainingSkipped(op, history),
+      skippedLines,
+      ...(op.status === "verified" && ["create", "append"].includes(op.action) && skippedLines.length > 0 && {
+        canCancelSkipped: true,
+      }),
       retryTarget: op.manifest?.parts[0]
         ? {
             sheetId: op.manifest.parts[0].sheetId,
@@ -533,6 +543,8 @@ export class ProductionSupplyService {
   }
   state() {
     const history = this.operations().filter(op => op.status !== "cancelled");
+    const supplies = this.store.meta(registryKey) || [];
+    const activeShipments = new Set(supplies.map(supply => supply.id));
     return {
       available: !!this.writers?.roll && !!this.writers?.box,
       busy: this.busy,
@@ -542,11 +554,11 @@ export class ProductionSupplyService {
             (!["deletePart", "deleteSupply"].includes(op.action) || op.status !== "verified") &&
             (index >= history.length - 100 ||
               op.status !== "verified" ||
-              this.remainingSkipped(op, history).length),
+              this.remainingSkipped(op, history, activeShipments).length),
         )
         .reverse()
-        .map((op) => this.publicOperation(op, history)),
-      supplies: this.store.meta(registryKey) || [],
+        .map((op) => this.publicOperation(op, history, activeShipments)),
+      supplies,
     };
   }
   async prepareDeletePart(input) {
@@ -1182,6 +1194,32 @@ export class ProductionSupplyService {
     this.store.log("production_supply_cancelled", op.message, null);
     return this.publicOperation(op);
   }
+
+  cancelSkipped(input, manager = null) {
+    const requested = validateSkippedCancellation(input);
+    const history = this.operations();
+    const source = history.find(op => op.id === input.operationId);
+    if (!source) fail("production_operation_missing", "Операция не найдена.", 404);
+    if (source.status !== "verified" || !["create", "append"].includes(source.action)) {
+      fail("production_skipped_unverified", "Сначала завершите сверку загрузки поставки.");
+    }
+    const activeShipments = new Set((this.store.meta(registryKey) || []).map(supply => supply.id));
+    if (!activeShipments.has(source.shipmentId)) fail("production_operation_missing", "Действующая поставка не найдена.", 404);
+    const key = skippedCancellationKey(source.id);
+    const prior = this.store.meta(key) || [];
+    const selected = selectSkippedCancellation(requested, this.remainingSkipped(source, history, activeShipments), prior);
+    if (!selected.length) return this.publicOperation(source, history, activeShipments);
+    if (this.busy || this.legacy?.busy || history.some(op =>
+      op.id !== source.id && op.shipmentId === source.shipmentId && !["verified", "cancelled"].includes(op.status),
+    )) {
+      fail("production_skipped_busy", "Дождитесь завершения загрузки или сверки этой поставки и повторите отмену.");
+    }
+    const cancelledAt = new Date(this.now()).toISOString();
+    this.store.meta(key, [...prior, ...selected.map(line => ({ ...line, manager, cancelledAt }))]);
+    this.store.log("production_skipped_cancelled", `Поставка «${source.name}»: отменено пропущенных позиций ${selected.length}.`, null);
+    return this.publicOperation(source, history, activeShipments);
+  }
+
   async execute(input) {
     if (input?.action === "cancelAbsentCreate") return this.cancelAbsentCreate(input);
     if (!this.state().available)

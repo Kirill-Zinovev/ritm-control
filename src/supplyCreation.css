@@ -567,3 +567,26 @@
     flex-wrap: wrap;
   }
 }
+.supply-skipped-lines {
+  display: grid;
+  gap: 6px;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.supply-skipped-lines > li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.supply-skipped-lines .supply-skipped-line-action {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.supply-skipped-cancel-all {
+  margin-inline-start: 8px;
+}

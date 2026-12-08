@@ -16,6 +16,7 @@ import {validateWarehouseBatch} from './warehouseBatch.js';
 import {deliverAssemblyOnlyRemoval} from "./assemblyOnlyDelivery.js";
 import {createAssemblyOnlyItem, listAssemblyOnlyItems, removeAssemblyOnlyItem} from "./assemblyOnlyItems.js";
 import { loadSource, validateApi } from "../../agent/adapters.js";
+import { ProductionSupplyService } from "../../agent/productionSupplies.js";
 import { cloudConfig, sourceId } from "./config.js";
 import { CloudSheetsReader } from "./googleSheets.js";
 import { printingWorkspaceFeed, printingWorkspaceWrite } from "./printing-workspace/feed.mjs";
@@ -27,7 +28,7 @@ import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingAre
 import { printingAreaRepair, printingAreaRepairPath } from "./printingAreaRepair.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
-import { createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
+import { cancelLocalSkipped, createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
 import { runLocalCatalogRouteTick, syncLocalCatalogGeometry, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
 import { previewCatalogRoute } from "./catalogRouteReview.mjs";
 import { localProductionBaseline, localProductionReport, readLocalProductionReportRevision } from "./localProductionReport.js";
@@ -1063,6 +1064,8 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           return json({ ok: true, preview: await checkLayoutPreview(bindings, preview) });
         }
         const manager = principal.displayName || principal.username || "РИТМ";
+        if (input?.action === "cancelSkipped")
+          return json({ ok: true, operation: await cancelLocalSkipped(input, store, manager) });
         const operation = input?.action === "deleteSupply"
           ? await retireLocalSupply(input, store, bindings, manager)
           : await createLocalSupply(input, bindings, store, fetcher, manager);
@@ -1723,6 +1726,15 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           return services.production.preview(input);
         });
         return json({ ok: true, preview });
+      }
+      if (input?.action === "cancelSkipped") {
+        if (!["owner", "manager"].includes(principal?.role))
+          throw new CloudError("production_skipped_forbidden", "Войдите как руководитель РИТМ.", 403);
+        const manager = principal.displayName || principal.username || "РИТМ";
+        const operation = await store.withScope(scope => new ProductionSupplyService(scope, {
+          recoverInterrupted: false, now: store.now,
+        }).cancelSkipped(input, manager), { waitMs: 5000, reportAdmission: true });
+        return json({ ok: true, operation });
       }
       const reconcileMove=path==='/api/roll-supplies'&&input?.action==='finalizeDepartmentMove';
       if(reconcileMove&&(!bridgeId&&principal?.role!=='owner'))throw new CloudError('owner_required','Служебная сверка доступна владельцу RITM.',403);

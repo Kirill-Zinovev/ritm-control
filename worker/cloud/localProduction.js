@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DEPARTMENTS, ProductionSupplyService, normalizeMissingCatalogRoutes, requireMissingCatalogRoutes, routeAssemblyCatalogLines, shipmentMarketplace } from "../../agent/productionSupplies.js";
+import { remainingSkippedLines, selectSkippedCancellation, validateSkippedCancellation } from "../../agent/productionSkipped.js";
 import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { importedRetirementTargets, productionShipmentId } from "./importedSupplyRetirement.js";
@@ -8,6 +9,7 @@ import { awaitingLayoutLookup } from "./layout-workflow-store.js";
 
 const kind = "local-production-supply";
 const retirementKind = "local-production-retirement";
+const skippedCancellationKind = "local-production-skipped-cancellation";
 const previewTtl = 600_000;
 const departments = ["roll", "box"];
 const idPattern = /^[a-f0-9-]{36}$/i;
@@ -94,7 +96,14 @@ class LocalSupplyPlan extends ProductionSupplyService {
 
 const localOperations = scope => [...scope.operations.values()].filter(row => row.kind === kind).map(row => row.value);
 const localRetirements = scope => [...scope.operations.values()].filter(row => row.kind === retirementKind).map(row => row.value);
-const publicOperation = operation => operation.result;
+const cancelledSkipped = (scope, id) => scope.operations.get(skippedCancellationKind + ":" + id)?.value.lines || [];
+
+function publicOperation(operation, cancelled = [], active = true) {
+  const { result } = operation;
+  if (result.status !== "verified" || !result.skippedLines?.length) return result;
+  const skippedLines = active ? remainingSkippedLines(result.skippedLines, cancelled) : [];
+  return { ...result, skippedLines, ...(skippedLines.length > 0 && { canCancelSkipped: true }) };
+}
 
 function supplyState(scope) {
   const operations = localOperations(scope);
@@ -116,10 +125,13 @@ async function importedTargets(store, bindings, registry) {
 }
 
 export async function localProductionStatus(store, bindings) {
-  const [scope, registry] = await Promise.all([store.localProductionScope(), store.readMeta("productionSupplies")]);
+  const [scope, registry, cancellations] = await Promise.all([
+    store.localProductionScope(), store.readMeta("productionSupplies"), store.operationReadScope(skippedCancellationKind),
+  ]);
   const { active, retiredIds } = supplyState(scope);
   const operations = [...scope.operations.values()].filter(row => row.kind === kind || row.kind === retirementKind)
-    .slice(-100).reverse().map(({ value }) => publicOperation(value));
+    .slice(-100).reverse().map(({ value }) => publicOperation(value, cancelledSkipped(cancellations, value.id),
+      !retiredIds.has(value.supply?.id)));
   const [busy, imported] = await Promise.all([store.leaseIsActive("production"), importedTargets(store, bindings, registry)]);
   const activeIds = new Set(active.map(operation => operation.supply.id));
   const importedSupplies = imported.filter(({ id }) => !activeIds.has(id) && !retiredIds.has(id))
@@ -155,7 +167,7 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
       if (!prior || input.explicitWriteApproval !== true || !idPattern.test(input.operationId || "")) {
         throw new CloudError("production_operation_missing", "Поставка не найдена.", 404);
       }
-      return publicOperation(prior);
+      return publicOperation(prior, cancelledSkipped(scope, prior.id), !supplyState(scope).retiredIds.has(prior.supply?.id));
     }
     assertCreate(input);
     const plan = new LocalSupplyPlan(scope, bindings, fetcher);
@@ -166,7 +178,7 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
     const prior = scope.operations.get(kind + ":" + payload.operationId)?.value;
     if (prior) {
       if (prior.requestHash !== requestHash) throw new CloudError("production_operation_conflict", "Этот ID уже использован для другого состава.", 409);
-      return publicOperation(prior);
+      return publicOperation(prior, cancelledSkipped(scope, prior.id), !supplyState(scope).retiredIds.has(prior.supply.id));
     }
     const preview = idPattern.test(previewId || "") ? plan.previewById(previewId) : null;
     if (!preview || store.now() - preview.at > previewTtl || preview.hash !== digest(payload)) {
@@ -213,7 +225,29 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
         changedAt: at, changedBy: manager, confirmedAt: at, deferDelivery: true,
       });
     }
-    return result;
+    return publicOperation({ result });
+  }, { waitMs: 5000, reportAdmission: true });
+}
+
+export async function cancelLocalSkipped(input, store, manager) {
+  const requested = validateSkippedCancellation(input);
+  return store.withScope(scope => {
+    const { operationId } = input;
+    const source = scope.operations.get(kind + ":" + operationId)?.value;
+    if (!source || supplyState(scope).retiredIds.has(source.supply.id))
+      throw new CloudError("production_operation_missing", "Действующая поставка не найдена.", 404);
+    if (source.status !== "verified" || source.result.status !== "verified")
+      throw new CloudError("production_skipped_unverified", "Сначала завершите сверку загрузки поставки.", 409);
+
+    const prior = cancelledSkipped(scope, operationId);
+    const skipped = publicOperation(source, prior).skippedLines || [];
+    const selected = selectSkippedCancellation(requested, skipped, prior);
+    if (!selected.length) return publicOperation(source, prior);
+
+    const cancelledAt = new Date(store.now()).toISOString();
+    const lines = [...prior, ...selected.map(line => ({ ...line, manager, cancelledAt }))];
+    scope.putOperation(skippedCancellationKind, { id: operationId, lines });
+    return publicOperation(source, lines);
   }, { waitMs: 5000, reportAdmission: true });
 }
 

@@ -1437,6 +1437,11 @@ export function createAgentServer(
               send(res, 200, { ok: true, preview: await productionSupplyService.preview(payload) });
               return;
             }
+            if (payload?.action === "cancelSkipped" && productionSupplyService) {
+              const operation = await productionSupplyService.cancelSkipped(payload, "Владелец РИТМа");
+              send(res, 200, { ok: true, operation });
+              return;
+            }
             const routed = ["create", "append", "resume", "deletePart"].includes(payload?.action);
             if (routed && !productionSupplyService) throw Object.assign(new Error("Распределение по отделам не настроено. Запись остановлена."), { status: 503 });
             if (!routed && productionSupplyService?.operations().some(op => op.status !== "verified"))

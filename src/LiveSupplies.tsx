@@ -206,9 +206,11 @@ type Operation = {
     machine: string;
     issue: string | null;
   }[];
+  canCancelSkipped?: boolean;
   retryTarget?: { department: "roll" | "box"; sheetId: number } | null;
   department?: "roll" | "box" | null;
 };
+type SkippedCancellationLine = Pick<NonNullable<Operation["skippedLines"]>[number], "article" | "quantity">;
 const supplyPositionKey = (order: LiveOrder) => `${order.sourceId}:${boxPositionKey(order)}`;
 type Props = {
   live: LivePrinting | null;
@@ -763,6 +765,13 @@ export function LiveSuppliesWorkspace({
   const [reviewSelection, setReviewSelection] = useState<{ previewId: string; filter: SupplyReviewFilter }>();
   const supplyDialogBody = useRef<HTMLDivElement>(null);
   const [recoveryError, setRecoveryError] = useState("");
+  const [skippedCancellation, setSkippedCancellation] = useState<{
+    operationId: string;
+    name: string;
+    lines: SkippedCancellationLine[];
+  } | null>(null);
+  const [skippedCancellationError, setSkippedCancellationError] = useState("");
+  const [skippedCancellationNotice, setSkippedCancellationNotice] = useState("");
   const operationId = useRef("");
   const autoRecovery = useRef(new Map<string, number>());
   const autoRecovering = useRef(false);
@@ -1080,6 +1089,14 @@ export function LiveSuppliesWorkspace({
     !writer.busy &&
     !pendingProduction &&
     !boxRemoval.pending;
+  const canCancelSkipped = canReviewAttention && !!writer?.production &&
+    !busy && !writer.busy && !writer.production.busy;
+  const skippedCancellationCurrent = skippedCancellation &&
+    writer?.production?.operations.some(item =>
+      item.id === skippedCancellation.operationId && item.status === "verified" && item.canCancelSkipped === true &&
+      skippedCancellation.lines.every(target => item.skippedLines?.some(line =>
+        line.article === target.article && line.quantity === target.quantity)),
+    );
   const writeBlockedReason = !writer?.available
     ? writer?.reason || "Проверьте доступ к управлению поставками"
     : boxRemoval.pending
@@ -1271,6 +1288,58 @@ export function LiveSuppliesWorkspace({
       setWriter(unavailable);
     }
   }, [onRefresh]);
+
+  function confirmSkippedCancellation(item: Operation, lines: SkippedCancellationLine[]) {
+    if (!canCancelSkipped || item.status !== "verified" || item.canCancelSkipped !== true || !lines.length) return;
+    setSkippedCancellationError("");
+    setSkippedCancellationNotice("");
+    setSkippedCancellation({
+      operationId: item.id,
+      name: item.name,
+      lines: lines.map(({ article, quantity }) => ({ article, quantity })),
+    });
+  }
+
+  async function cancelSkippedLines(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canCancelSkipped || !skippedCancellation || !skippedCancellationCurrent) return;
+    const target = skippedCancellation;
+    setBusy(true);
+    setSkippedCancellationError("");
+    try {
+      const response = await fetch("/api/roll-supplies", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "cancelSkipped",
+          operationId: target.operationId,
+          lines: target.lines,
+          explicitWriteApproval: true,
+        }),
+        signal: AbortSignal.timeout(240000),
+      });
+      const data = await readRollSupplyResponse(response);
+      const result = data.operation as Operation | undefined;
+      if (result?.id !== target.operationId || result.status !== "verified" || !Array.isArray(result.skippedLines) ||
+          result.skippedLines.some(line => target.lines.some(cancelled =>
+            cancelled.article === line.article && cancelled.quantity === line.quantity)))
+        throw new Error("Сервер пока не подтвердил отмену дозагрузки.");
+      setWriter(current => current?.production ? { ...current, production: {
+        ...current.production,
+        operations: current.production.operations.map(item => item.id === result.id ? result : item),
+      } } : current);
+      setSkippedCancellation(null);
+      setSkippedCancellationNotice(target.lines.length === 1
+        ? `Артикул «${target.lines[0].article}» снят с дозагрузки.`
+        : `С дозагрузки снято ${num(target.lines.length)} поз.`);
+    } catch (cause) {
+      setSkippedCancellationError(cause instanceof Error ? cause.message : "Не удалось отменить дозагрузку.");
+    } finally {
+      await reloadWriter();
+      setBusy(false);
+    }
+  }
 
   const confirmRollRemoval = useCallback((order: LiveOrder) => {
     setVerifiedSourceChanges(previous => new Set([...previous, supplyPositionKey(order)]));
@@ -1912,6 +1981,9 @@ export function LiveSuppliesWorkspace({
       </div>}
       {boxRemoval.backgroundMessage && <p className="supply-operation-error" role="alert">{boxRemoval.backgroundMessage}</p>}
       {boxRemoval.dialog}
+      {skippedCancellationNotice && (
+        <div className="supply-operation-result success" role="status">{skippedCancellationNotice}</div>
+      )}
 
       {!!(recoveryError || productionNotices.length) && (
         <section className="panel" aria-label="Загрузка поставок по отделам">
@@ -1988,11 +2060,20 @@ export function LiveSuppliesWorkspace({
                     Уточните станки в базе, затем дозагрузите эти товары в ту же
                     поставку.
                   </p>
-                  <ul>
+                  <ul className="supply-skipped-lines">
                     {item.skippedLines.map((line) => (
                       <li key={line.article}>
-                        {line.article} · {num(line.quantity)} шт. ·{" "}
-                        {line.issue || "Станок не определён"}
+                        <div>
+                          {line.article} · {num(line.quantity)} шт. ·{" "}
+                          {line.issue || "Станок не определён"}
+                        </div>
+                        {canReviewAttention && item.status === "verified" && item.canCancelSkipped === true && (
+                          <Button type="button" className="supply-skipped-line-action" disabled={!canCancelSkipped}
+                            aria-label={`Отменить дозагрузку ${line.article}`}
+                            onClick={() => confirmSkippedCancellation(item, [line])}>
+                            Отменить
+                          </Button>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -2051,6 +2132,13 @@ export function LiveSuppliesWorkspace({
                       Дозагрузить пропущенные
                     </Button>
                   )}
+                  {canReviewAttention && item.status === "verified" && item.canCancelSkipped === true &&
+                    item.skippedLines.length > 1 && (
+                      <Button type="button" className="supply-skipped-cancel-all" disabled={!canCancelSkipped}
+                        onClick={() => confirmSkippedCancellation(item, item.skippedLines ?? [])}>
+                        Отменить все
+                      </Button>
+                    )}
                 </details>
               )}
               {item.status !== "verified" && (
@@ -3099,6 +3187,28 @@ export function LiveSuppliesWorkspace({
           operation={{ read: readArkadyOperation, resume: resumeArkadyOperation, attention: attentionOperations }}
         />;
       })()}
+      <Modal
+        open={skippedCancellation !== null}
+        onClose={() => !busy && setSkippedCancellation(null)}
+        title="Отменить дозагрузку?"
+        description={skippedCancellation && `«${skippedCancellation.name}» · ${skippedCancellation.lines.length === 1
+          ? `${skippedCancellation.lines[0].article} · ${num(skippedCancellation.lines[0].quantity)} шт.`
+          : `${num(skippedCancellation.lines.length)} поз.`}` || undefined}
+      >
+        <form onSubmit={cancelSkippedLines}>
+          <p>Позиции исчезнут из списка пропущенных в этой поставке.</p>
+          {skippedCancellationError && <p role="alert" className="supply-operation-error">{skippedCancellationError}</p>}
+          {skippedCancellation && writer?.production && !skippedCancellationCurrent && (
+            <p role="status">Список обновился. Выберите позиции заново.</p>
+          )}
+          <div className="modal-actions">
+            <Button type="button" disabled={busy} onClick={() => setSkippedCancellation(null)}>Назад</Button>
+            <Button kind="danger" type="submit" disabled={!canCancelSkipped || !skippedCancellationCurrent}>
+              {busy ? "Подтверждаю отмену…" : "Отменить дозагрузку"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
       <Modal
         open={dialog !== null}
         onClose={() => !busy && setDialog(null)}
