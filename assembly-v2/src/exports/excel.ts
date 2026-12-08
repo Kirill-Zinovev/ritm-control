@@ -74,7 +74,15 @@ export function warehouseWorkbook(cartons:WarehouseCarton[],createdAt:string):Ex
   for(const box of cartons){
     if(box.items.length!==box.itemCount||box.items.reduce((n,i)=>n+i.qty,0)!==box.qty)throw Error("Состав короба загружен не полностью. Повторите выгрузку.");
     boxes.addRow({...box,state:box.state==="open"?"Открыт":"Закрыт"});
-    for(const item of box.items)items.addRow({...item,box:box.label,market:box.market,store:box.store});
+    for (const item of box.items) {
+      items.addRow({
+        ...item,
+        box: box.label,
+        market: box.market,
+        store: box.store,
+        sku: item.sku.replace(/(?:\s*\(OZ\))+\s*$/iu, ""),
+      });
+    }
   }
   items.getColumn("sku").numFmt="@";
   const info=book.addWorksheet("Параметры");info.columns=[{header:"Параметр",width:30},{header:"Значение",width:70}];

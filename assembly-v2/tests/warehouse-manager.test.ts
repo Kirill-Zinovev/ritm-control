@@ -68,7 +68,8 @@ test("список складских коробов находит точные
   const addReceipt = db.sqlite.prepare(`insert into av2_warehouse_receipts
     (id,carton_id,sku,name,search,qty,employee_id,employee,supply,comment,actor,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?)`);
   addReceipt.run("r1", "a-open", "0000123", "Первый товар", "0000123", 42, employee.id, employee.name, "На склад", "", "test", at);
-  addReceipt.run("r2", "b-closed", "DEMO(OZ)", "Второй товар", "DEMO", 11, employee.id, employee.name, "На склад", "", "test", at);
+  addReceipt.run("r2", "a-open", "CT0001.A8369(OZ)", "Второй товар", "CT0001.A8369", 11, employee.id, employee.name, "На склад", "", "test", at);
+  addReceipt.run("r3", "b-closed", "ITEM(OZ)-A", "Третий товар", "ITEM(OZ)-A", 3, employee.id, employee.name, "На склад", "", "test", at);
   const revision = await db.revision();
 
   const lookup = (input: string) => new Request("https://local/api/warehouse/number-preview", {
@@ -98,7 +99,8 @@ test("список складских коробов находит точные
   reopened.getWorksheet("Состав")!.eachRow((row, index) => {
     if (index > 1) composition.push([row.getCell("A").value, row.getCell("D").value, row.getCell("F").value]);
   });
-  assert.deepEqual(composition.sort(), [["1скл1", "0000123", 42], ["2скл6", "DEMO(OZ)", 11]]);
+  assert.deepEqual(composition.sort(), [["1скл1", "0000123", 42], ["1скл1", "CT0001.A8369", 11], ["2скл6", "ITEM(OZ)-A", 3]]);
+  assert.ok(exported.cartons.find(box => box.id === "a-open")?.items.some(item => item.sku === "CT0001.A8369(OZ)"));
   assert.equal(await db.revision(), revision);
 });
 
