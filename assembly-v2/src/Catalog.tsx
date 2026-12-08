@@ -1,4 +1,4 @@
-import { CatalogEditor } from "./CatalogEditor";
+import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
 import { CatalogWbPhotos } from "./CatalogWbPhotos";
 import { useAccess } from "./Access";
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
@@ -88,6 +88,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [missingLabel, setMissingLabel] = useState(initial.get("catalog_missingLabel") === "1");
   const [page, setPage] = useState(Number(initial.get("catalog_page")) || 0);
   const [data, setData] = useState<DisplayCatalogPage | null>(null);
+  const activeCatalogId = data?.active?.id;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<CatalogListItem | null>(null);
@@ -95,6 +96,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const activeCard = editor && editor!=="new" && !("draft" in editor) ? editor : null;
   const draftEditor = editor && editor !== "new" && "draft" in editor ? editor : null;
   const initialDraft = draftEditor?.draft;
+  const [printingSave, setPrintingSave] = useState<CatalogPrintingSave>();
   const [importing, setImporting] = useState(false);
   const [importingPhotos, setImportingPhotos] = useState(false);
   const [version, setVersion] = useState(0);
@@ -108,7 +110,8 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     if (!editor || !matchMedia("(max-width: 960px)").matches) return;
     catalogWorkspace.current?.querySelector(".catalog-editor")?.scrollIntoView({ block: "start" });
   }, [editor]);
-  const openEntry = useCallback(async (params: URLSearchParams) => {
+  const openEntry = useCallback(async (params: URLSearchParams, keepPrintingSave = false) => {
+    if (!keepPrintingSave) setPrintingSave(undefined);
     editorRequest.current?.abort();
     const controller=new AbortController();editorRequest.current=controller;
     setOpening(true);setError('');
@@ -481,14 +484,25 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         ) : null}
       </div>
       </div>
-      {editor && data?.active ? <CatalogEditor key={activeCard?.id ?? (initialDraft ? `draft:${initialDraft.market}:${initialDraft.sku}` : "new")} inline item={activeCard}
-        initialDraft={initialDraft} importId={activeCard?.importId ?? draftEditor?.barcodeImportId ?? data.active.id} workspace={w}
+      {editor && activeCatalogId ? <CatalogEditor key={activeCard?.id ?? (initialDraft ? `draft:${initialDraft.market}:${initialDraft.sku}` : "new")} inline item={activeCard}
+        initialDraft={initialDraft} importId={activeCard?.importId ?? draftEditor?.barcodeImportId ?? activeCatalogId} workspace={w}
         barcodeHandoff={!!draftEditor?.barcodeImportId}
         normRequest={!initialDraft ? normRequest : undefined}
         normFocus={initial.get("catalog_focus") === "kind" ? "kind" : undefined}
-        onOpenExisting={setEditor} onClose={()=>{editorRequest.current?.abort();setOpening(false);setEditor(null)}}
-        onSaved={(nextDraft, workNotice, printingNotice)=>{
-          setEditor(nextDraft ? {draft:nextDraft} : null);
+        printingSave={printingSave?.entryId === activeCard?.id ? printingSave : undefined}
+        onOpenExisting={setEditor} onClose={()=>{editorRequest.current?.abort();setOpening(false);setPrintingSave(undefined);setEditor(null)}}
+        onSaved={(nextDraft, workNotice, printingNotice, savedPrinting)=>{
+          setPrintingSave(savedPrinting);
+          if (savedPrinting && !nextDraft) {
+            if (activeCard?.id === savedPrinting.entryId) {
+              setEditor({...activeCard, ...savedPrinting.product, editRevision: savedPrinting.revision});
+            }
+            void openEntry(new URLSearchParams({
+              import: activeCard?.importId ?? activeCatalogId, id: savedPrinting.entryId,
+            }), true);
+          } else {
+            setEditor(nextDraft ? {draft:nextDraft} : null);
+          }
           setVersion(v=>v+1);
           setNotice(workNotice?.pending || printingNotice ? "" : workNotice?.text || (nextDraft ? `Открыт черновик для ${nextDraft.market === "OZON" ? "Ozon" : "WB"}. Введите штрихкод этого маркетплейса.` : "Карточка сохранена. Данные сборки обновлены."));
           if (workNotice?.pending || printingNotice)

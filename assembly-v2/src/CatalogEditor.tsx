@@ -17,6 +17,8 @@ import { labelInputKey, missingLabelFields } from '../shared/product-label-field
 import { CatalogChoiceField } from './CatalogChoiceField';
 import { CatalogFamilyPicker } from './CatalogFamilyPicker';
 import { CatalogRouteReview, type CatalogRouteConfirmation, type CatalogRoutePreview } from './CatalogRouteReview';
+import { CatalogPrintingReport, type CatalogPrintingFeedback } from './CatalogPrintingReport';
+import { printingCatalogDifferences, readPrintingCatalogReport } from '../shared/printing-catalog-report';
 
 type HistoryItem = { before: ManagedProduct | null; after: ManagedProduct; createdAt: string };
 type LabelDraft = { file: Blob; identity: string; generatedFor?: string };
@@ -24,6 +26,7 @@ type ReferenceCard = Pick<ManagedDetail, 'id' | 'market' | 'store' | 'name'>;
 type FillHelp = {cards: ReferenceCard[]; capacities: number[]};
 type RouteCheck = { key: string; preview?: CatalogRoutePreview; error?: string };
 type RouteReview = { key: string; preview: Extract<CatalogRoutePreview, { status: 'ready' }>; createPair: boolean; version: number };
+export type CatalogPrintingSave = { entryId: string; revision: number; product: ManagedProduct; feedback: CatalogPrintingFeedback };
 const reusableFields = productFields.filter(([key]) => key !== 'barcode');
 function templateValues(source: ManagedProduct) {
   return Object.fromEntries(reusableFields.flatMap(([key]) => {
@@ -50,9 +53,10 @@ async function uploadMedia(file: Blob) {
   return data;
 }
 
-export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClose, onSaved, onOpenExisting, normRequest, normFocus, barcodeHandoff=false, inline=false }: {
+export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClose, onSaved, onOpenExisting, normRequest, normFocus, printingSave, barcodeHandoff=false, inline=false }: {
   item:WithCatalogThumbnail<ManagedDetail> | null; initialDraft?:ManagedProduct; importId:string; workspace:Workspace;
-  onClose():void; onSaved(nextDraft?:ManagedProduct, workNotice?:{ text:string; pending:boolean }, printingNotice?:string):void; inline?:boolean;
+  onClose():void; onSaved(nextDraft?:ManagedProduct, workNotice?:{ text:string; pending:boolean }, printingNotice?:string, printingSave?:CatalogPrintingSave):void; inline?:boolean;
+  printingSave?: CatalogPrintingSave;
   onOpenExisting?(entry: ManagedDetail): void;
   normRequest?: { workIds:string[]; article:string; market:string|null; store:string|null };
   normFocus?: "kind";
@@ -67,7 +71,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const [aliases,setAliases]=useState(item ? editableAliases(item) : '');
   const [capacity,setCapacity]=useState(initial?.unitsPerBox?.toString() || '');
   const [norms,setNorms]=useState<Record<Operation,string>>({cut:String(initial?.workNorms?.cut ?? ''),assembly:String(initial?.workNorms?.assembly ?? ''),packing:String(initial?.workNorms?.packing ?? '')});
-  const [tab,setTab]=useState(item?.aliases.includes(normRequest?.article ?? '') && normFocus !== 'kind' ? 'Производство' : 'Товар'),[error,setError]=useState(''),[uploading,setUploading]=useState('');
+  const [tab,setTab]=useState(printingSave || item?.aliases.includes(normRequest?.article ?? '') && normFocus !== 'kind' ? 'Производство' : 'Товар'),[error,setError]=useState(''),[uploading,setUploading]=useState('');
   const [focusField,setFocusField]=useState('');
   const [changed,setChanged]=useState(!!initialDraft),[history,setHistory]=useState<HistoryItem[]|null>(null);
   const [options,setOptions]=useState<{norms:ShiftNorm[];machines:string[];packaging:string[];boxTypes:string[]}>({norms:[],machines:[],packaging:[],boxTypes:[]});
@@ -334,6 +338,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       let savedRevision = item?.editRevision ?? 0;
       let saved = false;
       let printingNotice: string | undefined;
+      let savedPrinting: CatalogPrintingSave | undefined;
       if ((!createPair || !item || changed) && (!appliesToWork || changed || !item)) {
         const result = await w.command('catalog.save',{
           id:item?.id ?? null,create:!item,revision:item?.editRevision || 0,importId,product:draft,
@@ -343,10 +348,20 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         savedEntryId = typeof result.entryId === 'string' ? result.entryId : savedEntryId;
         savedRevision = typeof result.revision === 'number' ? result.revision : savedRevision;
         saved = true;
-        if (result.printingCatalogSync === 'pending')
+        const status = result.printingCatalogSync;
+        const changes = printingCatalogDifferences(item, draft);
+        if (!createPair && savedEntryId && changes.length && (status === 'applied' || status === 'pending' || status === 'incomplete')) {
+          savedPrinting = {
+            entryId: savedEntryId, revision: savedRevision, product: draft,
+            feedback: { status, changes, article: draft.sku, report: readPrintingCatalogReport(result.printingCatalogReport) },
+          };
+          setTab('Производство');
+          if (editorBody.current) editorBody.current.scrollTop = 0;
+        } else if (status === 'pending') {
           printingNotice = 'Карточка сохранена. Печать ещё ждёт обновления размера и числа листов.';
-        if (result.printingCatalogSync === 'incomplete')
+        } else if (status === 'incomplete') {
           printingNotice = 'Карточка сохранена. Для обновления Печати заполните размер и число листов на изделие.';
+        }
       }
       setChanged(false);
       let workNotice: { text:string; pending:boolean } | undefined;
@@ -366,7 +381,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         sku:catalogArticleForMarket(draft.sku,pairedMarket),
         unitsPerBox:draft.unitsPerBox,workNorms:draft.workNorms,
         photoUrl:draft.photoUrl ?? item?.photo?.primary ?? null,
-      } : undefined, workNotice, printingNotice);
+      } : undefined, workNotice, printingNotice, savedPrinting);
     } catch (failure) {
       const message = (failure as Error).message;
       setError(message);
@@ -525,6 +540,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           <Field label="Категория" value={product.category} disabled={busy} onChange={e=>set('category',e.target.value)}/>
         </>}
         {tab==='Производство' && <>
+          {printingSave && <CatalogPrintingReport key={printingSave.revision} feedback={printingSave.feedback}/>}
           {routeChanged && <div className={`catalog-route-message${currentRouteCheck?.error ? ' is-warning' : ''}`}>
             <p role="status" tabIndex={-1} ref={routeNotice}>{routeSummary}</p>
             {currentRouteCheck?.error && <Button disabled={busy} onClick={() => setRouteCheck(undefined)}>Повторить проверку</Button>}

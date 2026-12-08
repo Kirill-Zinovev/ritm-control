@@ -777,7 +777,7 @@ test("catalog saves signal Printing after commit only when the physical size or 
     assert.equal(JSON.parse(String(saved?.data)).size, change.size);
     changes.push(change);
     if (change.editRevision === 3) throw new Error("Printing temporarily unavailable");
-    return "applied";
+    return { status: "applied", report: { jobs: [], updated: 0, started: 0, blocked: 0 } };
   });
   const save = (product: CatalogEntry, revision: number, key = crypto.randomUUID()) =>
     db.command("catalog.save", { id: original.id, revision, importId: "TEST-CATALOG", product }, key, "owner");
@@ -789,7 +789,9 @@ test("catalog saves signal Printing after commit only when the physical size or 
 
   const resized = { ...formatted, size: "22x30" };
   const key = crypto.randomUUID();
-  assert.equal((await save(resized, 1, key)).printingCatalogSync, "applied");
+  const saved = await save(resized, 1, key);
+  assert.equal(saved.printingCatalogSync, "applied");
+  assert.deepEqual(saved.printingCatalogReport, { jobs: [], updated: 0, started: 0, blocked: 0 });
   assert.equal((await save(resized, 1, key)).revision, 2);
   assert.deepEqual(changes, [{
     market: "OZON", store: "1", article: "SKU-A(OZ)", size: "22x30", sheetsPerUnit: "1,0",
@@ -815,8 +817,27 @@ test("Printing catalog signals retry transient failures and report incomplete ge
     attempts++;
     return attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ ok: true, status: "incomplete" });
   } }, change);
-  assert.equal(result, "incomplete");
+  assert.deepEqual(result, { status: "incomplete" });
   assert.equal(attempts, 2);
+});
+
+test("Printing catalog signals carry confirmed job results and reject malformed summaries", async () => {
+  const change: PrintingCatalogChange = {
+    market: "WB", store: "2", article: "SKU-A", size: "21 × 32", sheetsPerUnit: "2",
+    machine: "2-GO", printExtension: "CBI", editRevision: 3,
+  };
+  const report = {
+    jobs: [{
+      kind: "supply", supplyId: "RITM_LOCAL_D1_ROLL_PRINTING:17", rowId: "17::source:3",
+      title: "WB Коледино", department: "roll", outcome: "started", article: "SKU-A",
+    }],
+    updated: 0, started: 1, blocked: 0, complete: false,
+  };
+  const sync = (value: unknown) => syncPrintingCatalog({
+    async fetch() { return Response.json({ok: true, status: "applied", report: value}); },
+  }, change);
+  assert.deepEqual(await sync(report), {status: "applied", report});
+  assert.deepEqual(await sync({...report, started: 0}), {status: "applied"});
 });
 
 test("catalog reads use confirmed layout multiplicities by exact card and extension without writing them", async t => {

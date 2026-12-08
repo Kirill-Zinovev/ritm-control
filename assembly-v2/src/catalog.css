@@ -474,3 +474,45 @@
   .is-catalog .catalog-edit-intro .catalog-photo { width: 70px; height: 88px; flex-basis: 70px; }
   .is-catalog .catalog-editor .manager-detail-header, .is-catalog .catalog-editor-body { padding-inline: 16px; }
 }
+
+.catalog-print-report {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #c5e0cb;
+  border-radius: 12px;
+  background: var(--soft-green);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.catalog-print-report.is-pending { border-color: #e6d6ae; background: var(--soft-amber); }
+.catalog-print-report h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; }
+.catalog-print-report h3 svg { flex: none; color: var(--green); }
+.catalog-print-report.is-pending h3 svg { color: var(--amber); }
+.catalog-print-result { display: grid; justify-items: start; gap: 5px; font-size: 13px; }
+.catalog-print-result p, .catalog-print-more { margin: 0; }
+.catalog-print-result strong { font-size: 14px; }
+.catalog-print-warning {
+  border-radius: 5px;
+  padding: 3px 6px;
+  background: #fae9bb;
+  color: #70480e;
+}
+.catalog-print-jobs { display: grid; padding: 0; margin: 0; list-style: none; font-size: 13px; }
+.catalog-print-jobs li {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: 6px 10px;
+  padding: 7px 0;
+  border-top: 1px solid #cfe2d4;
+}
+.catalog-print-job-title { display: grid; gap: 3px; }
+.catalog-print-job-title a { color: #194fbc; font-weight: 650; }
+.catalog-print-job-title small, .catalog-print-more { color: var(--muted); font-size: 12px; }
+.catalog-print-job-status { border-radius: 6px; padding: 3px 6px; font-size: 11px; font-weight: 650; }
+.catalog-print-job-status.is-updated { color: #15583b; background: #d3ecd8; }
+.catalog-print-job-status:is(.is-started,.is-blocked) { color: #70480e; background: #fae9bb; }
+.catalog-print-open { justify-self: start; text-decoration: none; }

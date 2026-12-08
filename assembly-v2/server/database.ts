@@ -5,7 +5,8 @@ import { cartonMergeFingerprint, checkCartonMerge, type CartonMergeReceipt } fro
 import { planCartonTransfers, type MergeAllocation } from "./carton-merge";
 import { catalogAttachLabelsPlan, catalogSavePlan } from "./catalog-editor";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
-import type { PrintingCatalogChange, PrintingCatalogSyncStatus } from "./printing-catalog-sync";
+import type { PrintingCatalogSyncResult } from "../shared/printing-catalog-report";
+import type { PrintingCatalogChange } from "./printing-catalog-sync";
 import { catalogImportWbPhotosPlan } from "./catalog-wb-photo";
 import { arkadyCatalogAction, arkadyCatalogPlan } from "./arkady-catalog";
 import { arkadyWbIntakeAction, arkadyWbIntakePlan } from "./arkady-wb-intake";
@@ -103,7 +104,7 @@ function stable(value: unknown): string {
 
 export function createDatabase(
   store: SqlStore,
-  onCatalogCommit?: (change?: PrintingCatalogChange) => void | Promise<PrintingCatalogSyncStatus | undefined>,
+  onCatalogCommit?: (change?: PrintingCatalogChange) => void | Promise<PrintingCatalogSyncResult | undefined>,
   routeReview?: CatalogRouteReviewServices,
 ): Database {
   const all = <T>(sql: string, args: (string | number | null)[] = []) =>
@@ -1288,8 +1289,11 @@ export function createDatabase(
         if (onCatalogCommit && (action === "catalog.save" || action === arkadyCatalogAction ||
           action === arkadyWbIntakeAction || action === "catalog.activate" || action === "photo.assign")) {
           try {
-            const printingCatalogSync = await onCatalogCommit(prepared.printingCatalogChange);
-            if (printingCatalogSync) return { ...prepared.result, printingCatalogSync };
+            const printing = await onCatalogCommit(prepared.printingCatalogChange);
+            if (printing) return {
+              ...prepared.result, printingCatalogSync: printing.status,
+              ...(printing.report && { printingCatalogReport: printing.report }),
+            };
           } catch {
             if (prepared.printingCatalogChange) return { ...prepared.result, printingCatalogSync: "pending" };
           }
