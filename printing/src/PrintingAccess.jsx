@@ -5,6 +5,7 @@ import { LayoutWorkspace } from './LayoutWorkspace.jsx';
 import { PrintingTheme } from './PrintingTheme.jsx';
 import { ReviewerAreaMenu } from './ReviewerAreaMenu.jsx';
 import { isPrintingDepartment, printingDepartments, printingPinDigits, printingPinLength } from './printing-departments.mjs';
+import { readPrintingJobLink } from './printing-job-link.mjs';
 
 const accessUrl = '/api/printing-access';
 const accessChangeKey = 'ritm-printing-session-change';
@@ -157,7 +158,12 @@ export function PrintingAccess() {
       const result = await requestAccess({action:'switch',department:target});
       if (result.role !== 'reviewer' || result.department !== target) throw new Error('Переход на участок не подтверждён.');
       notifyOtherTabs();
-      window.location.assign(area === 'layouts' ? '/layouts?entry=printing' : '/'+area);
+      if (area === section && (area === 'box' || area === 'roll')) {
+        setAccess(result);
+        setSwitching(false);
+      } else {
+        window.location.assign(area === 'layouts' ? '/layouts?entry=printing' : '/'+area);
+      }
     } catch (failure) {
       if (failure.status === 401) expire();
       else if (failure.status === 403) setReload(value => value+1);
@@ -203,9 +209,11 @@ export function PrintingAccess() {
     boxSignIn={<PinSignIn label="PIN Бокса" onSubmit={submit} busy={busy} error={error}/>}/>;
   if (department && access?.department === department && (department !== 'cutter' || access.cutterConfigured)) {
     const Workspace = department === 'cutter' ? CutterWorkspace : App;
-    const initialStock = new URLSearchParams(window.location.search).get('stock') === '1';
+    const params = new URLSearchParams(window.location.search);
+    const initialStock = params.get('stock') === '1';
     return <Workspace key={department} department={department} onSessionExpired={expire} onLogout={logout}
       loggingOut={busy} accessError={workspaceError} themeControl={themeControl} initialStock={initialStock}
+      initialJobLink={department === 'cutter' ? null : readPrintingJobLink(params)}
       areaControl={areaControl} switchingArea={switching}/>;
   }
 

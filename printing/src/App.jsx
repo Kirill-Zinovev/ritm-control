@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BoxBatchDock, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
 import { FbsFboSheets } from './FbsFboSheets.jsx';
 import { FboSupplyPlan } from './FboSupplyPlan.jsx';
@@ -11,6 +11,7 @@ import { layoutBlockReason, layoutLabel, withQueueLayout } from './layout-status
 import { useCatalogRevision } from './useCatalogRevision.js';
 import { useLayoutQueueStatuses } from './useLayoutQueueStatuses.js';
 import { printingDepartments } from './printing-departments.mjs';
+import { linkedPrintingPosition } from './printing-job-link.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
@@ -96,10 +97,12 @@ function rowRecords(work, id, rowId) {
   return work.filter(entry => entry.supplyId === id && entry.rowId === rowId);
 }
 
-export function App({department, onSessionExpired, onLogout, loggingOut, switchingArea, accessError, themeControl, areaControl, initialStock = false}) {
+export function App({department, onSessionExpired, onLogout, loggingOut, switchingArea, accessError, themeControl, areaControl,
+  initialStock = false, initialJobLink = null}) {
   const pendingKey = previousPendingKey+':'+department;
   const [metadata, setMetadata] = useState(null);
   const [stock, setStock] = useState(initialStock);
+  const [jobLink, setJobLink] = useState(initialJobLink);
   const [chosenSupplies, setChosenSupplies] = useState({});
   const [shipmentsOpen, setShipmentsOpen] = useState(true);
   const [queueOpen, setQueueOpen] = useState(true);
@@ -219,7 +222,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   },[allSupplies,stock]);
   const supplyIds = useMemo(() => new Set(allSupplies.map(item => item.id)),[allSupplies]);
   const pendingWork = currentPending || (supplyIds.has(previousPending?.supplyId) ? previousPending : null);
-  const supply = supplies.find(item => item.id === chosenSupplies[stock]) ||
+  const linkedSupply = jobLink ? supplies.find(item => item.id === jobLink.supplyId) : null;
+  const supply = linkedSupply || supplies.find(item => item.id === chosenSupplies[stock]) ||
     (stock && supplies.find(item => item.status === 'open' && item.progress?.[department === 'box' ? 'toTake' : 'toPrint'] > 0)) ||
     supplies.find(item => item.status === 'open') || supplies[0];
   const id = supply?.id;
@@ -442,6 +446,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
 
   function chooseBoxMode(mode) {
     if (boxMode === mode) return;
+    setJobLink(null);
     clearSelection();
     if (boxScope || mode === 'correct') {
       setArticleId('');
@@ -454,6 +459,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
 
   function chooseRollStage(stage) {
     if (rollStage === stage) return;
+    setJobLink(null);
     clearSelection();
     setArticleId('');
     setDetailOpen(false);
@@ -486,6 +492,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     if (blocked || savingSheets) return;
     if (page === 'sheets') setPage('jobs');
     if (nextStock === stock) return;
+    setJobLink(null);
     resetScope(false);
     setEmployee('');
     if (nextStock) {
@@ -503,6 +510,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
 
   function chooseSupply(item, keepQuery = false) {
     if (busy) return;
+    setJobLink(null);
     if (item.id !== id) {
       resetScope(keepQuery);
       if (stock) showStockIntake();
@@ -512,20 +520,45 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     setQueueOpen(true);
   }
 
-  function focusArticlePane() {
+  const focusArticlePane = useCallback(() => {
     if (window.matchMedia('(max-width: 900px)').matches) {
       requestAnimationFrame(() => articlePane.current?.scrollIntoView({block:'start'}));
     }
-  }
+  },[]);
 
-  function openArticle(rowId) {
+  const openArticle = useCallback(rowId => {
+    setJobLink(null);
     setArticleId(rowId);
     setDetailOpen(true);
     setAllocate(false);
     setBatchView(false);
     articlePane.current?.scrollTo(0,0);
     focusArticlePane();
-  }
+  },[focusArticlePane]);
+
+  useEffect(() => {
+    if (!jobLink || busy || page !== 'jobs') return;
+    if (!linkedSupply) {
+      if (metadata && (!metadata.supportsSupplyPreview || metadata.summaryLoaded)) setJobLink(null);
+      return;
+    }
+    if (!loadedDetails || loadedDetails.partial || loadedDetails.retryAfterMs > 0) return;
+    const row = linkedPrintingPosition(rows,loadedDetails.delivery?.market ?? linkedSupply.market,jobLink);
+    if (!row) {
+      setJobLink(null);
+      return;
+    }
+    setQuery(row.article);
+    if (!isRoll) {
+      const records = rowRecords(draftWork,id,row.id);
+      if (boxWorkComplete(row,records)) setBoxMode('correct');
+      else if (editable && (row.taken > 0 || row.printed > 0 || boxTakeBlockReason(row,records,working))) {
+        setBoxMode('work');
+        setBoxOperation(boxWorkRemaining(row,records,'cut',boxScope) > 0 ? 'cut' : 'print');
+      }
+    }
+    openArticle(row.id);
+  },[jobLink,busy,page,linkedSupply,metadata,loadedDetails,rows,isRoll,draftWork,id,editable,working,boxScope,openArticle]);
 
   function openSearchMatch(match) {
     if (busy) return;

@@ -387,6 +387,48 @@ test('filters supply candidates by catalog identity and updates an untouched Box
   assert.deepEqual([saved.plan,saved.revision,saved.printed,saved.cut],[row.plan,1,0,0]);
 });
 
+test('reports started jobs for one exact catalog card without weakening route guards', t => {
+  const { dbFile, original, request } = supplyGeometryFixture(t);
+  const boxTitle = 'WB Самара 1 магазин';
+  const startedBox = { ...original, id:'taken-box', rawUid:'taken-box', machine:'XEROX', extension:'X',
+    taken:18, fingerprint:'a'.repeat(64) };
+  open(dbFile, db => {
+    db.prepare(`UPDATE printing_supplies SET name=?,market='WB' WHERE id=?`).run(boxTitle,to);
+    const insert = db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,stock_archived)
+      VALUES(?,?,1,?,18,0,0,?)`);
+    insert.run(to,startedBox.id,JSON.stringify(startedBox),0);
+    for (const [id, properties, archived] of [
+      ['different-store',{ catalogStore:'2' },0],
+      ['different-article',{ article:'OTHER-ARTICLE' },0],
+      ['archived',{},1],
+      ['eligible',{},0],
+      ['unknown-identity',{ rawUid:null },0],
+      ['assigned-roll',{ rolls:[{ id:'assigned' }] },0],
+      ['recorded-cut',{ cut:1 },0],
+    ]) {
+      insert.run(from,id,JSON.stringify({ ...original,id,rawUid:id,...properties }),archived);
+    }
+    db.prepare("INSERT INTO printing_receipts VALUES(?, ?, '[]', 'sqlite-import')").run(from,JSON.stringify({ position:original.rawUid }));
+  });
+  const filter = { market:'WB', store:'1', article:article.toLowerCase() };
+  const report = () => listPrintingSupplyGeometryCandidates({ dbFile,filter:{ ...filter,includeStarted:true } });
+  const snapshot = () => open(dbFile,db => db.prepare('SELECT * FROM printing_positions ORDER BY supply_id,row_id').all());
+  const before = snapshot();
+  assert.deepEqual(report().map(row => [row.rowId,row.supplyName,row.started,row.geometryEligible]).sort(),[
+    [original.id,request.shipmentName,true,false],
+    ['assigned-roll',request.shipmentName,true,false],
+    ['eligible',request.shipmentName,false,true],
+    ['recorded-cut',request.shipmentName,true,false],
+    [startedBox.id,boxTitle,true,false],
+    ['unknown-identity',request.shipmentName,false,false],
+  ].sort());
+  assert.deepEqual(snapshot(),before);
+  assert.deepEqual(listPrintingSupplyGeometryCandidates({ dbFile,filter }).map(row => row.rowId).sort(),[original.id,'eligible'].sort());
+  assert.throws(() => listPrintingSupplyGeometryCandidates({ dbFile,filter:{ includeStarted:true } }),/реквизиты/);
+  assert.throws(() => listPrintingSupplyGeometryCandidates({ dbFile,filter:{ ...filter,includeStarted:'yes' } }),/реквизиты/);
+  assert.equal(applyPrintingRoute({ dbFile,intent:request }).status,'source-work-exists');
+});
+
 test('moving an untouched stock row creates its counterpart, archives source, and survives subsequent stock sync',t => {
   const { dbFile, intent:request, sourceRow } = stockFixture(t);
   const { source:fromStock, target:toStock } = request;
