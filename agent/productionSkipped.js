@@ -9,7 +9,7 @@ export function validateSkippedCancellation(input) {
       !Array.isArray(input.lines) || !input.lines.length || input.lines.length > 500 ||
       input.lines.some(line => !line || Object.keys(line).sort().join(",") !== "article,quantity" ||
         typeof line.article !== "string" || !line.article.trim() || line.article.length > 120 ||
-        !Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > MAX_SUPPLY_QUANTITY) ||
+        !Number.isSafeInteger(line.quantity) || line.quantity < 0 || line.quantity > MAX_SUPPLY_QUANTITY) ||
       new Set(input.lines.map(lineKey)).size !== input.lines.length) {
     throw Object.assign(new Error("Подтвердите отмену выбранных пропущенных позиций."), {
       code: "production_skipped_invalid", status: 400,

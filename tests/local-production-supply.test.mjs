@@ -130,6 +130,27 @@ test("a manager can cancel only a still-skipped position without changing the sa
   assert.equal(outbound.length, calls);
 });
 
+test("a skipped line rounded down to zero can be cancelled by its saved quantity", async t => {
+  const { open, catalog } = setup(t);
+  catalog[0].rollMultiplicity = "18";
+  const input = { ...base, operationId: randomUUID(), name: "OZON Казань · округление до нуля" };
+  const { preview } = await body(await open("/api/roll-supplies/preview", input));
+  const article = input.lines[0].article;
+  const { operation: created } = await body(await open("/api/roll-supplies", {
+    ...input, previewId: preview.id, rollRounding: [{ article, direction: "down" }],
+  }));
+  assert.equal(created.rows, 1);
+  assert.deepEqual(created.skippedLines.map(({ article, quantity }) => ({ article, quantity })), [{ article, quantity: 0 }]);
+
+  const cancel = { action: "cancelSkipped", operationId: created.id, lines: [{ article, quantity: 0 }], explicitWriteApproval: true };
+  assert.equal((await body(await open("/api/roll-supplies", { ...cancel, lines: [{ article, quantity: -1 }] }), 400)).error,
+    "production_skipped_invalid");
+  const { operation } = await body(await open("/api/roll-supplies", cancel));
+  assert.equal(operation.rows, 1);
+  assert.deepEqual(operation.skippedLines, []);
+  assert.deepEqual((await body(await open("/api/roll-supplies", cancel))).operation, operation);
+});
+
 test("the normal supply and stock forms save unconfirmed layouts with the exact source and original plan", async t => {
   const { db, api, ownerRequest, signed, catalog } = setup(t);
   const layout = { DB: db, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
