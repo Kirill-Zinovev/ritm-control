@@ -1449,7 +1449,7 @@ function AppShell() {
                 )}
                 <div className="printing-department-tabs" role="group" aria-label="Участок печати">{[["all","Все участки"],["roll","Рулонная печать"],["box","Бокс"]].map(([id,label])=><button key={id} aria-pressed={printingDepartment===id} onClick={()=>setPrintingDepartment(id)}>{label}</button>)}</div>
                 <div hidden={printingDepartment==='box'}>
-                <h2 className="printing-roll-title"><Printer size={28}/> Рулонная и сезонная печать</h2>
+                <h2 className="printing-roll-title"><Printer size={28}/> Рулонная печать</h2>
                 <div className="metrics three">
                   {metric(
                     "Учтено за период",
