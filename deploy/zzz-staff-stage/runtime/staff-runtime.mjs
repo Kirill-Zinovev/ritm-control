@@ -22,7 +22,7 @@ const catalogRouteTickPath = "/api/printing-workspace-route-tick";
 const catalogRoutePreviewPath = "/api/catalog-route-review-internal";
 const layoutInternalPath = "/api/layout-workflow-internal";
 const layoutRoot = "\\\\ZZZ\\печать\\Бокс\\!НОВЫЙ FBO";
-const printingRoutePaths = new Set(["/route-probe", "/route-apply", "/route-receipt", "/route-cancel"]);
+const printingRoutePaths = new Set(["/route-probe", "/route-apply", "/route-receipt", "/route-cancel", "/route-geometry-candidates"]);
 const printingAreaPaths = new Map([
   ["/area-repair-probe", "inspectPrintingAreaRepair"],
   ["/area-repair-apply", "applyPrintingAreaRepair"],
@@ -1275,6 +1275,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
           if (typeof action !== "function") return new Response(null, { status: 503 });
           return Response.json(await action({ dbFile, target: value.target, dimensions: value.dimensions }));
         }
+        if (url.pathname === "/route-geometry-candidates") {
+          if (typeof printingRoute.listPrintingSupplyGeometryCandidates !== "function") return new Response(null, { status: 503 });
+          return Response.json({ ok: true, rows: printingRoute.listPrintingSupplyGeometryCandidates({ dbFile }) });
+        }
         if (url.pathname === "/route-probe") {
           return Response.json({ ok: true, source: printingRoute.inspectPrintingRouteSource({ dbFile, source: value.source }) });
         }
@@ -1298,6 +1302,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       RITM_LOCAL_ARKADY_KEY: arkadyKey,
       ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: layoutKey }),
       ...(printingRoute?.supportsStockRoutes === true && { RITM_LOCAL_STOCK_ROUTING: "true" }),
+      ...(typeof printingRoute?.listPrintingSupplyGeometryCandidates === "function" && { RITM_LOCAL_SUPPLY_SIZE_SYNC: "true" }),
       ...(layoutDesignerPinHash && { RITM_LAYOUT_DESIGNER_PIN_HASH: layoutDesignerPinHash }),
       ...(layoutApprovalRecipientNames && { RITM_LAYOUT_APPROVAL_RECIPIENT_NAMES: layoutApprovalRecipientNames }),
       ...(printingRoute && { RITM_LOCAL_PRINTING_ROUTE_KEY: catalogRouteKey, RITM_LOCAL_CATALOG_ROUTE_REVIEW_ACTIVE: "true" }),

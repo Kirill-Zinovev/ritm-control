@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { projectLocalCatalogRoutes, localSupplySizeKind } from "../worker/cloud/localCatalogRouteProjection.mjs";
+import { runLocalSupplySizes } from "../worker/cloud/localSupplySizes.mjs";
+import { CloudStore } from "../worker/cloud/store.js";
+import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
+import { LocalD1 } from "./helpers/d1-sqlite.mjs";
+
+const row = { supplyId: "RITM_LOCAL_D1_ROLL_PRINTING:10", rowId: "10::sample:5", rawUid: "sample",
+  supplyName: "WB магазин 1", department: "roll", market: "WB", article: "SAMPLE.A0001", plan: 18,
+  machine: "2-GO", extension: "CBI", catalogStore: "1", revision: 3, size: "22×16",
+  areaPerPiece: 0.0352, sheetsInProduct: 1 };
+
+function setup(t, overrides = {}) {
+  const db = new LocalD1();
+  t.after(() => db.close());
+  db.db.exec(cloudSchemaStatements().join(";\n"));
+  let now = Date.parse("2026-12-08T09:00:00.000Z");
+  const store = new CloudStore(db, { now: () => now });
+  const result = { scans: 0, intents: [], recovered: 0 };
+  const options = {
+    readCatalog: async (_bindings, market, articles, _fetcher, flags) => {
+      assert.equal(market, "WB");
+      assert.deepEqual(articles, [row.article]);
+      assert.equal(flags.includeSizeEdits, true);
+      const matching = { store: "1", article: row.article, machine: "2-GO", printExtension: "CBI",
+        size: "22x30", sheetsPerUnit: "5", sizeEditedAt: result.sizeEditedAt };
+      return [{ ...matching, ...overrides.catalog }, ...(overrides.duplicate ? [matching] : [])];
+    },
+    sendPrinting: async (_bindings, action, input) => {
+      if (action === "route-geometry-candidates") {
+        result.scans++;
+        return { rows: [result.savedRow ?? row] };
+      }
+      const { intent } = input;
+      if (action === "route-cancel") {
+        assert.deepEqual(intent, result.intents[0]);
+        result.recovered++;
+        return { result: { status: "already-applied", operationId: intent.operationId, targetRowId: row.rowId } };
+      }
+      assert.equal(action, "route-apply");
+      result.intents.push(intent);
+      if (overrides.started) return { result: { status: "source-work-exists", operationId: intent.operationId } };
+      result.savedRow = { ...row, size: intent.target.row.size, revision: row.revision + 1,
+        sheetsInProduct: intent.target.row.sheetsInProduct, areaPerPiece: intent.target.row.areaPerPiece };
+      if (overrides.loseResponse) throw new Error("reply lost");
+      return { result: { status: "applied", operationId: intent.operationId, targetRowId: row.rowId } };
+    },
+  };
+  return { store, result, tick: async () => {
+    now += 121_000;
+    return runLocalSupplySizes({}, store, options);
+  }, saveSize: (old = false) => {
+    result.sizeEditedAt = new Date(now + (old ? -1000 : 1000)).toISOString();
+  } };
+}
+
+test("a later exact size edit corrects the existing supply row and the Main area after a lost reply", async t => {
+  const { tick, saveSize, store, result } = setup(t, { loseResponse: true });
+  assert.equal(await tick(), 0);
+  saveSize(true);
+  assert.equal(await tick(), 0);
+  assert.deepEqual(result.intents, []);
+  saveSize();
+  await assert.rejects(tick(), /reply lost/);
+  assert.equal(await tick(), 1);
+  assert.equal(await tick(), 0);
+  const [intent] = result.intents;
+  assert.equal(result.intents.length, 1);
+  assert.equal(result.recovered, 1);
+  assert.equal(intent.geometryOnly, true);
+  assert.equal(intent.target.supplyId, row.supplyId);
+  assert.equal(intent.target.row.id, row.rowId);
+  assert.equal(intent.target.row.rawUid, row.rawUid);
+  assert.equal(intent.target.row.plan, 18);
+  assert.equal(intent.target.row.size, "22 × 30");
+  assert.equal(intent.target.row.sheetsInProduct, 5);
+  assert.ok(Math.abs(intent.target.row.areaPerPiece - 0.33) < 1e-9);
+  const source = { printingSupplyId: row.supplyId, printingPositionId: row.rowId, rawUid: row.rawUid,
+    article: row.article, quantity: row.plan, machine: row.machine, extension: row.extension, shop: row.catalogStore };
+  const scope = await store.localProductionScope();
+  const [projection] = projectLocalCatalogRoutes([source], scope.operations);
+  assert.deepEqual([projection.widthM, projection.heightM, projection.sheetsInProduct], [0.22, 0.3, 5]);
+  assert.ok(Math.abs(projection.plannedArea - 5.94) < 1e-9);
+  const different = { ...source, shop: "2" };
+  assert.deepEqual(projectLocalCatalogRoutes([different], scope.operations), [different]);
+});
+
+for (const [label, overrides] of [
+  ["a card in a different store", { catalog: { store: "2" } }],
+  ["a change to another machine", { catalog: { machine: "XEROX" } }],
+  ["ambiguous exact cards", { duplicate: true }],
+  ["a row with work started during the update", { started: true }],
+]) {
+  test(`keeps existing geometry for ${label}`, async t => {
+    const { tick, saveSize, store, result } = setup(t, overrides);
+    await tick();
+    saveSize();
+    assert.equal(await tick(), 0);
+    const scope = await store.localProductionScope();
+    assert.ok([...scope.operations.values()].every(item => item.kind !== localSupplySizeKind || item.value.status === "blocked"));
+    assert.equal(result.savedRow, undefined);
+  });
+}

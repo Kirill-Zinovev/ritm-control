@@ -7,6 +7,7 @@ import { localCatalogRouteKind, projectLocalCatalogRoutes } from "./localCatalog
 import { localProductionSource } from "./localProduction.js";
 import { followLayoutCatalogChanges } from "./localLayoutWorkflow.js";
 import { runLocalStockRoutes } from "./localStocks.js";
+import { runLocalSupplySizes } from "./localSupplySizes.mjs";
 
 const startKey = "localCatalogRouteStartedAt";
 const cursorKey = "localCatalogRouteCursor";
@@ -100,10 +101,12 @@ function heldForMove(hold, operation) {
 
 export async function runLocalCatalogRouteTick(bindings, store, options = {}) {
   const supplies = await runSupplyCatalogRoutes(bindings, store, options);
-  if (options.replay || bindings.RITM_LOCAL_STOCK_ROUTING !== "true") return supplies;
-  const stocks = await runLocalStockRoutes(bindings, store, { sendPrinting: printingRequest, ...options,
-    reviewOnly: bindings.RITM_LOCAL_CATALOG_ROUTE_REVIEW_ACTIVE === "true" });
-  return { ...supplies, stockApplied: stocks.applied };
+  if (options.replay || options.dryRun) return supplies;
+  const routeOptions = { sendPrinting: printingRequest, ...options };
+  const stocks = bindings.RITM_LOCAL_STOCK_ROUTING === "true" && await runLocalStockRoutes(bindings, store, {
+    ...routeOptions, reviewOnly: bindings.RITM_LOCAL_CATALOG_ROUTE_REVIEW_ACTIVE === "true" });
+  const sizes = bindings.RITM_LOCAL_SUPPLY_SIZE_SYNC === "true" && await runLocalSupplySizes(bindings, store, routeOptions);
+  return { ...supplies, ...(stocks && { stockApplied: stocks.applied }), ...(sizes !== false && { supplySizeApplied: sizes }) };
 }
 
 async function runSupplyCatalogRoutes(bindings, store, {
