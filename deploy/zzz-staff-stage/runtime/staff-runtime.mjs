@@ -28,6 +28,58 @@ const printingAreaPaths = new Map([
   ["/area-repair-probe", "inspectPrintingAreaRepair"],
   ["/area-repair-apply", "applyPrintingAreaRepair"],
 ]);
+function waitForCatalogSweep(sweep, signal, waitMs) {
+  return new Promise(resolve => {
+    const finish = ready => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      resolve(ready);
+    };
+    const cancel = () => finish(false);
+    const timer = setTimeout(cancel, waitMs);
+    if (signal?.aborted) return cancel();
+    signal?.addEventListener("abort", cancel, { once: true });
+    const ready = () => finish(true);
+    sweep.then(ready, ready);
+  });
+}
+
+// Keep periodic catalog reconciliation out of the signed Assembly snapshot read.
+// A manual route replay can call sync() itself and never joins this background gate.
+export function createCatalogFeedGate(waitMs = 5_000) {
+  let background, retry;
+  let readers = 0;
+  return {
+    schedule(task, scheduleAgain) {
+      if (background) return;
+      if (readers) {
+        retry = scheduleAgain;
+        return;
+      }
+      const work = Promise.resolve().then(task);
+      background = work;
+      const settled = () => { background = undefined; };
+      work.then(settled, settled);
+      return work;
+    },
+    async read(signal, task, defer) {
+      readers++;
+      try {
+        if (signal?.aborted) return defer();
+        if (background && !await waitForCatalogSweep(background, signal, waitMs)) return defer();
+        return signal?.aborted ? defer() : await task();
+      } finally {
+        readers--;
+        if (!readers && retry) {
+          const scheduleAgain = retry;
+          retry = undefined;
+          scheduleAgain();
+        }
+      }
+    },
+  };
+}
+
 const bitrixOrigin = "https://kaleidoskop.bitrix24.ru";
 const bitrixMethods = new Set([
   "imbot.chat.user.list", "imbot.message.add", "imbot.v2.File.upload",
@@ -630,6 +682,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const denied = { main: 0, printing: 0, assembly: 0 };
   let printingDb, assemblyDb, media, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
   let catalogRevision = Date.now();
+  const catalogFeedGate = createCatalogFeedGate();
   let assemblyFeedFailure;
   let catalogRouteFailure;
   function start(app, folder, module, dbSettings, config) {
@@ -851,7 +904,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     if (from === "assembly" && url.origin === mainOrigin && route === "POST /api/assembly-v2/events")
       return asLocal(await fetchWorker("main", req));
     if (from === "assembly" && url.href === mainOrigin + assemblyFeed && req.method === "GET")
-      return officeAssemblyFeed(req);
+      return catalogFeedGate.read(req.signal, () => officeAssemblyFeed(req), () => new LocalResponse(JSON.stringify({
+        ok: false, error: "assembly_v2_source_busy",
+        message: "РИТМ заканчивает фоновую сверку справочника. Сборка повторит чтение поставок.",
+      }), { status: 409, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } }));
     const bitrix = await forwardStaffBitrixRequest(from, req);
     if (bitrix) return asLocal(bitrix);
     denied[from]++;
@@ -1116,20 +1172,24 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
 
   function scheduleCatalogRouting() {
     if (closed || catalogRouteRunning || !printingRoute) return;
-    const work = requestCatalogRouting().then(async response => {
-      await response.arrayBuffer();
-      if (response.status === 409) return;
-      if (!response.ok) throw new Error("HTTP " + response.status);
-      catalogRouteFailure = undefined;
-    }).catch(error => {
-      const failure = /^HTTP \d{3}$/.test(error?.message) ? error.message : "нет ответа";
-      if (failure !== catalogRouteFailure) {
-        catalogRouteFailure = failure;
-        console.warn("Автоперенос заданий Печати: " + failure + ". Проверка повторится автоматически.");
+    const work = catalogFeedGate.schedule(async () => {
+      try {
+        const response = await requestCatalogRouting();
+        await response.arrayBuffer();
+        if (response.status === 409) return;
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        catalogRouteFailure = undefined;
+      } catch (error) {
+        const failure = /^HTTP \d{3}$/.test(error?.message) ? error.message : "нет ответа";
+        if (failure !== catalogRouteFailure) {
+          catalogRouteFailure = failure;
+          console.warn("Автоперенос заданий Печати: " + failure + ". Проверка повторится автоматически.");
+        }
       }
-    })
-      .finally(() => { if (catalogRouteRunning === work) catalogRouteRunning = undefined; });
+    }, scheduleCatalogRouting);
+    if (!work) return;
     catalogRouteRunning = work;
+    void work.finally(() => { if (catalogRouteRunning === work) catalogRouteRunning = undefined; });
   }
 
   async function replayCatalogRoute(replay) {
