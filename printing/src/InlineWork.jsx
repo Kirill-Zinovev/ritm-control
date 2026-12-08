@@ -224,7 +224,8 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
         <div className="work-fields">
           <label>Название рулона<input required maxLength={60} placeholder="д17" value={draft.name ?? ''}
             onChange={event => setDraft({...draft,name:event.target.value})}/></label>
-          <label>Штук на рулон<input required type="number" min="1" max={unassigned} step="1" value={draft.quantity ?? ''}
+          <label>Штук на рулон<input type="number" min="1" max={unassigned} step="1"
+            placeholder={unassigned ? String(unassigned) : undefined} value={draft.quantity ?? ''}
             onChange={event => setDraft({...draft,quantity:event.target.value})}/></label>
           <button className="primary" type="submit" disabled={blocked}>{working ? 'Добавить рулон' : 'Добавить локально'}</button>
         </div>
