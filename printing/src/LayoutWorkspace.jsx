@@ -591,7 +591,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const registering = registrationOptions !== null && data?.canRegisterApproved !== false;
   const canRegister = data?.canRegisterApproved === true;
   const chooseHandoff = tab === 'designer' && data?.role === 'designer';
-  const chooseDisable = view === 'catalog' && data?.canEditApproved === true && availability !== 'disabled';
+  const canEditApproved = data?.role === 'reviewer' && data.canEditApproved === true;
+  const chooseDisable = view === 'catalog' && canEditApproved && availability !== 'disabled';
   const candidates = chooseHandoff ? visible : chooseDisable ? matching.filter(row => row.status === 'approved' && row.disabled !== true) : empty;
   const batchRows = candidates.filter(row => batchKeys.has(keyFor(row)));
 
@@ -950,7 +951,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={snapshot.photoRevision}
             batchActive={chooseHandoff && batchRows.length > 0} fileExtension={fileExtensions.get(revisionKey(current)) || ''}
             onFileExtension={value => setFileExtensions(previous => new Map(previous).set(revisionKey(current),value))}
-            canEditApproved={data.canEditApproved === true}
+            canEditApproved={canEditApproved}
             canDeleteLayout={data.canReview === true && data.canDeleteLayout === true}/>
         </fieldset>}
         </>}
