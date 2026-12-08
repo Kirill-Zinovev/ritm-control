@@ -129,7 +129,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const [drafts, setDrafts] = useState({});
   const [employee, setEmployee] = useState('');
   const [boxMode, setBoxMode] = useState('take');
-  const [boxOperation, setBoxOperation] = useState('cut');
+  const [boxOperation, setBoxOperation] = useState('print');
   const [boxArticleOrder, setBoxArticleOrder] = useState(savedBoxArticleOrder);
   const [batchView, setBatchView] = useState(true);
   const [allocate, setAllocate] = useState(false);
@@ -453,6 +453,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       setDetailOpen(false);
     }
     setEmployee('');
+    if (mode === 'work') setBoxOperation('print');
     setBoxMode(mode);
     queuePane.current?.scrollTo(0,0);
   }
