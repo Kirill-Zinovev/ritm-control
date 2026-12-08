@@ -1202,7 +1202,7 @@ test('catalog upgrade refreshes sizes and keeps the existing market and store sc
   assert.deepEqual(result.value.rows.map(({id,size})=>[id,size]),[['b','40х60 мм'],['c',undefined]]);
 });
 
-test('a stock row displays the saved size until it needs a catalog fallback', async t=>{
+test('stock and reconciled supply sizes take precedence over a stale catalog card', async t=>{
   const h=host(t);
   await transferPrinting(snapshot(true),h.admin);
   const {cookie}=await h.login('roll');
@@ -1215,6 +1215,8 @@ test('a stock row displays the saved size until it needs a catalog fallback', as
   assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100 × 30'],['c','60x30']]);
   h.sql.prepare("UPDATE printing_supplies SET kind='supply',stock_destination=NULL WHERE id=?").run(rollSupply);
   assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100x20'],['c','60x30']]);
+  h.sql.prepare("UPDATE printing_positions SET payload=json_set(payload,'$.supplyGeometryFromCatalog',json('true')) WHERE row_id='b'").run();
+  assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100 × 30'],['c','60x30']]);
 });
 
 test('catalog retry remains pending during backoff and resumes after a temporary upstream error', async t=>{

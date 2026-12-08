@@ -10,6 +10,8 @@ const stockBatch = /^(ritm-stock-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):([
 const stockTitles = { warehouse: 'Запасы склад', urgent: 'Срочные 2 этаж' };
 const articleKey = value => String(value ?? '').trim().normalize('NFC').toUpperCase()
   .replace(/\(OZ\)$/iu, '').trim();
+const supplyArticleKey = (value, market) => market === 'OZON' ? articleKey(value)
+  : String(value ?? '').trim().normalize('NFC').toUpperCase();
 const titleKey = value => String(value ?? '').trim().normalize('NFC').toLocaleLowerCase('ru').replace(/\s+/gu, ' ');
 const empty = value => value == null || value === 0;
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
@@ -45,7 +47,7 @@ function prepareStock({ shipmentName, market, source, target, destination, geome
   return { destination, uid, batch: Boolean(batch), createdAt, sortOrder };
 }
 
-function stockGeometry(source, row) {
+function routeGeometry(source, row) {
   const store = stockStore(source.catalogStore);
   const size = typeof row.size === 'string' ? row.size.trim() : '';
   const [width, height] = size.length <= 160 ? sizeInMeters(size) : [];
@@ -60,7 +62,7 @@ function stockGeometry(source, row) {
       !sameMeasurement(areaPerPiece, planArea / source.plan) ||
       row.article !== source.article || row.plan !== source.plan || typeof row.extension !== 'string' ||
       formatKey(row.machine) !== formatKey(source.machine) || formatKey(row.extension) !== formatKey(source.extension)) {
-    throw new Error('Не подтверждены размер, площадь или реквизиты задания запасов.');
+    throw new Error('Не подтверждены размер, площадь или реквизиты задания Печати.');
   }
   return { store, size, areaPerPiece, unitArea, sheetsInProduct:row.sheetsInProduct ?? null };
 }
@@ -71,22 +73,27 @@ function prepare(intent) {
   const sameList = source?.supplyId === target?.supplyId;
   const reviewed = positiveInt(reviewedPlan) && reviewedPlan === row?.plan;
   const updateStock = sameList && kind === 'stock';
+  const updateSupplyGeometry = geometryOnly && kind === 'supply' && sameList && source?.department === 'roll';
   if (!row || !uuid.test(operationId || '') || typeof shipmentName !== 'string' || !titleKey(shipmentName) ||
       !['OZON', 'WB'].includes(market) || !['supply', 'stock'].includes(kind) ||
-      typeof geometryOnly !== 'boolean' || (geometryOnly && (!updateStock || reviewedPlan !== undefined)) ||
+      typeof geometryOnly !== 'boolean' || (geometryOnly && ((!updateStock && !updateSupplyGeometry) || reviewedPlan !== undefined)) ||
       !departments.has(source?.department) || !departments.has(target?.department) ||
       (source.department === target.department) !== sameList || (sameList && !reviewed && !geometryOnly) ||
       !supplyId.test(source.supplyId || '') || !supplyId.test(target.supplyId || '') ||
       !source.rowId || source.rowId.length > 240 || typeof source.machine !== 'string' ||
       typeof source.extension !== 'string' || !Number.isSafeInteger(source.expectedRevision) || source.expectedRevision < 0 ||
       !articleKey(source.article) || !positiveInt(source.plan) || (!reviewed && row?.plan !== source.plan) ||
-      (reviewedPlan !== undefined && !reviewed) || (sameList && !updateStock && row.id === source.rowId) ||
+      (reviewedPlan !== undefined && !reviewed) || (sameList && !updateStock && !updateSupplyGeometry && row.id === source.rowId) ||
       articleKey(row.article) !== articleKey(source.article) || typeof row.rawUid !== 'string' || !row.rawUid.trim() ||
       !row.machine?.trim() || (target.department === 'roll' && !row.extension?.trim())) {
     throw new Error('Не подтверждены реквизиты переноса задания Печати.');
   }
+  if (updateSupplyGeometry && (row.id !== source.rowId || !validUid(source.rawUid) ||
+      row.rawUid !== source.rawUid || !positiveInt(row.sheetsInProduct))) {
+    throw new Error('Не подтверждены реквизиты обновления размера поставки.');
+  }
   const stock = kind === 'stock' ? prepareStock(intent) : null;
-  const geometry = geometryOnly ? stockGeometry(source, row) : null;
+  const geometry = geometryOnly ? routeGeometry(source, row) : null;
   const xerox = !geometry && target.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim());
   if (xerox && (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
     throw new Error('Для задания Xerox нужны подтверждённые листы на изделие и кратность.');
@@ -97,7 +104,7 @@ function prepare(intent) {
   if (reviewed && target.department === 'roll' && (!positiveInt(row.multiplicity) || row.plan % row.multiplicity !== 0)) {
     throw new Error('Количество не соответствует кратности рулонной печати.');
   }
-  const normalized = geometry ? { id:source.rowId, rawUid:stock.uid } :
+  const normalized = geometry ? { id:source.rowId, rawUid:stock?.uid ?? source.rawUid } :
     normalizedRow({ ...row, ...(updateStock && { id: source.rowId }), printed: 0, cut: 0, taken: 0,
       rolls: target.department === 'roll' ? [] : undefined }, { id: target.supplyId }, target.department);
   const fingerprint = createHash('sha256').update(JSON.stringify([
@@ -105,7 +112,7 @@ function prepare(intent) {
     source.expectedRevision, source.machine, source.extension, target.supplyId, target.department, normalized,
     ...(stock ? [kind, stock.destination, stock.createdAt, stock.sortOrder] : []),
     ...(reviewed ? [reviewedPlan] : []),
-    ...(geometry ? ['stock-geometry-v1', geometry] : []),
+    ...(geometry ? [stock ? 'stock-geometry-v1' : 'supply-geometry-v1', geometry] : []),
   ])).digest('hex');
   return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock, sameList, updateStock, geometry };
 }
@@ -137,6 +144,50 @@ function hasProductionWork(db, source, old, row) {
     (row.rolls != null && (!Array.isArray(row.rolls) || row.rolls.length > 0)) || hasJournalWork(db, source);
 }
 
+function supplyGeometryFields(position, row) {
+  const catalogStore = stockStore(row.catalogStore);
+  if (!catalogStore || catalogStore !== observedStore(row) || !validUid(row.rawUid) ||
+      row.id !== position.row_id || row.plan !== position.plan || !positiveInt(position.plan) ||
+      !validUid(row.article) || !validUid(row.machine) || !validUid(row.extension) ||
+      position.printed !== 0 || position.cut !== 0 || row.printed !== 0 || row.cut !== 0 ||
+      !empty(row.taken) || !Array.isArray(row.rolls) || row.rolls.length !== 0) return null;
+  return {
+    rawUid:row.rawUid, catalogStore, size:typeof row.size === 'string' ? row.size : '',
+    sheetsInProduct:positiveInt(row.sheetsInProduct) ? row.sheetsInProduct : null,
+    areaPerPiece:positive(row.areaPerPiece) ? row.areaPerPiece : null,
+  };
+}
+
+function activeRollSupply(supply) {
+  return supply?.kind === 'supply' && supply.department === 'roll' && supply.status === 'open' &&
+    supply.retired === 0 && ['WB', 'OZON'].includes(supply.market);
+}
+
+export function listPrintingSupplyGeometryCandidates({ dbFile }) {
+  return routeTransaction(dbFile, true, db => {
+    const limit = 4000;
+    const positions = db.prepare(`SELECT p.supply_id, p.row_id, p.plan, p.revision, p.printed, p.cut, p.payload,
+      s.name, s.market FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
+      WHERE s.kind='supply' AND s.department='roll' AND s.status='open' AND s.retired=0 AND s.market IN ('WB','OZON')
+      AND p.stock_archived=0 AND p.printed=0 AND p.cut=0 AND p.plan>0
+      AND json_extract(p.payload,'$.catalogStore') IN ('1','2')
+      AND json_extract(p.payload,'$.printed')=0 AND json_extract(p.payload,'$.cut')=0
+      AND coalesce(json_extract(p.payload,'$.taken'),0)=0
+      AND json_type(p.payload,'$.rolls')='array' AND json_array_length(p.payload,'$.rolls')=0
+      LIMIT ?`).all(limit + 1);
+    if (positions.length > limit) throw new Error('Слишком много заданий для сверки размеров.');
+    return positions.flatMap(position => {
+      const row = JSON.parse(position.payload);
+      const fields = supplyGeometryFields(position, row);
+      return fields ? [{
+        ...fields, supplyId:position.supply_id, rowId:position.row_id, supplyName:position.name,
+        market:position.market, department:'roll', article:row.article, plan:position.plan, machine:row.machine,
+        extension:row.extension, revision:position.revision,
+      }] : [];
+    });
+  });
+}
+
 export function inspectPrintingRouteSource({ dbFile, source }) {
   if (!supplyId.test(source?.supplyId || '') || typeof source.rowId !== 'string' || source.rowId.length > 240) {
     throw new Error('Не подтверждён исходный идентификатор задания.');
@@ -149,15 +200,21 @@ export function inspectPrintingRouteSource({ dbFile, source }) {
     const row = JSON.parse(stored.payload);
     const supply = db.prepare('SELECT * FROM printing_supplies WHERE id=?').get(source.supplyId);
     if (source.kind === 'stock' && (supply?.kind !== 'stock' || supply.retired !== 0 || supply.status !== 'open')) return null;
+    if (source.kind === 'supply' && !activeRollSupply(supply)) return null;
     const stock = supply?.kind === 'stock' ? { kind:'stock', destination:supply.stock_destination, listName:supply.name,
       createdAt:supply.stock_created_at ?? null, sortOrder:supply.sort_order, rawUid:row.rawUid || row.id,
       stockGeometrySupported:true, catalogStore:stockStore(row.catalogStore),
       size:typeof row.size === 'string' ? row.size : '', sheetsInProduct:row.sheetsInProduct ?? null,
       areaPerPiece:positive(row.areaPerPiece) ? row.areaPerPiece : null } : null;
-    const work = hasProductionWork(db,{ ...source, article:row.article, rawUid:stock?.rawUid },stored,row);
+    const supplyFields = source.kind === 'supply' ? supplyGeometryFields(stored, row) : null;
+    const supplyGeometry = supplyFields ? {
+      ...supplyFields, kind:'supply', supplyGeometrySupported:true, market:supply.market, department:'roll',
+    } : null;
+    if (source.kind === 'supply' && !supplyGeometry) return null;
+    const work = hasProductionWork(db,{ ...source, article:row.article, rawUid:stock?.rawUid ?? supplyGeometry?.rawUid },stored,row);
     db.exec('COMMIT');
     return { article:row.article, plan:stored.plan, machine:row.machine, extension:row.extension ?? '',
-      expectedRevision:stored.revision, hasWork:work, ...stock };
+      expectedRevision:stored.revision, hasWork:work, ...stock, ...supplyGeometry };
   } finally { db.close(); }
 }
 
@@ -353,10 +410,20 @@ function checkQueue(db, change) {
     return { status:'source-work-exists' };
   }
   if (geometry) {
-    const sheets = row.sheetsInProduct;
+    const sheets = stock ? row.sheetsInProduct : geometry.sheetsInProduct;
     if (stockStore(row.catalogStore) !== geometry.store || observedStore(row) !== geometry.store ||
         !positiveInt(sheets) || (geometry.sheetsInProduct !== null && geometry.sheetsInProduct !== sheets) ||
         !sameMeasurement(geometry.areaPerPiece, geometry.unitArea * sheets)) return { status:'source-changed' };
+    if (!stock) {
+      if (!supplyGeometryFields(old, row) || row.rawUid !== source.rawUid || row.article !== source.article)
+        return { status:'source-changed' };
+      const peers = db.prepare(`SELECT payload FROM printing_positions
+        WHERE supply_id=? AND row_id<>? AND stock_archived=0`).all(source.supplyId, source.rowId);
+      if (peers.some(({ payload }) => {
+        const peer = JSON.parse(payload);
+        return peer.rawUid === source.rawUid || supplyArticleKey(peer.article, market) === supplyArticleKey(row.article, market);
+      })) return { status:'counterpart-article-exists' };
+    }
     return { status:'ready', old, row };
   }
   const destination = db.prepare('SELECT row_id,payload FROM printing_positions WHERE supply_id=?').all(target.supplyId);
@@ -400,7 +467,9 @@ export function applyPrintingRoute({ dbFile, intent }) {
     let updated;
     if (geometry) {
       const { size, areaPerPiece } = geometry;
-      const payload = JSON.stringify({ ...checked.row, size, areaPerPiece });
+      const [widthM, heightM] = sizeInMeters(size);
+      const payload = JSON.stringify({ ...checked.row, size, areaPerPiece,
+        ...(!stock && { widthM, heightM, sheetsInProduct:geometry.sheetsInProduct, supplyGeometryFromCatalog:true }) });
       updated = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1 ${sourceWhere}`)
         .run(payload,...sourceArgs);
     } else {
