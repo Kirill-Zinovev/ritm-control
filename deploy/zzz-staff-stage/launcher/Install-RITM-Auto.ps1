@@ -50,7 +50,7 @@ function Get-FixedPackage([string]$Source) {
     }
     if ($path -notmatch '^\\\\(?<server>[^\\]+)\\(?<share>[^\\]+)\\(?<tail>.+)$') { return }
     if ($Matches.server -ine 'ZZZ' -or $Matches.share -ine 'проекты' -or
-        $Matches.tail -ine 'RITM\check-local-20261130\staff') { return }
+        $Matches.tail -inotin @('не трогать\RITM\check-local-20261130\staff', 'RITM\check-local-20261130\staff')) { return }
     try {
         $localShare = @(Get-SmbShare -Name $Matches.share -ErrorAction Stop | Where-Object Name -EQ $Matches.share)
         if ($localShare.Count -ne 1) { return }

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { createHmac, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 import { hostname, networkInterfaces } from "node:os";
@@ -13,7 +13,10 @@ import { staffHandler, versionedClientAssets } from "./proxy.mjs";
 const stageIp = "192.168.0.35";
 const ports = { main: 8671, assembly: 8672, printing: 8673 };
 const names = { main: "Главный РИТМ", assembly: "РИТМ Сборка", printing: "РИТМ Печать" };
-const receiptFolder = String.raw`\\Zzz\проекты\RITM\check-local-20261130\staff`;
+const receiptFolders = [
+  String.raw`\\Zzz\проекты\не трогать\RITM\check-local-20261130\staff`,
+  String.raw`\\Zzz\проекты\RITM\check-local-20261130\staff`,
+];
 
 async function json(file) {
   return JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
@@ -136,11 +139,22 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assem
   const save = async dir => {
     const temp = path.join(dir,".staff-status-" + randomUUID() + ".tmp");
     await writeFile(temp,data,{flag:"wx"});
-    await rename(temp,path.join(dir,file));
+    try { await rename(temp,path.join(dir,file)); }
+    catch (error) {
+      await unlink(temp).catch(() => {});
+      throw error;
+    }
   };
   await save(stageRoot);
-  try { await save(receiptFolder); }
-  catch { console.log("Отчёт запуска сохранён в закрытой папке стенда. Общая папка для отчёта недоступна."); }
+  let mirrored = false;
+  for (const folder of receiptFolders) {
+    try {
+      await save(folder);
+      mirrored = true;
+      break;
+    } catch { /* The other recognized package path may still be in use. */ }
+  }
+  if (!mirrored) console.log("Отчёт запуска сохранён в закрытой папке стенда. Общая папка для отчёта недоступна.");
   if (!started.checks.assemblyFeed || !started.checks.assemblyWorkDelivery || !started.checks.boxFeed || !started.checks.rollFeed) {
     console.log("Один из обменов ещё не подтверждён. Подробности есть в отчёте запуска.");
   }

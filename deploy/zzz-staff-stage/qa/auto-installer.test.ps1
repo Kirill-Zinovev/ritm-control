@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $launcher = Join-Path ([IO.Path]::GetDirectoryName($PSScriptRoot)) 'launcher'
 $install = Join-Path $launcher 'Install-RITM-Auto.ps1'
@@ -47,6 +47,20 @@ try {
     $sourceManifest = Join-Path $from 'staff-release.json'
     [IO.File]::WriteAllText($sourceManifest, ($manifest | ConvertTo-Json -Depth 6),$utf8)
     if ((Get-FixedPackage $from) -ne $from) { throw 'Fixed volume package path was not recognized.' }
+    & {
+        function Get-SmbShare([string]$Name) { [pscustomobject]@{ Name=$Name; Path=$root } }
+        function Get-FileDigest([string]$Path) { Get-BytesDigest ($utf8.GetBytes('verified package')) }
+        $tails = @('RITM\check-local-20261130\staff','не трогать\RITM\check-local-20261130\staff')
+        foreach ($tail in $tails) {
+            $share = '\\ZZZ\Проекты\' + $tail
+            if ((Get-FixedPackage $share) -ine (Join-Path $root $tail)) {
+                throw 'Expected RITM share path was not mapped to the fixed disk.'
+            }
+        }
+        if (Get-FixedPackage '\\ZZZ\Проекты\другая папка\RITM\check-local-20261130\staff') {
+            throw 'Unexpected RITM share path was accepted.'
+        }
+    }
     Copy-AutoPackage $from $into
     Copy-AutoPackage $from $into
     foreach ($entry in $files) {
