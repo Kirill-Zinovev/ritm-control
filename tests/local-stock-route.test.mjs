@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { assemblyV2Origin } from "../worker/cloud/assemblyV2Transport.js";
 import { CloudStore } from "../worker/cloud/store.js";
+import { createLocalCatalogGeometryReport } from "../worker/cloud/localCatalogGeometryReport.mjs";
 import {
   createLocalStocks, previewLocalStocks, readLocalStockLists, runLocalStockRoutes,
 } from "../worker/cloud/localStocks.js";
@@ -55,10 +56,11 @@ async function setup(t, overrides = {}) {
     supplyId: source.id, rowId, rawUid, article, plan,
     department: "roll", printed: 0, cut: 0, taken: 0,
   };
-  const state = { writes: 0, recovered: 0, intent: null, sizeEditedAt: new Date(now - 1000).toISOString() };
+  const state = { writes: 0, recovered: 0, positionRequests: 0, intent: null, sizeEditedAt: new Date(now - 1000).toISOString() };
   env.RITM_LOCAL_PRINTING_STATE = { async fetch(input) {
     const url = new URL(typeof input === "string" ? input : input.url);
     assert.equal(url.pathname, "/positions");
+    state.positionRequests++;
     const position = state.intent ? {
       ...rollPosition, supplyId: state.intent.target.supplyId, department: state.intent.target.department,
       rowId: state.intent.target.supplyId === source.id ? rowId : state.intent.target.row.id,
@@ -77,9 +79,11 @@ async function setup(t, overrides = {}) {
     },
     sendPrinting: async (_bindings, path, input) => {
       if (path === "route-probe") {
-        assert.deepEqual(input.source, { supplyId: source.id, rowId, kind: "stock" });
+        assert.deepEqual(input.source, overrides.immediate ? { supplyId: source.id, rawUid, kind: "stock" }
+          : { supplyId: source.id, rowId, kind: "stock" });
+        if (overrides.missing) return { source: null };
         return { source: {
-          ...rollPosition, machine: "2-GO", extension: "CBI",
+          ...rollPosition, machine: "2-GO", extension: "CBI", listName: source.name,
           expectedRevision: overrides.sourceRevision ?? 7, hasWork: overrides.hasWork ?? false,
           ...(overrides.geometry && { stockGeometrySupported: true, catalogStore: "1" }),
         } };
@@ -126,7 +130,10 @@ async function setup(t, overrides = {}) {
     });
   });
   const saveSize = () => { state.sizeEditedAt = new Date(now + 1000).toISOString(); };
-  return { tick, readBatch, source, rawUid, state, saveReview, saveSize };
+  const immediate = report => runLocalStockRoutes(env, store, {
+    ...options, report, reviewOnly: true, catalogCard: { ...sourceCatalog, size: "100х30", market: "OZON", editRevision: 1 },
+  });
+  return { tick, readBatch, source, rawUid, rowId, state, saveReview, saveSize, immediate };
 }
 
 test("reviewed rollover applies the selected quantity once using the live catalog of the exact shop", async t => {
@@ -237,6 +244,22 @@ test("a new exact catalog size corrects an untouched stock row and preserves its
   assert.deepEqual(updated.archivedUids, []);
   assert.equal(await readBatch("box"), undefined);
 });
+
+for (const [outcome, flags, reason] of [
+  ["updated", {}, undefined], ["started", { hasWork: true }, "work-exists"], ["missing", { missing: true }, undefined],
+]) {
+  test(`an immediate catalog check reports stock ${outcome} using an exact row probe`, async t => {
+    const { source, rowId, state, immediate } = await setup(t, {
+      ...flags, immediate: true, geometry: true, actualRowId: "imported-print-row",
+    });
+    const report = createLocalCatalogGeometryReport();
+    assert.deepEqual(await immediate(report), { applied: outcome === "updated" ? 1 : 0 });
+    assert.equal(state.positionRequests, 0, "an exact catalog save does not read all positions");
+    assert.deepEqual(report.finish(), outcome === "missing" ? { jobs: [], updated: 0, started: 0, blocked: 0, complete: false }
+      : { jobs: [{ kind: "stock", supplyId: source.id, rowId, department: "roll", title: source.name, outcome, article, ...(reason && { reason }) }],
+        updated: Number(outcome === "updated"), started: Number(outcome === "started"), blocked: 0 });
+  });
+}
 
 for (const [label, overrides] of [
   ["work has started", { hasWork: true }],

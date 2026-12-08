@@ -3,6 +3,7 @@ import test from "node:test";
 import { projectLocalCatalogRoutes, localSupplySizeKind } from "../worker/cloud/localCatalogRouteProjection.mjs";
 import { syncLocalCatalogGeometry } from "../worker/cloud/localCatalogRouteTick.mjs";
 import { runLocalSupplySizes } from "../worker/cloud/localSupplySizes.mjs";
+import { createLocalCatalogGeometryReport } from "../worker/cloud/localCatalogGeometryReport.mjs";
 import { CloudStore } from "../worker/cloud/store.js";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
@@ -104,15 +105,19 @@ for (const [label, overrides] of [
   });
 }
 
-test("a confirmed saved card immediately sends the same dimensions to each exact Box and Roll line", async t => {
+test("a confirmed saved card reports actual updates and guards for exact Box and Roll lines", async t => {
   const { store } = setup(t);
   const scope = { market: "OZON", store: "1", article: "SAMPLE.A0001(OZ)", size: "22x30",
     sheetsPerUnit: "5", machine: "2-GO", printExtension: "CBI", editRevision: 4 };
   const box = { ...row, market: "OZON", department: "box", article: "SAMPLE.A0001",
-    supplyId: "RITM_LOCAL_D1_BOX_PRINTING:11", rowId: "11::box:5", rawUid: "box" };
-  const roll = { ...row, market: "OZON", article: "SAMPLE.A0001(OZ)" };
+    supplyId: "RITM_LOCAL_D1_BOX_PRINTING:11", rowId: "11::box:5", rawUid: "box", started: false, geometryEligible: true };
+  const roll = { ...row, market: "OZON", article: "SAMPLE.A0001(OZ)", started: false, geometryEligible: true };
   const foreign = { ...roll, rowId: "12::foreign:5", catalogStore: "2" };
-  const positions = [box, roll, foreign];
+  const started = { ...roll, rowId: "10::started:6", started: true, geometryEligible: false };
+  const blocked = { ...roll, rowId: "10::blocked:7", geometryEligible: false };
+  const conflict = { ...box, rowId: "11::locked:6", rawUid: "locked" };
+  const unaffected = { ...roll, rowId: "10::unchanged:8", size: "22×30", sheetsInProduct: 5, areaPerPiece: 0.33 };
+  const positions = [box, roll, foreign, started, blocked, conflict, unaffected];
   const mutations = [];
   let reads = 0;
   const readCatalog = async (_bindings, market, requested) => {
@@ -123,23 +128,34 @@ test("a confirmed saved card immediately sends the same dimensions to each exact
   };
   const sendPrinting = async (_bindings, action, input) => {
     if (action === "route-geometry-candidates") {
-      assert.deepEqual(input.filter, { market: "OZON", store: "1", article: scope.article });
+      assert.deepEqual(input.filter, { market: "OZON", store: "1", article: scope.article, includeStarted: true });
       return { rows: positions };
     }
     assert.equal(action, "route-apply");
     mutations.push(input.intent);
+    if (input.intent.source.rowId === conflict.rowId)
+      return { result: { status: "geometry-plan-incompatible", operationId: input.intent.operationId } };
     return { result: { status: "applied", operationId: input.intent.operationId, targetRowId: input.intent.source.rowId } };
   };
-  assert.deepEqual(await syncLocalCatalogGeometry({}, store, scope, { sendPrinting, readCatalog }),
-    { ok: true, status: "applied", suppliesUpdated: 2, stockUpdated: 0 });
+  const receipt = await syncLocalCatalogGeometry({}, store, scope, { sendPrinting, readCatalog });
+  const { jobs, ...totals } = receipt.report;
+  assert.deepEqual({ ...receipt, report: totals },
+    { ok: true, status: "applied", suppliesUpdated: 2, stockUpdated: 0, report: { updated: 2, started: 1, blocked: 2 } });
+  assert.deepEqual(jobs, [
+    { kind: "supply", supplyId: box.supplyId, rowId: box.rowId, title: box.supplyName, department: "box", outcome: "updated", article: box.article },
+    { kind: "supply", supplyId: roll.supplyId, rowId: roll.rowId, title: roll.supplyName, department: "roll", outcome: "updated", article: roll.article },
+    { kind: "supply", supplyId: started.supplyId, rowId: started.rowId, title: started.supplyName, department: "roll", outcome: "started", reason: "work-exists", article: started.article },
+    { kind: "supply", supplyId: blocked.supplyId, rowId: blocked.rowId, title: blocked.supplyName, department: "roll", outcome: "blocked", reason: "position-unconfirmed", article: blocked.article },
+    { kind: "supply", supplyId: conflict.supplyId, rowId: conflict.rowId, title: conflict.supplyName, department: "box", outcome: "blocked", reason: "plan-incompatible", article: conflict.article },
+  ]);
   assert.equal(reads, 1);
   assert.deepEqual(mutations.map(({ target }) => [target.department, target.row.id, target.row.plan, target.row.sheetsInProduct]),
-    [["box", box.rowId, 18, 5], ["roll", roll.rowId, 18, 5]]);
+    [["box", box.rowId, 18, 5], ["roll", roll.rowId, 18, 5], ["box", conflict.rowId, 18, 5]]);
   assert.ok(mutations.every(intent => intent.target.row.size === "22 × 30"));
   assert.deepEqual(await syncLocalCatalogGeometry({}, store, { ...scope, editRevision: 3 }, { sendPrinting, readCatalog }),
     { ok: true, status: "superseded" });
   assert.equal(await runLocalSupplySizes({}, store, { sendPrinting, catalogCard: { ...scope, editRevision: 3 } }), 0);
-  assert.equal(mutations.length, 2);
+  assert.equal(mutations.length, 3);
 });
 
 test("periodic fallback keeps exact OZON aliases distinct in the same batch", async t => {
@@ -164,4 +180,16 @@ test("periodic fallback keeps exact OZON aliases distinct in the same batch", as
     },
   });
   assert.deepEqual(seen, [base.article, suffixed.article]);
+});
+
+test("the receipt keeps exact counters for a bounded list and marks timed-out checks as partial", () => {
+  const report = createLocalCatalogGeometryReport(0);
+  assert.equal(report.hasTime(), false);
+  const job = { supplyId: row.supplyId, title: row.supplyName, department: row.department };
+  for (let index = 0; index < 130; index++)
+    report.add("supply", { ...job, rowId: String(index) }, index < 120 ? "updated" : "started");
+  report.add("supply", { ...job, rowId: "119" }, "blocked", "source-changed");
+  const { jobs, ...totals } = report.finish();
+  assert.equal(jobs.length, 100);
+  assert.deepEqual(totals, { updated: 119, started: 10, blocked: 1, complete: false });
 });

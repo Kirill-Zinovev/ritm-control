@@ -9,6 +9,7 @@ import { followLayoutCatalogChanges } from "./localLayoutWorkflow.js";
 import { runLocalStockRoutes } from "./localStocks.js";
 import { acceptCatalogGeometryRevision, runLocalSupplySizes } from "./localSupplySizes.mjs";
 import { parsePrintingCatalogSheets, parsePrintingCatalogSize } from "./localPrintingArea.js";
+import { createLocalCatalogGeometryReport } from "./localCatalogGeometryReport.mjs";
 
 const startKey = "localCatalogRouteStartedAt";
 const cursorKey = "localCatalogRouteCursor";
@@ -113,6 +114,7 @@ export async function runLocalCatalogRouteTick(bindings, store, options = {}) {
 export async function syncLocalCatalogGeometry(bindings, store, input, {
   fetcher = fetch, sendPrinting = printingRequest, readCatalog = readAssemblyProductionCatalog,
 } = {}) {
+  const report = createLocalCatalogGeometryReport();
   const { market, store: shop, article, size, sheetsPerUnit, machine, printExtension, editRevision } = input ?? {};
   if (!["OZON", "WB"].includes(market) || !["1", "2"].includes(shop) ||
       typeof article !== "string" || !article.trim() || article.length > 120 ||
@@ -137,11 +139,11 @@ export async function syncLocalCatalogGeometry(bindings, store, input, {
     await store.withScope(scope => acceptCatalogGeometryRevision(scope, catalogCard), { waitMs: 1000 });
     return { ok: true, status: "incomplete" };
   }
-  const options = { catalogCard, fetcher, sendPrinting };
+  const options = { catalogCard, fetcher, sendPrinting, report };
   const suppliesUpdated = await runLocalSupplySizes(bindings, store, options);
-  const stock = market === "OZON" && bindings.RITM_LOCAL_STOCK_ROUTING === "true"
+  const stock = market === "OZON" && bindings.RITM_LOCAL_STOCK_ROUTING === "true" && report.hasTime()
     ? await runLocalStockRoutes(bindings, store, { ...options, reviewOnly: true }) : { applied: 0 };
-  return { ok: true, status: "applied", suppliesUpdated, stockUpdated: stock.applied };
+  return { ok: true, status: "applied", suppliesUpdated, stockUpdated: stock.applied, report: report.finish() };
 }
 
 async function runSupplyCatalogRoutes(bindings, store, {

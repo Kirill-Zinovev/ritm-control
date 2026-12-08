@@ -1292,10 +1292,39 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         }
         if (url.pathname === "/route-geometry-candidates") {
           if (typeof printingRoute.listPrintingSupplyGeometryCandidates !== "function") return new Response(null, { status: 503 });
-          return Response.json({ ok: true, rows: printingRoute.listPrintingSupplyGeometryCandidates({ dbFile, filter: value.filter }) });
+          const filter = value.filter;
+          if (filter !== undefined && (!filter || typeof filter !== "object" || Array.isArray(filter) ||
+              !["WB", "OZON"].includes(filter.market) || !["1", "2"].includes(filter.store) ||
+              typeof filter.article !== "string" || !filter.article.trim() || filter.article.length > 120 ||
+              (filter.includeStarted !== undefined && typeof filter.includeStarted !== "boolean")))
+            return new Response(null, { status: 400 });
+          const rows = printingRoute.listPrintingSupplyGeometryCandidates({ dbFile, filter });
+          if (!Array.isArray(rows) || rows.length > 4_000 ||
+              (filter?.includeStarted && rows.some(row => typeof row.started !== "boolean" ||
+                typeof row.geometryEligible !== "boolean")))
+            return new Response(null, { status: 503 });
+          return Response.json({ ok: true, rows });
         }
         if (url.pathname === "/route-probe") {
-          return Response.json({ ok: true, source: printingRoute.inspectPrintingRouteSource({ dbFile, source: value.source }) });
+          let source = value.source;
+          if (source?.rawUid !== undefined && source.rowId === undefined) {
+            if (source.kind !== "stock" || typeof source.supplyId !== "string" ||
+                !/^[a-z0-9_-]+:\d+$/i.test(source.supplyId) || source.supplyId.length > 160 ||
+                typeof source.rawUid !== "string" || !source.rawUid || source.rawUid.length > 240)
+              return new Response(null, { status: 400 });
+            const { results } = await printingDb.prepare(`
+              SELECT p.row_id AS rowId,s.department FROM printing_positions p
+              JOIN printing_supplies s ON s.id=p.supply_id
+              WHERE p.supply_id=? AND p.stock_archived=0 AND s.kind='stock' AND s.status='open' AND s.retired=0
+                AND coalesce(nullif(json_extract(p.payload,'$.rawUid'),''),p.row_id)=? LIMIT 2
+            `).bind(source.supplyId, source.rawUid).all();
+            if (results.length !== 1) return Response.json({ ok: true, source: null });
+            const { rowId, department } = results[0];
+            source = { supplyId: source.supplyId, rowId, kind: "stock" };
+            const fact = printingRoute.inspectPrintingRouteSource({ dbFile, source });
+            return Response.json({ ok: true, source: fact && { ...fact, rowId, department } });
+          }
+          return Response.json({ ok: true, source: printingRoute.inspectPrintingRouteSource({ dbFile, source }) });
         }
         if (url.pathname === "/route-receipt") {
           return Response.json({ ok: true, result: printingRoute.readPrintingRouteReceipt({ dbFile, intent: value.intent }) });
