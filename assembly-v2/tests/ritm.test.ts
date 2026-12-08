@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { openDatabase } from "../server/local-db";
+import { createDatabase } from "../server/database";
 import { syncRitm, ritmApi, syncRitmStockCatalog } from "../server/ritm-api";
+import { syncPrintingCatalog, type PrintingCatalogChange } from "../server/printing-catalog-sync";
 import { readWorkHistory } from "../server/work-history";
 import type { RitmFeed, RitmSupply, RitmPosition } from "../shared/ritm";
 import type { CatalogEntry } from "../shared/catalog";
@@ -704,7 +706,7 @@ test("the production catalog returns updated product details via the existing se
   assert.equal((await (await call("ritm-service", false)).json()).entries[0].name, undefined);
 });
 
-test("the production catalog reports audited size edits only for the requested card and current size", async t => {
+test("the production catalog reports audited geometry edits only for the requested card and current values", async t => {
   const first = { ...catalog("SKU-A(OZ)", "1"), aliases: ["SKU-A(OZ)", "SKU-A"], size: "100x20" };
   const second = { ...first, id: JSON.stringify(["OZON", "2", first.sku]), store: "2" };
   const wb = { ...catalog("SKU-A", "1"), id: JSON.stringify(["WB", "1", "SKU-A"]), market: "WB" as const, size: "100x40" };
@@ -725,6 +727,7 @@ test("the production catalog reports audited size edits only for the requested c
   const before = await read("OZON", true);
   assert.equal(before.sizeEditsVersion, 1);
   assert(before.entries.every((entry: object) => !Object.hasOwn(entry, "sizeEditedAt")));
+  assert(before.entries.every((entry: { editRevision: number }) => entry.editRevision === 0));
 
   const resized = { ...first, size: "100x30" };
   await save(resized, 0);
@@ -736,8 +739,8 @@ test("the production catalog reports audited size edits only for the requested c
 
   const ozon = await read("OZON", true);
   assert.deepEqual(ozon.entries.filter((row: { store: string }) => row.store === "1")
-    .map((row: { size: string; sizeEditedAt?: string }) => [row.size, row.sizeEditedAt]),
-  [["100x30", change], ["100x30", change]]);
+    .map((row: { size: string; sizeEditedAt?: string; editRevision: number }) => [row.size, row.sizeEditedAt, row.editRevision]),
+  [["100x30", change, 2], ["100x30", change, 2]]);
   assert(ozon.entries.some((row: { store: string; size: string; sizeEditedAt?: string }) =>
     row.store === "2" && row.size === "100x20" && row.sizeEditedAt === undefined));
   const wildberries = await read("WB", true);
@@ -746,13 +749,74 @@ test("the production catalog reports audited size edits only for the requested c
   for (const result of [await read("OZON", false), await read("OZON", true, false)]) {
     assert.equal(result.sizeEditsVersion, undefined);
     assert(result.entries.every((entry: object) => !Object.hasOwn(entry, "sizeEditedAt")));
+    assert(result.entries.every((entry: object) => !Object.hasOwn(entry, "editRevision")));
   }
 
-  await save({ ...resized, size: "100x60" }, 2);
-  c.db.sqlite.prepare("update av2_catalog_products set data=json_set(data,'$.size',?) where entry_id=?")
-    .run(resized.size, resized.id);
+  await save({ ...resized, sheetsPerUnit: "5" }, 2);
+  const sheetsChange = c.db.sqlite.prepare("select created_at from av2_quality_repairs where kind='catalog.edit' and entity_id=?")
+    .get(`${first.id}:3`)?.created_at;
+  const updatedSheets = (await read("OZON", true)).entries.filter((row: { store: string }) => row.store === "1");
+  assert.equal(typeof sheetsChange, "string");
+  assert(updatedSheets.every((row: { sheetsPerUnit: string; sizeEditedAt?: string; editRevision: number }) =>
+    row.sheetsPerUnit === "5" && row.sizeEditedAt === sheetsChange && row.editRevision === 3));
+  c.db.sqlite.prepare("update av2_catalog_products set data=json_set(data,'$.sheetsPerUnit',?) where entry_id=?")
+    .run(resized.sheetsPerUnit, resized.id);
   const withoutMatchingAudit = await read("OZON", true);
   assert(withoutMatchingAudit.entries.every((entry: object) => !Object.hasOwn(entry, "sizeEditedAt")));
+});
+
+test("catalog saves signal Printing after commit only when the physical size or sheet count changes", async t => {
+  const original = { ...catalog("SKU-A(OZ)", "1"), size: "22x16", printExtension: "CBI" };
+  const c = await context([original]);
+  t.after(() => c.db.sqlite.close());
+  const changes: PrintingCatalogChange[] = [];
+  const db = createDatabase(c.db.store, async change => {
+    if (!change) return;
+    const saved = c.db.sqlite.prepare("select revision,data from av2_catalog_products where entry_id=?").get(original.id);
+    assert.equal(saved?.revision, change.editRevision);
+    assert.equal(JSON.parse(String(saved?.data)).size, change.size);
+    changes.push(change);
+    if (change.editRevision === 3) throw new Error("Printing temporarily unavailable");
+    return "applied";
+  });
+  const save = (product: CatalogEntry, revision: number, key = crypto.randomUUID()) =>
+    db.command("catalog.save", { id: original.id, revision, importId: "TEST-CATALOG", product }, key, "owner");
+
+  const formatted = { ...original, size: "22 × 16 см", sheetsPerUnit: "1,0" };
+  assert.equal((await save(formatted, 0)).printingCatalogSync, undefined);
+  await assert.rejects(save({ ...formatted, size: "22x30" }, 0), /изменена в другом окне/);
+  assert.equal(changes.length, 0);
+
+  const resized = { ...formatted, size: "22x30" };
+  const key = crypto.randomUUID();
+  assert.equal((await save(resized, 1, key)).printingCatalogSync, "applied");
+  assert.equal((await save(resized, 1, key)).revision, 2);
+  assert.deepEqual(changes, [{
+    market: "OZON", store: "1", article: "SKU-A(OZ)", size: "22x30", sheetsPerUnit: "1,0",
+    machine: "2-GO", printExtension: "CBI", editRevision: 2,
+  }]);
+
+  const result = await save({ ...resized, sheetsPerUnit: "5" }, 2);
+  assert.equal(result.printingCatalogSync, "pending");
+  assert.equal(result.revision, 3);
+  assert.equal(changes[1].sheetsPerUnit, "5");
+});
+
+test("Printing catalog signals retry transient failures and report incomplete geometry", async () => {
+  const change: PrintingCatalogChange = {
+    market: "WB", store: "1", article: "SKU-A", size: "", sheetsPerUnit: "1",
+    machine: "2-GO", printExtension: "CBI", editRevision: 2,
+  };
+  let attempts = 0;
+  const result = await syncPrintingCatalog({ fetch: async request => {
+    assert.equal(request.url, "https://ritm-print-catalog.internal/sync");
+    assert.equal(request.method, "POST");
+    assert.deepEqual(await request.json(), change);
+    attempts++;
+    return attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ ok: true, status: "incomplete" });
+  } }, change);
+  assert.equal(result, "incomplete");
+  assert.equal(attempts, 2);
 });
 
 test("catalog reads use confirmed layout multiplicities by exact card and extension without writing them", async t => {

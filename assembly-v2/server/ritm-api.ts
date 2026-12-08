@@ -1,6 +1,7 @@
 import { json, type Database } from "./api";
 import type { SqlStore, Statement } from "./database";
-import { catalogKey, digest, photoAllowed, type CatalogEntry } from "../shared/catalog";
+import { catalogKey, digest, photoAllowed } from "../shared/catalog";
+import type { ManagedProduct } from "../shared/catalog-editor";
 import { withLayoutMultiplicities, type LayoutCatalogFetcher } from "./layout-catalog";
 import { readRitmWorkReport } from "./work-history";
 import { readRitmDispatchReport } from "./ritm-dispatch-report";
@@ -573,7 +574,7 @@ export async function ritmApi(
     );
     if (!catalog?.activeCatalogId) return json({error:"Справочник RITM Сборка не подключён."},503);
     const found = await findCatalogAliases(store, market, [...new Set(articles.map(catalogKey))]);
-    const catalogRows = found.map(row => ({row, entry: JSON.parse(row.data) as CatalogEntry}));
+    const catalogRows = found.map(row => ({row, entry: JSON.parse(row.data) as ManagedProduct}));
     const sizeEdits = includeProductDetails === true && includeSizeEdits === true
       ? await readCatalogSizeEdits(store, catalogRows.map(({ entry }) => entry))
       : null;
@@ -611,6 +612,7 @@ export async function ritmApi(
           name: entry.name, kind: entry.kind, size: entry.size, printFolder: entry.printFolder,
           boxType: entry.boxType, unitsPerBox: entry.unitsPerBox,
           ...(sizeEditedAt && { sizeEditedAt }),
+          ...(sizeEdits && { editRevision: entry.editRevision ?? 0 }),
         } : {}),
         ...(includePhotos === true ? {photoUrl: typeof photo === "string" && photoAllowed(photo) ? photo : ""} : {}),
       };

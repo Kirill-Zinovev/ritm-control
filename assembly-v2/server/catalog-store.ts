@@ -162,16 +162,18 @@ export async function findCatalogAliases(
 
 export async function readCatalogSizeEdits(store: SqlStore, entries: CatalogEntry[]): Promise<Map<string, string>> {
   if (!entries.length) return new Map();
-  const cards = new Map(entries.map(({ id, market, store, sku, size }) => [id, { id, market, store, sku, size }]));
+  const cards = new Map(entries.map(({ id, market, store, sku, size, sheetsPerUnit }) =>
+    [id, { id, market, store, sku, size, sheetsPerUnit }]));
   const latest = await store.all<{ id: string; createdAt: string }>(`
     with cards as (
       select json_extract(value,'$.id') id, json_extract(value,'$.market') market,
         json_extract(value,'$.store') store, json_extract(value,'$.sku') sku,
-        json_extract(value,'$.size') size
+        json_extract(value,'$.size') size, json_extract(value,'$.sheetsPerUnit') sheets
       from json_each(?)
     ), edits as (
-      select card.id, card.size, audit.created_at,
+      select card.id, card.size, card.sheets, audit.created_at,
         json_extract(audit."after",'$.size') after_size,
+        json_extract(audit."after",'$.sheetsPerUnit') after_sheets,
         json_extract(audit."before",'$.id') = card.id
           and json_extract(audit."before",'$.market') = card.market
           and json_extract(audit."before",'$.store') = card.store
@@ -184,9 +186,10 @@ export async function readCatalogSizeEdits(store: SqlStore, entries: CatalogEntr
         and json_type(audit."after",'$.editRevision')='integer'
         and audit.entity_id=card.id||':'||json_extract(audit."after",'$.editRevision')
         and (json_extract(audit."before",'$.size') is not json_extract(audit."after",'$.size')
+          or json_extract(audit."before",'$.sheetsPerUnit') is not json_extract(audit."after",'$.sheetsPerUnit')
           or json_extract(audit."before",'$.id') is not card.id)
     )
-    select id, created_at from edits where newest=1 and same_identity and after_size=size`,
+    select id, created_at from edits where newest=1 and same_identity and after_size is size and after_sheets is sheets`,
     [JSON.stringify([...cards.values()])]);
   return new Map(latest.filter(({ createdAt }) =>
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(createdAt) && Number.isFinite(Date.parse(createdAt)),

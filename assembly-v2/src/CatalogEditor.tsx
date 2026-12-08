@@ -52,7 +52,7 @@ async function uploadMedia(file: Blob) {
 
 export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClose, onSaved, onOpenExisting, normRequest, normFocus, barcodeHandoff=false, inline=false }: {
   item:WithCatalogThumbnail<ManagedDetail> | null; initialDraft?:ManagedProduct; importId:string; workspace:Workspace;
-  onClose():void; onSaved(nextDraft?:ManagedProduct, workNotice?:{ text:string; pending:boolean }):void; inline?:boolean;
+  onClose():void; onSaved(nextDraft?:ManagedProduct, workNotice?:{ text:string; pending:boolean }, printingNotice?:string):void; inline?:boolean;
   onOpenExisting?(entry: ManagedDetail): void;
   normRequest?: { workIds:string[]; article:string; market:string|null; store:string|null };
   normFocus?: "kind";
@@ -333,6 +333,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       let savedEntryId = item?.id;
       let savedRevision = item?.editRevision ?? 0;
       let saved = false;
+      let printingNotice: string | undefined;
       if ((!createPair || !item || changed) && (!appliesToWork || changed || !item)) {
         const result = await w.command('catalog.save',{
           id:item?.id ?? null,create:!item,revision:item?.editRevision || 0,importId,product:draft,
@@ -342,6 +343,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         savedEntryId = typeof result.entryId === 'string' ? result.entryId : savedEntryId;
         savedRevision = typeof result.revision === 'number' ? result.revision : savedRevision;
         saved = true;
+        if (result.printingCatalogSync === 'pending')
+          printingNotice = 'Карточка сохранена. Печать ещё ждёт обновления размера и числа листов.';
+        if (result.printingCatalogSync === 'incomplete')
+          printingNotice = 'Карточка сохранена. Для обновления Печати заполните размер и число листов на изделие.';
       }
       setChanged(false);
       let workNotice: { text:string; pending:boolean } | undefined;
@@ -361,7 +366,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         sku:catalogArticleForMarket(draft.sku,pairedMarket),
         unitsPerBox:draft.unitsPerBox,workNorms:draft.workNorms,
         photoUrl:draft.photoUrl ?? item?.photo?.primary ?? null,
-      } : undefined, workNotice);
+      } : undefined, workNotice, printingNotice);
     } catch (failure) {
       const message = (failure as Error).message;
       setError(message);

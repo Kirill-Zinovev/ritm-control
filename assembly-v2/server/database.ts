@@ -5,6 +5,7 @@ import { cartonMergeFingerprint, checkCartonMerge, type CartonMergeReceipt } fro
 import { planCartonTransfers, type MergeAllocation } from "./carton-merge";
 import { catalogAttachLabelsPlan, catalogSavePlan } from "./catalog-editor";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
+import type { PrintingCatalogChange, PrintingCatalogSyncStatus } from "./printing-catalog-sync";
 import { catalogImportWbPhotosPlan } from "./catalog-wb-photo";
 import { arkadyCatalogAction, arkadyCatalogPlan } from "./arkady-catalog";
 import { arkadyWbIntakeAction, arkadyWbIntakePlan } from "./arkady-wb-intake";
@@ -100,7 +101,11 @@ function stable(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function createDatabase(store: SqlStore, onCatalogCommit?: () => void, routeReview?: CatalogRouteReviewServices): Database {
+export function createDatabase(
+  store: SqlStore,
+  onCatalogCommit?: (change?: PrintingCatalogChange) => void | Promise<PrintingCatalogSyncStatus | undefined>,
+  routeReview?: CatalogRouteReviewServices,
+): Database {
   const all = <T>(sql: string, args: (string | number | null)[] = []) =>
     store.all<T>(sql, args);
   async function one<T>(
@@ -200,7 +205,7 @@ export function createDatabase(store: SqlStore, onCatalogCommit?: () => void, ro
     actor: string,
     rev: number,
     fitConfirmation?: unknown,
-  ): Promise<{ statements: Statement[]; result: Record<string, unknown> }> {
+  ): Promise<{ statements: Statement[]; result: Record<string, unknown>; printingCatalogChange?: PrintingCatalogChange }> {
     const sql: Statement[] = [];
     const now = new Date().toISOString();
     if (action === "ozon.prepare" || action === "ozon.assign")
@@ -1248,10 +1253,6 @@ export function createDatabase(store: SqlStore, onCatalogCommit?: () => void, ro
               "insert into av2_meta(id,revision) values(1,1) on conflict(id) do update set revision=revision+1",
             ),
           ]);
-          if (action === "catalog.save" || action === arkadyCatalogAction || action === arkadyWbIntakeAction ||
-            action === "catalog.activate" || action === "photo.assign")
-            onCatalogCommit?.();
-          return prepared.result;
         } catch (error) {
           if (
             /ASSEMBLY_REVISION_CONFLICT|UNIQUE constraint failed: av2_commands.key/.test(
@@ -1284,6 +1285,16 @@ export function createDatabase(store: SqlStore, onCatalogCommit?: () => void, ro
           if (translated) throw new Error(translated[1]);
           throw error;
         }
+        if (onCatalogCommit && (action === "catalog.save" || action === arkadyCatalogAction ||
+          action === arkadyWbIntakeAction || action === "catalog.activate" || action === "photo.assign")) {
+          try {
+            const printingCatalogSync = await onCatalogCommit(prepared.printingCatalogChange);
+            if (printingCatalogSync) return { ...prepared.result, printingCatalogSync };
+          } catch {
+            if (prepared.printingCatalogChange) return { ...prepared.result, printingCatalogSync: "pending" };
+          }
+        }
+        return prepared.result;
       }
       throw new Error(
         "Данные одновременно изменились. Повторите операцию; двойной записи не будет.",

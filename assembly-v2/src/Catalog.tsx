@@ -487,11 +487,12 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         normRequest={!initialDraft ? normRequest : undefined}
         normFocus={initial.get("catalog_focus") === "kind" ? "kind" : undefined}
         onOpenExisting={setEditor} onClose={()=>{editorRequest.current?.abort();setOpening(false);setEditor(null)}}
-        onSaved={(nextDraft, workNotice)=>{
+        onSaved={(nextDraft, workNotice, printingNotice)=>{
           setEditor(nextDraft ? {draft:nextDraft} : null);
           setVersion(v=>v+1);
-          setNotice(workNotice?.pending ? "" : workNotice?.text || (nextDraft ? `Открыт черновик для ${nextDraft.market === "OZON" ? "Ozon" : "WB"}. Введите штрихкод этого маркетплейса.` : "Карточка сохранена. Данные сборки обновлены."));
-          if (workNotice?.pending) setError(workNotice.text);
+          setNotice(workNotice?.pending || printingNotice ? "" : workNotice?.text || (nextDraft ? `Открыт черновик для ${nextDraft.market === "OZON" ? "Ozon" : "WB"}. Введите штрихкод этого маркетплейса.` : "Карточка сохранена. Данные сборки обновлены."));
+          if (workNotice?.pending || printingNotice)
+            setError([workNotice?.pending && workNotice.text, printingNotice].filter(Boolean).join(" "));
           void w.refresh();
         }}/>:null}
       </div>

@@ -6,6 +6,7 @@ import type { SqlStore, Statement } from './database';
 import { labelInputKey, missingLabelFields } from '../shared/product-label-fields';
 import { qualityPlan } from './quality';
 import { staleCatalogRouteCard, validateCatalogRouteSave, type CatalogRouteReviewServices } from './catalog-route-review';
+import { printingCatalogChange } from './printing-catalog-sync';
 
 const q = (sql: string, ...args: (string | number | null)[]): Statement => ({ sql, args });
 const clean = (v: unknown, max = 1000): string => {
@@ -198,5 +199,9 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
       and carton_id in(select id from av2_cartons where dispatch_id is null)`, units, ...matchArgs));
   statements.push(q(`update av2_warehouse_receipts set name=?,search=? where voided_at is null and upper(sku) in(select value from json_each(?))
     and carton_id in(select id from av2_warehouse_cartons where market=? and store=?)`, product.name, search, JSON.stringify(aliases), input.market, shop));
-  return { statements, result: { entryId, revision: product.editRevision, updatedPositions: count.n } };
+  return {
+    statements,
+    result: { entryId, revision: product.editRevision, updatedPositions: count.n },
+    printingCatalogChange: printingCatalogChange(before, product),
+  };
 }
