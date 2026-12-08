@@ -19,6 +19,7 @@
   --action-disabled-ink: #536960;
   --notice-bg: #edf6f1;
   --radius: var(--workspace-radius);
+  --workspace-queue-title: clamp(23px, 2.1vw, 30px);
   --workspace-action-ink: #fff;
   --cutter-row-action-bg: var(--accent);
   --cutter-row-action-hover: var(--accent-hover);
@@ -116,7 +117,7 @@
 }
 .cutter-queue {
   min-width: 0;
-  padding: clamp(16px, 2vw, 30px) clamp(14px, 2vw, 28px);
+  padding: clamp(10px, 1.1vw, 16px) clamp(14px, 2vw, 28px);
 }
 .cutter-queue-heading {
   display: flex;
@@ -133,20 +134,36 @@
   gap: clamp(12px, 1.3vw, 20px);
   min-width: 0;
 }
+.cutter-queue-list { gap: 8px; }
 .cutter-tabs { justify-self: start; }
+.cutter-shell .cutter-tabs button { min-height: 36px; padding-block: 5px; }
 .cutter-tabs span { font-variant-numeric: tabular-nums; }
 .cutter-queue-list > .notice { margin: 0; }
 .cutter-pending { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.cutter-search { width: min(100%, 35rem); }
+.cutter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 12px;
+}
+.cutter-search { flex: 1 1 min(100%, 15rem); max-inline-size: 35rem; }
+.cutter-controls .cutter-search > .printing-search-input[type="search"] { min-height: 38px; }
 .cutter-date-filter {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: 6px 8px;
   font-size: .875rem;
+  max-inline-size: 100%;
 }
 .cutter-date-filter label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-.cutter-date-filter input { color: var(--ink); font-variant-numeric: tabular-nums; }
+.cutter-date-filter input {
+  min-height: 38px;
+  inline-size: clamp(7.25rem, 13vw, 8.5rem);
+  padding-inline: 7px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
 .cutter-date-filter .link { min-height: 36px; }
 .cutter-date-filter .error { width: 100%; }
 .cutter-empty {
@@ -271,6 +288,6 @@
 }
 @media (max-width: 440px) {
   .cutter-tabs { justify-self: stretch; }
-  .cutter-shell .cutter-tabs button { flex: 1; padding-inline: 5px; font-size: .8125rem; }
+  .cutter-shell .cutter-tabs button { flex: 1; min-height: 40px; padding-inline: 5px; font-size: .8125rem; }
   .cutter-date-filter > strong { flex-basis: 100%; }
 }

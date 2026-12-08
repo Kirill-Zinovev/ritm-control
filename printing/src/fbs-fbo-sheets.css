@@ -80,9 +80,9 @@
 .fbo-supply-plan {
   container-type: inline-size;
   display: grid;
-  gap: 8px;
-  margin-bottom: 12px;
-  padding: 8px 12px;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 5px 8px;
   border: 1px solid var(--field-line);
   border-radius: var(--workspace-radius);
   background: var(--surface);
@@ -91,28 +91,28 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr) max-content;
   align-items: center;
-  gap: 8px 12px;
+  gap: 6px 8px;
 }
 .fbo-supply-plan-heading h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
 }
 .fbo-supply-plan-heading > button {
   grid-column: 3;
-  min-height: 36px;
+  min-height: var(--queue-control-height, 34px);
   padding-block: 4px;
 }
 .fbo-plan-summary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 .fbo-plan-material {
   display: flex;
   align-items: center;
-  gap: 8px 12px;
+  gap: 5px 8px;
   min-width: 0;
-  padding: 5px 9px;
+  padding: 3px 7px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--paper);

@@ -169,8 +169,8 @@
   text-shadow: 0 1px 5px var(--wallpaper-paper);
 }
 :root[data-printing-wallpaper] .queue-toolbar {
-  margin-block-start: 12px;
-  padding-inline: clamp(12px, 1.2vw, 18px);
+  margin-block-start: 6px;
+  padding-inline: clamp(10px, 1vw, 16px);
   border: 1px solid var(--line);
   border-radius: var(--workspace-radius);
   background: var(--wallpaper-panel);

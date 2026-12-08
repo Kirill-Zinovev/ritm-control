@@ -421,18 +421,20 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
                 : (saving ? 'Записываем порезку…' : 'Журнал пока не подтвердил результат порезки.')}</p>
               {!saving && <button className="outline" type="button" disabled={loggingOut} onClick={() => save(pending)}>Проверить запись</button>}
             </div>}
-            <SearchField className="cutter-search" label="Название рулона" value={query} onChange={event => setQuery(event.target.value)}/>
-            <div className="cutter-date-filter" role="group" aria-labelledby={printRangeId}>
-              <strong id={printRangeId}>Дата печати <span className="cutter-time-secondary">МСК</span></strong>
-              <label>С <input type="date" aria-label="Дата печати с" value={printRange.from}
-                aria-invalid={invalidRange || undefined} disabled={blocked}
-                onChange={event => changePrintRange({...printRange,from:event.target.value})}/></label>
-              <label>По <input type="date" aria-label="Дата печати по" value={printRange.to}
-                aria-invalid={invalidRange || undefined} disabled={blocked}
-                onChange={event => changePrintRange({...printRange,to:event.target.value})}/></label>
-              {dateFiltered && <button className="link" type="button" aria-label="Сбросить фильтр по дате печати"
-                disabled={blocked} onClick={() => changePrintRange({from:'',to:''})}>Сбросить</button>}
-              {invalidRange && <p className="error" role="status">Дата начала позже даты окончания.</p>}
+            <div className="cutter-controls">
+              <SearchField className="cutter-search" label="Название рулона" value={query} onChange={event => setQuery(event.target.value)}/>
+              <div className="cutter-date-filter" role="group" aria-labelledby={printRangeId}>
+                <strong id={printRangeId}>Дата печати <span className="cutter-time-secondary">МСК</span></strong>
+                <label>С <input type="date" aria-label="Дата печати с" value={printRange.from}
+                  aria-invalid={invalidRange || undefined} disabled={blocked}
+                  onChange={event => changePrintRange({...printRange,from:event.target.value})}/></label>
+                <label>По <input type="date" aria-label="Дата печати по" value={printRange.to}
+                  aria-invalid={invalidRange || undefined} disabled={blocked}
+                  onChange={event => changePrintRange({...printRange,to:event.target.value})}/></label>
+                {dateFiltered && <button className="link" type="button" aria-label="Сбросить фильтр по дате печати"
+                  disabled={blocked} onClick={() => changePrintRange({from:'',to:''})}>Сбросить</button>}
+                {invalidRange && <p className="error" role="status">Дата начала позже даты окончания.</p>}
+              </div>
             </div>
             {rolls.length ? <RollTable key={stageId+':'+stock} rolls={rolls} stage={stage} selected={selected} stock={stock}
               blocked={blocked} onToggle={toggleRoll} onToggleAll={toggleVisible} onWork={work}/>
