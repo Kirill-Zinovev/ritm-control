@@ -383,6 +383,13 @@ small { font-size: .85em; }
 }
 .segments { display: inline-flex; flex-wrap: wrap; }
 .segments button { border-radius: 0; }
+.roll-queue-tabs button { display: inline-flex; align-items: center; gap: 7px; }
+.tab-count {
+  min-width: 22px; padding: 2px 6px; border-radius: 999px;
+  background: var(--selected); color: var(--selected-ink); text-align: center;
+  font-size: .82em; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+button[aria-pressed="true"] .tab-count { background: var(--paper); }
 .segments button:first-child { border-start-start-radius: var(--radius); border-end-start-radius: var(--radius); }
 .segments button:last-child { border-start-end-radius: var(--radius); border-end-end-radius: var(--radius); }
 .segments button + button { margin-inline-start: -1px; }

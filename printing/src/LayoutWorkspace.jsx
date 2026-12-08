@@ -891,7 +891,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
             const count = taskCounts?.[key];
             return <button key={key} type="button" className="outline" aria-pressed={tab === key}
               onClick={() => switchTab(key)} disabled={busy}>{label}
-              {Number.isSafeInteger(count) && <span className="layout-tab-count">{count.toLocaleString('ru-RU')}</span>}
+              {Number.isSafeInteger(count) && <span className="tab-count">{count.toLocaleString('ru-RU')}</span>}
             </button>;
           })}
           <button type="button" className="outline layout-catalog-tab" aria-pressed={tab === 'catalog'}

@@ -373,6 +373,12 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const rollStages = useMemo(() => isRoll
     ? new Map(rows.map(row => [row.id,row.stockArchived ? 'completed' : rollQueueStage(row,rowRecords(draftWork,id,row.id))])) : null,
     [isRoll,rows,draftWork,id]);
+  const rollStageCounts = useMemo(() => {
+    if (!rollStages || !loadedDetails || loadedDetails.partial) return null;
+    const counts = { 'to-print': 0, printing: 0, completed: 0 };
+    for (const stage of rollStages.values()) counts[stage]++;
+    return counts;
+  }, [rollStages,loadedDetails]);
   // Follow the open article when its actual work stage changes, including hits from another supply.
   const articleRollStage = !batchView ? rollStages?.get(articleId) : undefined;
   const rollStage = articleRollStage ?? selectedRollStage ?? (supply?.status === 'completed' ? 'completed' : 'to-print');
@@ -959,10 +965,13 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
                       </div>)}
                 </div>}
                    {isRoll && details && <div className="queue-mode-controls">
-                    <div className="segments" role="group" aria-label="Режим списка рулонной печати">
-                       {rollQueues.map(([stage,label]) =>
-                         <button key={stage} type="button" aria-pressed={rollStage === stage} disabled={busy}
-                           onClick={() => chooseRollStage(stage)}>{label}</button>)}
+                    <div className="segments roll-queue-tabs" role="group" aria-label="Режим списка рулонной печати">
+                      {rollQueues.map(([stage,label]) =>
+                        <button key={stage} type="button" aria-pressed={rollStage === stage} disabled={busy}
+                          onClick={() => chooseRollStage(stage)}>
+                          {label}
+                          {rollStageCounts && <span className="tab-count">{rollStageCounts[stage].toLocaleString('ru-RU')}</span>}
+                        </button>)}
                     </div>
                   </div>}
                   {!isRoll && (editable || canCorrect) && <div className="queue-mode-controls">
