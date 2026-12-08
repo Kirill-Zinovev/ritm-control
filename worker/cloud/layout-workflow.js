@@ -438,7 +438,7 @@ export async function applyLayoutAction(bindings, input, { actor, findFile, cata
 
 export async function editApprovedLayoutMultiples(bindings, input, { actor } = {}) {
   const db = layoutDb(bindings);
-  const manager = requireActor(actor, "manager");
+  const reviewer = requireActor(actor, "reviewer");
   const id = field(input?.requestId, 240, "Идентификатор запроса");
   if (typeof input.extension !== "string" ||
       !Object.hasOwn(input, "rollMultiple") || !Object.hasOwn(input, "xeroxMultiple"))
@@ -448,7 +448,7 @@ export async function editApprovedLayoutMultiples(bindings, input, { actor } = {
   if (!Number.isSafeInteger(revision) || revision < 1) invalid("Проверьте версию записи.");
   const roll = multiple(input.rollMultiple, "рулона");
   const xerox = multiple(input.xeroxMultiple, "Xerox");
-  const intent = JSON.stringify(["edit-approved", manager.id, article, extension, revision, roll, xerox]);
+  const intent = JSON.stringify(["edit-approved", reviewer.id, article, extension, revision, roll, xerox]);
   if ([roll, xerox].some(value => value > 10_000_000))
     invalid("Кратность должна быть не больше 10 000 000.");
   const saved = await receipt(db, id, intent);
@@ -464,11 +464,11 @@ export async function editApprovedLayoutMultiples(bindings, input, { actor } = {
   if (before.roll_multiple === roll && before.xerox_multiple === xerox) return { task: taskFrom(before) };
   const now = new Date().toISOString();
   const task = taskFrom({ ...before, revision: revision + 1, roll_multiple: roll, xerox_multiple: xerox,
-    updated_by: manager.name, updated_at: now });
+    updated_by: reviewer.name, updated_at: now });
   const update = db.prepare(`UPDATE ritm_layout_workflow SET roll_multiple=?,xerox_multiple=?,
     revision=revision+1,updated_by=?,updated_at=?,last_command=?
     WHERE article=? AND extension=? AND status='approved' AND revision=?`).bind(
-    roll, xerox, manager.name, now, id, article, extension, revision);
+    roll, xerox, reviewer.name, now, id, article, extension, revision);
   const record = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result) VALUES(?,?,(
     SELECT ? FROM ritm_layout_workflow WHERE article=? AND extension=? AND last_command=?))`).bind(
     id, intent, JSON.stringify({ task }), article, extension, id);

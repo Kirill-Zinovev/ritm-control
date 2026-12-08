@@ -24,6 +24,7 @@ const sourceMissing = () => new CloudError("layout_source_missing", "Дейст�
 const unavailable = () => new CloudError("layouts_unavailable", "Реестр макетов пока недоступен. Повторите проверку.", 503);
 const pairKey = ({ article, extension }) => JSON.stringify([canonical(article), canonical(extension)]);
 const printCatalogEditors = { box: "Бокс", roll: "Рулонная печать", cutter: "Резчик" };
+const layoutCatalogEdits = new Set(["edit-approved", "set-availability", "set-availability-batch"]);
 const registerApprovedOptions = [...designExtensions, "X"].map(extension => ({ extension, unit: extension === "X" ? "xerox" : null }));
 
 export const designPeople = Object.freeze({ designer: "Кирилл Хохлов", reviewer: "Константин Быков" });
@@ -343,15 +344,14 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
 }
 
 async function editLayoutCatalog(bindings, input, actor) {
-  if (input?.action === "set-availability-batch") return setLayoutAvailabilityBatch(bindings, input, actor);
-  if (input?.action === "set-availability") {
+  if (actor.role !== "reviewer")
+    throw new CloudError("layout_role", "Изменять кратность и доступность макетов может только проверяющий.", 403);
+  if (input.action === "set-availability-batch") return setLayoutAvailabilityBatch(bindings, input, actor);
+  if (input.action === "set-availability") {
     return { ok: true, task: await setLayoutAvailability(bindings, input, actor) };
   }
-  if (input?.action === "edit-approved") {
-    return { ok: true, ...await editApprovedLayoutMultiples(bindings,
-      { ...input, requestId: layoutActionId(actor, input) }, { actor: { ...actor, role: "manager" } }) };
-  }
-  throw new CloudError("layout_employee_required", "Для этого действия войдите под своей учётной записью.", 403);
+  return { ok: true, ...await editApprovedLayoutMultiples(bindings,
+    { ...input, requestId: layoutActionId(actor, input) }, { actor }) };
 }
 
 async function applyLocalLayoutAction(bindings, store, input, actor, fetcher) {
@@ -413,14 +413,18 @@ export async function printingLayoutCatalog({ bindings, store, url, input, fetch
   if (!Object.hasOwn(printCatalogEditors, department))
     throw new CloudError("layout_employee_required", "Войдите на участок Печати.", 403);
   const canReview = department === "box";
+  const canEditApproved = canReview && url.searchParams.get("reviewer") === "1";
   const actor = { id: "printing:" + department, name: printCatalogEditors[department], role: canReview ? "reviewer" : "observer" };
-  const capabilities = { canRegisterApproved: canReview, canDeleteLayout: canReview,
+  const capabilities = { canEditApproved, canRegisterApproved: canReview, canDeleteLayout: canReview,
     ...(canReview && { registerApprovedOptions }) };
   if (input) {
     if (canReview && ["approve", "return", "delete-layout"].includes(input.action)) return applyLocalLayoutAction(bindings, store, input, actor);
     if (canReview && input.action === "register-approved")
       return { ok: true, ...await registerApprovedLayout(bindings, input, { actor }) };
-    return editLayoutCatalog(bindings, input, actor);
+    if (layoutCatalogEdits.has(input.action)) {
+      return editLayoutCatalog(bindings, input, { ...actor, role: canEditApproved ? "reviewer" : "observer" });
+    }
+    throw new CloudError("layout_employee_required", "Для этого действия войдите под своей учётной записью.", 403);
   }
   const view = url.searchParams.get("view");
   if (view === "capabilities") return { ok: true, ...capabilities };
@@ -429,7 +433,7 @@ export async function printingLayoutCatalog({ bindings, store, url, input, fetch
     const article = field(url.searchParams.get("article"), 240, "Артикул").toUpperCase();
     return { ok: true, options: await registrationOptionsFor(bindings, article, fetcher) };
   }
-  return { ...await readLayoutWorkspace(bindings, url, actor.role, fetcher), access: "printing", canEditApproved: true,
+  return { ...await readLayoutWorkspace(bindings, url, actor.role, fetcher), access: "printing",
     canReview, ...capabilities };
 }
 
@@ -452,7 +456,7 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
     return layoutSourceView(bindings, current, printingUrl);
   }
   if (input) {
-    if (["edit-approved", "set-availability", "set-availability-batch"].includes(input.action))
+    if (layoutCatalogEdits.has(input.action))
       return editLayoutCatalog(bindings, input, actor);
     return applyLocalLayoutAction(bindings, store, input, actor, fetcher);
   }
@@ -463,7 +467,7 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
   return {
     ...await readLayoutWorkspace(bindings, url, actor.role === "manager" ? "observer" : actor.role, fetcher),
     canCreate: true,
-    canEditApproved: true,
+    canEditApproved: actor.role === "reviewer",
     canDeleteLayout: actor.role === "reviewer",
   };
 }

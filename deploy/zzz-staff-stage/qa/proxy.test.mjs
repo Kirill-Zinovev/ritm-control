@@ -157,13 +157,14 @@ test("the Box FBS/FBO tab forwards authenticated requests through the real gatew
     ["DELETE",path,"__Host-ritm-print-d1=fixture",payload]]);
 });
 
-test("Printing departments can edit the catalog and only Box can review layouts", async t => {
+test("a department session cannot edit the layout catalog or assert the reviewer role", async t => {
   const mainCookie = "__Host-ritm_session=reviewer";
   const main = "__Host-zzz-stage-main-ritm_session=reviewer";
   const managerCookie = "__Host-ritm_session=manager";
   const manager = "__Host-zzz-stage-main-ritm_session=manager";
   const printCookie = department => "__Host-zzz-stage-printing-ritm-print-d1=" + department;
   const departments = ["box", "roll", "cutter"];
+  const catalogEdits = ["edit-approved", "set-availability", "set-availability-batch"];
   const registerApprovedOptions = [{ extension: "CP" }];
   const workerActions = [], calls = [];
   let reconciliations = 0;
@@ -188,19 +189,20 @@ test("Printing departments can edit the catalog and only Box can review layouts"
       return Response.json({ ok: true, role: "reviewer" });
     },
     layoutService(method, query, payload) {
-      const { action, department, view, q } = Object.fromEntries(new URLSearchParams(query));
+      const { action, department, view, q, reviewer } = Object.fromEntries(new URLSearchParams(query));
+      assert.equal(reviewer, undefined);
       calls.push({ method, action, department, view, q, payload });
       if (view === "capabilities") return Response.json({ ok: true, canDeleteLayout: true, canRegisterApproved: true, registerApprovedOptions });
       if (view === "register-options") return Response.json({
         ok: true, article: new URLSearchParams(query).get("article"), options: [{ extension: "CP", unit: "roll" }],
       });
       if (method === "POST") {
-        const status = { "edit-approved": "approved", "register-approved": "approved", approve: "approved",
-          return: "designer" }[payload.action] || "disabled";
+        if (catalogEdits.includes(payload.action)) return Response.json({ ok: false }, { status: 403 });
+        const status = { "register-approved": "approved", approve: "approved", return: "designer" }[payload.action];
         return Response.json({ ok: true, task: { status } });
       }
       return Response.json({ ok: true, role: department === "box" ? "reviewer" : "observer",
-        access: department, canReview: department === "box", rows: [] });
+        access: department, canReview: department === "box", canEditApproved: false, rows: [] });
     },
     async reconcilePrintingLayoutFormats() { reconciliations++; },
     media: {
@@ -224,11 +226,11 @@ test("Printing departments can edit the catalog and only Box can review layouts"
     const catalog = await call(endpoint + "?view=catalog&q=AA01", "GET", { cookie });
     assert.equal(catalog.status, 200);
     assert.deepEqual(JSON.parse(catalog.body), { ok: true, role: department === "box" ? "reviewer" : "observer",
-      access: department, canReview: department === "box", rows: [] });
+      access: department, canReview: department === "box", canEditApproved: false, rows: [] });
     assert.equal((await call(endpoint, "GET", { cookie })).status, 200);
-    for (const action of ["edit-approved", "set-availability", "set-availability-batch"]) {
+    for (const action of catalogEdits) {
       const payload = { action, article: "AA01", extension: "D", expectedRevision: 1 };
-      assert.equal((await call(endpoint + "?view=catalog", "POST", { ...headers, cookie }, JSON.stringify(payload))).status, 200);
+      assert.equal((await call(endpoint + "?view=catalog&reviewer=1", "POST", { ...headers, cookie }, JSON.stringify(payload))).status, 403);
       assert.deepEqual(calls.at(-1), { method: "POST", action: "printing-catalog", department, view: "catalog", q: "", payload });
     }
     for (const action of ["handoff", "handoff-batch", "create-standalone"]) {
@@ -242,7 +244,7 @@ test("Printing departments can edit the catalog and only Box can review layouts"
     const photo = await call(endpoint + "?view=photo&article=AA01", "GET", { cookie });
     assert.deepEqual(JSON.parse(photo.body), { article: "AA01", printingCookie: "__Host-ritm-print-d1=" + department });
   }
-  assert.equal(reconciliations, 4);
+  assert.equal(reconciliations, 1);
   assert.equal(calls.length, 17);
   assert.deepEqual(calls[0], { method: "GET", action: "printing-catalog", department: "box", view: "catalog", q: "AA01", payload: undefined });
   const both = { cookie: printCookie("box") + "; " + main };
@@ -272,7 +274,7 @@ test("Printing departments can edit the catalog and only Box can review layouts"
   assert.equal((await call(endpoint, "POST", { ...headers, ...both }, JSON.stringify(register))).status, 200);
   assert.deepEqual(calls.at(-1), { method: "POST", action: "printing-catalog", department: "box",
     view: "", q: "", payload: register });
-  assert.equal(reconciliations, 5);
+  assert.equal(reconciliations, 2);
 
   const deletion = { action: "delete-layout", article: "AA01", extension: "CP", expectedRevision: 7 };
   const beforeDeletionCalls = calls.length;
@@ -308,11 +310,14 @@ test("a reviewer in Box retains Layout review rights alongside a designer sign-i
     forwardPrintingLayouts(req, new Headers(req.headers), cookie, deps));
   const headers = { origin: "https://zzz:8673", "content-type": "application/json", cookie: `${printCookie}; ${designerCookie}` };
   assert.equal(JSON.parse((await call(endpoint, "GET", headers)).body).role, "reviewer");
-  const action = { action: "approve", article: "AA01", extension: "D" };
-  assert.equal((await call(endpoint, "POST", headers, JSON.stringify(action))).status, 200);
+  const updates = ["approve", "edit-approved", "set-availability", "set-availability-batch"]
+    .map(action => ({ action, article: "AA01", extension: "D" }));
+  for (const action of updates)
+    assert.equal((await call(endpoint, "POST", headers, JSON.stringify(action))).status, 200);
+  const query = "?action=printing-catalog&department=box&view=&q=&reviewer=1";
   assert.deepEqual(observed, [
-    { method: "GET", query: "?action=printing-catalog&department=box&view=&q=", payload: undefined, designer: undefined },
-    { method: "POST", query: "?action=printing-catalog&department=box&view=&q=", payload: action, designer: undefined },
+    { method: "GET", query, payload: undefined, designer: undefined },
+    ...updates.map(payload => ({ method: "POST", query, payload, designer: undefined })),
   ]);
   assert.equal(JSON.parse((await call(endpoint + "?view=employee-session", "GET", headers)).body).role, "designer");
 });

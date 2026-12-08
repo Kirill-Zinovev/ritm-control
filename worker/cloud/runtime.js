@@ -667,7 +667,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         methods(request, ["GET", "POST"]);
         const principal = await layoutDesignerPrincipal(request, bindings);
         const input = request.method === "POST" ? await readJson(request, 150000) : null;
-        if (input && !["take", "handoff", "handoff-batch", "create-standalone", "edit-approved", "set-availability", "set-availability-batch"].includes(input.action))
+        if (input && !["take", "handoff", "handoff-batch", "create-standalone"].includes(input.action))
           throw new CloudError("layout_designer_action", "Проверка макетов доступна со входом Бокса.", 403);
         return json(await localLayoutApi({ bindings, store: new CloudStore(bindings.DB),
           url, input, principal, printingUrl: "https://zzz:8673", fetcher }));

@@ -378,9 +378,10 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
   let printingAccess;
   const currentPrintingAccess = () => printingAccess ??= layoutPrintingCookie
     ? printingSession(fetchWorker, url, layoutPrintingCookie).catch(() => null) : Promise.resolve(null);
-  const signedCatalogRequest = (department, catalogView = view) => {
-    const query = new URLSearchParams({ action: "printing-catalog", department,
+  const signedCatalogRequest = (access, catalogView = view) => {
+    const query = new URLSearchParams({ action: "printing-catalog", department: access.department,
       view: catalogView || "", q: url.searchParams.get("q") || "" });
+    if (access.department === "box" && access.role === "reviewer") query.set("reviewer", "1");
     if (catalogView === "register-options") query.set("article", url.searchParams.get("article") || "");
     return layoutService(req.method, "?" + query, update);
   };
@@ -390,10 +391,10 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
     if (current?.department !== "box")
       return Response.json({ ok: false, error: "layout_box_required", message: "Добавлять готовые макеты можно со входом Бокса." },
         { status: current?.department ? 403 : 401 });
-    response = await signedCatalogRequest("box");
+    response = await signedCatalogRequest(current);
   } else if (layoutPrintingCookie && (req.method === "GET" || update)) {
     const current = await currentPrintingAccess();
-    if (current?.department === "box" && current.role === "reviewer") response = await signedCatalogRequest("box");
+    if (current?.department === "box" && current.role === "reviewer") response = await signedCatalogRequest(current);
   }
   if (!response && designCookie && (req.method === "GET" || update)) {
     const query = new URLSearchParams(target.search);
@@ -406,7 +407,7 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
       if (current?.department === "box") {
         const [workspace, capabilities] = await Promise.all([
           response.clone().json().catch(() => null),
-          Promise.resolve(signedCatalogRequest("box", "capabilities")).then(result => result.json()).catch(() => null),
+          Promise.resolve(signedCatalogRequest(current, "capabilities")).then(result => result.json()).catch(() => null),
         ]);
         if (workspace?.ok === true) {
           await response.body?.cancel();
@@ -427,7 +428,7 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
       const current = await currentPrintingAccess();
       if (["box", "roll", "cutter"].includes(current?.department) && (!review || current.department === "box")) {
         await response.body?.cancel();
-        response = await signedCatalogRequest(current.department);
+        response = await signedCatalogRequest(current);
       }
     }
   }

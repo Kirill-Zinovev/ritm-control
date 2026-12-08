@@ -53,8 +53,12 @@ test("the signed Design route accepts its dedicated PIN and keeps the session ou
   assert.deepEqual(await (await call("employee-session", { cookie })).json(), { ok: true, role: "designer" });
   const workspace = await call("printing-designer", { cookie });
   assert.equal(workspace.status, 200);
-  assert.equal((await workspace.json()).role, "designer");
-  assert.equal((await call("printing-designer", { cookie, body: { action: "approve" } })).status, 403);
+  const access = await workspace.json();
+  assert.equal(access.role, "designer");
+  assert.equal(access.canEditApproved, false);
+  for (const action of ["approve", "edit-approved", "set-availability", "set-availability-batch"]) {
+    assert.equal((await call("printing-designer", { cookie, body: { action } })).status, 403);
+  }
   const pair = { article: "PIN.A0001", extension: "CBI" };
   await createLayoutRequests(env, { requestId: "pin-request", rows: [pair],
     source: { id: "pin-request", kind: "standalone", name: "Без поставки" } },
@@ -410,31 +414,62 @@ test("the signed Box session reviews layouts with department attribution and exi
   assert.deepEqual(audit.map(row => row.actor_id), ["printing:box", "printing:box"]);
 });
 
-test("batch deactivation is available to Main and signed Printing catalog sessions", async t => {
+test("only reviewers can change approved layout numbers and availability from Main or Printing", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());
   await installLayoutWorkflow(DB);
   const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
     RITM_LOCAL_LAYOUT_KEY: "a".repeat(32) };
   const manager = { id: "manager", role: "manager", displayName: "Руководитель" };
-  const first = { article: "ZZ0011.A0001", extension: "CBI", expectedAvailabilityRevision: 0 };
-  const second = { article: "ZZ0011.A0002", extension: "D", expectedAvailabilityRevision: 0 };
+  const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
+  const reviewer = { id: "qc", role: "manager", displayName: "Константин Быков" };
+  const first = { article: "ZZ0011.A0001", extension: "CBI" };
+  const second = { article: "ZZ0011.A0002", extension: "D" };
   await importLayoutRegistry(bindings, { rows: [first, second] }, { actor: manager });
-  const payload = rows => ({ action: "set-availability-batch", disabled: true, reason: "Устаревший файл", rows });
-  const fromMain = await localLayoutApi({ bindings, principal: manager,
-    url: new URL("https://zzz:8671/api/layout-workflow"), input: payload([first]) });
-  assert.equal(fromMain.results[0].task.availabilityChangedBy, "Руководитель");
-  const signedPrinting = await cloudApi(new Request(
-    "https://zzz:8671/api/layout-workflow-internal?action=printing-catalog&department=roll", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${bindings.RITM_LOCAL_LAYOUT_KEY}` },
-      body: JSON.stringify(payload([first, second])),
+  const main = (principal, input) => localLayoutApi({ bindings, principal,
+    url: new URL("https://zzz:8671/api/layout-workflow?view=catalog"), input });
+  const printing = (department, input, { reviewer = false, signed = true } = {}) => {
+    const query = new URLSearchParams({ action: "printing-catalog", view: "catalog", department,
+      ...(reviewer && { reviewer: "1" }) });
+    return cloudApi(new Request(`https://zzz:8671/api/layout-workflow-internal?${query}`, {
+      method: input ? "POST" : "GET",
+      headers: { "content-type": "application/json", ...(signed && { authorization: `Bearer ${bindings.RITM_LOCAL_LAYOUT_KEY}` }) },
+      body: input ? JSON.stringify(input) : undefined,
     }), bindings);
-  assert.equal(signedPrinting.status, 200);
-  const { results } = await signedPrinting.json();
+  };
+  const reason = "Устаревший файл";
+  const edit = { ...first, action: "edit-approved", expectedRevision: 1, rollMultiple: 5, xeroxMultiple: null };
+  const disable = { ...first, action: "set-availability", expectedAvailabilityRevision: 0, disabled: true, reason };
+  const batch = { action: "set-availability-batch", disabled: true, reason,
+    rows: [first, second].map(pair => ({ ...pair, expectedAvailabilityRevision: 0 })) };
+
+  for (const principal of [manager, designer, { ...manager, role: "owner" }]) {
+    assert.equal((await main(principal)).canEditApproved, false);
+    for (const input of [edit, disable, batch])
+      await assert.rejects(main(principal, input), { code: "layout_role", status: 403 });
+  }
+  for (const department of ["box", "roll", "cutter"]) {
+    const scope = department === "box" ? {} : { reviewer: true };
+    assert.equal((await (await printing(department, undefined, scope)).json()).canEditApproved, false);
+    for (const input of [edit, disable, batch])
+      assert.equal((await printing(department, { ...input, reviewer: true }, scope)).status, 403);
+  }
+  assert.equal((await printing("box", edit, { reviewer: true, signed: false })).status, 403);
+  assert.equal(await DB.prepare("SELECT count(*) AS records FROM ritm_layout_availability").first("records"), 0);
+
+  assert.equal((await main(reviewer)).canEditApproved, true);
+  assert.equal((await main(reviewer, disable)).task.availabilityChangedBy, reviewer.displayName);
+  const proof = { reviewer: true };
+  assert.equal((await (await printing("box", undefined, proof)).json()).canEditApproved, true);
+  const editReply = await printing("box", edit, proof);
+  assert.equal(editReply.status, 200);
+  assert.equal((await editReply.json()).task.rollMultiple, 5);
+  const batchReply = await printing("box", batch, proof);
+  assert.equal(batchReply.status, 200);
+  const { results } = await batchReply.json();
   assert.equal(results[0].error, "layout_availability_conflict");
-  assert.equal(results[1].task.availabilityChangedBy, "Рулонная печать");
-  assert.equal(results[1].task.disabledReason, "Устаревший файл");
+  assert.equal(results[1].task.availabilityChangedBy, "Бокс");
+  assert.equal(results[1].task.disabledReason, reason);
 });
 
 test("only the reviewer can delete an exact layout and the same standalone request starts a new revision", async t => {
@@ -942,7 +977,7 @@ test("editing approved registry numbers is exact, audited and independent of the
   t.after(() => DB.close());
   const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
   await installLayoutWorkflow(DB);
-  const principal = { id: "manager", role: "manager", name: "Руководитель", displayName: "Руководитель" };
+  const principal = { id: "reviewer", role: "manager", name: "Константин Быков", displayName: "Константин Быков" };
   const article = "AS0010.A4897";
   const legacy = { article, extension: "", rollMultiple: 15, xeroxMultiple: 8 };
   const variant = { article, extension: "CBI", rollMultiple: 10 };
@@ -1001,7 +1036,7 @@ test("the catalog shares an approved layout with the Ozon card for the same prin
     [separate.article, "CBI", 20],
   ]);
 
-  await localLayoutApi({ bindings, principal: { ...actor, displayName: "Руководитель" },
+  await localLayoutApi({ bindings, principal: { ...actor, displayName: "Константин Быков" },
     url: new URL("https://zzz:8671/api/layout-workflow"), input: {
       ...separate, action: "set-availability", expectedAvailabilityRevision: 0,
       disabled: true, reason: "Макет больше не применяется",

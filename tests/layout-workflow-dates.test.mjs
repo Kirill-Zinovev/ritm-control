@@ -62,7 +62,7 @@ test("workflow shows evidence-based milestones even after delivery, a return and
   at(edited);
   await editApprovedLayoutMultiples(env, {
     ...pair, requestId: "edited", expectedRevision: 5, rollMultiple: 6, xeroxMultiple: null,
-  }, manager);
+  }, reviewer);
 
   const [selected, parallel, imported] = await lookupApprovedLayouts(env, [pair, other, legacy]);
   const actual = { createdAt: creation, handedOffAt: lastReview, approvedAt: approved };
