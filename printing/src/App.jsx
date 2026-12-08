@@ -8,6 +8,7 @@ import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx
 import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentDeadline, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from './job-filters.mjs';
 import { layoutBlockReason, layoutLabel, withQueueLayout } from './layout-status.mjs';
+import { useCatalogRevision } from './useCatalogRevision.js';
 import { useLayoutQueueStatuses } from './useLayoutQueueStatuses.js';
 import { printingDepartments } from './printing-departments.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
@@ -109,6 +110,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const [detailError, setDetailError] = useState('');
   const [reload, setReload] = useState(0);
   const [summaryReload, setSummaryReload] = useState(0);
+  const [catalogReload, setCatalogReload] = useState(0);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [articleId, setArticleId] = useState('');
   const [query, setQuery] = useState('');
@@ -137,6 +139,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
   const workGeneration = useRef(0);
+  const lastListRefresh = useRef(0);
   const lastDetailRefresh = useRef(0);
   const articlePane = useRef(null);
   const queuePane = useRef(null);
@@ -144,10 +147,18 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const detailButton = useRef(null);
   const keyword = normalize(query);
   const canLoadSummary = !!metadata?.supportsSupplyPreview && page === 'jobs';
+  useCatalogRevision('/api/printing-workspace?' + new URLSearchParams({department,catalogRevision:'1'}),
+    page === 'jobs' && metadata?.working === true, () => {
+      if (writing.current) return false;
+      setCatalogReload(value => value + 1);
+    });
+
   useEffect(() => {
     const controller = new AbortController();
     setError('');
-    api(department,'',controller.signal,{fresh:reload>0}).then(value => {
+    const fresh = lastListRefresh.current !== reload;
+    lastListRefresh.current = reload;
+    api(department,'',controller.signal,{fresh}).then(value => {
       if (controller.signal.aborted) return;
       setMetadata(current => current?.summaryLoaded && current.at === value.at
         ? {...value,supplies:current.supplies,summaryLoaded:true}
@@ -158,7 +169,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       else setError(failure.message);
     });
     return () => controller.abort();
-  }, [department,onSessionExpired,reload,summaryReload]);
+  }, [department,onSessionExpired,reload,summaryReload,catalogReload]);
 
   useEffect(() => {
     if (page !== 'jobs' || metadata?.working !== true) return;
@@ -188,7 +199,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       else setError(failure.message);
     }).finally(() => { if (!controller.signal.aborted) setSummaryLoading(false); });
     return () => controller.abort();
-  }, [department,onSessionExpired,canLoadSummary,reload,summaryReload]);
+  }, [department,onSessionExpired,canLoadSummary,reload,summaryReload,catalogReload]);
 
   useEffect(() => {
     function sync(event) {
@@ -229,7 +240,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       // The full request can still provide the rows and report any error.
     });
     return () => controller.abort();
-  }, [department,id,needsPreview]);
+  }, [department,id,needsPreview,catalogReload]);
 
   useEffect(() => {
     if (!id) return;
@@ -258,7 +269,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     }
     load(0,fresh);
     return () => { controller.abort();clearTimeout(next); };
-  }, [department,id,onSessionExpired,reload,stockPositionCount]);
+  }, [department,id,onSessionExpired,reload,stockPositionCount,catalogReload]);
 
   const loadedDetails = loaded?.id === id ? loaded : null;
   const preview = selectedPreview?.id === id ? selectedPreview : metadata?.preview?.id === id ? metadata.preview : null;
@@ -313,7 +324,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const completedBoxOnly = !isRoll && activeBoxMode === 'correct' && (canCorrect || boxMode === 'correct');
   const boxCorrections = completedBoxOnly && canCorrect;
   const browseIncompleteBox = !editable && activeBoxMode === 'take';
-  const searchKey = keyword && id ? JSON.stringify([id,keyword,reload,summaryReload,completedBoxOnly]) : '';
+  const searchKey = keyword && id ? JSON.stringify([id,keyword,reload,summaryReload,catalogReload,completedBoxOnly]) : '';
 
   useEffect(() => {
     if (page !== 'jobs' || !queueOpen || !searchKey) return;

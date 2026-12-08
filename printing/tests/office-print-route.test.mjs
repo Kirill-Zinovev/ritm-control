@@ -260,6 +260,21 @@ test('blocks stock geometry changes for a different store, inconsistent area, an
   assert.equal(saved.revision,0);
 });
 
+test('requires an explicit request to change stock sheets and preserves previously issued receipts', t => {
+  const { dbFile, original, request } = geometryFixture(t);
+  assert.equal(inspectPrintingRouteSource({ dbFile,source:request.source }).stockGeometrySheetsSupported,true);
+  const newRow = { ...request.target.row, sheetsInProduct:2, plannedArea:request.source.plan * 0.6 };
+  const updated = { ...request,target:{ ...request.target,row:newRow } };
+  assert.equal(applyPrintingRoute({ dbFile,intent:updated }).status,'source-changed');
+  const optedIn = { ...updated,updateSheets:true };
+  assert.equal(applyPrintingRoute({ dbFile,intent:optedIn }).status,'applied');
+  assert.equal(applyPrintingRoute({ dbFile,intent:optedIn }).status,'already-applied');
+  assert.equal(applyPrintingRoute({ dbFile,intent:updated }).status,'operation-conflict');
+  const saved = open(dbFile,db => db.prepare('SELECT payload FROM printing_positions').get());
+  assert.deepEqual(JSON.parse(saved.payload),{ ...original,size:'100 × 30',areaPerPiece:0.6,
+    widthM:1,heightM:0.3,sheetsInProduct:2 });
+});
+
 function supplyGeometryFixture(t) {
   const dbFile = fixture(t);
   const supplyName = 'WB Москва 1 магазин';
@@ -333,6 +348,43 @@ test('refuses different markets, stores, duplicates and started or indeterminate
   assert.equal(apply(request).status,'source-work-exists');
   assert.equal(inspectPrintingRouteSource({ dbFile,source:{ ...request.source,kind:'supply' } }).hasWork,true);
   assert.deepEqual(JSON.parse(open(dbFile,db => db.prepare('SELECT payload FROM printing_positions').get()).payload),original);
+});
+
+test('filters supply candidates by catalog identity and updates an untouched Box with safe Xerox conversion', t => {
+  const { dbFile, request:roll } = supplyGeometryFixture(t);
+  const row = { ...target.row,id:'502::box-source:5',rawUid:'box-source',fingerprint:'a'.repeat(64),
+    printed:0,cut:0,taken:0,sheetsInProduct:4,areaPerPiece:0.1408,catalogStore:'2' };
+  open(dbFile,db => db.prepare(`INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut)
+    VALUES(?,?,0,?,?,0,0)`).run(to,row.id,JSON.stringify(row),row.plan));
+  const by = (market, store, article) => listPrintingSupplyGeometryCandidates({ dbFile,filter:{ market,store,article } })
+    .map(candidate => [candidate.supplyId,candidate.department,candidate.catalogStore]);
+  assert.deepEqual(by('WB','1',article.toLowerCase()),[[from,'roll','1']]);
+  assert.deepEqual(by('WB','1',article+'(OZ)'),[]);
+  assert.deepEqual(by('OZON','1',article),[]);
+  assert.deepEqual(by('OZON','2',article+'(OZ)'),[[to,'box','2']]);
+  assert.deepEqual(by('OZON','2','OTHER-ARTICLE'),[]);
+  assert.throws(() => listPrintingSupplyGeometryCandidates({dbFile,filter:{market:'WB',article}}),/реквизиты/);
+  const source = { supplyId:to,department:'box',rowId:row.id,rawUid:row.rawUid,article,plan:row.plan,
+    machine:row.machine,extension:row.extension,expectedRevision:0,catalogStore:'2' };
+  assert.equal(inspectPrintingRouteSource({ dbFile,source:{ ...source,kind:'supply' } }).supplyGeometrySupported,true);
+  const request = { ...roll,market:'OZON',shipmentName:shipment,source,
+    target:{ supplyId:to,department:'box',row:{ ...row,size:'22 × 30',sheetsInProduct:5,areaPerPiece:0.33 } } };
+  assert.equal(applyPrintingRoute({ dbFile,intent:request }).status,'geometry-plan-incompatible');
+  const whole = { ...request,target:{ ...request.target,row:{ ...request.target.row,sheetsInProduct:8,areaPerPiece:0.528 } } };
+  open(dbFile,db => db.prepare(`UPDATE printing_positions SET payload=json_set(payload,'$.taken',1) WHERE row_id=?`).run(row.id));
+  assert.deepEqual(by('OZON','2',article),[]);
+  assert.equal(applyPrintingRoute({ dbFile,intent:whole }).status,'source-work-exists');
+  open(dbFile,db => db.prepare('UPDATE printing_positions SET payload=? WHERE row_id=?').run(JSON.stringify(row),row.id));
+  assert.equal(applyPrintingRoute({ dbFile,intent:whole }).status,'applied');
+  assert.equal(readPrintingRouteReceipt({ dbFile,intent:whole }).status,'already-applied');
+  const saved = open(dbFile,db => db.prepare('SELECT payload,revision,plan,printed,cut FROM printing_positions WHERE row_id=?').get(row.id));
+  const { fingerprint, ...data } = JSON.parse(saved.payload);
+  const { fingerprint:priorFingerprint, ...previous } = row;
+  assert.match(fingerprint,/^[a-f0-9]{64}$/);
+  assert.notEqual(fingerprint,priorFingerprint);
+  assert.deepEqual(data,{ ...previous,size:'22 × 30',widthM:0.22,heightM:0.3,sheetsInProduct:8,
+    areaPerPiece:0.528,supplyGeometryFromCatalog:true });
+  assert.deepEqual([saved.plan,saved.revision,saved.printed,saved.cut],[row.plan,1,0,0]);
 });
 
 test('moving an untouched stock row creates its counterpart, archives source, and survives subsequent stock sync',t => {

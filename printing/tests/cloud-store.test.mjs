@@ -1215,7 +1215,9 @@ test('stock and reconciled supply sizes take precedence over a stale catalog car
   assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100 × 30'],['c','60x30']]);
   h.sql.prepare("UPDATE printing_supplies SET kind='supply',stock_destination=NULL WHERE id=?").run(rollSupply);
   assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100x20'],['c','60x30']]);
-  h.sql.prepare("UPDATE printing_positions SET payload=json_set(payload,'$.supplyGeometryFromCatalog',json('true')) WHERE row_id='b'").run();
+  h.sql.prepare("UPDATE printing_positions SET printed=1,payload=json_set(payload,'$.printed',1) WHERE row_id='b'").run();
+  assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100 × 30'],['c','60x30']]);
+  h.sql.prepare("UPDATE printing_positions SET printed=0,payload=json_set(payload,'$.printed',0,'$.supplyGeometryFromCatalog',json('true')) WHERE row_id='b'").run();
   assert.deepEqual((await readRows()).map(({id,size})=>[id,size]),[['b','100 × 30'],['c','60x30']]);
 });
 

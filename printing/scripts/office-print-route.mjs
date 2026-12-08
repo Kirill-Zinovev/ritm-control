@@ -68,15 +68,17 @@ function routeGeometry(source, row) {
 }
 
 function prepare(intent) {
-  const { operationId, shipmentName, market, source, target, kind = 'supply', reviewedPlan, geometryOnly = false } = intent || {};
+  const { operationId, shipmentName, market, source, target, kind = 'supply', reviewedPlan,
+    geometryOnly = false, updateSheets = false } = intent || {};
   const row = target?.row;
   const sameList = source?.supplyId === target?.supplyId;
   const reviewed = positiveInt(reviewedPlan) && reviewedPlan === row?.plan;
   const updateStock = sameList && kind === 'stock';
-  const updateSupplyGeometry = geometryOnly && kind === 'supply' && sameList && source?.department === 'roll';
+  const updateSupplyGeometry = geometryOnly && kind === 'supply' && sameList;
   if (!row || !uuid.test(operationId || '') || typeof shipmentName !== 'string' || !titleKey(shipmentName) ||
       !['OZON', 'WB'].includes(market) || !['supply', 'stock'].includes(kind) ||
       typeof geometryOnly !== 'boolean' || (geometryOnly && ((!updateStock && !updateSupplyGeometry) || reviewedPlan !== undefined)) ||
+      typeof updateSheets !== 'boolean' || (updateSheets && (!geometryOnly || !updateStock || !positiveInt(row.sheetsInProduct))) ||
       !departments.has(source?.department) || !departments.has(target?.department) ||
       (source.department === target.department) !== sameList || (sameList && !reviewed && !geometryOnly) ||
       !supplyId.test(source.supplyId || '') || !supplyId.test(target.supplyId || '') ||
@@ -112,9 +114,10 @@ function prepare(intent) {
     source.expectedRevision, source.machine, source.extension, target.supplyId, target.department, normalized,
     ...(stock ? [kind, stock.destination, stock.createdAt, stock.sortOrder] : []),
     ...(reviewed ? [reviewedPlan] : []),
-    ...(geometry ? [stock ? 'stock-geometry-v1' : 'supply-geometry-v1', geometry] : []),
+    ...(geometry ? [stock ? (updateSheets ? 'stock-measurements-v1' : 'stock-geometry-v1') : 'supply-geometry-v1', geometry] : []),
   ])).digest('hex');
-  return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock, sameList, updateStock, geometry };
+  return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock, sameList, updateStock,
+    geometry, writeSheets:!stock || updateSheets };
 }
 
 function referencesRow(value, rowId) {
@@ -144,13 +147,18 @@ function hasProductionWork(db, source, old, row) {
     (row.rolls != null && (!Array.isArray(row.rolls) || row.rolls.length > 0)) || hasJournalWork(db, source);
 }
 
-function supplyGeometryFields(position, row) {
+function confirmedGeometryFields(position, row, department) {
   const catalogStore = stockStore(row.catalogStore);
+  const emptyRolls = Array.isArray(row.rolls) && row.rolls.length === 0;
+  const untouched = department === 'box' ? row.taken === 0 && (row.rolls == null || emptyRolls) &&
+    typeof row.fingerprint === 'string' && /^[a-f0-9]{64}$/i.test(row.fingerprint)
+    : empty(row.taken) && emptyRolls;
   if (!catalogStore || catalogStore !== observedStore(row) || !validUid(row.rawUid) ||
       row.id !== position.row_id || row.plan !== position.plan || !positiveInt(position.plan) ||
-      !validUid(row.article) || !validUid(row.machine) || !validUid(row.extension) ||
+      !validUid(row.article) || !validUid(row.machine) ||
+      !(validUid(row.extension) || department === 'box' && row.extension === '') ||
       position.printed !== 0 || position.cut !== 0 || row.printed !== 0 || row.cut !== 0 ||
-      !empty(row.taken) || !Array.isArray(row.rolls) || row.rolls.length !== 0) return null;
+      !untouched) return null;
   return {
     rawUid:row.rawUid, catalogStore, size:typeof row.size === 'string' ? row.size : '',
     sheetsInProduct:positiveInt(row.sheetsInProduct) ? row.sheetsInProduct : null,
@@ -158,30 +166,39 @@ function supplyGeometryFields(position, row) {
   };
 }
 
-function activeRollSupply(supply) {
-  return supply?.kind === 'supply' && supply.department === 'roll' && supply.status === 'open' &&
+function activeGeometrySupply(supply) {
+  return supply?.kind === 'supply' && departments.has(supply.department) && supply.status === 'open' &&
     supply.retired === 0 && ['WB', 'OZON'].includes(supply.market);
 }
 
-export function listPrintingSupplyGeometryCandidates({ dbFile }) {
+export function listPrintingSupplyGeometryCandidates({ dbFile, filter }) {
+  if (filter !== undefined && (!filter || !['WB', 'OZON'].includes(filter.market) ||
+      !['1', '2'].includes(filter.store) || !validUid(filter.article))) {
+    throw new Error('Не подтверждены реквизиты справочника для сверки размеров.');
+  }
   return routeTransaction(dbFile, true, db => {
     const limit = 4000;
+    const filterSql = filter ? `AND s.market=? AND json_extract(p.payload,'$.catalogStore')=?
+      AND printing_geometry_article(json_extract(p.payload,'$.article'),s.market)=?` : '';
+    const filterArgs = filter ? [filter.market, filter.store, supplyArticleKey(filter.article, filter.market)] : [];
+    if (filter) db.function('printing_geometry_article', { deterministic:true }, supplyArticleKey);
     const positions = db.prepare(`SELECT p.supply_id, p.row_id, p.plan, p.revision, p.printed, p.cut, p.payload,
-      s.name, s.market FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
-      WHERE s.kind='supply' AND s.department='roll' AND s.status='open' AND s.retired=0 AND s.market IN ('WB','OZON')
+      s.name, s.market, s.department FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
+      WHERE s.kind='supply' AND s.department IN ('roll','box') AND s.status='open' AND s.retired=0 AND s.market IN ('WB','OZON')
       AND p.stock_archived=0 AND p.printed=0 AND p.cut=0 AND p.plan>0
       AND json_extract(p.payload,'$.catalogStore') IN ('1','2')
       AND json_extract(p.payload,'$.printed')=0 AND json_extract(p.payload,'$.cut')=0
-      AND coalesce(json_extract(p.payload,'$.taken'),0)=0
-      AND json_type(p.payload,'$.rolls')='array' AND json_array_length(p.payload,'$.rolls')=0
-      LIMIT ?`).all(limit + 1);
+      AND ((s.department='box' AND json_extract(p.payload,'$.taken')=0)
+        OR (s.department='roll' AND coalesce(json_extract(p.payload,'$.taken'),0)=0
+          AND json_type(p.payload,'$.rolls')='array' AND json_array_length(p.payload,'$.rolls')=0))
+      ${filterSql} LIMIT ?`).all(...filterArgs, limit + 1);
     if (positions.length > limit) throw new Error('Слишком много заданий для сверки размеров.');
     return positions.flatMap(position => {
       const row = JSON.parse(position.payload);
-      const fields = supplyGeometryFields(position, row);
+      const fields = confirmedGeometryFields(position, row, position.department);
       return fields ? [{
         ...fields, supplyId:position.supply_id, rowId:position.row_id, supplyName:position.name,
-        market:position.market, department:'roll', article:row.article, plan:position.plan, machine:row.machine,
+        market:position.market, department:position.department, article:row.article, plan:position.plan, machine:row.machine,
         extension:row.extension, revision:position.revision,
       }] : [];
     });
@@ -200,15 +217,17 @@ export function inspectPrintingRouteSource({ dbFile, source }) {
     const row = JSON.parse(stored.payload);
     const supply = db.prepare('SELECT * FROM printing_supplies WHERE id=?').get(source.supplyId);
     if (source.kind === 'stock' && (supply?.kind !== 'stock' || supply.retired !== 0 || supply.status !== 'open')) return null;
-    if (source.kind === 'supply' && !activeRollSupply(supply)) return null;
+    if (source.kind === 'supply' && !activeGeometrySupply(supply)) return null;
     const stock = supply?.kind === 'stock' ? { kind:'stock', destination:supply.stock_destination, listName:supply.name,
       createdAt:supply.stock_created_at ?? null, sortOrder:supply.sort_order, rawUid:row.rawUid || row.id,
       stockGeometrySupported:true, catalogStore:stockStore(row.catalogStore),
       size:typeof row.size === 'string' ? row.size : '', sheetsInProduct:row.sheetsInProduct ?? null,
-      areaPerPiece:positive(row.areaPerPiece) ? row.areaPerPiece : null } : null;
-    const supplyFields = source.kind === 'supply' ? supplyGeometryFields(stored, row) : null;
+      areaPerPiece:positive(row.areaPerPiece) ? row.areaPerPiece : null,
+      ...(supply.status === 'open' && supply.retired === 0 && departments.has(supply.department) &&
+        confirmedGeometryFields(stored, row, supply.department) && { stockGeometrySheetsSupported:true }) } : null;
+    const supplyFields = source.kind === 'supply' ? confirmedGeometryFields(stored, row, supply.department) : null;
     const supplyGeometry = supplyFields ? {
-      ...supplyFields, kind:'supply', supplyGeometrySupported:true, market:supply.market, department:'roll',
+      ...supplyFields, kind:'supply', supplyGeometrySupported:true, market:supply.market, department:supply.department,
     } : null;
     if (source.kind === 'supply' && !supplyGeometry) return null;
     const work = hasProductionWork(db,{ ...source, article:row.article, rawUid:stock?.rawUid ?? supplyGeometry?.rawUid },stored,row);
@@ -377,8 +396,14 @@ function stockCounterpart(db, { shipmentName, market, source, target, stock }, f
   return { status:'ready', exists:Boolean(to), createdAt:dates[0] ?? null, sortOrder:from.sort_order };
 }
 
+function fitsPhysicalSheets(row, sheets) {
+  if (!positiveInt(row.multiplicity)) return false;
+  const total = BigInt(row.plan) * BigInt(sheets), multiple = BigInt(row.multiplicity);
+  return total % multiple === 0n && total / multiple <= BigInt(Number.MAX_SAFE_INTEGER);
+}
+
 function checkQueue(db, change) {
-  const { shipmentName, market, source, target, normalized, stock, sameList, geometry } = change;
+  const { shipmentName, market, source, target, normalized, stock, sameList, geometry, writeSheets } = change;
   const findSupply = db.prepare('SELECT * FROM printing_supplies WHERE id=?');
   const from = findSupply.get(source.supplyId);
   const to = findSupply.get(target.supplyId);
@@ -410,13 +435,15 @@ function checkQueue(db, change) {
     return { status:'source-work-exists' };
   }
   if (geometry) {
-    const sheets = stock ? row.sheetsInProduct : geometry.sheetsInProduct;
+    const sheets = writeSheets ? geometry.sheetsInProduct : row.sheetsInProduct;
     if (stockStore(row.catalogStore) !== geometry.store || observedStore(row) !== geometry.store ||
         !positiveInt(sheets) || (geometry.sheetsInProduct !== null && geometry.sheetsInProduct !== sheets) ||
         !sameMeasurement(geometry.areaPerPiece, geometry.unitArea * sheets)) return { status:'source-changed' };
-    if (!stock) {
-      if (!supplyGeometryFields(old, row) || row.rawUid !== source.rawUid || row.article !== source.article)
+    if (writeSheets) {
+      if (!confirmedGeometryFields(old, row, source.department) || row.rawUid !== source.rawUid || row.article !== source.article)
         return { status:'source-changed' };
+      if (source.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim()) && !fitsPhysicalSheets(row, sheets))
+        return { status:'geometry-plan-incompatible' };
       const peers = db.prepare(`SELECT payload FROM printing_positions
         WHERE supply_id=? AND row_id<>? AND stock_archived=0`).all(source.supplyId, source.rowId);
       if (peers.some(({ payload }) => {
@@ -440,7 +467,8 @@ function checkQueue(db, change) {
 
 export function applyPrintingRoute({ dbFile, intent }) {
   const change = prepare(intent);
-  const { operationId, fingerprint, source, target, normalized, stock, updateStock, shipmentName, market, geometry } = change;
+  const { operationId, fingerprint, source, target, normalized, stock, updateStock, shipmentName, market,
+    geometry, writeSheets } = change;
   return routeTransaction(dbFile,false,db => {
     const prior = routeOutcome(db,change);
     if (prior) return prior;
@@ -468,8 +496,15 @@ export function applyPrintingRoute({ dbFile, intent }) {
     if (geometry) {
       const { size, areaPerPiece } = geometry;
       const [widthM, heightM] = sizeInMeters(size);
+      const row = checked.row;
+      const nextFingerprint = writeSheets && source.department === 'box'
+        ? createHash('sha256').update(JSON.stringify([
+          'catalog-geometry-v1', row.fingerprint, row.plan, geometry.sheetsInProduct, row.multiplicity, size, areaPerPiece,
+        ])).digest('hex') : null;
       const payload = JSON.stringify({ ...checked.row, size, areaPerPiece,
-        ...(!stock && { widthM, heightM, sheetsInProduct:geometry.sheetsInProduct, supplyGeometryFromCatalog:true }) });
+        ...(writeSheets && { widthM, heightM, sheetsInProduct:geometry.sheetsInProduct }),
+        ...(!stock && { supplyGeometryFromCatalog:true }),
+        ...(nextFingerprint && { fingerprint:nextFingerprint }) });
       updated = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1 ${sourceWhere}`)
         .run(payload,...sourceArgs);
     } else {

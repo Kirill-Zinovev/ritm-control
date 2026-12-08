@@ -51,7 +51,8 @@ export async function decorateRows(db, group, rows) {
     if (!store && new Set(scoped.map(card=>card.store)).size>1) return row;
     const exact=scoped.filter(card=>card.sku===sku(row.article));
     const card=exact.length===1 ? exact[0] : scoped.length===1 ? scoped[0] : null;
-    const savedSize=(group.kind==='stock' || row.supplyGeometryFromCatalog===true) && clean(row.size);
+    const hasWork=row.printed>0 || row.cut>0 || row.taken>0 || row.rolls?.length>0;
+    const savedSize=(group.kind==='stock' || row.supplyGeometryFromCatalog===true || hasWork) && clean(row.size);
     return card ? {...row,name:card.name||row.name,photo:validPhoto(card.photo)||row.photo,
       extension:row.extension||card.extension,size:savedSize || clean(card.size)} : row;
   });

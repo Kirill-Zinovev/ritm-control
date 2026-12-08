@@ -4,6 +4,7 @@ import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx
 import { CopyShipmentTitle, selectionWithinRow, useShipmentTitleCopy } from './ShipmentTitleCopy.jsx';
 import { supplyLabel } from './WorkspaceViews.jsx';
 import { MAX_ROLLS, matchesRoll, prioritizeUrgentSupplies, rollTitle } from './printing-workflow.mjs';
+import { useCatalogRevision } from './useCatalogRevision.js';
 import './cutter.css';
 
 const cutterUrl = '/api/printing-cutter';
@@ -220,12 +221,12 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
   const writing = useRef(false);
   const reading = useRef(null);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async ({background = false} = {}) => {
     if (writing.current) return;
     reading.current?.abort();
     const controller = new AbortController();
     reading.current = controller;
-    setLoading(true);
+    if (!background) setLoading(true);
     try {
       const snapshot = await cutterRequest(controller.signal);
       if (controller.signal.aborted) return;
@@ -237,7 +238,7 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure.status === 401) onSessionExpired();
-      else setLoadError(failure.message);
+      else if (!background) setLoadError(failure.message);
     } finally {
       if (reading.current === controller) {
         reading.current = null;
@@ -245,6 +246,11 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
       }
     }
   },[onSessionExpired]);
+
+  useCatalogRevision(cutterUrl+'?catalogRevision=1',!!data && !loggingOut, () => {
+    if (writing.current) return false;
+    void refresh({background:true});
+  });
 
   useEffect(() => {
     mounted.current = true;
