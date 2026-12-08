@@ -401,12 +401,12 @@ test("twelve collectors recover a stale RITM source via one signed refresh witho
   );
 });
 
-test("source refresh failure preserves facts; busy or held feeds cannot trigger a refresh", async (t) => {
+test("source refresh failures preserve facts and keep their error status", async (t) => {
   const c = await context();
   t.after(() => c.db.sqlite.close());
   await c.sync();
   const before = await c.state();
-  for (const code of ["assembly_v2_source_stale", "assembly_v2_snapshot_pending", "assembly_v2_source_changed", "assembly_v2_source_busy"]) {
+  for (const code of ["assembly_v2_source_stale", "assembly_v2_snapshot_pending", "assembly_v2_source_changed"]) {
     let refreshes = 0;
     const fetcher = (async (url: RequestInfo | URL) => {
       if (new URL(String(url)).pathname.endsWith("/refresh")) {
@@ -429,9 +429,77 @@ test("source refresh failure preserves facts; busy or held feeds cannot trigger 
       (await syncRitm(c.db.store, c.db, env, { force: true, fetcher })).status,
       "waiting",
     );
-    assert.equal(refreshes, code === "assembly_v2_source_busy" ? 0 : 1);
+    assert.equal(refreshes, 1);
     assert.deepEqual((await c.state()).positions, before.positions);
   }
+});
+
+test("a busy feed retains confirmed data and work delivery and retries on the normal poll", async (t) => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  const issues = [{ shipmentId: id, title: "Поставка", message: "Проверьте назначение магазина." }];
+  c.setFeed({ ...feed([source()]), issues });
+  const previous = await c.sync();
+  assert.equal(previous.status, "partial");
+  await c.cmd("employee.create", { name: "Сборщик" });
+  const state = await c.state();
+  await c.cmd("work.save", {
+    positionId: state.positions[0].id, employeeId: state.employees[0].id, operation: "packing", qty: 1,
+  });
+  const before = await c.state();
+  const statusApi = async () => (await ritmApi(
+    new Request("https://assembly.test/api/ritm/status"), c.db.store, c.db, "owner", env,
+  )).json();
+  const delivery = (await statusApi()).workDelivery;
+  assert.equal(delivery.pending, 1);
+  const errorLog = t.mock.method(console,"error",() => {});
+  let reads = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    assert.equal(String(input),env.RITM_ASSEMBLY_V2_FEED_URL);
+    assert.equal(init?.method,"GET");
+    reads++;
+    return Response.json({ error: "assembly_v2_source_busy" }, { status: 409 });
+  };
+  const sync = (force: boolean) => syncRitm(c.db.store,c.db,env,{ force,fetcher });
+  const retrying = await sync(true);
+  assert.equal(retrying.status, "retrying");
+  assert.match(retrying.message, /повторит проверку автоматически/);
+  assert.deepEqual([retrying.sourceAt,retrying.supplies,retrying.groups,retrying.positions,retrying.issues],
+    [previous.sourceAt,previous.supplies,previous.groups,previous.positions,issues]);
+  assert.deepEqual((await statusApi()).workDelivery,delivery);
+  assert.deepEqual((await c.state()).positions,before.positions);
+  assert.equal((await sync(false)).status,"retrying");
+  assert.equal(reads,1);
+  assert.equal(errorLog.mock.callCount(),0);
+
+  c.db.sqlite.exec("update av2_ritm_sync set checked_at=0");
+  c.setFeed(feed([source()]));
+  assert.equal((await c.sync(false)).status,"synced");
+  assert.deepEqual((await statusApi()).workDelivery,delivery);
+});
+
+test("only the exact 409 busy conflict is deferred, including a signed refresh collision", async (t) => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  const errorLog = t.mock.method(console,"error",() => {});
+  const read = (status: number, error: string) => Response.json({ error }, { status });
+  const paths: string[] = [];
+  const refresh = await syncRitm(c.db.store,c.db,env,{ force:true,fetcher:async (input) => {
+    const url = new URL(String(input));
+    paths.push(url.pathname);
+    return read(409, url.pathname.endsWith("/refresh") ? "assembly_v2_source_busy" : "assembly_v2_source_stale");
+  } });
+  assert.equal(refresh.status,"retrying");
+  assert.deepEqual(paths,["/api/assembly-v2/feed","/api/assembly-v2/refresh"]);
+  assert.equal(errorLog.mock.callCount(),0);
+
+  // An explicitly requested check can immediately observe a released hold.
+  for (const [status, code] of [[409,"assembly_v2_source_conflict"], [503,"assembly_v2_source_busy"]] as const) {
+    const failed = await syncRitm(c.db.store,c.db,env,{ force:true,fetcher:async () => read(status,code) });
+    assert.equal(failed.status,"waiting");
+    assert.equal(failed.issues.length,1);
+  }
+  assert.equal(errorLog.mock.callCount(),2);
 });
 
 test("RITM groups two departments by exact origin while keeping stores separate and starting facts at zero", async (t) => {

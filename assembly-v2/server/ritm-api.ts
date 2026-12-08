@@ -30,6 +30,9 @@ export interface RitmEnv {
 }
 const endpoint =
   "https://ritm-erp.zinovevkirill234.chatgpt.site/api/assembly-v2/feed";
+const syncCooldownMs = 5000;
+const isRitmSourceBusy = (response: Response, body: unknown) =>
+  response.status === 409 && (body as { error?: string })?.error === "assembly_v2_source_busy";
 const q = (sql: string, ...args: (string | number | null)[]): Statement => ({
   sql,
   args,
@@ -210,7 +213,7 @@ export async function syncRitm(
   if (!ritmConfigured(env)) return readRitmStatus(store, env);
   const now = Date.now(),
     before = await syncRow(store);
-  if (!force && before && now - before.checkedAt < 5000)
+  if (!force && before && now - before.checkedAt < syncCooldownMs)
     return readRitmStatus(store, env);
   const lease = crypto.randomUUID();
   await store.batch([
@@ -220,15 +223,27 @@ export async function syncRitm(
       now + 60000,
       now,
       force ? 1 : 0,
-      now - 5000,
+      now - syncCooldownMs,
     ),
   ]);
   if ((await syncRow(store))?.leaseId !== lease)
     return readRitmStatus(store, env);
   try {
-    const lastReport = before ? JSON.parse(before.report) as { feedFingerprint?: string } : null;
+    const lastReport = before ? JSON.parse(before.report) as Partial<RitmStatus> & { feedFingerprint?: string } : null;
     const knownTag = !force && before?.status === "synced" && /^[a-f0-9]{64}$/.test(lastReport?.feedFingerprint || "")
       ? '"' + lastReport!.feedFingerprint + '"' : null;
+    const deferBusySource = async () => {
+      await store.batch([q(
+        "update av2_ritm_sync set checked_at=?,status='retrying',report=?,lease_id=null,lease_until=0 where id=1 and lease_id=?",
+        Date.now(),
+        JSON.stringify({
+          ...lastReport,
+          message: "РИТМ обновляет поставки. Сборка повторит проверку автоматически.",
+        }),
+        lease,
+      )]);
+      return readRitmStatus(store, env);
+    };
     const readFeed = async () => {
       const at = String(Date.now()),
         nonce = crypto.randomUUID(),
@@ -301,6 +316,7 @@ export async function syncRitm(
         },
       });
       const refreshResult = await readFeedResponse(refreshed);
+      if (isRitmSourceBusy(refreshed, refreshResult)) return await deferBusySource();
       check(
         refreshed.ok && (refreshResult as { ok?: boolean })?.ok === true,
         (refreshResult as { message?: string })?.message ||
@@ -308,6 +324,7 @@ export async function syncRitm(
       );
       ({ response, raw } = await readFeed());
     }
+    if (isRitmSourceBusy(response, raw)) return await deferBusySource();
     if (response.status === 304) {
       await store.batch([q("update av2_ritm_sync set checked_at=?,lease_id=null,lease_until=0 where id=1 and lease_id=?",Date.now(),lease)]);
       return readRitmStatus(store, env);

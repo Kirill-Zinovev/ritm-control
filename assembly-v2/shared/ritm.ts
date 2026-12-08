@@ -66,6 +66,7 @@ export interface RitmStatus {
     | "unconfigured"
     | "waiting"
     | "syncing"
+    | "retrying"
     | "synced"
     | "partial"
     | "error";

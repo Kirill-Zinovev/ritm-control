@@ -637,7 +637,7 @@ export function Collector({
                           ? "Обновляем поставки…"
                           : w.ritm.status === "partial"
                             ? "Поставки из РИТМ · есть замечания"
-                            : w.ritm.sourceAt && w.ritm.status === "waiting"
+                            : w.ritm.status === "retrying" || (w.ritm.sourceAt && w.ritm.status === "waiting")
                               ? "Ожидаем обновления РИТМ"
                               : "Связь с РИТМ · проверьте подключение"
                       : "Отдельный учёт"}
