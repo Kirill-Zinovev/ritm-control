@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import type { Carton, Dispatch, ExportSnapshot } from "../../shared/model";
-import type {WarehouseCarton} from "../../shared/warehouse";
+import { warehouseReceiptScope, type WarehouseCarton } from "../../shared/warehouse";
 type WorkbookSource = {createdAt: string; payload: {cartons: Carton[]; dispatch?: Pick<Dispatch, "label">}};
 export interface ExportRow {
   carton: string;
@@ -73,13 +73,17 @@ export function warehouseWorkbook(cartons:WarehouseCarton[],createdAt:string):Ex
   items.columns=[{header:"Короб",key:"box",width:18},{header:"Маркетплейс",key:"market",width:16},{header:"Магазин",key:"store",width:16},{header:"Артикул",key:"sku",width:24},{header:"Название",key:"name",width:48},{header:"Количество, шт.",key:"qty",width:20},{header:"Сотрудник",key:"employee",width:22},{header:"Источник",key:"supply",width:35},{header:"Добавлено",key:"createdAt",width:26}];
   for(const box of cartons){
     if(box.items.length!==box.itemCount||box.items.reduce((n,i)=>n+i.qty,0)!==box.qty)throw Error("Состав короба загружен не полностью. Повторите выгрузку.");
-    boxes.addRow({...box,state:box.state==="open"?"Открыт":"Закрыт"});
+    boxes.addRow({
+      ...box,
+      market: box.mixed ? "Смешанный" : box.market,
+      store: box.mixed ? "" : box.store,
+      state: box.state === "open" ? "Открыт" : "Закрыт",
+    });
     for (const item of box.items) {
       items.addRow({
         ...item,
         box: box.label,
-        market: box.market,
-        store: box.store,
+        ...warehouseReceiptScope(item, box),
         sku: item.sku.replace(/(?:\s*\(OZ\))+\s*$/iu, ""),
       });
     }

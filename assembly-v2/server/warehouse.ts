@@ -23,6 +23,12 @@ const str = (v: unknown, max = 300) =>
     : "";
 export const warehouseExportSelectionLimit = 100;
 
+const activeContents = "r.carton_id=c.id and r.voided_at is null";
+const receiptMarket = "coalesce(r.market,c.market)";
+const receiptStore = "coalesce(r.store,c.store)";
+const mixedCarton = `exists(select 1 from av2_warehouse_receipts r where ${activeContents}
+  and (${receiptMarket}<>c.market or ${receiptStore}<>c.store))`;
+
 export async function previewWarehouseNumbers(store: SqlStore, input: string, scope: WarehouseNumberScope = "stock"): Promise<WarehouseNumberPreview> {
   const labels = cartonNumberList(input);
   check(labels.length > 0, "Введите номера коробов.");
@@ -62,8 +68,15 @@ export async function readWarehouse(
   url: URL,
 ): Promise<WarehousePage> {
   if (url.searchParams.get("choices") === "1") {
-    const cartons = await store.all<WarehouseCarton>("select c.*,(select coalesce(sum(qty),0) from av2_warehouse_receipts r where r.carton_id=c.id and r.voided_at is null) qty from av2_warehouse_cartons c where c.market=? and c.store=? and c.state='open' order by length(c.label),c.label", [url.searchParams.get("market") || "", url.searchParams.get("store") || ""]);
-    return {cartons, total:cartons.length, page:0, itemPage:0};
+    const shared = url.searchParams.get("shared") === "1";
+    const cartons = await store.all<WarehouseCarton>(
+      `select c.*, ${mixedCarton} mixed,
+        (select coalesce(sum(r.qty),0) from av2_warehouse_receipts r where ${activeContents}) qty
+       from av2_warehouse_cartons c where c.state='open' ${shared ? "" : "and c.market=? and c.store=?"}
+       order by length(c.label),c.label`,
+      shared ? [] : [url.searchParams.get("market") || "", url.searchParams.get("store") || ""],
+    );
+    return {cartons:cartons.map(carton=>({...carton,mixed:!!carton.mixed})),total:cartons.length,page:0,itemPage:0};
   }
   const page =
     Math.max(0, Math.min(10000, Number(url.searchParams.get("page")) || 0)) | 0;
@@ -82,11 +95,18 @@ export async function readWarehouse(
   check(Array.isArray(ids)&&ids.length<=warehouseExportSelectionLimit&&ids.every(id=>typeof id==='string'&&id.length<=300),`Выберите не больше ${warehouseExportSelectionLimit} складских коробов.`);
   if(exporting&&!exportAll)check(ids.length>0,"Выберите складские короба.");
   const market=url.searchParams.get("market")||"", shop=url.searchParams.get("store")||"", status=url.searchParams.get("state")||"";
+  const scopeFilter = market || shop ? `and (
+      exists(select 1 from av2_warehouse_receipts r where ${activeContents}
+        and (?='' or ${receiptMarket}=?) and (?='' or ${receiptStore}=?))
+      or (not exists(select 1 from av2_warehouse_receipts r where ${activeContents})
+        and (?='' or c.market=?) and (?='' or c.store=?))
+    )` : "";
+  const scopeArgs = scopeFilter ? [market,market,shop,shop,market,market,shop,shop] : [];
   // SQLite lower() is ASCII-only, so fold the warehouse number prefix explicitly.
   const labelKey = "replace(replace(replace(replace(lower(c.label),' ',''),'С','с'),'К','к'),'Л','л')";
   const filter = `(?='' or c.id=?) and (?='' or instr(${labelKey},?)>0 or exists(select 1 from av2_warehouse_receipts r where r.carton_id=c.id and r.voided_at is null and instr(r.search,?)>0))
-    and (?='' or c.market=?) and (?='' or c.store=?) and (?='' or c.state=?) ${exporting&&!exportAll?'and c.id in(select value from json_each(?))':''}`;
-  const args = [carton, carton, search, cartonSearch, search,market,market,shop,shop,status,status,...(exporting&&!exportAll?[JSON.stringify(ids)]:[])];
+    ${scopeFilter} and (?='' or c.state=?) ${exporting&&!exportAll?'and c.id in(select value from json_each(?))':''}`;
+  const args = [carton, carton, search, cartonSearch, search,...scopeArgs,status,status,...(exporting&&!exportAll?[JSON.stringify(ids)]:[])];
   const offset=exporting?0:page*5;
   const selection = `select c.id from av2_warehouse_cartons c where ${filter} order by c.created_at desc,c.id desc limit ${exportAll?500:exporting?warehouseExportSelectionLimit:5} offset ?`;
   const batch = await store.readBatch([
@@ -99,19 +119,35 @@ export async function readWarehouse(
       ...args,
     ),
     q(
-      `select c.*,(c.state='open' and c.id=(select x.id from av2_warehouse_cartons x where x.market=c.market and x.store=c.store and x.state='open' order by length(x.label) desc,x.label desc limit 1)) current,(select coalesce(sum(r.qty),0) from av2_warehouse_receipts r where r.carton_id=c.id and r.voided_at is null) qty,(select count(*) from av2_warehouse_receipts r where r.carton_id=c.id and r.voided_at is null) item_count from av2_warehouse_cartons c where c.id in (${selection}) order by c.created_at desc,c.id desc`,
+      `select c.*, ${mixedCarton} mixed,
+        (c.state='open' and c.id=(select x.id from av2_warehouse_cartons x where x.market=c.market and x.store=c.store and x.state='open' order by length(x.label) desc,x.label desc limit 1)) current,
+        (select coalesce(sum(r.qty),0) from av2_warehouse_receipts r where ${activeContents}) qty,
+        (select count(*) from av2_warehouse_receipts r where ${activeContents}) item_count
+       from av2_warehouse_cartons c where c.id in (${selection}) order by c.created_at desc,c.id desc`,
       ...args,
       offset,
     ),
     q(
-      `select * from (select r.*,w.id work_id,w.norm,w.coefficient,${warehouseWorkQty()} work_qty,coalesce((select json_extract(o.data,'$.photoUrl') from av2_catalog_products o join av2_warehouse_cartons wc on wc.id=r.carton_id where o.market=wc.market and o.store=wc.store and upper(r.sku) in(select value from json_each(o.data,'$.aliases')) limit 1),(select o.url from av2_photo_overrides o where o.sku=upper(r.sku)),(select json_extract(${effectiveCatalogData()},'$.photoUrl') from av2_resolved_catalog_entries e where e.import_id=r.catalog_import_id and e.sku=r.sku limit 1),(select sp.url from av2_positions p join av2_source_photos sp on sp.position_id=p.external_id and sp.sku=p.sku where p.id=r.position_id)) photo_url,row_number() over(partition by r.carton_id order by r.created_at desc,r.id desc) rn from av2_warehouse_receipts r left join av2_warehouse_work w on w.receipt_id=${receiptRoot()} where r.carton_id in (${selection}) and r.voided_at is null) where rn>? and rn<=? limit ${exporting?10001:150}`,
+      `select * from (select r.*,coalesce(r.market,wc.market) item_market,coalesce(r.store,wc.store) item_store,
+        w.id work_id,w.norm,w.coefficient,${warehouseWorkQty()} work_qty,
+        coalesce((select json_extract(o.data,'$.photoUrl') from av2_catalog_products o
+          where o.market=coalesce(r.market,wc.market) and o.store=coalesce(r.store,wc.store)
+            and upper(r.sku) in(select value from json_each(o.data,'$.aliases')) limit 1),
+          (select o.url from av2_photo_overrides o where o.sku=upper(r.sku)),
+          (select json_extract(${effectiveCatalogData()},'$.photoUrl') from av2_resolved_catalog_entries e where e.import_id=r.catalog_import_id and e.sku=r.sku limit 1),
+          (select sp.url from av2_positions p join av2_source_photos sp on sp.position_id=p.external_id and sp.sku=p.sku where p.id=r.position_id)) photo_url,
+        row_number() over(partition by r.carton_id order by r.created_at desc,r.id desc) rn
+       from av2_warehouse_receipts r join av2_warehouse_cartons wc on wc.id=r.carton_id
+       left join av2_warehouse_work w on w.receipt_id=${receiptRoot()}
+       where r.carton_id in (${selection}) and r.voided_at is null) where rn>? and rn<=? limit ${exporting?10001:150}`,
       ...args,
       offset,
       exporting?0:itemPage * 30,
       exporting?10001:(itemPage + 1) * 30,
     ),
   ]);
-  const items = batch[2] as unknown as WarehouseReceipt[];
+  const items = (batch[2] as unknown as (WarehouseReceipt & { itemMarket: WarehouseCarton["market"]; itemStore: string })[])
+    .map(({itemMarket,itemStore,...item})=>({...item,market:itemMarket,store:itemStore}));
   if(exporting){
     check(batch[1].length===(exportAll?Number(batch[0][0]?.total||0):new Set(ids).size),exportAll?"Для такой выгрузки выберите магазин или статус: за раз доступно до 500 коробов.":"Часть выбранных коробов не найдена. Обновите список.");
     check(items.length<=10000&&batch[1].every(c=>Number(c.itemCount)===items.filter(i=>i.cartonId===c.id).length),"Слишком большой состав. Выберите меньше коробов для выгрузки.");
@@ -127,6 +163,7 @@ export async function readWarehouse(
     cartons: (batch[1] as unknown as WarehouseCarton[]).map((c) => ({
       ...c,
       current: !!c.current,
+      mixed: !!c.mixed,
       items: items.filter((i) => i.cartonId === c.id),
     })),
   };
@@ -190,26 +227,29 @@ export async function warehousePlan(
     return row;
   };
   if (action === "warehouse.move") {
-    const item = await one<{id:string;cartonId:string;qty:number;voidedAt:string|null}>("select id,carton_id,qty,voided_at from av2_warehouse_receipts where id=?",[str(p.receiptId)],"Вложение не найдено.");
+    const item = await one<{id:string;cartonId:string;qty:number;voidedAt:string|null;market:string|null;store:string|null}>("select id,carton_id,qty,voided_at,market,store from av2_warehouse_receipts where id=?",[str(p.receiptId)],"Вложение не найдено.");
     check(!item.voidedAt && item.cartonId === p.fromCartonId, "Товар уже перемещён или удалён. Обновите список.");
     const from = await one<WarehouseCarton>("select * from av2_warehouse_cartons where id=?",[item.cartonId],"Исходный короб не найден.");
     const to = await one<WarehouseCarton>("select * from av2_warehouse_cartons where id=?",[str(p.toCartonId)],"Выберите короб назначения.");
     check(from.id !== to.id, "Выберите другой короб.");
     check(from.state === "open" && to.state === "open", "Для перемещения оба короба должны быть открыты.");
     check(from.version === p.version, "Состав исходного короба изменился. Обновите список.");
-    check(from.market === to.market && from.store === to.store, "Перемещение возможно только внутри одного магазина и маркетплейса.");
+    const originMarket = item.market ?? from.market;
+    const originStore = item.store ?? from.store;
     const quantity = p.qty === undefined ? item.qty : p.qty;
     check(typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity>0 && quantity<=item.qty,"Укажите целое количество от 1 до доступного остатка.");
     const changes:Statement[]=[];let movedId=item.id;
-    if(quantity===item.qty)changes.push(q("update av2_warehouse_receipts set carton_id=? where id=?",to.id,item.id));
+    if(quantity===item.qty)changes.push(q("update av2_warehouse_receipts set carton_id=?,market=?,store=? where id=?",to.id,originMarket,originStore,item.id));
     else {
       movedId=crypto.randomUUID();
       const [root]=await store.all<{rootId:string}>(`select ${receiptRoot()} root_id from av2_warehouse_receipts r where r.id=?`,[item.id]);
       const [work]=await store.all<{id:string;qty:number}>(`select w.id,${warehouseWorkQty()} qty from av2_warehouse_work w join av2_warehouse_receipts r on r.id=w.receipt_id where w.receipt_id=?`,[root.rootId]);
       if(work)changes.push(q('insert or ignore into av2_quality_repairs(id,kind,entity_id,"before","after",evidence,actor,created_at) values(?,?,?,?,?,?,?,?)',crypto.randomUUID(),"warehouse.split.work",work.id,JSON.stringify(work),JSON.stringify({qty:work.qty}),"Сохранение исходного количества работы при разделении",actor,now));
       changes.push(q('insert into av2_quality_repairs(id,kind,entity_id,"before","after",evidence,actor,created_at) values(?,?,?,?,?,?,?,?)',crypto.randomUUID(),"warehouse.split.receipt",movedId,JSON.stringify(item),JSON.stringify({rootReceiptId:root.rootId,qty:quantity}),JSON.stringify({from:from.id,to:to.id}),actor,now));
-      changes.push(q("update av2_warehouse_receipts set qty=qty-? where id=?",quantity,item.id));
-      changes.push(q("insert into av2_warehouse_receipts(id,carton_id,position_id,sku,name,search,qty,catalog_import_id,photo_id,employee_id,employee,supply,comment,actor,created_at) select ?,?,position_id,sku,name,search,?,catalog_import_id,photo_id,employee_id,employee,supply,comment,actor,created_at from av2_warehouse_receipts where id=?",movedId,to.id,quantity,item.id));
+      changes.push(q("update av2_warehouse_receipts set qty=qty-?,market=?,store=? where id=?",quantity,originMarket,originStore,item.id));
+      changes.push(q(`insert into av2_warehouse_receipts(id,carton_id,position_id,sku,name,search,qty,catalog_import_id,photo_id,employee_id,employee,supply,comment,actor,created_at,market,store)
+        select ?,?,position_id,sku,name,search,?,catalog_import_id,photo_id,employee_id,employee,supply,comment,actor,created_at,market,store
+        from av2_warehouse_receipts where id=?`,movedId,to.id,quantity,item.id));
     }
     return {statements:[...changes,
       q("update av2_warehouse_cartons set version=version+1 where id in (?,?)",from.id,to.id),
@@ -394,7 +434,7 @@ export async function warehousePlan(
   const selected = str(p.warehouseCartonId);
   if (selected) {
     box = await one<WarehouseCarton>("select * from av2_warehouse_cartons where id=?",[selected],"Выбранный складской короб не найден.");
-    check(box.state === "open" && box.market === market && box.store === shop, "Выберите открытый короб нужного магазина и маркетплейса.");
+    check(box.state === "open", "Выберите открытый складской короб.");
   }
   if (action === "warehouse.create" || p.newWarehouseCarton === true || !box) {
     const labels = await store.all<{ label: string }>(
@@ -449,7 +489,7 @@ export async function warehousePlan(
     const receiptId = crypto.randomUUID();
     sql.push(
       q(
-        "insert into av2_warehouse_receipts(id,carton_id,position_id,sku,name,search,qty,catalog_import_id,photo_id,employee_id,employee,supply,comment,actor,created_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "insert into av2_warehouse_receipts(id,carton_id,position_id,sku,name,search,qty,catalog_import_id,photo_id,employee_id,employee,supply,comment,actor,created_at,market,store) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         receiptId,
         box.id,
         positionId,
@@ -465,6 +505,8 @@ export async function warehousePlan(
         comment,
         actor,
         now,
+        market,
+        shop,
       ),
       q(
         "update av2_warehouse_cartons set version=version+1 where id=?",

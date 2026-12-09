@@ -95,6 +95,43 @@ test("склад: ручная приёмка не создаёт выработ
   );
   assert.equal((await readWarehouse(c.db.store, url("?q=OTHER"))).total, 0);
 });
+test("складской короб принимает товары WB и Ozon и сохраняет их исходные магазины", async (t) => {
+  const c = await setup();
+  t.after(() => c.db.sqlite.close());
+  c.db.sqlite.prepare("insert into av2_catalog_imports values(?,?,?,?,?)")
+    .run("mixed-catalog", "{}", "active", new Date().toISOString(), "test");
+  c.db.sqlite.prepare("update av2_meta set active_catalog_id=? where id=1").run("mixed-catalog");
+  const profiles = [
+    { market: "OZON", store: "1", sku: "STOCK-OZ" },
+    { market: "WB", store: "2", sku: "STOCK-WB" },
+  ].map(scope => ({ ...scope, id: JSON.stringify([scope.market, scope.store, scope.sku]), name: scope.sku, photoId: null }));
+  for (const [index, entry] of profiles.entries()) {
+    c.db.sqlite.prepare("insert into av2_catalog_entries values(?,?,?,?,?,?,?,?,?,?)")
+      .run(`mixed-${index}`, "mixed-catalog", entry.id, entry.market, entry.store, entry.sku, entry.sku, "", "0", JSON.stringify(entry));
+  }
+  const receive = (entry: typeof profiles[number], qty: number, warehouseCartonId?: unknown) =>
+    c.cmd("warehouse.receive", {
+      market: entry.market, store: entry.store, catalogImportId: "mixed-catalog", entryId: entry.id,
+      employeeId: c.employee.id, qty, ...(warehouseCartonId ? { warehouseCartonId } : {}),
+    });
+  const first = await receive(profiles[0], 24);
+  assert.equal((await readWarehouse(c.db.store, url("?choices=1&market=WB&store=2"))).total, 0);
+  assert.equal((await readWarehouse(c.db.store, url("?choices=1&shared=1&market=WB&store=2"))).cartons[0].id, first.warehouseCartonId);
+  await receive(profiles[1], 17, first.warehouseCartonId);
+  const warehouse = await readWarehouse(c.db.store, url("?market=WB&store=2"));
+  const mixed = warehouse.cartons[0];
+  assert.equal(warehouse.total, 1);
+  assert.equal(mixed.mixed, true);
+  assert.equal(mixed.qty, 41);
+  assert.deepEqual(mixed.items.map(({ market, store, qty }) => ({ market, store, qty })).sort((a,b)=>a.qty-b.qty), [
+    { market: "WB", store: "2", qty: 17 },
+    { market: "OZON", store: "1", qty: 24 },
+  ]);
+  assert.equal((await readWarehouse(c.db.store, url("?market=WB&store=1"))).total, 0);
+  assert.equal((await readWarehouse(c.db.store, url("?market=OZON&store=1"))).total, 1);
+  await c.cmd("warehouse.close", { cartonId: mixed.id, version: mixed.version });
+  await assert.rejects(receive(profiles[1], 1, mixed.id), /открытый/);
+});
 test("общий журнал не обрезает историю до 100 и открывает нужную поставку отдельно", async (t) => {
   const c = await setup();
   t.after(() => c.db.sqlite.close());
@@ -156,6 +193,7 @@ test("план и излишек размещаются атомарно, скл
     (await c.cmd("carton.create", { supplyId: c.supply.id })).cartonId,
   );
   await c.cmd("allocation.add", { positionId: c.a.id, cartonId: box, qty: 80 });
+  const warehouseCarton = await c.cmd("warehouse.create", { market: "WB", store: "2" });
   const before = (await c.db.snapshot(c.supply.id)) as Snapshot;
   const p = {
       positionId: c.a.id,
@@ -163,6 +201,7 @@ test("план и излишек размещаются атомарно, скл
       qty: 500,
       employeeId: c.employee.id,
       excessDestination: "stock",
+      warehouseCartonId: warehouseCarton.warehouseCartonId,
     },
     key = crypto.randomUUID();
   const r = await c.cmd("allocation.place", p, key);
@@ -175,7 +214,12 @@ test("план и излишек размещаются атомарно, скл
   assert.equal(after.positions[0].boxed, 580);
   assert.equal(after.positions[0].warehouseQty, 480);
   assert.equal(after.cartons[0].qty, 100);
-  assert.equal((await readWarehouse(c.db.store, url())).cartons[0].qty, 480);
+  const stockBox = (await readWarehouse(c.db.store, url())).cartons[0];
+  assert.equal(stockBox.id, warehouseCarton.warehouseCartonId);
+  assert.equal(stockBox.qty, 480);
+  assert.equal(stockBox.mixed, true);
+  assert.equal(stockBox.items[0].market, "OZON");
+  assert.equal(stockBox.items[0].store, "1");
   await assert.rejects(
     c.cmd("work.cancel", { workId: after.works[0].id, reason: "Проверка" }),
     /уже на складе/,
@@ -307,16 +351,20 @@ test("выбор складского короба и атомарное пер�
   assert.deepEqual(c.db.sqlite.prepare("select * from av2_work").all(),works);assert.deepEqual(c.db.sqlite.prepare("select * from av2_position_totals").all(),totals);assert.deepEqual(c.db.sqlite.prepare("select * from av2_ritm_work_outbox").all(),outbox);
   assert.equal(c.db.sqlite.prepare("select count(*) n from av2_commands where action='warehouse.move'").get()!.n,1);
   const current=after.cartons.find(b=>b.qty===40)!;
-  const wrong=await c.cmd("warehouse.create",{market:"WB",store:"1"});
-  await assert.rejects(c.cmd("warehouse.move",{...payload,fromCartonId:current.id,version:current.version,toCartonId:wrong.warehouseCartonId}),/магазина/);
-  await c.cmd("warehouse.close",{cartonId:current.id,version:current.version});
-  await assert.rejects(c.cmd("warehouse.move",{...payload,fromCartonId:current.id,version:current.version,toCartonId:from.id}),/открыты/);
+  const mixedTarget=await c.cmd("warehouse.create",{market:"WB",store:"2"});
+  await c.cmd("warehouse.move",{...payload,fromCartonId:current.id,version:current.version,toCartonId:mixedTarget.warehouseCartonId});
+  const mixed=(await readWarehouse(c.db.store,url())).cartons.find(box=>box.id===mixedTarget.warehouseCartonId)!;
+  assert.equal(mixed.mixed,true);
+  assert.equal(mixed.items[0].market,"OZON");
+  assert.equal(mixed.items[0].store,"1");
+  await c.cmd("warehouse.close",{cartonId:mixed.id,version:mixed.version});
+  await assert.rejects(c.cmd("warehouse.move",{...payload,fromCartonId:mixed.id,version:mixed.version,toCartonId:from.id}),/открыты/);
   assert.deepEqual(c.db.sqlite.prepare("select * from av2_warehouse_work").all(),warehouseWork);
   assert.equal(c.db.sqlite.prepare("pragma foreign_key_check").all().length,0);
 });
 
-test("частичный перенос сохраняет одну работу и кэф; повторное разделение и отмена связаны", async t=>{
- const c=await setup();t.after(()=>c.db.sqlite.close());const a=await c.cmd('warehouse.create',{market:'OZON',store:'1'}),b=await c.cmd('warehouse.create',{market:'OZON',store:'1'}),d=await c.cmd('warehouse.create',{market:'OZON',store:'1'});
+test("частичный перенос сохраняет маркетплейс, магазин и кэф; повторное разделение и отмена связаны", async t=>{
+ const c=await setup();t.after(()=>c.db.sqlite.close());const a=await c.cmd('warehouse.create',{market:'OZON',store:'1'}),b=await c.cmd('warehouse.create',{market:'WB',store:'2'}),d=await c.cmd('warehouse.create',{market:'WB',store:'2'});
  c.db.sqlite.prepare("insert into av2_warehouse_receipts(id,carton_id,sku,name,search,qty,employee_id,employee,supply,comment,actor,created_at) values('root',?,'SKU','Товар','SKU',46,?,'Иван','Упаковка','','test',?)").run(String(a.warehouseCartonId),c.employee.id,new Date().toISOString());
  c.db.sqlite.prepare("insert into av2_warehouse_work(id,receipt_id,product_type,norm,coefficient,created_at,actor) values('split-work','root','Test','575','0.08',?,'test')").run(new Date().toISOString());
  const before=await readWorkHistory(c.db.store,new URL('https://test/api/work-history?supply=warehouse'));
@@ -327,6 +375,7 @@ test("частичный перенос сохраняет одну работу
  await c.cmd('warehouse.move',{receiptId:moved.warehouseReceiptId,fromCartonId:child.id,toCartonId:d.warehouseCartonId,version:child.version,qty:5});
  const after=await readWorkHistory(c.db.store,new URL('https://test/api/work-history?supply=warehouse'));assert.deepEqual(after,before);assert.equal(c.db.sqlite.prepare('select count(*) n from av2_warehouse_work').get()!.n,1);assert.equal(c.db.sqlite.prepare('select count(*) n from av2_ritm_work_outbox').get()!.n,0);
  wh=await readWarehouse(c.db.store,url());assert.equal(wh.cartons.reduce((n,b)=>n+b.qty,0),46);
+ assert.deepEqual(wh.cartons.flatMap(box=>box.items.map(item=>[item.market,item.store])),[['OZON','1'],['OZON','1'],['OZON','1']]);
  const current=wh.cartons.find(x=>x.id===a.warehouseCartonId)!;await assert.rejects(c.cmd('warehouse.remove',{receiptId:'root',cartonId:current.id,version:current.version,reason:'Ошибка'}),/История/);
  const target=wh.cartons.find(x=>x.id===d.warehouseCartonId)!;await c.cmd('warehouse.close',{cartonId:target.id,version:target.version});await assert.rejects(c.cmd('work.cancel',{workId:'split-work',reason:'Ошибка'}),/закрытом/);
  await c.cmd('warehouse.reopen',{cartonId:target.id,version:target.version+1});await c.cmd('work.cancel',{workId:'split-work',reason:'Ошибка'});

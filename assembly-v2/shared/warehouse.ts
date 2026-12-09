@@ -7,6 +7,8 @@ export interface WarehouseReceipt {
   coefficient?: string | null;
   id: string;
   cartonId: string;
+  market?: Market | null;
+  store?: string | null;
   sku: string;
   name: string;
   qty: number;
@@ -27,9 +29,13 @@ export interface WarehouseCarton {
   createdAt: string;
   closedAt: string | null;
   current: boolean;
+  mixed?: boolean;
   qty: number;
   itemCount: number;
   items: WarehouseReceipt[];
+}
+export function warehouseReceiptScope(item: WarehouseReceipt, carton: WarehouseCarton) {
+  return { market: item.market ?? carton.market, store: item.store ?? carton.store };
 }
 export interface WarehousePage {
   cartons: WarehouseCarton[];

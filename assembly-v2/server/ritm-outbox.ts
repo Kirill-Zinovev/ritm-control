@@ -56,7 +56,7 @@ export function enqueueWarehouseWork(workId: string, now: string): Statement {
   return q(
     `insert into av2_ritm_work_outbox(id,payload,created_at)
      select 'av2:'||w.id,json_object('id','av2:'||w.id,'kind','warehouse-work','eventId','av2:'||w.id,
-       'receiptId',r.id,'market',c.market,'store',c.store,'sku',r.sku,'productType',w.product_type,
+       'receiptId',r.id,'market',coalesce(r.market,c.market),'store',coalesce(r.store,c.store),'sku',r.sku,'productType',w.product_type,
        'employeeId',case when r.employee_id like 'legacy:%' then substr(r.employee_id,8) else 'av2:'||r.employee_id end,
        'employee',r.employee,'operation','packing','qty',${warehouseWorkQty()},'norm',w.norm,'coefficient',w.coefficient,'createdAt',w.created_at),?
      from av2_warehouse_work w join av2_warehouse_receipts r on r.id=w.receipt_id join av2_warehouse_cartons c on c.id=r.carton_id

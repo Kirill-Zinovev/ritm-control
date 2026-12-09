@@ -104,6 +104,37 @@ test("список складских коробов находит точные
   assert.equal(await db.revision(), revision);
 });
 
+test("the warehouse workbook lists WB and Ozon products in the same carton with their own stores", async t => {
+  const db = await openDatabase();
+  t.after(() => db.sqlite.close());
+  const { employee } = await bootstrap(db);
+  const at = new Date().toISOString();
+  db.sqlite.prepare("insert into av2_warehouse_cartons(id,label,market,store,state,created_at) values(?,?,?,?,?,?)")
+    .run("mixed", "2скл1", "WB", "2", "open", at);
+  const addReceipt = db.sqlite.prepare(`insert into av2_warehouse_receipts
+    (id,carton_id,sku,name,search,qty,employee_id,employee,supply,comment,actor,created_at,market,store)
+    values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  addReceipt.run("wb", "mixed", "CT0001.A8369", "WB item", "CT0001.A8369", 5,
+    employee.id, employee.name, "На склад", "", "test", at, null, null);
+  addReceipt.run("oz", "mixed", "CT0001.A8369(OZ)", "Ozon item", "CT0001.A8369", 7,
+    employee.id, employee.name, "На склад", "", "test", at, "OZON", "1");
+
+  const response = await api(new Request("https://local/api/warehouse?export=all"), db, "manager", "manager");
+  assert.equal(response.status, 200);
+  const { cartons } = await response.json() as WarehousePage;
+  assert.equal(cartons[0]?.mixed, true);
+  const book = warehouseWorkbook(cartons, at);
+  assert.equal(book.getWorksheet("Складские короба")!.getCell("B2").value, "Смешанный");
+  const composition: unknown[][] = [];
+  book.getWorksheet("Состав")!.eachRow((row, index) => {
+    if (index > 1) composition.push(["A", "B", "C", "D", "F"].map(column => row.getCell(column).value));
+  });
+  assert.deepEqual(composition.sort(), [
+    ["2скл1", "OZON", "1", "CT0001.A8369", 7],
+    ["2скл1", "WB", "2", "CT0001.A8369", 5],
+  ]);
+});
+
 test("indexed catalog lookup matches resolved catalog for imported, managed, reference and absent cards",async t=>{
  const db=await openDatabase();t.after(()=>db.sqlite.close());const at=new Date().toISOString();
  db.sqlite.prepare('insert into av2_catalog_imports values(?,?,?,?,?)').run('i','{}','active',at,'test');

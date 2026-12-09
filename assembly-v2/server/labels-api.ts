@@ -51,7 +51,10 @@ async function readLabels(store: SqlStore, url: URL) {
   let positions: Target[];
   if (receiptId !== null) {
     check(receiptId.length > 0 && receiptId.length <= 300, "Выберите складскую запись.");
-    positions = await store.all<Target>("select r.id,r.sku,r.name,'' barcode,c.market,c.store,p.catalog_entry_id from av2_warehouse_receipts r join av2_warehouse_cartons c on c.id=r.carton_id left join av2_positions p on p.id=r.position_id where r.id=? and r.voided_at is null", [receiptId]);
+    positions = await store.all<Target>(`select r.id,r.sku,r.name,'' barcode,
+      coalesce(r.market,c.market) market,coalesce(r.store,c.store) store,p.catalog_entry_id
+      from av2_warehouse_receipts r join av2_warehouse_cartons c on c.id=r.carton_id
+      left join av2_positions p on p.id=r.position_id where r.id=? and r.voided_at is null`, [receiptId]);
     check(positions.length === 1, "Складская запись удалена или не найдена. Обновите список.");
   } else if (entryId !== null) {
     const importId = url.searchParams.get("catalogImport") || "";

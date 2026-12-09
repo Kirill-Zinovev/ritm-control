@@ -2,14 +2,46 @@ import { useEffect, useState } from "react";
 import type { WarehouseCarton } from "../shared/warehouse";
 import { request } from "./useWorkspace";
 import { NativeSelect } from "./ui";
-export function StockBoxSelect({market, store, value, onChange, disabled, revision, exclude}: {market:string;store:string;value:string;onChange:(id:string)=>void;disabled?:boolean;revision?:number;exclude?:string}) {
-  const [boxes,setBoxes]=useState<WarehouseCarton[]>([]),[error,setError]=useState("");
-  useEffect(()=>{const abort=new AbortController();setBoxes([]);setError("");
-    request<{cartons:WarehouseCarton[]}>(`/api/warehouse?choices=1&market=${encodeURIComponent(market)}&store=${encodeURIComponent(store)}`,{signal:abort.signal}).then(r=>setBoxes(r.cartons)).catch(e=>{if(!abort.signal.aborted)setError(e.message);});
-    return()=>abort.abort();
-  },[market,store,revision]);
-  return <div><NativeSelect label="В какой складской короб" value={value} disabled={disabled} onChange={e=>onChange(e.target.value)}>
-    <option value="">Выберите короб</option>{!exclude?<option value="new">+ Создать новый короб</option>:null}
-    {boxes.filter(b=>b.id!==exclude).map(b=><option value={b.id} key={b.id}>{b.label} · {b.qty} шт.</option>)}
-  </NativeSelect>{error?<p role="alert" className="form-error">{error}</p>:null}</div>;
+
+export function StockBoxSelect({ market, store, value, onChange, disabled, revision, exclude }: {
+  market: string;
+  store: string;
+  value: string;
+  onChange: (id: string) => void;
+  disabled?: boolean;
+  revision?: number;
+  exclude?: string;
+}) {
+  const [boxes, setBoxes] = useState<WarehouseCarton[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const abort = new AbortController();
+    setError("");
+    void request<{ cartons: WarehouseCarton[] }>("/api/warehouse?choices=1&shared=1", { signal: abort.signal })
+      .then(result => { if (!abort.signal.aborted) setBoxes(result.cartons); })
+      .catch(error => { if (!abort.signal.aborted) setError(error.message); });
+    return () => abort.abort();
+  }, [revision]);
+
+  const available = boxes.filter(box => box.id !== exclude);
+  const sameStore = (box: WarehouseCarton) => box.market === market && box.store === store;
+  const same = available.filter(sameStore);
+  const other = available.filter(box => !sameStore(box));
+  const renderBox = (box: WarehouseCarton) => (
+    <option value={box.id} key={box.id}>
+      {box.label} · {box.mixed ? "Смешанный короб" : `${box.market} · Магазин ${box.store}`} · {box.qty} шт.
+    </option>
+  );
+
+  return (
+    <div>
+      <NativeSelect label="В какой складской короб" value={value} disabled={disabled} onChange={e => onChange(e.target.value)}>
+        <option value="">Выберите короб</option>
+        {!exclude && <option value="new">+ Создать новый короб</option>}
+        {same.length > 0 && <optgroup label="Короба выбранного магазина">{same.map(renderBox)}</optgroup>}
+        {other.length > 0 && <optgroup label="Другие открытые короба">{other.map(renderBox)}</optgroup>}
+      </NativeSelect>
+      {error && <p role="alert" className="form-error">{error}</p>}
+    </div>
+  );
 }

@@ -415,6 +415,8 @@ const warehouseReceipts = sqliteTable(
     createdAt: text("created_at").notNull(),
     voidedAt: text("voided_at"),
     voidReason: text("void_reason"),
+    market: text("market"),
+    store: text("store"),
   },
   (t) => [
     index("av2_warehouse_receipt_carton").on(t.cartonId, t.createdAt),

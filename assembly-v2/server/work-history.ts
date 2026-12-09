@@ -12,7 +12,9 @@ const workRows = `
     p.external_id source_position_id,coalesce(s.origin_shipment_id,s.external_id) source_supply_id
   from av2_work w join av2_positions p on p.id=w.position_id join av2_supplies s on s.id=w.supply_id left join av2_corrections c on c.work_id=w.id
   union all
-  select w.id,'' position_id,r.employee_id,r.employee,'packing' operation,${warehouseWorkQty()} qty,w.norm,w.coefficient,w.created_at,r.sku,r.name,'На склад · '||c.market||' · Магазин '||c.store supply,'warehouse' supply_id,0 is_demo,case when w.canceled_at is null then 0 else 1 end canceled,w.cancel_reason,'warehouse' scope,w.product_type,'','warehouse'
+  select w.id,'' position_id,r.employee_id,r.employee,'packing' operation,${warehouseWorkQty()} qty,w.norm,w.coefficient,w.created_at,r.sku,r.name,
+    'На склад · '||coalesce(r.market,c.market)||' · Магазин '||coalesce(r.store,c.store) supply,
+    'warehouse' supply_id,0 is_demo,case when w.canceled_at is null then 0 else 1 end canceled,w.cancel_reason,'warehouse' scope,w.product_type,'','warehouse'
   from av2_warehouse_work w join av2_warehouse_receipts r on r.id=w.receipt_id join av2_warehouse_cartons c on c.id=r.carton_id
   union all
   select w.id,'' position_id,w.employee_id,w.employee,w.operation,w.qty,w.norm,w.coefficient,w.created_at,w.sku,w.name,'В запас · '||w.market||' · Магазин '||w.store supply,'warehouse' supply_id,0 is_demo,case when w.canceled_at is null then 0 else 1 end canceled,w.cancel_reason,'warehouse' scope,w.product_type,'','warehouse'

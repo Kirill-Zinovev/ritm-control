@@ -37,6 +37,8 @@ type ItemRow = {
   sku: string;
   name: string;
   qty: number;
+  market?: string;
+  store?: string;
   unitsPerBox: number | null;
   supply: string;
   externalSupplyId: string;
@@ -74,7 +76,15 @@ export async function readRitmWarehousePage(store: SqlStore, url: URL) {
       where c.id in (${selection}) order by c.id`;
   const photoJoin = `left join av2_resolved_catalog_entries e on e.import_id=p.catalog_import_id and e.entry_id=p.catalog_entry_id left join av2_catalog_photos cp on cp.import_id=p.catalog_import_id and cp.photo_id=json_extract(e.data,'$.photoId')`;
   const itemSql = stock
-    ? `select r.id,r.carton_id,r.position_id,r.sku,r.name,r.qty,null units_per_box,r.supply,coalesce(s.origin_shipment_id,'') external_supply_id,coalesce(p.external_id,'') external_position_id,coalesce(p.barcode,'') barcode,r.catalog_import_id,r.photo_id,json_extract(cp.data,'$.primary') photo_url,null box_type,r.created_at,r.voided_at removed_at,coalesce(r.void_reason,r.comment) removal_reason,r.employee,l.data legacy_data from av2_warehouse_receipts r left join av2_positions p on p.id=r.position_id left join av2_supplies s on s.id=p.supply_id left join av2_catalog_photos cp on cp.import_id=r.catalog_import_id and cp.photo_id=r.photo_id left join av2_legacy_records l on l.kind='warehouseReceipts' and r.id like 'legacy:%' and l.source_id=substr(r.id,8) where r.carton_id in (${selection}) order by r.created_at,r.id`
+    ? `select r.id,r.carton_id,r.position_id,r.sku,r.name,r.qty,coalesce(r.market,c.market) market,coalesce(r.store,c.store) store,
+      null units_per_box,r.supply,coalesce(s.origin_shipment_id,'') external_supply_id,coalesce(p.external_id,'') external_position_id,
+      coalesce(p.barcode,'') barcode,r.catalog_import_id,r.photo_id,json_extract(cp.data,'$.primary') photo_url,null box_type,
+      r.created_at,r.voided_at removed_at,coalesce(r.void_reason,r.comment) removal_reason,r.employee,l.data legacy_data
+      from av2_warehouse_receipts r join av2_warehouse_cartons c on c.id=r.carton_id
+      left join av2_positions p on p.id=r.position_id left join av2_supplies s on s.id=p.supply_id
+      left join av2_catalog_photos cp on cp.import_id=r.catalog_import_id and cp.photo_id=r.photo_id
+      left join av2_legacy_records l on l.kind='warehouseReceipts' and r.id like 'legacy:%' and l.source_id=substr(r.id,8)
+      where r.carton_id in (${selection}) order by r.created_at,r.id`
     : `select a.*,p.sku,p.name,p.barcode,p.supply_id,s.title supply,coalesce(s.origin_shipment_id,s.external_id) external_supply_id,p.external_id external_position_id,p.catalog_import_id,json_extract(e.data,'$.photoId') photo_id,json_extract(cp.data,'$.primary') photo_url,json_extract(e.data,'$.boxType') box_type,null employee,l.data legacy_data from av2_all_allocations a join av2_positions p on p.id=a.position_id join av2_supplies s on s.id=p.supply_id ${photoJoin} left join av2_legacy_records l on l.kind='allocations' and a.id like 'legacy:%' and l.source_id=substr(a.id,8) where a.carton_id in (${selection}) order by a.created_at,a.id`;
   const result = await store.readBatch([
     q(
@@ -144,21 +154,24 @@ export async function readRitmWarehousePage(store: SqlStore, url: URL) {
       : active;
     const contentMap = new Map<string, RitmCartonItem>();
     for (const i of selected) {
+      const market = stock ? i.market ?? box.market : box.market;
+      const store = stock ? i.store ?? box.store : box.store;
       const key = JSON.stringify([
         i.externalSupplyId,
         i.externalPositionId,
         i.sku,
         i.barcode,
+        ...(stock ? [market, store] : []),
       ]);
       const old = contentMap.get(key);
       contentMap.set(key, {
         article: i.sku,
         shipmentId: i.externalSupplyId,
         shipment: i.supply,
-        market: box.market,
+        market,
         positionId: i.externalPositionId,
         quantity: i.qty + (old?.quantity || 0),
-        store: box.store,
+        store,
         storeStatus: "assembly_v2",
         productName: i.name,
         photoUrl: i.photoUrl || "",
@@ -183,6 +196,7 @@ export async function readRitmWarehousePage(store: SqlStore, url: URL) {
     if (historicalSnapshotMissing)
       issues.push("Не сохранён состав на момент старой отправки.");
     const history: RitmCarton["history"] = own.flatMap((i) => {
+      const origin = stock ? { market: i.market ?? box.market, store: i.store ?? box.store } : {};
       const added = {
         action: "add" as const,
         article: i.sku,
@@ -192,6 +206,7 @@ export async function readRitmWarehousePage(store: SqlStore, url: URL) {
         createdAt: i.createdAt,
         reason: "",
         employee: i.employee || null,
+        ...origin,
       };
       return i.removedAt
         ? [
@@ -202,6 +217,7 @@ export async function readRitmWarehousePage(store: SqlStore, url: URL) {
               quantity: -i.qty,
               createdAt: i.removedAt,
               reason: i.removalReason || "",
+              ...origin,
             },
           ]
         : [added];

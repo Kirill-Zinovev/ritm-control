@@ -197,8 +197,11 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
   if (identityChanged || units !== before?.unitsPerBox) for (const table of ['av2_allocations', 'av2_legacy_allocations'])
     statements.push(q(`update ${table} set units_per_box=? where removed_at is null and position_id in(${matches})
       and carton_id in(select id from av2_cartons where dispatch_id is null)`, units, ...matchArgs));
-  statements.push(q(`update av2_warehouse_receipts set name=?,search=? where voided_at is null and upper(sku) in(select value from json_each(?))
-    and carton_id in(select id from av2_warehouse_cartons where market=? and store=?)`, product.name, search, JSON.stringify(aliases), input.market, shop));
+  statements.push(q(`update av2_warehouse_receipts as r set name=?,search=?
+    where r.voided_at is null and upper(r.sku) in(select value from json_each(?))
+      and exists(select 1 from av2_warehouse_cartons c where c.id=r.carton_id
+        and coalesce(r.market,c.market)=? and coalesce(r.store,c.store)=?)`,
+  product.name, search, JSON.stringify(aliases), input.market, shop));
   return {
     statements,
     result: { entryId, revision: product.editRevision, updatedPositions: count.n },

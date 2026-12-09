@@ -4,6 +4,7 @@ import { ChevronDown, Download } from "lucide-react";
 import type { Operation, Supply } from "../shared/model";
 import { countLabel, number, dateTime, operationLabels } from "../shared/model";
 import type { WarehouseCarton, WarehousePage, WarehouseReceipt } from "../shared/warehouse";
+import { warehouseReceiptScope } from "../shared/warehouse";
 import type { CatalogPage } from "../shared/catalog";
 import type { Workspace } from "./useWorkspace";
 import { request } from "./useWorkspace";
@@ -127,8 +128,7 @@ export function WarehouseStock({
     } catch (e) { setRemoveError((e as Error).message); }
   }
   function dropHandlers(box: WarehouseCarton) {
-    const eligible = dragged && !w.busy && box.state === "open" && dragged.box.id !== box.id
-      && dragged.box.market === box.market && dragged.box.store === box.store;
+    const eligible = dragged && !w.busy && box.state === "open" && dragged.box.id !== box.id;
     return {
       onDragOver(event: DragEvent<HTMLElement>) {
         if (!eligible) return;
@@ -161,7 +161,7 @@ export function WarehouseStock({
               : box.state === "closed"
                 ? "Закрыт"
                 : "Открыт"}{" "}
-            · {box.market} · Магазин {box.store} · {number(box.qty)} шт.
+            · {box.mixed ? "Смешанный короб" : `${box.market} · Магазин ${box.store}`} · {number(box.qty)} шт.
           </small>
         </div>
         <div className="actions">
@@ -215,8 +215,9 @@ export function WarehouseStock({
           </div>
         </div>
       ) : null}
-      {box.items.map((item) => (
-        <div className="stock-transfer" key={item.id} draggable={!w.busy && box.state==="open"}
+      {box.items.map((item) => {
+        const scope = warehouseReceiptScope(item, box);
+        return <div className="stock-transfer" key={item.id} draggable={!w.busy && box.state==="open"}
           onDragStart={e=>{e.dataTransfer.setData("text/plain",item.id);e.dataTransfer.effectAllowed="move";setDragged({box,item});}} onDragEnd={()=>{setDragged(null);setOver("");}}>
           <ProductPhoto
             importId={item.catalogImportId || ""}
@@ -228,6 +229,7 @@ export function WarehouseStock({
           <div className="stock-product-info">
             <strong className="stock-product-name">{item.name}</strong>
             <span className="stock-product-sku">{item.sku}</span>
+            {box.mixed && <small className="readonly-note">{scope.market} · Магазин {scope.store}</small>}
             <small className="readonly-note">{item.supply}</small>
             <span>{item.employee}</span>
             {item.workId ? <small className="readonly-note">
@@ -249,8 +251,8 @@ export function WarehouseStock({
           <strong className="stock-product-quantity">
             {number(item.qty)} шт.
           </strong>
-        </div>
-      ))}
+        </div>;
+      })}
       {box.items.length < box.itemCount ? (
         <Button onClick={() => void more(box)}>
           Показать ещё поступления · {box.itemCount - box.items.length}
@@ -305,7 +307,7 @@ export function WarehouseStock({
         {search}
       </>}
       <p className="readonly-note">
-        Выберите короб при добавлении товара. Для переноса перетащите строку товара в открытый короб того же магазина или нажмите «Переместить».
+        В складском коробе могут быть товары WB и Ozon. Для переноса перетащите товар в открытый короб или нажмите «Переместить».
       </p>
       {error ? (
         <div>
@@ -340,7 +342,7 @@ export function WarehouseStock({
             <thead><tr>
               <th><WarehousePageCheck rows={data.cartons} selected={selected} onChange={setSelected} /></th>
               <th scope="col">Короб</th>
-              <th scope="col">Магазин</th>
+              <th scope="col">Маркетплейс / магазин</th>
               <th scope="col">Статус</th>
               <th scope="col">Состав</th>
               <th scope="col">Изделий</th>
@@ -367,7 +369,7 @@ export function WarehouseStock({
                       <td><button className="text-action carton-select" type="button" aria-expanded={open} onClick={toggleDetails}>
                         <ChevronDown size={16} />{box.label}
                       </button></td>
-                      <td><strong>{box.market}</strong><small>Магазин {box.store}</small></td>
+                      <td>{box.mixed ? <strong>Смешанный короб</strong> : <><strong>{box.market}</strong><small>Магазин {box.store}</small></>}</td>
                       <td>
                         <span className="stock-inventory-status" data-state={box.state}>
                           {box.current ? "Текущий" : box.state === "open" ? "Открыт" : "Закрыт"}
@@ -411,7 +413,7 @@ export function WarehouseStock({
         <strong>{moving.item.sku} · {number(moving.item.qty)} шт.</strong><p>Укажите количество для переноса. Остаток останется в исходном коробе. Работа и кэф сохранятся.</p>
         <Field label="Количество для переноса, шт." inputMode="numeric" value={moveQty} disabled={w.busy} onChange={e=>setMoveQty(e.target.value)}/>
         <div className="actions"><Button disabled={w.busy} onClick={()=>setMoveQty(String(moving.item.qty))}>Все {number(moving.item.qty)} шт.</Button><small>В исходном останется: {validMoveQty?number(moving.item.qty-Number(moveQty)):"—"} шт.</small></div>
-        <StockBoxSelect market={moving.box.market} store={moving.box.store} exclude={moving.box.id} value={moveTarget} onChange={setMoveTarget} disabled={w.busy} revision={w.state?.revision}/>
+        <StockBoxSelect {...warehouseReceiptScope(moving.item, moving.box)} exclude={moving.box.id} value={moveTarget} onChange={setMoveTarget} disabled={w.busy} revision={w.state?.revision}/>
         {error?<p role="alert" className="form-error">{error}</p>:null}
         <Button primary disabled={w.busy||!moveTarget||!validMoveQty} onClick={()=>void move(moving,moveTarget)}>Переместить</Button>
       </div></Dialog>:null}
@@ -473,7 +475,6 @@ function ManualReceipt({
     [loading, setLoading] = useState(false),
     [error, setError] = useState("");
   const [stockBox,setStockBox]=useState("");
-  useEffect(()=>setStockBox(""),[market,store]);
   const hasPacking = receiptMode === "receipt" || operation === "packing" || (additionalWork && additionalOperation === "packing");
   const quantity = useRef<HTMLInputElement>(null);
   const safely = useDraftNavigation();
