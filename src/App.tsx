@@ -793,67 +793,6 @@ function AppShell() {
       <Button onClick={() => go("sources")}>Настроить источник</Button>
     );
   };
-  const liveSupplyPanel = (
-    <section className="panel">
-      <div className="panel-heading">
-        <h2>Печать по поставкам</h2>
-        <small>{cloudAuth.localProduction ? "За всё время · план и выработка по поставкам" : "За всё время · план из J и O · факт из записей выпуска"}</small>
-        {page === "overview" && (
-          <Button kind="ghost" onClick={() => go("supplies")}>
-            Все поставки <CaretRight size={17} />
-          </Button>
-        )}
-      </div>
-      <DataTable
-        rows={supplyPrintingRows}
-        rowKey={(r) => `${r.sourceId || "legacy"}:${r.sheetId}`}
-        label="Печать всех поставок"
-        pageSize={25}
-        columns={[
-          {
-            id: "name",
-            label: "Поставка",
-            render: (r) => (
-              <a
-                href={cloudAuth.localProduction
-                  ? r.sourceId === "box-printing" ? localPrintingDepartmentUrls.box
-                    : r.sourceId === "roll-printing" ? localPrintingDepartmentUrls.roll : localPrintingUrl
-                  : r.spreadsheetUrl || `${PRINTING_URL}#gid=${r.sheetId}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {r.name}
-              </a>
-            ),
-          },
-          { id: "orders", label: "Заказов", render: (r) => num(r.orders) },
-          { id: "plan", label: "План, шт.", render: (r) => num(r.plan) },
-          {
-            id: "plannedArea",
-            label: "План, м²",
-            render: (r) => (
-              <span>
-                {r.areaObservedOrders > 0 ? num(r.plannedArea, 2) : "—"}
-                {r.areaMissingOrders > 0 && (
-                  <small>Без площади: {num(r.areaMissingOrders)}</small>
-                )}
-              </span>
-            ),
-          },
-          {
-            id: "quantity",
-            label: "Учтено, шт.",
-            render: (r) => num(r.quantity),
-          },
-          {
-            id: "area",
-            label: "Учтено, м²",
-            render: (r) => <strong>{num(r.area, 2)}</strong>,
-          },
-        ]}
-      />
-    </section>
-  );
   const metric = (
     label: string,
     value: string,
@@ -1714,7 +1653,6 @@ function AppShell() {
                   </div>
                 </section>
                 </div>
-                {mode === "imported" && printingDepartment !== "box" && liveSupplyPanel}
                 {mode === "imported" && printingDepartment !== "box" && (
                   <Notice>
                     Площадь берётся из столбца L журнала, день выпуска — из
