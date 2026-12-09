@@ -1,6 +1,7 @@
 import { BoxPrintingStats } from "./BoxPrintingStats";
 import { BoxFbsFboStats } from "./BoxFbsFboStats";
 import { TelegramMiniApp } from "./TelegramMiniApp";
+import { Undo2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
@@ -1035,6 +1036,9 @@ function AppShell() {
               <span>{n.label}</span>
             </a>
           ))}
+          {cloudAuth.localProduction && (cloudAuth.role === "owner" || cloudAuth.role === "manager") && (
+            <a className="nav-link" href="/returns/"><Undo2 size={22} /><span>Возвраты</span></a>
+          )}
         </nav>
         <div className="sidebar-footer">
           <span className="profile-initial">{(cloudAuth.displayName || "КЗ").slice(0, 1).toLocaleUpperCase("ru-RU")}</span>

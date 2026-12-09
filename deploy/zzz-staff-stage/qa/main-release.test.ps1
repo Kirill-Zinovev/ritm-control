@@ -82,6 +82,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $assemblyDist 'client\index.html'), '<title>Assembly</title>')
     $retired = 'RITM-BOX-123456789'
     $manifest | Add-Member -NotePropertyName retiredAssemblyShipmentIds -NotePropertyValue @($retired)
+    $manifest | Add-Member -NotePropertyName printingReviewerPinEnvelope -NotePropertyValue 'fixture-only-envelope'
     $manifestPath = Join-Path $package 'staff-release.json'
     [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
     node (Join-Path $package 'launcher\build-manifest.mjs') --assembly $assemblyDist | Out-Null
@@ -89,7 +90,8 @@ try {
     $assemblyManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
     if ($assemblyManifest.main.sha256 -cne $manifest.main.sha256 -or
         @($assemblyManifest.retiredAssemblyShipmentIds).Count -ne 1 -or
-        $assemblyManifest.retiredAssemblyShipmentIds[0] -cne $retired) { throw 'Assembly update lost existing release metadata.' }
+        $assemblyManifest.retiredAssemblyShipmentIds[0] -cne $retired -or
+        $assemblyManifest.printingReviewerPinEnvelope -cne 'fixture-only-envelope') { throw 'Assembly update lost existing release metadata.' }
     $privateAssembly = Install-PrivateRelease $package $stageHome
     Test-PrivateProgram (Join-Path $privateAssembly 'assembly') (Get-ProgramFileMap $assemblyManifest.assembly 'assembly')
     if ((Install-PrivateRelease $package $stageHome) -ne $privateAssembly -or
@@ -98,10 +100,22 @@ try {
         Where-Object path -cne 'server/index.mjs')}
     Expect-Failure { Get-ProgramFileMap $other 'assembly' } 'Missing assembly worker was accepted.'
     Write-Output 'PASS versioned assembly worker and UI, retained main and retirement metadata'
+    $ocrPath = 'client/returns-ocr/tessdata-best-int-v1/eng.traineddata.gz'
+    $fixtureOcr = Join-Path $dist $ocrPath
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($fixtureOcr))
+    [IO.File]::WriteAllText($fixtureOcr, 'ocr-fixture')
     [IO.File]::WriteAllText($server, 'second')
     $update = Pack-Fixture
     if ($update.assembly.sha256 -cne $assemblyManifest.assembly.sha256) { throw 'Main update dropped the existing assembly release.' }
     $next = Install-PrivateRelease $package $stageHome
+    if ([IO.File]::ReadAllText((Join-Path $next "main/$ocrPath")) -cne 'ocr-fixture') {
+        throw 'Exact Main OCR asset was not installed.'
+    }
+    $unexpectedOcr = [pscustomobject]@{sha256=$update.main.sha256;files=@($update.main.files) + @(
+        [pscustomobject]@{path='client/returns-ocr/tessdata-best-int-v1/test.traineddata.gz';sha256=$update.main.files[0].sha256})}
+    Expect-Failure { Get-ProgramFileMap $unexpectedOcr } 'Unexpected OCR language was accepted.'
+    $unexpectedOcr.files = @($assemblyManifest.assembly.files) + @($update.main.files | Where-Object path -ceq $ocrPath)
+    Expect-Failure { Get-ProgramFileMap $unexpectedOcr 'assembly' } 'Assembly accepted a Main OCR asset.'
     if ($next -eq $prior -or [IO.File]::ReadAllText((Join-Path $prior 'main\server\index.js')) -ne 'first' -or
         [IO.File]::ReadAllText((Join-Path $next 'main\server\index.js')) -ne 'second') { throw 'Versioned update changed the prior release.' }
     $other = [pscustomobject]@{sha256=$manifest.main.sha256;files=@([pscustomobject]@{path='../outside';sha256=$manifest.main.files[0].sha256})}

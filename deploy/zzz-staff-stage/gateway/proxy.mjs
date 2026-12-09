@@ -111,6 +111,9 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       }
       const headers = new Headers();
       for (const name of requestHeaders) if (typeof req.headers[name] === "string") headers.set(name, req.headers[name]);
+      const returnsApi = app === "main" && url.pathname.startsWith("/api/returns/");
+      if (returnsApi && typeof req.headers["x-ritm-return-device"] === "string")
+        headers.set("x-ritm-return-device", req.headers["x-ritm-return-device"]);
       const assetHash = read && !url.search && !headers.has("range") && versionedAssets.get(url.pathname);
       if (assetHash) {
         headers.delete("if-none-match");
@@ -128,7 +131,8 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
         const access = await dispatch(app,new Request(new URL("/api/access",origin),{headers}),req.socket.remoteAddress);
         if (!access.ok || !["collector","manager","owner"].includes((await access.json()).role)) return error(res,401,"Войдите в РИТМ Сборку.");
       }
-      const max = assemblySync ? 128 : layoutAuth || /\/api\/(?:auth|access|printing-access)(?:\/|$)/.test(url.pathname) ? 8192 : 16 * 1024 * 1024;
+      const max = assemblySync ? 128 : returnsApi ? 4096
+        : layoutAuth || /\/api\/(?:auth|access|printing-access)(?:\/|$)/.test(url.pathname) ? 8192 : 16 * 1024 * 1024;
       const body = read ? undefined : await readBody(req,max);
       if (assemblySync) {
         let options;
@@ -137,8 +141,11 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       }
       const upstream = await dispatch(app, new Request(url, {method:req.method,headers,body,redirect:"manual"}),
         req.socket.remoteAddress, layoutPrintingCookie);
+      const scanner = app === "main" && (/^\/returns\/scan\/?$/u.test(url.pathname) ||
+        /^\/assets\/worker\.min-[A-Za-z0-9_-]+\.js$/u.test(url.pathname));
       const output = {"cache-control":"no-store", "referrer-policy":"same-origin", "x-content-type-options":"nosniff",
-        "content-security-policy":policy, "x-frame-options":"DENY"};
+        "content-security-policy":scanner ? policy.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") : policy,
+        "x-frame-options":"DENY"};
       for (const name of responseHeaders) if (upstream.headers.has(name)) output[name] = upstream.headers.get(name);
       const location = upstream.headers.get("location");
       if (location) {
@@ -178,5 +185,17 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       if (cause instanceof RangeError && cause.message === "body") {req.resume(); return error(res, 413, "Файл превышает допустимый размер.");}
       error(res, 503, "Приложение временно недоступно на проверочном сервере.");
     }
+  };
+}
+
+export function returnsScannerHandler(options) {
+  const handle = staffHandler({ ...options, app: "main" });
+  const scannerPath = /^\/(?:returns\/scan\/?|api\/returns\/(?:connect|device|scan)|assets\/[A-Za-z0-9._-]+\.(?:js|css)|favicon-ritm\.svg|returns-ocr\/tessdata-best-int-v1\/(?:eng|rus)\.traineddata\.gz)$/u;
+  return (req, res) => {
+    const target = (req.url || "").split("?", 1)[0];
+    if (!scannerPath.test(target)) return error(res, 404, "На этом адресе доступен сканер возвратов.");
+    // The scanner origin never accepts a RITM desktop session.
+    delete req.headers.cookie;
+    return handle(req, res);
   };
 }

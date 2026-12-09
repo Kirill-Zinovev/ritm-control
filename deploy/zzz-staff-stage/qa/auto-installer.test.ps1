@@ -26,7 +26,8 @@ $from = Join-Path $root 'staff'
 $into = Join-Path $root 'package-cache'
 $utf8 = [Text.UTF8Encoding]::new($false)
 try {
-    $files = foreach ($name in @('gateway/proxy.mjs','gateway/start.mjs','runtime/staff-media.mjs','runtime/staff-runtime.mjs','runtime/current-supply.mjs')) {
+    $files = foreach ($name in @('gateway/proxy.mjs','gateway/start.mjs','runtime/staff-media.mjs','runtime/staff-runtime.mjs',
+            'runtime/current-supply.mjs','runtime/returns.mjs','runtime/returns-catalog.mjs')) {
         $relative = Join-Path $from $name
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($relative))
         [IO.File]::WriteAllText($relative, $name, $utf8)

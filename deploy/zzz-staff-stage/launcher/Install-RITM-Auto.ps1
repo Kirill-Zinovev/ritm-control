@@ -99,6 +99,8 @@ function Copy-AutoPackage([string]$Source, [string]$Target) {
     $manifest = [Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xfeff) | ConvertFrom-Json
     $mandatory = @('gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-media.mjs', 'runtime/staff-runtime.mjs')
     $optional = @('runtime/owner-recovery.mjs', 'runtime/current-supply.mjs')
+    $returnsRuntime = @('runtime/returns.mjs', 'runtime/returns-catalog.mjs')
+    if (@($returnsRuntime | Where-Object { $_ -cin $manifest.files.path }).Count) { $mandatory += $returnsRuntime }
     $seen = @()
     if ($manifest.format -ne 1) { throw 'Неизвестный формат пакета РИТМа.' }
     foreach ($entry in $manifest.files) {

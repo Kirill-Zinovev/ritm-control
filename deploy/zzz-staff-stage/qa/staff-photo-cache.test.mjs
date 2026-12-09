@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createReturnsCatalog } from "../runtime/returns-catalog.mjs";
 import { staffMedia } from "../runtime/staff-media.mjs";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -140,6 +141,34 @@ test("layout images use catalog aliases and uniquely linked corrections", async 
   for (const article of ["SHARED", "MISSING"]) {
     assert.equal((await media.layoutPhoto(main, article, printing)).status, 404);
   }
+});
+
+test("returns reuse authenticated catalog photos and keep unknown articles photo-free", async t => {
+  const { media, filenames } = await fixture(t);
+  const db = new DatabaseSync(filenames.assembly);
+  try {
+    db.prepare(`INSERT INTO av2_resolved_catalog_entries VALUES ('WB','1','WI0001.A0001','current',?)`)
+      .run(JSON.stringify({ name: "Наклейки", aliases: [], photoUrl: source }));
+    db.prepare(`INSERT INTO av2_resolved_catalog_entries VALUES ('OZON','1','WI0001.A0001(OZ)','current',?)`)
+      .run(JSON.stringify({ name: "Альтернативное название", aliases: ["WI0001.A0001"], photoUrl: other }));
+    db.prepare(`INSERT INTO av2_resolved_catalog_entries VALUES ('WB','1','WI0002.A0002','current',?)`)
+      .run(JSON.stringify({ name: "Карточка перемещена", aliases: [], retiredIdentity: true, photoUrl: source }));
+    const assemblyDb = { prepare: sql => ({ bind: (...args) => ({
+      all: () => ({ results: db.prepare(sql).all(...args) }),
+    }) }) };
+    const catalog = createReturnsCatalog({ assemblyDb, media });
+    const known = await catalog.lookup(" wi0001.a0001 ");
+    assert.deepEqual(known, { name: "Наклейки", photoUrl: "/api/returns/photo/WI0001.A0001" });
+    assert.deepEqual(await catalog.lookup("WI0002.A0002"), {});
+    assert.deepEqual(await catalog.lookup("WI0003.A0003"), {});
+    const url = "https://zzz:8671" + known.photoUrl;
+    assert.equal((await catalog.photo("WI0001.A0001", new Request(url))).status, 404);
+    const request = new Request(url, { headers: { cookie: "__Host-ritm_session=fixture-only" } });
+    const photo = await catalog.photo("WI0001.A0001", request);
+    assert.equal(photo.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()), png);
+    assert.equal((await catalog.photo("%ff", request)).status, 404);
+  } finally { db.close(); }
 });
 
 test("an already open layout can read a photo added later to its catalog card", async t => {

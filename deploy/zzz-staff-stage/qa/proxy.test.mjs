@@ -3,7 +3,7 @@ import { createServer, request } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
-import { staffHandler, versionedClientAssets } from "../gateway/proxy.mjs";
+import { returnsScannerHandler, staffHandler, versionedClientAssets } from "../gateway/proxy.mjs";
 import { forwardPrintingLayouts, printingLayoutBlock } from "../runtime/staff-runtime.mjs";
 
 test("the Printing gate waives legacy layout status only for out-of-policy catalog rows", () => {
@@ -33,9 +33,9 @@ test("an explicitly disabled layout blocks new printing while started work can f
   assert.equal(printingLayoutBlock(row, { ...options, status: "approved" }), null);
 });
 
-async function openGateway(t,app,port,dispatch,versionedAssets) {
+async function openGateway(t,app,port,dispatch,versionedAssets,createHandler = staffHandler) {
   const host = "zzz:" + port;
-  const server = createServer(staffHandler({app,origin:"https://" + host,dispatch,versionedAssets}));
+  const server = createServer(createHandler({app,origin:"https://" + host,dispatch,versionedAssets}));
   server.listen(0,"127.0.0.1");
   await once(server,"listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -131,6 +131,43 @@ test("the local Main page keeps the PIN login without a stage banner", async t =
   assert.match(result.body,/ritm-auth-footnote/);
   assert.doesNotMatch(result.body,/telegram-web-app\.js|копия данных/);
   assert.match(result.headers["content-security-policy"],/frame-ancestors 'none'/);
+});
+
+test("the ZZZ scanner forwards only its device header and permits WebAssembly on scanner resources", async t => {
+  const seen = [];
+  const call = await openGateway(t,"main",8671,async (_app,req) => {
+    seen.push(req);
+    const url = new URL(req.url);
+    if (url.pathname.startsWith("/api/")) return Response.json({ ok: true });
+    return new Response("scanner", { headers: { "content-type": "text/plain" } });
+  });
+  const device = "mock-device-token";
+  await call("/api/returns/device", "GET", { "x-ritm-return-device": device });
+  assert.equal(seen.at(-1).headers.get("x-ritm-return-device"), device);
+  for (const route of ["/returns/scan", "/assets/worker.min-32WLk7pY.js"]) {
+    const result = await call(route, "GET", { "x-ritm-return-device": device });
+    assert.match(result.headers["content-security-policy"], /'wasm-unsafe-eval'/);
+    assert.equal(seen.at(-1).headers.get("x-ritm-return-device"), null);
+  }
+  assert.doesNotMatch((await call("/")).headers["content-security-policy"], /'wasm-unsafe-eval'/);
+  assert.equal((await call("/api/returns/connect", "POST", { origin: "https://unrelated.invalid" }, "{}")).status, 403);
+  assert.equal((await call("/api/returns/connect", "POST", { origin: "https://zzz:8671" }, "x".repeat(4097))).status, 413);
+});
+
+test("the separate scanner origin exposes no Main session, journal or catalog photo", async t => {
+  const seen = [];
+  const call = await openGateway(t,"main",8671,async (_app,req) => {
+    seen.push(req);
+    return Response.json({ ok: true });
+  }, undefined, returnsScannerHandler);
+  const cookie = "__Host-zzz-stage-main-ritm_session=example";
+  for (const route of ["/", "/api/runtime", "/api/returns/journal", "/api/returns/certificate", "/api/returns/photo/KS0006.A6844"]) {
+    assert.equal((await call(route, "GET", { cookie })).status, 404);
+  }
+  assert.equal((await call("/returns/scan", "GET", { cookie })).status, 200);
+  assert.equal(seen.at(-1).headers.get("cookie"), null);
+  assert.equal((await call("/returns-ocr/tessdata-best-int-v1/rus.traineddata.gz")).status, 200);
+  assert.equal((await call("/api/returns/connect", "POST", { origin: "https://zzz:8671" }, "{}")).status, 200);
 });
 
 test("the Box FBS/FBO tab forwards authenticated requests through the real gateway", async t => {

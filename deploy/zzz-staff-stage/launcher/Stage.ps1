@@ -303,6 +303,10 @@ function Get-ProgramFileMap($Release, [ValidateSet('main','printing','assembly')
     $client = 'client/'
     $required = @('server/index.js')
     $optional = @()
+    if ($Kind -eq 'main') {
+        $optional = @('client/returns-ocr/tessdata-best-int-v1/eng.traineddata.gz',
+            'client/returns-ocr/tessdata-best-int-v1/rus.traineddata.gz')
+    }
     if ($Kind -eq 'printing') {
         $client = 'printing-app/client/'
         $required = @('printing-app/server/index.mjs','printing-app/migrations.json','printing-app/release.json',
@@ -443,6 +447,8 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     $allowed = @('gateway/proxy.mjs','gateway/start.mjs','runtime/staff-media.mjs','runtime/staff-runtime.mjs')
     if ($paths -ccontains 'runtime/owner-recovery.mjs') { $allowed = @($allowed + 'runtime/owner-recovery.mjs' | Sort-Object) }
     if ($paths -ccontains 'runtime/current-supply.mjs') { $allowed = @($allowed + 'runtime/current-supply.mjs' | Sort-Object) }
+    $returnsRuntime = @('runtime/returns.mjs','runtime/returns-catalog.mjs')
+    if (@($returnsRuntime | Where-Object { $_ -cin $paths }).Count) { $allowed = @($allowed + $returnsRuntime | Sort-Object) }
     if ($manifest.format -ne 1 -or $paths.Count -ne $allowed.Count -or ($paths -join '|') -cne ($allowed -join '|')) { throw 'Unexpected staff program release file list.' }
     $programs = @{}
     foreach ($kind in @('main','printing','assembly')) {

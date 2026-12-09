@@ -1,14 +1,15 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomUUID, X509Certificate } from "node:crypto";
 import { createServer } from "node:https";
+import { createSecureContext } from "node:tls";
 import { hostname, networkInterfaces } from "node:os";
 import path from "node:path";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { startStaffRuntime } from "../runtime/staff-runtime.mjs";
-import { staffHandler, versionedClientAssets } from "./proxy.mjs";
+import { returnsScannerHandler, staffHandler, versionedClientAssets } from "./proxy.mjs";
 
 const stageIp = "192.168.0.35";
 const ports = { main: 8671, assembly: 8672, printing: 8673 };
@@ -20,6 +21,24 @@ const receiptFolders = [
 
 async function json(file) {
   return JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
+}
+
+async function loadScannerTls(stageRoot) {
+  const folder = path.join(stageRoot, "returns-tls");
+  try { assert.equal(path.relative(folder, await realpath(folder)), ""); }
+  catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  const [pfx, password, certificate] = await Promise.all([
+    readFile(path.join(folder, "server.pfx")), readFile(path.join(folder, "server-key.txt"), "utf8"),
+    readFile(path.join(folder, "returns-ca.cer")),
+  ]);
+  const ca = new X509Certificate(certificate);
+  assert(ca.ca && Date.parse(ca.validTo) > Date.now(), "Сертификат сканера не подтверждён.");
+  const tls = { pfx, passphrase: password.trim(), minVersion: "TLSv1.2" };
+  createSecureContext(tls);
+  return { tls, certificate, origin: `https://${stageIp}:${ports.main}` };
 }
 
 function openOfficeEnvelope(envelope) {
@@ -129,7 +148,7 @@ async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assem
       assemblyFeed:sync.assembly.status === "fulfilled" && ["synced","already"].includes(sync.assembly.value.status),
       assemblyWorkDelivery:sync.delivery.status === "fulfilled" && sync.delivery.value.ok === true,
       ...(assemblyVersion !== "baseline" && {assemblyManagerLink,assemblyLinksSaved}),
-      boxFeed:printVerified(printing.box),
+      returnsScannerHttps:Boolean(runtime.returnsScannerOrigin), boxFeed:printVerified(printing.box),
       rollFeed:printVerified(printing.roll),
       ...(printingVersion !== "baseline" && { stockBoxFeed:printVerified(printing.stocks?.box),
         stockRollFeed:printVerified(printing.stocks?.roll) })},
@@ -210,6 +229,11 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     assembly: versionedClientAssets(assemblyManagerToken ? release.assembly : undefined),
     printing: versionedClientAssets(release.printing, "printing-app/client"),
   };
+  const officeTls = { pfx, passphrase: passphrase.trim(), minVersion: "TLSv1.2" };
+  const scanner = await loadScannerTls(stageRoot).catch(() => {
+    console.warn("Не удалось подтвердить сертификат сканера возвратов.");
+  });
+  const legacyContext = scanner && createSecureContext(officeTls);
   let runtime, ready = false, resolveStop;
   const stopped = new Promise(resolve => {resolveStop = resolve;});
   process.once("SIGINT",resolveStop);
@@ -218,8 +242,13 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     for (const [app, port] of Object.entries(ports)) {
       const handler = staffHandler({app,origin:`https://zzz:${port}`,versionedAssets:versionedAssets[app],
         dispatch:(...args) => runtime.dispatch(...args)});
-      const listener = createServer({pfx,passphrase:passphrase.trim(),minVersion:"TLSv1.2",headersTimeout:20_000,requestTimeout:90_000}, (req,res) => {
-        if (ready) return handler(req,res);
+      const mobile = app === "main" && scanner ? returnsScannerHandler({ origin: scanner.origin,
+        versionedAssets: versionedAssets.main, dispatch: (...args) => runtime.dispatch(...args) }) : null;
+      // IP clients omit SNI and receive the scanner certificate. Existing named
+      // RITM links continue to receive the original zzz certificate.
+      const tls = mobile ? { ...scanner.tls, SNICallback: (_name, callback) => callback(null, legacyContext) } : officeTls;
+      const listener = createServer({...tls,headersTimeout:20_000,requestTimeout:90_000}, (req,res) => {
+        if (ready) return mobile && req.headers.host === `${stageIp}:${port}` ? mobile(req,res) : handler(req,res);
         res.writeHead(503,{"content-type":"application/json; charset=utf-8","retry-after":"5","cache-control":"no-store"});
         res.end(JSON.stringify({ok:false,message:"Запускаем проверочную копию РИТМа."}));
       });
@@ -246,7 +275,8 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       assemblyReleaseRoot:assemblyManagerToken ? path.join(packageRoot,"assembly") : undefined,assemblyManagerToken,
       mainProgramRoot:mainVersion === "baseline" ? undefined : path.join(packageRoot,"main"),
       printingReleaseRoot:printingVersion === "baseline" ? undefined : path.join(packageRoot,"printing"), stockSeed,
-      cutterEmployee:release.cutterEmployee ?? cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey});
+      cutterEmployee:release.cutterEmployee ?? cutter?.employee,keys:service,activatedAt:service.activatedAt,ownerPinKey,
+      returnsScannerOrigin: scanner?.origin, returnsScannerCertificate: scanner?.certificate});
     layoutDesignerPin = undefined;
     printingReviewerBootstrap = undefined;
     layoutApprovalRecipientNames = undefined;

@@ -291,15 +291,19 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     if (app === "printing") return ["/api/printing-workspace","/api/printing-cutter"].includes(u.pathname);
     return app === "assembly" && /^\/api\/(?:state|positions|warehouse|work-history|cartons|shipments)(?:\/|$)/.test(u.pathname);
   }
+  function indexedCatalogPhoto(article) {
+    if (typeof article !== "string" || !article.trim() || article.length > 140) return null;
+    refresh();
+    const sku = normalizeSku(article);
+    return layoutPrimaryPhotos.get(sku) ?? layoutAliasPhotos.get(sku);
+  }
   async function layoutPhoto(req, article, printingRequest, designer) {
     if (typeof article !== "string" || !article.trim() || article.length > 140)
       return new Response(null, { status: 404, headers: localHeader });
     const mainRole = designer || await imageRole("main", req);
     if (!mainRole && (!printingRequest || !await imageRole("printing", printingRequest)))
       return new Response(null, { status: 404, headers: localHeader });
-    refresh();
-    const sku = normalizeSku(article);
-    return serve(layoutPrimaryPhotos.get(sku) ?? layoutAliasPhotos.get(sku), req);
+    return serve(indexedCatalogPhoto(article), req);
   }
   function catalogThumbnail(entry) {
     if (!entry || typeof entry.sku !== "string" || typeof entry.importId !== "string") return;
@@ -400,5 +404,6 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     walk(value,initial);
     return Response.json(value,{status:response.status,headers});
   }
-  return { image, decorate, layoutPhoto, cacheInfo, close() { printDb.close(); db.close(); } };
+  return { image, decorate, layoutPhoto, hasCatalogPhoto: article => Boolean(indexedCatalogPhoto(article)),
+    cacheInfo, close() { printDb.close(); db.close(); } };
 }

@@ -5,6 +5,8 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { staffMedia } from "./staff-media.mjs";
+import { createReturnsApi } from "./returns.mjs";
+import { createReturnsCatalog } from "./returns-catalog.mjs";
 import {
   appendCurrentAssemblySupply, importCurrentPrintingSupply, parseCurrentSupplySeed,
   projectSupplementalAssemblyRoute, readConfirmedCurrentPrintingMove,
@@ -608,7 +610,7 @@ export async function readPrintingStateSnapshot(db, request) {
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
   assemblyReleaseRoot, assemblyManagerToken, stockSeed,
   retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin,
-  layoutApprovalRecipientNames, printingReviewerBootstrap, intervalMs = 30_000 }) {
+  layoutApprovalRecipientNames, printingReviewerBootstrap, returnsScannerOrigin, returnsScannerCertificate, intervalMs = 30_000 }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -680,7 +682,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
 
   const apps = new Map();
   const denied = { main: 0, printing: 0, assembly: 0 };
-  let printingDb, assemblyDb, media, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
+  let printingDb, assemblyDb, media, returns, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
   let catalogRevision = Date.now();
   const catalogFeedGate = createCatalogFeedGate();
   let assemblyFeedFailure;
@@ -1266,6 +1268,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       await Promise.allSettled([running, arkadyRunning, catalogRouteRunning]);
       await Promise.allSettled([...apps.values()].map(worker => worker.dispose()));
       apps.clear();
+      returns?.close();
       media?.close();
     })();
     return closing;
@@ -1433,6 +1436,22 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     [printingDb, assemblyDb] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
       getBucket:() => apps.get("assembly").getR2Bucket("BUCKET")});
+    returns = createReturnsApi({
+      file: path.join(stageRoot, "returns.sqlite"),
+      catalog: createReturnsCatalog({ assemblyDb, media }),
+      scannerOrigin: returnsScannerOrigin,
+      scannerCertificate: returnsScannerCertificate,
+      async authorize(req) {
+        const cookie = req.headers.get("cookie");
+        if (!cookie) return null;
+        const response = await fetchWorker("main", new Request(new URL("/api/runtime", req.url), { headers: { cookie } }));
+        if (!response.ok) { await response.body?.cancel(); return null; }
+        const state = await response.json();
+        if (!state.authorized || state.mustChangePin || !["owner", "manager"].includes(state.role)) return null;
+        const name = state.displayName || state.username || "Владелец РИТМа";
+        return { key: state.role + ":" + (state.username || name), name };
+      },
+    });
     if (retired.size) await sync(true);
     else void sync();
     timer = setInterval(() => void sync(), intervalMs);
@@ -1448,6 +1467,13 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const safe = new Headers();
       for (const [key, value] of req.headers) if (browserHeaders.has(key)) safe.set(key, value);
       if (typeof remoteAddress === "string" && isIP(remoteAddress)) safe.set("cf-connecting-ip", remoteAddress);
+      if (app === "main" && url.pathname.startsWith("/api/returns/")) {
+        for (const name of ["origin", "x-ritm-return-device"]) {
+          const value = req.headers.get(name);
+          if (value) safe.set(name, value);
+        }
+        return returns.handle(new Request(req, { headers: safe }));
+      }
       if (app === "printing" && req.method === "GET" && url.searchParams.get("catalogRevision") === "1" &&
           ["/api/printing-workspace", "/api/printing-cutter"].includes(url.pathname)) {
         const department = url.pathname === "/api/printing-cutter" ? "cutter" : url.searchParams.get("department");
@@ -1501,7 +1527,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const stillActive=results.filter(row => row.active === 1 || row.visiblePositions === 1).length;
       return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
     }
-    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, repairImportedCatalogRoute, ownerPinConfigured, designerPinConfigured,
+    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, repairImportedCatalogRoute, ownerPinConfigured, designerPinConfigured, returnsScannerOrigin,
       layoutApprovalRecipients, reviewerConfigured: Boolean(reviewerBootstrap), cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
