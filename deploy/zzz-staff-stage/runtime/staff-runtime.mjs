@@ -1474,6 +1474,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         }
         return returns.handle(new Request(req, { headers: safe }));
       }
+      if (app === "main" && ["GET", "HEAD"].includes(req.method) && /^\/returns(?:\/scan)?\/?$/u.test(url.pathname)) {
+        // Serve the Main HTML shell while keeping the browser at its returns route.
+        return fetchWorker("main", new Request(new URL("/", url), { method: req.method, headers: safe }));
+      }
       if (app === "printing" && req.method === "GET" && url.searchParams.get("catalogRevision") === "1" &&
           ["/api/printing-workspace", "/api/printing-cutter"].includes(url.pathname)) {
         const department = url.pathname === "/api/printing-cutter" ? "cutter" : url.searchParams.get("department");
