@@ -1484,7 +1484,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         const current = await printingSession(fetchWorker, url, safe.get("cookie"));
         if (!["box", "roll", "cutter"].includes(department) || current?.department !== department)
           return new Response(null, { status: 401 });
-        return Response.json({ catalogRevision: String(catalogRevision) });
+        const titleRevision = department === "roll" ? media.catalogTitleRevision() : 0;
+        return Response.json({ catalogRevision: `${catalogRevision}:${titleRevision}` });
       }
       if (app === "printing" && url.pathname === "/api/printing-layouts") {
         return layoutWorkflowSeed ? forwardPrintingLayouts(req, safe, layoutPrintingCookie, {

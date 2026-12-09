@@ -58,8 +58,8 @@ async function fixture(t,{cache=true,fetchSource,role="manager",department="box"
       CREATE TABLE av2_photo_overrides(sku TEXT,url TEXT,updated_at TEXT);
       CREATE TABLE av2_source_photos(position_id TEXT,sku TEXT,url TEXT);
       CREATE TABLE av2_resolved_catalog_entries(market TEXT,store TEXT,sku TEXT,import_id TEXT,data TEXT);`);
-    p.exec(`CREATE TABLE printing_supplies(id TEXT,name TEXT,market TEXT,department TEXT);
-      INSERT INTO printing_supplies VALUES('spb','OZON СПБ 2-й магазин','OZON','box');
+    p.exec(`CREATE TABLE printing_supplies(id TEXT,name TEXT,market TEXT,department TEXT,kind TEXT);
+      INSERT INTO printing_supplies VALUES('spb','OZON СПБ 2-й магазин','OZON','box','supply');
       CREATE TABLE printing_positions(supply_id TEXT,row_id TEXT,payload TEXT);`);
     const card = (market,store,sku,aliases,photoUrl) => a.prepare("INSERT INTO av2_resolved_catalog_entries VALUES(?,?,?,'current',?)")
       .run(market,store,sku,JSON.stringify({aliases,photoUrl}));
@@ -111,6 +111,39 @@ test("the local printing workspace hides links to imported sheet rows",async t =
   const response = await media.decorate("printing",request,Response.json({rows:[row]}));
   const {url,...expected} = row;
   assert.deepEqual((await response.json()).rows,[expected]);
+});
+
+test("roll stock uses the current title for the saved marketplace and store", async t => {
+  const { media, filenames } = await fixture(t);
+  t.mock.timers.enable({ apis:["Date"] });
+  const printDb = new DatabaseSync(filenames.printing);
+  try {
+    printDb.exec(`INSERT INTO printing_supplies VALUES('stock-8','Запасы склад · Заявка №8','OZON','roll','stock')`);
+  } finally { printDb.close(); }
+  const original = {article:"WT0029.A0037",catalogStore:"1",name:"Описание из заявки",size:"100 × 30",plan:10,printed:10};
+  const input = [original,{...original,catalogStore:""},{...original,article:"RETIRED"}];
+  const request = new Request(origin + "/api/printing-workspace?supply=stock-8",{headers:{cookie}});
+  const rows = async () => (await (await media.decorate("printing",request,Response.json({rows:input}))).json()).rows;
+  const assemblyDb = new DatabaseSync(filenames.assembly);
+  let revision;
+  try {
+    const insertCard = assemblyDb.prepare("INSERT INTO av2_resolved_catalog_entries VALUES(?,?,?,'current',?)");
+    function card(market, store, sku, name, aliases = [], retiredIdentity = false) {
+      insertCard.run(market,store,sku,JSON.stringify({name,aliases,retiredIdentity}));
+    }
+    card("OZON","1","WT0029.A0037(OZ)","Название Ozon",["WT0029.A0037"]);
+    card("WB","1","WT0029.A0037","Название WB");
+    card("OZON","2","WT0029.A0037(OZ)","Другой магазин",["WT0029.A0037"]);
+    card("OZON","1","RETIRED","Архивная карточка",[],true);
+    assert.deepEqual(await rows(),[{...original,name:"Название Ozon"},...input.slice(1)]);
+    revision = media.catalogTitleRevision();
+    assemblyDb.prepare("UPDATE av2_resolved_catalog_entries SET data=json_set(data,'$.name',?) WHERE market='OZON' AND store='1' AND sku=?")
+      .run("Обновлённое название Ozon","WT0029.A0037(OZ)");
+    assemblyDb.prepare("INSERT INTO av2_catalog_products VALUES(?)").run(new Date().toISOString());
+  } finally { assemblyDb.close(); }
+  t.mock.timers.tick(5001);
+  assert.notEqual(media.catalogTitleRevision(),revision);
+  assert.deepEqual(await rows(),[{...original,name:"Обновлённое название Ozon"},...input.slice(1)]);
 });
 
 test("layout images are available to validated Printing departments only", async t => {

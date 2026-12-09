@@ -106,7 +106,9 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   catch (e) { db.close(); throw e; }
   const indexed = new Map(), gallery = new Map();
   const layoutPrimaryPhotos = new Map(), layoutAliasPhotos = new Map();
+  const primaryTitles = new Map(), aliasTitles = new Map();
   let updated = -Infinity, revision = null;
+  let titleRevision = 0;
   const record = (namespace,id) => records.get(namespace + "/" + id);
   function lookupUrl(raw) {
     if (typeof raw !== "string" || !raw || raw.length > 3000) return null;
@@ -153,6 +155,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       }
     }
     indexed.clear(); gallery.clear(); layoutPrimaryPhotos.clear(); layoutAliasPhotos.clear();
+    primaryTitles.clear(); aliasTitles.clear();
     const photoIds = new Set();
     for (const row of db.prepare(`SELECT p.import_id,p.photo_id,p.data FROM av2_catalog_photos p
       JOIN av2_catalog_imports i ON i.id=p.import_id WHERE i.state='active'`).iterate()) {
@@ -179,6 +182,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       // If a supply omits its store, only an unambiguous card in its marketplace can supply a photo.
       const scopes = new Set(["",String(row.store || "")]);
       const card = {market:row.market,scopes,skus,sku:normalizeSku(row.sku),candidate,retired:!!data.retiredIdentity};
+      const title = typeof data.name === "string" ? data.name.trim() : "";
       indexLayoutPhoto(card,candidate);
       for (const sku of skus) {
         const override = manual.get(sku);
@@ -189,6 +193,10 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       for (const sku of skus) for (const store of scopes) {
         const ck = catalogKey(row.market,store,sku);
         indexed.set(ck,indexed.has(ck) ? false : candidate || null);
+        if (!card.retired) {
+          const titles = sku === card.sku ? primaryTitles : aliasTitles;
+          titles.set(ck,titles.has(ck) ? "" : title);
+        }
       }
     }
     for (const correction of manual.values()) {
@@ -202,6 +210,11 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       }
     }
     revision = next;
+    titleRevision++;
+  }
+  function catalogTitleRevision() {
+    try { refresh(); } catch { /* The last loaded Printing workspace remains usable. */ }
+    return titleRevision;
   }
   const sign = (app, session, item) => createHmac("sha256",key)
     .update(JSON.stringify(["staff-photo-v1",app,session,item.namespace,item.id])).digest("hex");
@@ -336,14 +349,23 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       else catalogThumbnail(value?.entry ?? value);
       return Response.json(value,{status:response.status,headers});
     }
-    if (app === "printing" && url.pathname === "/api/printing-workspace" && Array.isArray(value?.rows)) {
-      for (const row of value.rows) delete row.url;
-    }
+    const printingRows = app === "printing" && url.pathname === "/api/printing-workspace" && Array.isArray(value?.rows) ? value.rows : [];
+    for (const row of printingRows) delete row.url;
     const session = sessionKey(app,req);
     const identifier = url.searchParams.get("supply");
-    const supply = app === "printing" && identifier ? printDb.prepare("SELECT market,name FROM printing_supplies WHERE id=?").get(identifier) : null;
+    const supply = app === "printing" && identifier
+      ? printDb.prepare("SELECT market,name,kind,department FROM printing_supplies WHERE id=?").get(identifier) : null;
     const initial = scopeFromName(supply?.name);
     if (supply?.market) initial.market = supply.market;
+    if (supply?.kind === "stock" && supply.department === "roll" && ["OZON","WB"].includes(supply.market)) {
+      for (const row of printingRows) {
+        const store = String(row.catalogStore || initial.store);
+        if (typeof row.article !== "string" || !row.article.trim() || !/^(?:[12])?$/.test(store)) continue;
+        const key = catalogKey(supply.market,store,row.article);
+        const title = primaryTitles.has(key) ? primaryTitles.get(key) : aliasTitles.get(key);
+        if (title) row.name = title;
+      }
+    }
     const assemblySupplies = new Map();
     if (app === "assembly" && Array.isArray(value.supplies))
       for (const s of value.supplies) assemblySupplies.set(s.id,s);
@@ -404,6 +426,6 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     walk(value,initial);
     return Response.json(value,{status:response.status,headers});
   }
-  return { image, decorate, layoutPhoto, hasCatalogPhoto: article => Boolean(indexedCatalogPhoto(article)),
+  return { image, decorate, catalogTitleRevision, layoutPhoto, hasCatalogPhoto: article => Boolean(indexedCatalogPhoto(article)),
     cacheInfo, close() { printDb.close(); db.close(); } };
 }
