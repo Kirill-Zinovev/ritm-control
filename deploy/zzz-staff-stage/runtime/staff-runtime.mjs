@@ -288,6 +288,35 @@ function existingOwnerIds(filename) {
   } finally { db.close(); }
 }
 
+export async function ensureWarehouseReceiptScope(filename, stageRoot) {
+  // The staff launcher uses a restored Assembly database whose schema is not
+  // managed by the Assembly deployment migrator. Mirror its migration 0036.
+  const columns = ["market", "store"];
+  const db = new DatabaseSync(filename);
+  try {
+    const table = () => db.prepare("PRAGMA table_info(av2_warehouse_receipts)").all();
+    const schema = table();
+    required(schema.some(column => column.name === "carton_id") && columns.every(name =>
+      schema.every(column => column.name !== name || (column.type === "TEXT" && column.notnull === 0))),
+    "Не подтверждена структура складских позиций Сборки.");
+    const pending = columns.filter(name => !schema.some(column => column.name === name));
+    if (!pending.length) return;
+
+    const backupFolder = await mkdtemp(path.join(stageRoot, "warehouse-receipt-scope-backup-"));
+    await backup(db, path.join(backupFolder, "assembly.sqlite"));
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const column of pending) db.exec(`ALTER TABLE av2_warehouse_receipts ADD COLUMN ${column} TEXT`);
+      required(columns.every(name => table().some(column => column.name === name)),
+        "Не удалось обновить складские позиции Сборки.");
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally { db.close(); }
+}
+
 function signed(key, method, route, body) {
   const at = String(Date.now());
   const nonce = randomUUID();
@@ -633,6 +662,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const settings = Object.fromEntries(["ritm", "printing", "assembly"].map(name => [name, d1Options(name, stageRoot)]));
   const filenames = {};
   for (const [name, config] of Object.entries(settings)) filenames[name] = await seededDatabase(config.d1Persist, stageRoot);
+  if (assemblyReleaseRoot) await ensureWarehouseReceiptScope(filenames.assembly, stageRoot);
   const printFolder = printingReleaseRoot ? path.join(printingReleaseRoot, "printing-app") : path.join(programRoot, "printing");
   const { layoutWorkflowSeed, boxArchiveFacts, ...printingBindings } = await printingReleaseBindings(printingReleaseRoot);
   const printSyncFolder = printingReleaseRoot ?? path.join(programRoot, "office");
