@@ -97,6 +97,9 @@ const printPieces = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 })
 
 const materialLabels = { acrylic: "Акрил", pet: "ПЭТ" } as const;
 const materials = ["acrylic", "pet"] as const;
+const squareMetersPerSheet: Materials = { acrylic: 0.32, pet: 0.56 };
+const sheetArea = (sheets: number, material: keyof Materials) =>
+  `${num(sheets * squareMetersPerSheet[material], 2)} м²`;
 
 function sumSheets(entries: SheetCounts[]) {
   return entries.reduce(
@@ -163,13 +166,13 @@ export function BoxFbsFboSummary({
               <tbody>
                 <tr>
                   <th scope="row">Акрил</th>
-                  <td>{num(totals.acrylicFbs)}</td>
-                  <td>{num(totals.acrylicFbo)}</td>
+                  <td>{num(totals.acrylicFbs)}<small className="box-material-area">{sheetArea(totals.acrylicFbs, "acrylic")}</small></td>
+                  <td>{num(totals.acrylicFbo)}<small className="box-material-area">{sheetArea(totals.acrylicFbo, "acrylic")}</small></td>
                 </tr>
                 <tr>
                   <th scope="row">ПЭТ</th>
-                  <td>{num(totals.petFbs)}</td>
-                  <td>{num(totals.petFbo)}</td>
+                  <td>{num(totals.petFbs)}<small className="box-material-area">{sheetArea(totals.petFbs, "pet")}</small></td>
+                  <td>{num(totals.petFbo)}<small className="box-material-area">{sheetArea(totals.petFbo, "pet")}</small></td>
                 </tr>
               </tbody>
             </table>
@@ -192,7 +195,7 @@ function SupplyMaterialProgress({ name, material, plan, actual }: {
     <div className={`fbo-supply-material fbo-supply-material--${material}`}>
       <div className="fbo-supply-material-heading">
         <strong>{materialLabels[material]}</strong>
-        <span>{plan === null ? sheetCount(actual) : `${num(actual)} / ${num(plan)} лист.`}</span>
+        <span>{plan === null ? sheetCount(actual) : `${num(actual)} / ${num(plan)} лист.`} · {sheetArea(actual, material)}</span>
       </div>
       {plan !== null && plan > 0 && (
         <progress value={Math.min(actual, plan)} max={plan} aria-label={`${name}. ${materialLabels[material]} — израсходовано ${sheetCount(actual)} из ${num(plan)}`} />
@@ -210,7 +213,8 @@ function SupplyArticleDetails({ supply }: { supply: SupplySheets }) {
   return (
     <div className="fbo-supply-article-detail">
       <h4>Артикулы</h4>
-      <p>Факт FBO за период — акрил {sheetCount(supply.periodActual.acrylic)}, ПЭТ {sheetCount(supply.periodActual.pet)}.</p>
+      <p>Факт FBO за период — акрил {sheetCount(supply.periodActual.acrylic)} ({sheetArea(supply.periodActual.acrylic, "acrylic")}),
+        ПЭТ {sheetCount(supply.periodActual.pet)} ({sheetArea(supply.periodActual.pet, "pet")}).</p>
       {supply.articles.length > 0 && (
         <div className="box-view-tabs" role="group" aria-label="Выпуск по артикулам">
           <button type="button" className={!completedOnly ? "is-active" : ""} aria-pressed={!completedOnly}
@@ -259,6 +263,7 @@ function SupplyRow({ supply }: { supply: SupplySheets }) {
           return <td key={material} className="fbo-supply-number">
             <span>{num(supply.actual[material])}</span> / {plan == null
               ? <><span aria-hidden="true">—</span><span className="sr-only">план не внесён</span></> : num(plan)}
+            <small className="box-material-area">{sheetArea(supply.actual[material], material)}</small>
           </td>;
         })}
         <td className="fbo-supply-number fbo-supply-completed"><strong>{num(completed)}</strong> арт.</td>
@@ -295,8 +300,8 @@ export function BoxFboSupplyOverview({ entries, supplyReport, period, failed = f
       <div className="fbo-supply-strip">
         <strong>FBO {period === "day" ? "за день" : "за период"}</strong>
         <dl>
-          <div><dt>Акрил</dt><dd>{sheetCount(totals.acrylicFbo)}</dd></div>
-          <div><dt>ПЭТ</dt><dd>{sheetCount(totals.petFbo)}</dd></div>
+          <div><dt>Акрил</dt><dd>{sheetCount(totals.acrylicFbo)}<small className="box-material-area">{sheetArea(totals.acrylicFbo, "acrylic")}</small></dd></div>
+          <div><dt>ПЭТ</dt><dd>{sheetCount(totals.petFbo)}<small className="box-material-area">{sheetArea(totals.petFbo, "pet")}</small></dd></div>
           <div><dt>Без распределения</dt><dd>{sheetCount(unallocated.acrylic + unallocated.pet)}</dd></div>
         </dl>
         <button type="button" className="fbo-supply-summary" aria-expanded={summaryExpanded} aria-controls={summaryId}
@@ -311,7 +316,7 @@ export function BoxFboSupplyOverview({ entries, supplyReport, period, failed = f
       <div className="fbo-supply-board">
         <header className="fbo-supply-board-heading">
           <h3 id={title}>План и расход по поставкам</h3>
-          <p>Факт / план, листы</p>
+          <p>Факт / план в листах · Факт в м²</p>
         </header>
         {supplies.length ? (
           <table className="fbo-supply-table" aria-labelledby={title}>

@@ -81,6 +81,13 @@
 .fbo-supply-row > th { padding: 4px 5px; }
 .fbo-supply-row > td { padding: 9px 12px; }
 .fbo-supply-number { font-variant-numeric: tabular-nums; }
+.box-material-area {
+  display: block;
+  color: var(--muted);
+  font-size: 0.85em;
+  font-weight: 500;
+  white-space: nowrap;
+}
 .fbo-supply-completed { white-space: nowrap; }
 .fbo-supply-toggle { width: 100%; min-height: 38px; padding: 5px 7px; }
 .fbo-supply-toggle > span { min-width: 0; overflow-wrap: anywhere; }

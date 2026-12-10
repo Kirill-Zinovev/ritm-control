@@ -104,8 +104,8 @@ test("the Box FBS/FBO report matches the mockup totals and distinguishes zero fr
   ]);
   assert.match(populated, /<dt>FBS<\/dt><dd>235 листов/);
   assert.match(populated, /<dt>FBO<\/dt><dd>160 листов/);
-  assert.match(populated, /Акрил<\/th><td>160<\/td><td>105/);
-  assert.match(populated, /ПЭТ<\/th><td>75<\/td><td>55/);
+  assert.match(populated, /Акрил<\/th><td>160<small class="box-material-area">51,20 м²<\/small><\/td><td>105<small class="box-material-area">33,60 м²/);
+  assert.match(populated, /ПЭТ<\/th><td>75<small class="box-material-area">42,00 м²<\/small><\/td><td>55<small class="box-material-area">30,80 м²/);
   assert.match(populated, /Всего 395 листов/);
   assert.match(summary([{ acrylicFbs: 0, acrylicFbo: 0, petFbs: 0, petFbo: 0 }]), /Всего 0 листов/);
   assert.match(summary([]), /За выбранный период записей нет/);
@@ -132,6 +132,11 @@ test("the supply table keeps FBO and completed articles while collapsing the sup
   }] };
   const result = renderToStaticMarkup(createElement(BoxFboSupplyOverview, { entries, supplyReport, period: "week" }));
   assert.match(result, /FBO за период/);
+  assert.match(result, /Акрил<\/dt><dd>36 листов<small class="box-material-area">11,52 м²/);
+  assert.match(result, /ПЭТ<\/dt><dd>20 листов<small class="box-material-area">11,20 м²/);
+  assert.match(result, /<span>18<\/span> \/ 48<small class="box-material-area">5,76 м²/);
+  assert.match(result, /<span>14<\/span> \/ 12<small class="box-material-area">7,84 м²/);
+  assert.match(result, /ПЭТ 9 листов \(5,04 м²\)/);
   assert.match(result, /Без распределения<\/dt><dd>13 листов/);
   assert.match(result, /class="fbo-supply-summary" aria-expanded="false"/);
   assert.match(result, /class="fbo-supply-toggle" aria-expanded="false"/);
