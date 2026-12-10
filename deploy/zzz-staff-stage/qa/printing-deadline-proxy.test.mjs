@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withPrintingSupplyDeadlines } from "../runtime/staff-runtime.mjs";
+import { setImmediate } from "node:timers/promises";
+import { createPrintingDeadlineReader, withPrintingSupplyDeadlines } from "../runtime/staff-runtime.mjs";
+
+test("the visible deadline times out while the shared loopback read can finish", async () => {
+  const pending = Promise.withResolvers();
+  const value = { printBy: "2026-12-10T12:00:00+03:00" };
+  const calls = [];
+  const read = createPrintingDeadlineReader(department => {
+    calls.push(department);
+    return pending.promise;
+  }, { deadlineMs: 10 });
+  assert.equal(await read("roll"), null);
+  assert.equal(await read("roll"), null);
+  assert.deepEqual(calls, ["roll"]);
+  pending.resolve(value);
+  await setImmediate();
+  assert.equal(await read("roll"), value);
+  assert.equal(await read("box"), value);
+  assert.deepEqual(calls, ["roll", "box"]);
+});
 
 const request = (query = "department=box") => new Request("https://zzz/api/printing-workspace?" + query);
 

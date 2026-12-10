@@ -89,6 +89,32 @@ const bitrixMethods = new Set([
 ]);
 const hexKey = /^[a-f0-9]{64}$/;
 const sha = value => createHash("sha256").update(value).digest("hex");
+
+export function createPrintingDeadlineReader(read, { deadlineMs = 2500, cacheMs = 10_000 } = {}) {
+  const entries = new Map();
+  return department => {
+    const cached = entries.get(department);
+    if (cached?.pending || cached?.expiresAt > Date.now()) return cached.result;
+
+    let timer;
+    const completion = Promise.resolve().then(() => read(department)).catch(() => null);
+    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), deadlineMs); });
+    const entry = {
+      pending: true,
+      expiresAt: 0,
+      result: Promise.race([completion, deadline]).finally(() => clearTimeout(timer)),
+    };
+    entries.set(department, entry);
+    // Let the loopback body finish even when the visible response omits deadlines.
+    // A later poll can use the completed read without starting a second one.
+    void completion.then(value => {
+      entry.pending = false;
+      entry.expiresAt = Date.now() + cacheMs;
+      entry.result = Promise.resolve(value);
+    });
+    return entry.result;
+  };
+}
 const importedRepair = Object.freeze({
   article: "AD0003.A6031",
   title: "OZON Москва 2й магазин (30.11.26)",
@@ -740,22 +766,15 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     return new LocalResponse(response.body, { status: response.status, headers: response.headers });
   }
 
-  const deadlineReads = new Map();
-  function readPrintingDeadlines(department) {
-    const cached = deadlineReads.get(department);
-    const now = Date.now();
-    if (cached?.expiresAt > now) return cached.result;
+  const readPrintingDeadlines = createPrintingDeadlineReader(async department => {
     const route = "/api/printing-workspace-feed?" + new URLSearchParams({ department, deadlines: "1" });
-    const result = fetchWorker("main", new Request(mainOrigin + route, {
+    const response = await fetchWorker("main", new Request(mainOrigin + route, {
       headers: signed(keys.printing, "GET", route),
-      signal: AbortSignal.timeout(2500),
-    })).then(async response => {
-      if (!response.ok) return null;
-      return (await response.json()).deadlines;
-    }).catch(() => null);
-    deadlineReads.set(department, { expiresAt: now + 10_000, result });
-    return result;
-  }
+      signal: AbortSignal.timeout(30_000),
+    }));
+    if (!response.ok) { await response.arrayBuffer(); return null; }
+    return (await response.json()).deadlines;
+  });
 
   function layoutService(method, query = "", payload, cookie = "", ip) {
     return fetchWorker("main", new Request(mainOrigin + layoutInternalPath + query, {

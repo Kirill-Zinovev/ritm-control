@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
-import { createHmac, randomUUID, X509Certificate } from "node:crypto";
+import { createHash, createHmac, randomUUID, X509Certificate } from "node:crypto";
 import { createServer } from "node:https";
 import { createSecureContext } from "node:tls";
 import { hostname, networkInterfaces } from "node:os";
@@ -132,14 +132,14 @@ async function saveAssemblyLinks(stageRoot,collectorToken,managerToken) {
   await rename(temp,location);
 }
 
-async function recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay,importedCatalogRepair) {
+async function recordStartup(stageRoot,runtime,manifestSha256,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay,importedCatalogRepair) {
   const sync = await runtime.sync();
   const printing = sync.printing.status === "fulfilled" ? sync.printing.value : {};
   const printVerified = result => result?.status === "fulfilled" && result.value.deferred === false;
   const imported = await runtime.importStatus().catch(() => ({ verified: false }));
   const assemblyArchive = await runtime.assemblyArchiveStatus().catch(() => ({ verified:false }));
   const started = {
-    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), mainVersion, printingVersion, assemblyVersion,
+    host:"ZZZ", type:"isolated-staff-rehearsal", checkedAt:new Date().toISOString(), manifestSha256, mainVersion, printingVersion, assemblyVersion,
     catalogPhotoCache:runtime.photoCacheInfo, catalogPhotos, imported, assemblyArchive, catalogRouteReplay, importedCatalogRepair,
     layoutApprovalRecipients:runtime.layoutApprovalRecipients,
     checks:{mainLogin:true,assemblyAccess:true,printingAccess:true,ownerPinConfigured:runtime.ownerPinConfigured,
@@ -194,7 +194,9 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   assert.equal(path.relative(expected,await realpath(stageRoot)), "", "Выберите подготовленную копию стенда.");
   assert.equal(path.relative("D:\\RITM\\pilot-20261124\\kit", await realpath(kit)), "", "Не найден установленный комплект на ZZZ.");
   assert.equal(path.relative(await realpath(packageRoot), await realpath(fileURLToPath(new URL("../",import.meta.url)))), "");
-  const release = await json(path.join(packageRoot,"staff-release.json"));
+  const manifestBytes = await readFile(path.join(packageRoot,"staff-release.json"));
+  const release = JSON.parse(manifestBytes.toString("utf8").replace(/^\uFEFF/, ""));
+  const manifestSha256 = createHash("sha256").update(manifestBytes).digest("hex");
   const replayInput = process.env.RITM_LOCAL_CATALOG_REPLAY;
   delete process.env.RITM_LOCAL_CATALOG_REPLAY;
   const importedRepairRequested = process.env.RITM_LOCAL_IMPORTED_ROUTE_REPAIR === "AD0003.A6031";
@@ -322,7 +324,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       }
     }
     ready = true;
-    await recordStartup(stageRoot,runtime,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay,importedCatalogRepair);
+    await recordStartup(stageRoot,runtime,manifestSha256,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay,importedCatalogRepair);
     console.log("Проверочный стенд запущен. Все операции сохраняются в отдельных копиях.");
     for (const [app,port] of Object.entries(ports)) console.log(`${names[app]}  https://zzz:${port}/`);
     if (!runtime.ownerPinConfigured) console.log("Вход владельца главного РИТМа требует исходного ключа проверки PIN. Менеджеры входят со своими данными из среза.");

@@ -99,6 +99,63 @@ test("the gateway compresses and caches only verified release scripts and styles
   }
 });
 
+test("cached or interrupted browser responses finish reading from Workerd", { timeout: 5000 }, async t => {
+  const asset = "/assets/index-k6H8h_aZ.js";
+  const hash = "b".repeat(64);
+  for (const cached of [true, false]) {
+    const closed = Promise.withResolvers();
+    const finished = Promise.withResolvers();
+    let first = true;
+    const body = new ReadableStream({
+      async pull(controller) {
+        if (first) {
+          first = false;
+          controller.enqueue(Buffer.alloc(64_000, 65));
+          return;
+        }
+        await closed.promise;
+        if (cached) controller.enqueue(Buffer.from("last chunk"));
+        controller.close();
+        finished.resolve("read");
+      },
+      cancel() { finished.resolve("cancelled"); },
+    });
+    const gateway = staffHandler({
+      app: "main", origin: "https://zzz:8671", versionedAssets: new Map([[asset, hash]]),
+      dispatch: async () => new Response(body, { headers: { "content-type": "application/javascript" } }),
+    });
+    const server = createServer((req, res) => {
+      res.once("close", closed.resolve);
+      return gateway(req, res);
+    });
+    t.after(() => new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections();
+    }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    await new Promise((resolve, reject) => {
+      const req = request({
+        hostname: "127.0.0.1", port: server.address().port, path: asset,
+        headers: { host: "zzz:8671", ...(cached && { "if-none-match": `W/"${hash}-identity"` }) },
+      }, res => {
+        res.on("error", err => { if (cached) reject(err); });
+        if (cached) {
+          assert.equal(res.statusCode, 304);
+          res.resume();
+          res.once("end", resolve);
+        } else {
+          assert.equal(res.statusCode, 200);
+          res.once("data", () => { res.destroy(); resolve(); });
+        }
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(await finished.promise, "read");
+  }
+});
+
 test("the rehearsal uses separate browser sessions and forwards only local application calls", async t => {
   const seen = [];
   const call = await openGateway(t,"printing",8673,async (app,req,ip) => {

@@ -1,4 +1,4 @@
-import { Readable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 
@@ -15,6 +15,7 @@ const layoutAuthViews = new Set(["employee-session", "employee-sign-in", "employ
 const internalMain = /^\/api\/(?:assembly-v2|cloud|bridge|agent|machine-layout-photos)(?:\/|$)|^\/api\/(?:printing-workspace-(?:feed|write)|layout-workflow-internal)$/;
 const internalAssembly = /^\/api\/(?:ritm|backup|legacy|assembly-v2)(?:\/|$)|^\/api\/access\/link(?:\/|$)/;
 const policy = "default-src 'self'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; frame-src 'self' blob:; base-uri 'self'; form-action 'self'";
+const drainTimeoutMs = 30_000;
 
 export function versionedClientAssets(release, clientFolder = "client") {
   const prefix = clientFolder + "/";
@@ -80,9 +81,46 @@ async function readBody(req, limit) {
 }
 
 function error(res, status, message) {
+  if (res.destroyed || res.writableEnded) return;
   if (res.headersSent) { res.destroy(); return; }
   res.writeHead(status, {"content-type":"application/json; charset=utf-8", "cache-control":"no-store"});
   res.end(JSON.stringify({ok:false, message}));
+}
+
+async function drainBody(body) {
+  if (!body) return;
+  await pipeline(Readable.fromWeb(body), new Writable({
+    write(_chunk, _encoding, done) { done(); },
+  }), { signal: AbortSignal.timeout(drainTimeoutMs) });
+}
+
+async function relayBody(body, res, gzip) {
+  const relay = new PassThrough();
+  const controller = new AbortController();
+  let drainTimer;
+  const onClose = () => {
+    if (drainTimer) return;
+    // Closing the browser must not close the separate loopback connection
+    // while Workerd is still sending the response.
+    relay.unpipe(res);
+    relay.resume();
+    drainTimer = setTimeout(() => controller.abort(), drainTimeoutMs);
+    drainTimer.unref();
+  };
+  res.once("close", onClose);
+  res.once("error", onClose);
+  if (res.destroyed) onClose();
+  else relay.pipe(res);
+  try {
+    const source = Readable.fromWeb(body);
+    const options = { signal: controller.signal };
+    if (gzip) await pipeline(source, createGzip(), relay, options);
+    else await pipeline(source, relay, options);
+  } finally {
+    res.off("close", onClose);
+    res.off("error", onClose);
+    clearTimeout(drainTimer);
+  }
 }
 
 export function staffHandler({app, origin, dispatch, versionedAssets = new Map()}) {
@@ -129,7 +167,12 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
         ? requestCookies("printing", req.headers.cookie) : "";
       if (assemblyOperatorAction) {
         const access = await dispatch(app,new Request(new URL("/api/access",origin),{headers}),req.socket.remoteAddress);
-        if (!access.ok || !["collector","manager","owner"].includes((await access.json()).role)) return error(res,401,"Войдите в РИТМ Сборку.");
+        if (!access.ok) {
+          error(res,401,"Войдите в РИТМ Сборку.");
+          await drainBody(access.body);
+          return;
+        }
+        if (!["collector","manager","owner"].includes((await access.json()).role)) return error(res,401,"Войдите в РИТМ Сборку.");
       }
       const max = assemblySync ? 128 : returnsApi ? 4096
         : layoutAuth || /\/api\/(?:auth|access|printing-access)(?:\/|$)/.test(url.pathname) ? 8192 : 16 * 1024 * 1024;
@@ -141,6 +184,7 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       }
       const upstream = await dispatch(app, new Request(url, {method:req.method,headers,body,redirect:"manual"}),
         req.socket.remoteAddress, layoutPrintingCookie);
+      if (res.destroyed) { await drainBody(upstream.body); return; }
       const scanner = app === "main" && (/^\/returns\/scan\/?$/u.test(url.pathname) ||
         /^\/assets\/worker\.min-[A-Za-z0-9_-]+\.js$/u.test(url.pathname));
       const output = {"cache-control":"no-store", "referrer-policy":"same-origin", "x-content-type-options":"nosniff",
@@ -150,7 +194,11 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       const location = upstream.headers.get("location");
       if (location) {
         const to = new URL(location,url);
-        if (to.origin !== origin || to.username || to.password) { await upstream.body?.cancel(); return error(res, 502, "Переход ведёт за пределы стенда."); }
+        if (to.origin !== origin || to.username || to.password) {
+          error(res, 502, "Переход ведёт за пределы стенда.");
+          await drainBody(upstream.body);
+          return;
+        }
         output.location = to.pathname + to.search + to.hash;
       }
       const set = responseCookies(layoutAuth ? "layouts" : app, upstream.headers);
@@ -165,12 +213,17 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
         output.vary = "Accept-Encoding";
         output.etag = "W/" + tag;
         if (hasTag(req.headers["if-none-match"] ?? "", tag)) {
-          await upstream.body?.cancel();
-          res.writeHead(304,output); res.end(); return;
+          res.writeHead(304,output); res.end();
+          await drainBody(upstream.body);
+          return;
         }
         if (gzip) output["content-encoding"] = "gzip";
       }
-      if (req.method === "HEAD" || !upstream.body) {res.writeHead(upstream.status,output); res.end(); return;}
+      if (req.method === "HEAD" || !upstream.body) {
+        res.writeHead(upstream.status,output); res.end();
+        await drainBody(upstream.body);
+        return;
+      }
       if (app === "main" && !url.pathname.startsWith("/api/") && output["content-type"]?.startsWith("text/html")) {
         const html = (await upstream.text())
           .replace(/<script\b[^>]*\bsrc=["']https:\/\/telegram\.org\/js\/telegram-web-app\.js["'][^>]*>\s*<\/script>/gi,"")
@@ -178,9 +231,7 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
         res.writeHead(upstream.status,output); res.end(html); return;
       }
       res.writeHead(upstream.status, output);
-      const stream = Readable.fromWeb(upstream.body);
-      if (output["content-encoding"] === "gzip") await pipeline(stream,createGzip(),res);
-      else await pipeline(stream,res);
+      await relayBody(upstream.body, res, output["content-encoding"] === "gzip");
     } catch (cause) {
       if (cause instanceof RangeError && cause.message === "body") {req.resume(); return error(res, 413, "Файл превышает допустимый размер.");}
       error(res, 503, "Приложение временно недоступно на проверочном сервере.");
