@@ -19,17 +19,21 @@ import { localPrintingDepartmentUrls, localPrintingUrl } from "./localRitmLinks"
 import type { ForecastRow } from "./productionForecastModel";
 import { num } from "./model";
 import { productionFact, reconcileProductionSelection, type Fact } from "./productionData";
-import { rollCut, rollPrinted } from "./liveSupplyProgress";
+import { formatPrintQuantity, rollCut, rollPrinted } from "./liveSupplyProgress";
 import { PageErrorBoundary } from "./PageErrorBoundary";
 import {
   MACHINES,
+  aggregateWorkloadMachines,
   buildMachineWorkload,
   countWord,
+  defaultWorkloadScope,
+  defaultWorkloadState,
   remaining,
   summarizeMachines,
   workloadCutCoverage,
   workloadCutWaitsForPrint,
   workloadMissingCut,
+  workloadMatchesState,
   workloadNeedsReview,
   workloadState,
   workloadStateLabel,
@@ -49,6 +53,16 @@ const ProductionForecast = lazy(() =>
 
 const departmentName = (department: Department) =>
   department === "roll" ? "Рулонная печать" : "Бокс";
+
+function remainingText(fact: Fact) {
+  return fact.value === null ? null : `${fact.complete ? "" : "≥ "}${formatPrintQuantity(fact.value)}`;
+}
+
+function surplusText(row: Pick<WorkloadArticle, "plan" | "printed" | "printRemaining">) {
+  if (!row.printRemaining.complete || row.printRemaining.value !== 0) return null;
+  const difference = remaining(row);
+  return difference !== null && difference < 0 ? `+${formatPrintQuantity(-difference)} сверх плана` : null;
+}
 function DepartmentIcon({
   department,
   size = 24,
@@ -284,15 +298,8 @@ function ArticleTable({
                 </td>
                 <CutCell row={row} />
                 <td>
-                  {remaining(row) === null ? (
-                    "—"
-                  ) : remaining(row)! < 0 ? (
-                    <span className="mw-over">
-                      +{num(-remaining(row)!)} сверх плана
-                    </span>
-                  ) : (
-                    num(remaining(row)!)
-                  )}
+                  {remainingText(row.printRemaining) ?? "—"}
+                  {surplusText(row) && <small className="mw-cell-note mw-over">{surplusText(row)}</small>}
                 </td>
               </tr>
             ))}
@@ -353,7 +360,7 @@ function MachineBlock({
 }) {
   const [expanded, setExpanded] = useState(expandedInitially);
   const id = useId();
-  const left = remaining(machine);
+  const left = remainingText(machine.printRemaining);
   return (
     <div
       className={`mw-machine-block${machine.id === "unknown" ? " is-unknown" : ""}`}
@@ -397,10 +404,9 @@ function MachineBlock({
             <span>
               {left === null
                 ? "Остаток не подтверждён"
-                : left < 0
-                  ? `+${num(-left)} сверх плана`
-                  : `Осталось напечатать: ${num(left)} шт.`}
+                : `Осталось напечатать: ${left} шт.`}
             </span>
+            {surplusText(machine) && <span className="mw-over">{surplusText(machine)}</span>}
           </div>
           <ArticleTable rows={machine.rows} showSupply={showSupply} />
         </div>
@@ -533,16 +539,6 @@ export function MachineWorkload(props: MachineWorkloadProps) {
   );
 }
 
-function workloadFinished(machine: WorkloadMachine) {
-  return machine.rows.every((row) =>
-    row.orders.every(
-      (order) =>
-        (rollPrinted(order) ?? -1) >= order.quantity &&
-        (rollCut(order) ?? -1) >= order.quantity,
-    ),
-  );
-}
-
 function StationFact({
   metric,
   plan,
@@ -622,22 +618,7 @@ function StationOverview({
           </thead>
           <tbody>
             {machines.map((machine) => {
-              const left = machine.printed.complete
-                ? machine.rows.reduce(
-                    (sum, row) =>
-                      sum +
-                      row.orders.reduce(
-                        (total, order) =>
-                          total +
-                          Math.max(
-                            0,
-                            order.quantity - (rollPrinted(order) ?? 0),
-                          ),
-                        0,
-                      ),
-                    0,
-                  )
-                : null;
+              const left = remainingText(machine.printRemaining);
               return (
                 <tr
                   className={machine.key === selected.key ? "is-selected" : ""}
@@ -676,7 +657,10 @@ function StationOverview({
                     {left === null ? (
                       <small>Нет точных данных</small>
                     ) : (
-                      <strong>{num(left)}</strong>
+                      <strong>{left}</strong>
+                    )}
+                    {left !== null && !machine.printRemaining.complete && (
+                      <small>Подтверждено {machine.printRemaining.known} из {machine.printRemaining.expected}</small>
                     )}
                   </td>
                 </tr>
@@ -722,7 +706,7 @@ function StationOverview({
           const due = forecast?.readyAt ? Date.parse(forecast.readyAt) : NaN;
           const timing =
             status ||
-            (workloadFinished(machine)
+            (!workloadMatchesState(machine, defaultWorkloadState)
               ? stationTiming.done
               : { label: "Прогноз в загрузке", tone: "neutral" });
           return (
@@ -785,14 +769,14 @@ function CurrentMachineWorkload({
   const [view, setView] = useState(() =>
     parameter("view", "machines") === "supplies" ? "supplies" : "machines",
   );
-  const [scope, setScope] = useState(() => parameter("scope", "all"));
+  const [scope, setScope] = useState(() => parameter("scope", defaultWorkloadScope));
   const [market, setMarket] = useState(() => parameter("market", "all"));
   const [supply, setSupply] = useState(() => parameter("supply", "all"));
   const [department, setDepartment] = useState(() =>
     parameter("department", "all"),
   );
   const [machineId, setMachineId] = useState(() => parameter("machine", "all"));
-  const [state, setState] = useState(() => parameter("state", "active"));
+  const [state, setState] = useState(() => parameter("state", defaultWorkloadState));
   const [selectedStation, setSelectedStation] = useState("");
   const [search, setSearch] = useState(() => parameter("q", ""));
   const [filtersOpen, setFiltersOpen] = useState(() =>
@@ -834,7 +818,7 @@ function CurrentMachineWorkload({
         (key === "view"
           ? value === "machines"
           : key === "state"
-            ? value === "active"
+            ? value === defaultWorkloadState
             : value === "all")
       )
         url.searchParams.delete(`mw_${key}`);
@@ -871,16 +855,7 @@ function CurrentMachineWorkload({
               key: m.key,
             };
           })
-          .filter(
-            (m) =>
-              m.rows.length &&
-              (state === "all" ||
-                (state === "active"
-                  ? !workloadFinished(m)
-                  : state === "unknown"
-                    ? m.rows.some(workloadNeedsReview)
-                    : workloadState(m) === state)),
-          );
+          .filter((m) => m.rows.length && workloadMatchesState(m, state));
         const rows = machines.flatMap((m) => m.rows),
           orders = rows.flatMap((row) => row.orders);
         return {
@@ -893,22 +868,7 @@ function CurrentMachineWorkload({
       })
       .filter((item) => item.machines.length);
   }, [all, scope, market, activeSupply, department, activeMachine, state, search]);
-  const machines = useMemo(() => {
-    const groups = new Map<string, WorkloadMachine[]>();
-    for (const m of filtered.flatMap((item) => item.machines))
-      groups.set(`${m.department}:${m.id}`, [
-        ...(groups.get(`${m.department}:${m.id}`) || []),
-        m,
-      ]);
-    return [...groups.values()].map((items) =>
-      summarizeMachines(
-        items.flatMap((item) => item.rows),
-        items[0].id,
-        items[0].label,
-        items[0].department,
-      ),
-    );
-  }, [filtered]);
+  const machines = useMemo(() => aggregateWorkloadMachines(filtered.flatMap(item => item.machines)), [filtered]);
   const selectedMachine =
     machines.find((machine) => machine.key === selectedStation) || machines[0];
   const unknown = filtered
@@ -932,20 +892,20 @@ function CurrentMachineWorkload({
     .filter(([source]) => source?.status !== "available")
     .map(([, label]) => label);
   const selectedFilters =
-    scope !== "all" ||
+    scope !== defaultWorkloadScope ||
     market !== "all" ||
     supply !== "all" ||
     department !== "all" ||
     machineId !== "all" ||
-    state !== "active" ||
+    state !== defaultWorkloadState ||
     !!search;
   const clear = () => {
-    setScope("all");
+    setScope(defaultWorkloadScope);
     setMarket("all");
     setSupply("all");
     setDepartment("all");
     setMachineId("all");
-    setState("active");
+    setState(defaultWorkloadState);
     setSearch("");
   };
   const snapshotAt = live?.snapshotAt || live?.updatedAt;

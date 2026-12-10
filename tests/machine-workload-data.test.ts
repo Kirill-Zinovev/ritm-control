@@ -2,11 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { LiveOrder, LivePrinting } from "../src/livePrinting";
 import {
+  aggregateWorkloadMachines,
   buildMachineWorkload,
+  defaultWorkloadState,
   resolveMachine,
   remaining,
   workloadCutCoverage,
   workloadCutWaitsForPrint,
+  workloadMatchesState,
   workloadNeedsReview,
   workloadState,
 } from "../src/machineWorkloadData";
@@ -252,6 +255,31 @@ test("stock loads combine with shipments by machine without reusing sheet identi
   assert.equal(box?.printed.value, 40);
   assert.equal(box?.cut.value, 30);
   assert.equal(boxStock.printProgress, 0, "source snapshot remains immutable");
+});
+
+test("default 2-GO totals count unfinished supply groups and current stock", () => {
+  const active = row({ quantity: 7489, printProgress: 7471, cutProgress: 3863 });
+  const finished = row({
+    sheetId: 102, assemblyShipmentId: "finished", quantity: 1738, printProgress: 1738, cutProgress: 1738,
+  });
+  const input: LivePrinting = {
+    ...snapshot([active, finished]),
+    stockRoll: { status: "available", orders: [row({
+      spreadsheetId: "stock", sheetId: 300, quantity: 60, printProgress: 0, cutProgress: 0,
+    })] },
+  };
+  const shipmentMachines = buildMachineWorkload(input).flatMap(group => group.machines);
+  const [previousOverview] = aggregateWorkloadMachines(shipmentMachines);
+  assert.equal(previousOverview.plan, 9227);
+  assert.equal(previousOverview.printRemaining.value, 18);
+
+  const allMachines = buildMachineWorkload(input, { includeStock: true }).flatMap(group => group.machines);
+  const [current] = aggregateWorkloadMachines(allMachines.filter(machine =>
+    workloadMatchesState(machine, defaultWorkloadState)));
+  assert.equal(current.plan, 7549);
+  assert.equal(current.printRemaining.value, 78);
+  assert.equal(current.printRemaining.complete, true);
+  assert.equal(aggregateWorkloadMachines(allMachines)[0].plan, 9287);
 });
 
 test("a failed stock read and a missing Xerox conversion cannot become confirmed zero", () => {

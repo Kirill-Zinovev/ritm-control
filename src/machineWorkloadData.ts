@@ -8,6 +8,8 @@ import {
 import { rollPrinted, rollCut, supplyPrintRemaining } from "./liveSupplyProgress";
 
 export type Department = "roll" | "box";
+export const defaultWorkloadScope = "all";
+export const defaultWorkloadState = "active";
 export function countWord(
   count: number,
   one: string,
@@ -55,6 +57,7 @@ export type WorkloadArticle = {
   supplyKey: string;
   plan: number;
   printed: Fact;
+  printRemaining: Fact;
   cut: Fact;
   issue: string;
   orders: LiveOrder[];
@@ -101,6 +104,14 @@ export function workloadNeedsReview(row: WorkloadArticle) {
   return !row.printed.complete || row.orders.some(workloadMissingCut);
 }
 
+export function workloadMatchesState(machine: WorkloadMachine, state: string) {
+  if (state === "all") return true;
+  if (state === defaultWorkloadState) return !machine.rows.every(row => row.orders.every(order =>
+    (rollPrinted(order) ?? -1) >= order.quantity && (rollCut(order) ?? -1) >= order.quantity,
+  ));
+  return state === "unknown" ? machine.rows.some(workloadNeedsReview) : workloadState(machine) === state;
+}
+
 export function workloadCutCoverage(orders: LiveOrder[]) {
   return productionFact(
     orders.flatMap((order) => {
@@ -138,6 +149,13 @@ const uniqueText = (values: (string | null | undefined)[]) => {
   ];
   return distinct.length === 1 ? distinct[0] : "";
 };
+function printRemainingFact(orders: LiveOrder[]) {
+  return productionFact(orders.map((order) => {
+    const value = supplyPrintRemaining(order);
+    return value === null ? null : Math.max(0, value);
+  }));
+}
+
 export function summarizeMachines(
   rows: WorkloadArticle[],
   id: string,
@@ -153,12 +171,22 @@ export function summarizeMachines(
     rows,
     plan: orders.reduce((sum, order) => sum + order.quantity, 0),
     printed: productionFact(orders.map(rollPrinted)),
-    printRemaining: productionFact(orders.map((order) => {
-      const value = supplyPrintRemaining(order);
-      return value === null ? null : Math.max(0, value);
-    })),
+    printRemaining: printRemainingFact(orders),
     cut: productionFact(orders.map(rollCut)),
   };
+}
+export function aggregateWorkloadMachines(machines: WorkloadMachine[]) {
+  const groups = new Map<string, WorkloadMachine[]>();
+  for (const machine of machines) {
+    const key = `${machine.department}:${machine.id}`;
+    const group = groups.get(key);
+    if (group) group.push(machine);
+    else groups.set(key, [machine]);
+  }
+  return [...groups.values()].map(group => {
+    const { id, label, department } = group[0];
+    return summarizeMachines(group.flatMap(machine => machine.rows), id, label, department);
+  });
 }
 function sourceMismatch(
   items: LiveOrder[],
@@ -339,6 +367,7 @@ export function buildMachineWorkload(
               supplyName: supply.name,
               plan: items.reduce((sum, item) => sum + item.quantity, 0),
               printed: productionFact(items.map(rollPrinted)),
+              printRemaining: printRemainingFact(items),
               cut: productionFact(items.map(rollCut)),
               orders: items,
               issue:

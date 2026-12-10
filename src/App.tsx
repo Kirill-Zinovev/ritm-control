@@ -350,9 +350,17 @@ function AppShell() {
     addEventListener("beforeunload", guard);
     return () => removeEventListener("beforeunload", guard);
   }, [dirty]);
-  const go = (id: Page, selectedSupply?: string) => {
+  const go = (id: Page, selection?: string) => {
     const next = accessiblePage(id, cloudAuth.role, cloudAuth.localProduction);
-    if (next === "production") setProductionSelection(selectedSupply || "all");
+    if (next === "production") setProductionSelection(selection || "all");
+    if (next === "machines" && selection) {
+      const url = new URL(location.href);
+      for (const key of [...url.searchParams.keys()]) {
+        if (key.startsWith("mw_")) url.searchParams.delete(key);
+      }
+      if (selection !== "all") url.searchParams.set("mw_machine", selection);
+      history.replaceState(null, "", url);
+    }
     setPage(next);
     setPrinterProfileId(null);
     setQuery("");

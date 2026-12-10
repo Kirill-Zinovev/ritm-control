@@ -4,7 +4,7 @@ import type { BoxPrintingEvent, LivePrinting } from "./livePrinting";
 import type { LiveAssembly } from "./liveAssembly";
 import { inPeriod, num, type Page, type Period } from "./model";
 import { buildProductionGroups, productionPackingFact, type Fact, type PackingFact } from "./productionData";
-import { buildMachineWorkload, countWord, summarizeMachines, type WorkloadMachine } from "./machineWorkloadData";
+import { aggregateWorkloadMachines, buildMachineWorkload, countWord, defaultWorkloadState, workloadMatchesState } from "./machineWorkloadData";
 import { formatPrintQuantity } from "./liveSupplyProgress";
 import "./overviewDashboard.css";
 
@@ -18,7 +18,7 @@ type Props = {
   assemblyError: string;
   date: string;
   period: Period;
-  go: (page: Page, supply?: string) => void;
+  go: (page: Page, selection?: string) => void;
 };
 const positions = (count: number) => `${num(count)} ${countWord(count, "позиция", "позиции", "позиций")}`;
 const percentText = (value: number) => value > 100 && Math.round(value * 10) === 1000 ? ">100%" : value < 100 && Math.round(value * 10) === 1000 ? "<100%" : `${num(value, 1)}%`;
@@ -46,9 +46,10 @@ function Progress({ fact, plan, label, unit = "", missingNote = "Нет подт
   if (fact.value === null) return <div className="ov-progress"><span className="ov-progress-name">{label}</span><strong>—</strong><small>{missingNote}</small></div>;
   const percentage = plan > 0 ? fact.value / plan * 100 : null;
   const partialPacking = !fact.complete && "observed" in fact;
+  const lowerBound = !fact.complete && (partialPacking || !!unit);
   return <div className="ov-progress">
     <span className="ov-progress-name">{label}</span>
-    <div className="ov-progress-values"><strong>{partialPacking ? "≥ " : ""}{unit ? formatPrintQuantity(fact.value) : num(fact.value)} / {num(plan)}{unit}</strong><b>{fact.complete && percentage !== null ? percentText(percentage) : "Частично"}</b></div>
+    <div className="ov-progress-values"><strong>{lowerBound ? "≥ " : ""}{unit ? formatPrintQuantity(fact.value) : num(fact.value)} / {num(plan)}{unit}</strong><b>{fact.complete && percentage !== null ? percentText(percentage) : "Частично"}</b></div>
     <div className="ov-track" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.max(0, percentage ?? 0))}%` }} /></div>
     {!fact.complete && <small>{partialPacking ? packingCoverage(fact) : `Подтверждено ${fact.known} из ${fact.expected}`}</small>}
     {fact.complete && fact.value > plan && <small className="ov-over">+{num(fact.value - plan)} сверх плана</small>}
@@ -57,14 +58,10 @@ function Progress({ fact, plan, label, unit = "", missingNote = "Нет подт
 
 export function OverviewDashboard({ live, liveError, printEvents, boxPrintEvents, printJournalPending = false, assembly, assemblyError, date, period, go }: Props) {
   const groups = useMemo(() => buildProductionGroups(live), [live]);
-  const machines = useMemo(() => {
-    const keyed = new Map<string, WorkloadMachine[]>();
-    for (const item of buildMachineWorkload(live).flatMap((supply) => supply.machines)) {
-      const key = `${item.department}:${item.id}`;
-      keyed.set(key, [...(keyed.get(key) || []), item]);
-    }
-    return [...keyed.values()].map((items) => summarizeMachines(items.flatMap((item) => item.rows), items[0].id, items[0].label, items[0].department));
-  }, [live]);
+  const machines = useMemo(() => aggregateWorkloadMachines(
+    buildMachineWorkload(live, { includeStock: true }).flatMap(supply =>
+      supply.machines.filter(machine => workloadMatchesState(machine, defaultWorkloadState))),
+  ), [live]);
   const orders = groups.flatMap((group) => group.orders);
   const printingPartial = live?.quality?.status === "partial";
   const stale = !!live && (live.stale || live.refreshFailed || !!liveError);
@@ -136,8 +133,8 @@ export function OverviewDashboard({ live, liveError, printEvents, boxPrintEvents
     </section>
     {!!seasonal.length && <section className="ov-panel ov-seasonal"><div className="ov-heading"><div><h2>Сезонная печать</h2><p>Листы печати · отдельно от объединённых поставок</p></div><button type="button" className="ov-link" onClick={() => go("printing")}>Все листы <ArrowRight size={17} /></button></div><div className="ov-seasonal-list">{seasonal.slice(0, 3).map((sheet) => <button type="button" className="ov-seasonal-item" key={`${sheet.sourceId}:${sheet.sheetId}`} onClick={() => go("printing")}><strong>{sheet.name}</strong><span>{sheet.plan === null ? "План не подтверждён" : `${num(sheet.plan)} шт. по плану`}</span><small>{sheet.area === null ? "Печать не подтверждена" : `${num(sheet.area, 1)} м² ${periodName}${sheet.incomplete ? " · частично" : ""}`}</small></button>)}</div>{seasonal.length > 3 && <p className="ov-panel-note">Показано 3 из {num(seasonal.length)} листов.</p>}</section>}
     <div className="ov-bottom">
-      <section className="ov-panel"><div className="ov-heading"><div><h2>Остаток по станкам</h2><p>Осталось напечатать по заданиям поставок</p></div><button type="button" className="ov-link" onClick={() => go("machines")}>Все станки <ArrowRight size={17} /></button></div>
-        {!live ? <p className="ov-empty">Данные станков пока недоступны.</p> : !assignedMachines.length ? <p className="ov-empty">Подтверждённых назначений станков пока нет.</p> : <div className="ov-machines">{assignedMachines.map((machine) => <button type="button" className="ov-machine" key={machine.key} onClick={() => go("machines")}><span className="ov-machine-icon"><Printer size={21} /></span><span><strong>{machine.label}</strong><small>{machine.department === "box" ? "Бокс" : "Рулонная печать"} · {positions(machine.rows.length)}</small></span><span className="ov-machine-progress"><Progress label="Осталось" fact={machine.printRemaining} plan={machine.plan} unit=" шт." /></span></button>)}</div>}
+      <section className="ov-panel"><div className="ov-heading"><div><h2>Остаток по станкам</h2><p>Незавершённые задания поставок и запасов</p></div><button type="button" className="ov-link" onClick={() => go("machines", "all")}>Все станки <ArrowRight size={17} /></button></div>
+        {!live ? <p className="ov-empty">Данные станков пока недоступны.</p> : !assignedMachines.length ? <p className="ov-empty">У станков нет незавершённых заданий с подтверждённым назначением.</p> : <div className="ov-machines">{assignedMachines.map((machine) => <button type="button" className="ov-machine" key={machine.key} onClick={() => go("machines", machine.id)}><span className="ov-machine-icon"><Printer size={21} /></span><span><strong>{machine.label}</strong><small>{machine.department === "box" ? "Бокс" : "Рулонная печать"} · {positions(machine.rows.length)}</small></span><span className="ov-machine-progress"><Progress label="Осталось" fact={machine.printRemaining} plan={machine.plan} unit=" шт." /></span></button>)}</div>}
       </section>
       <section className="ov-panel"><div className="ov-heading"><div><h2>Сборщики</h2><p>Результаты {periodName}</p></div><button type="button" className="ov-link" onClick={() => go("assembly")}>Все сборщики <ArrowRight size={17} /></button></div>
         <div className="ov-team-stats"><Metric label="Сотрудники с записями" value={assembly && (work.length > 0 || assemblyComplete) ? num(people) : "—"} note={assemblyComplete ? "За выбранный период" : "По доступным данным"} icon={<Users size={22} />} /><Metric label="Упаковано" value={employeePacked === null ? "—" : `${num(employeePacked)} шт.`} note={assemblyOnly ? "RITM Сборка" : "FBO + RITM Сборка"} icon={<Package size={22} />} tone="teal" /><Metric label="Сумма коэффициентов" value={employeeCoefficient === null ? "—" : num(employeeCoefficient, 3)} note={assemblyOnly ? "RITM Сборка" : "FBO + RITM Сборка"} icon={<ChartBar size={22} />} /></div>
