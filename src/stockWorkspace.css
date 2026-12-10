@@ -231,7 +231,9 @@
 .stock-routing-items { max-height: 25rem; overflow: auto; }
 .stock-routing-item { padding: 8px 13px; }
 .stock-routing-item[data-urgent="true"] { background: color-mix(in srgb, #f3a043 15%, var(--surface)); }
+.stock-routing-priority-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .stock-routing-priority-hint { margin: 0; color: var(--muted); font-size: 13px; }
+.stock-bulk-priority > svg { color: #b35310; }
 .stock-item-priority {
   display: inline-flex; align-items: center; gap: 5px; min-height: 32px;
   padding: 4px 8px; border: 1px solid var(--border); border-radius: 7px;

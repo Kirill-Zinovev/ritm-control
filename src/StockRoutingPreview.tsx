@@ -235,7 +235,7 @@ function useRoutingMotion(
   return { paths, arrived, traveling };
 }
 
-export default function StockRoutingPreview({ changes, layoutCheck, stage, form, choiceFor, onChoose, onEdit, onRemove, onSave, onCatalogRoute, defaultUrgent, onPriority, busy, pending }: {
+export default function StockRoutingPreview({ changes, layoutCheck, stage, form, choiceFor, onChoose, onEdit, onRemove, onSave, onCatalogRoute, defaultUrgent, onPriority, onMarkAllUrgent, busy, pending }: {
   changes: StockChange[];
   layoutCheck?: LayoutCheck;
   stage: RefObject<HTMLDivElement | null>;
@@ -248,6 +248,7 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
   onCatalogRoute: (choice: CatalogRouteChange) => void;
   defaultUrgent: boolean;
   onPriority: PriorityControl["onPriority"];
+  onMarkAllUrgent: () => void;
   busy: boolean;
   pending: boolean;
 }) {
@@ -281,7 +282,12 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
   return (
     <section className="stock-routing-review" ref={review} id="stock-routing-review" aria-label="Проверка заявки">
       <h3><span className="stock-heading-icon"><Workflow size={21} aria-hidden="true" /></span>Проверка заявки</h3>
-      <p className="stock-routing-priority-hint">Нажмите на огонёк, чтобы отметить срочный артикул.</p>
+      <div className="stock-routing-priority-actions">
+        <p className="stock-routing-priority-hint">Нажмите на огонёк, чтобы изменить срочность артикула.</p>
+        <Button type="button" className="stock-bulk-priority" disabled={disabled || changes.every(isUrgent)} onClick={onMarkAllUrgent}>
+          <Flame size={16} aria-hidden="true" /> Отметить все срочными
+        </Button>
+      </div>
       <LayoutPreview check={layoutCheck} />
       {groups.map((group, index) => (
         <section key={group.id} className={`stock-routing-lane stock-routing-lane--${group.id}`} data-arrived={index < arrived}>

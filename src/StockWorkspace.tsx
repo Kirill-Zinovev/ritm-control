@@ -16,7 +16,7 @@ type Destination = 'warehouse' | 'urgent';
 type Preview = { fingerprint: string; changes: Change[]; layoutCheck?: LayoutCheck };
 type StockLine = SupplyImportLine & { urgent?: boolean };
 type StockInput = { destination:Destination; lines:StockLine[]; manualRoutes?:CatalogRoute[] };
-type PriorityChange = { article: string; urgent: boolean };
+type PriorityChange = { articles: string[]; urgent: boolean };
 type Pending = { operationId:string; input:StockInput & { rounding?:{article:string;direction:RoundingDirection}[] }; expectedFingerprint:string };
 type RecoveryStep = {department:'roll'|'box';status:string;plan?:{entries?:SupplyImportLine[]}};
 type RecoveryOperation = {status:string;message?:string;steps?:RecoveryStep[];batchName?:string};
@@ -137,9 +137,12 @@ export default function StockWorkspace(){
     try {
       const nextPriorities = new Map(priorityOverrides);
       if (priority) {
-        const key = articleKey(priority.article);
-        if (priority.urgent === (destination === 'urgent')) nextPriorities.delete(key);
-        else nextPriorities.set(key, priority.urgent);
+        const useDefaultPriority = priority.urgent === (destination === 'urgent');
+        for (const article of priority.articles) {
+          const key = articleKey(article);
+          if (useDefaultPriority) nextPriorities.delete(key);
+          else nextPriorities.set(key, priority.urgent);
+        }
       }
       const lines = parseLines(text).map(line => {
         const urgent = localProduction ? nextPriorities.get(articleKey(line.article)) : undefined;
@@ -293,7 +296,9 @@ export default function StockWorkspace(){
       {checkIssue && <div className="stock-check-feedback" role="status"><Notice tone="warning">{displayStockMessage(checkIssue)}</Notice></div>}
     </div>
     {localProduction ? preview && <StockRoutingPreview key={previewVersion} changes={preview.changes} layoutCheck={preview.layoutCheck} stage={routeStage} form={routeForm}
-      defaultUrgent={destination === 'urgent'} onPriority={(article, urgent) => void check({ priority: { article, urgent } })}
+      defaultUrgent={destination === 'urgent'}
+      onPriority={(article, urgent) => void check({ priority: { articles: [article], urgent } })}
+      onMarkAllUrgent={() => void check({ priority: { articles: preview.changes.map(row => row.article), urgent: true } })}
       onCatalogRoute={choice => void check({ catalogRoute: choice })}
       choiceFor={choiceFor} onChoose={chooseRounding} onEdit={editDraft} onRemove={removeDraft} onSave={()=>void save()} busy={busy} pending={!!pending} />
     : <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.</p>
