@@ -76,7 +76,8 @@ function snapshot(extraRoll = false) {
   return {snapshotId:hash,capturedAt:at,catalogAt:at,manifest,parts,manifestHash:fingerprint([hash,at,at,manifest]),old};
 }
 
-function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true, layoutRegistry, boxRecovery, reviewerStarter}={}) {
+function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', initialize=true,
+  layoutRegistry, boxRecovery, reviewerStarter, officeDatabase=false}={}) {
   const sql=new DatabaseSync(dbFile);
   t.after(()=>sql.close());
   if (initialize) {
@@ -90,7 +91,16 @@ function host(t, {cutterConfigured=true, kpiConfigured=true, dbFile=':memory:', 
     const salt='d'.repeat(32);
     return [key,{salt,hash:scryptSync(pin,salt,32).toString('hex')}];
   }));
-  const env={DB:binding(sql),PRINTING_IMPORT_KEY:'b'.repeat(64),PRINTING_PINS:JSON.stringify({version:1,pins})};
+  const db=binding(sql);
+  const env={PRINTING_IMPORT_KEY:'b'.repeat(64),PRINTING_PINS:JSON.stringify({version:1,pins})};
+  if (officeDatabase) {
+    env.PRINTING_LOCAL_D1={async fetch(url,init) {
+      assert.equal(url,'https://printing-d1.internal/query');
+      assert.equal(init.method,'POST');
+      const queries=JSON.parse(init.body);
+      return Response.json(await db.batch(queries.map(query=>db.prepare(query.sql).bind(...query.params))));
+    }};
+  } else env.DB=db;
   if (layoutRegistry !== undefined) env.PRINTING_LAYOUT_REGISTRY=layoutRegistry;
   if (boxRecovery !== undefined) env.PRINTING_BOX_RECOVERY=JSON.stringify(boxRecovery);
   if (kpiConfigured) env.PRINTING_KPI_READ_KEY='e'.repeat(64);
@@ -650,6 +660,19 @@ test('imports position state and existing receipts, preserves shop scope, and bl
   const replay=await h.call(write,{department:'box',supplyId:boxSupply,command:'work',items:[data.old[1]]},use(login.cookie));
   assert.equal(replay.value.results[0].repeated,true);
   assert.equal((await h.call(list+'box&journal=1',null,use(login.cookie))).value.work.length,1);
+});
+
+test('the office database binding serves the queue and confirms a journal write exactly once', async t=>{
+  const h=host(t,{officeDatabase:true});
+  await transferPrinting(snapshot(),h.admin);
+  const access=use((await h.login('box')).cookie);
+  const operation={department:'box',supplyId:boxSupply,command:'work',items:[{
+    rowId:'a',requestId:randomUUID(),action:'print',employeeId:'e1',unit:'sheets',quantity:1,fingerprint:hash,
+  }]};
+  assert.equal((await h.call(write,operation,access)).value.results[0].ok,true);
+  assert.equal((await h.call(write,operation,access)).value.results[0].repeated,true);
+  assert.equal((await h.call(list+'box',null,access)).value.supplies[0].progress.printed,1);
+  assert.equal((await h.call(list+'box&journal=1',null,access)).value.work.length,2);
 });
 
 test('printing journal pages exact facts, searches archived work, and uses Moscow dates', async t=>{

@@ -6,7 +6,8 @@ const mainRitm = "https://ritm-erp.zinovevkirill234.chatgpt.site";
 const feedPath = "/api/printing-workspace-feed";
 const maxNewPerDepartment = 12;
 
-export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainRitm, testing = false, fetcher = fetch, now = Date.now }) {
+export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainRitm, testing = false, fetcher = fetch,
+  now = Date.now, writePrinting = write => write() }) {
   if (!Number.isSafeInteger(activatedAt) || activatedAt < 1 || !/^[a-f0-9]{64}$/.test(secret || "") || (origin !== mainRitm &&
       !(testing && /^http:\/\/127\.0\.0\.1:[0-9]{4,5}$/.test(origin)))) {
     throw new Error("Связь с главным РИТМом не настроена.");
@@ -40,7 +41,7 @@ export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainR
     if (!list) return { deferred: true, supplies: 0 };
     if (!Array.isArray(list.supplies)) throw new Error("Печатная лента вернула неверный список.");
     const retiredSupplyIds = Object.hasOwn(list, 'retiredSupplyIds') ? list.retiredSupplyIds : [];
-    retirePrintingSupplies({ dbFile, supplies: list.supplies, retiredSupplyIds, department });
+    await writePrinting(() => retirePrintingSupplies({ dbFile, supplies: list.supplies, retiredSupplyIds, department }));
     const eligible = list.supplies.filter(supply => Date.parse(supply?.createdAt) >= activatedAt);
     const pending = missingPrintingSupplies({ dbFile, supplies: eligible, department });
     let supplies = 0, skipped = 0;
@@ -52,7 +53,7 @@ export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainR
         skipped++;
         continue;
       }
-      const result = insertPrintingSupply({ dbFile, supply, rows: detail.rows, department });
+      const result = await writePrinting(() => insertPrintingSupply({ dbFile, supply, rows: detail.rows, department }));
       if (result?.inserted) supplies++;
     }
     return { deferred: pending.length > maxNewPerDepartment || skipped > 0, supplies, skipped };
@@ -63,7 +64,7 @@ export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainR
     if (!list) return { deferred: true, changed: 0 };
     const { stockMode } = list;
     validateStockLists(list.supplies, department, stockMode, list.sourceRevision);
-    syncStockCreationDates({ dbFile, supplies: list.supplies, department, stockMode });
+    await writePrinting(() => syncStockCreationDates({ dbFile, supplies: list.supplies, department, stockMode }));
     let changed = 0;
     for (const supply of pendingStockLists({ dbFile, supplies: list.supplies, sourceRevision: list.sourceRevision, stockMode })) {
       const detail = await get({ department, stock: '1', supply: supply.id, revision: String(list.sourceRevision) });
@@ -72,9 +73,10 @@ export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainR
         (stockMode === 'local' && detail.stockRevision !== supply.stockRevision)) {
         throw new Error('Главный РИТМ не подтвердил состав запасов.');
       }
-      changed += syncPrintingStock({ dbFile, supply, rows: detail.rows, archivedUids: detail.archivedUids,
+      const result = await writePrinting(() => syncPrintingStock({ dbFile, supply, rows: detail.rows, archivedUids: detail.archivedUids,
         department, sourceRevision: (stockMode === 'local' ? supply.stockRevision : undefined) ?? detail.sourceRevision,
-        stockMode }).changed;
+        stockMode }));
+      changed += result.changed;
     }
     return { deferred: false, changed };
   }

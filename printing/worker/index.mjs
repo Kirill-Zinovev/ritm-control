@@ -11,6 +11,7 @@ import { printingCutter } from './cutter.mjs';
 import { printingLayoutRegistry } from './layout-registry.mjs';
 import { printingBoxRecovery } from './box-recovery.mjs';
 import { printingJournalPage } from './printing-journal.mjs';
+import { officePrintingDatabase } from './office-database.mjs';
 
 async function printingOwnerAccount(request, expectedHash) {
   const email = request.headers.get('oai-authenticated-user-email')?.trim().toLowerCase();
@@ -36,13 +37,14 @@ export default {
     const cutterWork=url.pathname==='/api/printing-cutter/work';
     const cutterRoute=cutterWork || url.pathname==='/api/printing-cutter';
     const fbsFboRoute=url.pathname==='/api/printing-fbs-fbo';
+    const officeDb=env.PRINTING_LOCAL_D1 ? officePrintingDatabase(env.PRINTING_LOCAL_D1) : null;
     if (url.pathname === databaseBackupPath) {
       const owner = await printingOwnerAccount(request, env.PRINTING_DB_BACKUP_OWNER_EMAIL_SHA256);
-      return databaseBackup(request, env.DB, 'printing', owner);
+      return databaseBackup(request, officeDb ?? env.DB, 'printing', owner);
     }
     if (!url.pathname.startsWith('/api/')) return serveAsset(env,request,url);
-    if (!env.DB) return json({message:'База печати подключается.'},503);
-    const db=env.DB.withSession?.('first-primary')??env.DB;
+    const db=officeDb ?? env.DB?.withSession?.('first-primary') ?? env.DB;
+    if (!db) return json({message:'База печати подключается.'},503);
     try {
       if (url.pathname==='/api/printing-access') return await printingAccess(db,request,env);
       if (url.pathname==='/api/printing-import') return await importPrinting(db,request,env);
