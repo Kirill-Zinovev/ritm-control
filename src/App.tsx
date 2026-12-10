@@ -237,6 +237,7 @@ function AppShell() {
   const [site, setSite] = useState("Все участки");
   const [printingDepartment, setPrintingDepartment] = useState("all");
   const [fbsFboRefresh, setFbsFboRefresh] = useState(0);
+  const [overviewRefresh, setOverviewRefresh] = useState(0);
   const [mode, setMode] = useState<"demo" | "imported">("imported");
   const [stockView, setStockView] = useState<WarehouseView>("cartons");
   const warehouse = useLiveWarehouse(page === "stock" && mode === "imported" && stockView !== "stock");
@@ -246,9 +247,13 @@ function AppShell() {
   );
   const live = useLivePrinting(page !== "intelligence" && page !== "help" && page !== "printing-parameters", {
     refreshOnOpen: page === "overview" && mode === "imported",
-    localReportPage: cloudAuth.localProduction && (page === "machines" || page === "production") ? page : undefined,
+    localReportPage: cloudAuth.localProduction && (page === "overview" || page === "machines" || page === "production") ? page : undefined,
   });
-  const d1PrintingWork = useD1PrintingWork((page === "printing" || page === "overview") && mode === "imported", date, period);
+  const d1PrintingWork = useD1PrintingWork((page === "printing" || page === "overview") && mode === "imported", date, period, {
+    overview: page === "overview",
+    revision: live.value?.productionRevision,
+    refreshVersion: overviewRefresh,
+  });
   const printingReport = useMemo(() => printingWorkView(live.value, d1PrintingWork), [live.value, d1PrintingWork]);
   const refreshLivePrinting = useCallback(() => live.reload(true), [live.reload]);
   const assemblyOnly = cloudAuth.mode === "cloud";
@@ -257,7 +262,7 @@ function AppShell() {
     date,
     period,
     page === "assembly" || page === "overview" || page === "sources",
-    { assemblyOnly, range: assemblyOnly && page === "assembly" ? assemblyRange : undefined },
+    { assemblyOnly, overview: page === "overview", range: assemblyOnly && page === "assembly" ? assemblyRange : undefined },
   );
   const data = useMemo(() => mode === "demo" ? demo : printingDataset(real, printingReport), [mode, demo, real, printingReport]);
   const [supplyFilter, setSupplyFilter] = useState("all");
@@ -390,7 +395,10 @@ function AppShell() {
     if (mode === "imported") {
       void live.reload(true);
       if (page === "printing" && cloudAuth.localProduction) setFbsFboRefresh(value => value + 1);
-      if (page === "overview") void assemblyLive.reload(true);
+      if (page === "overview") {
+        setOverviewRefresh(value => value + 1);
+        void assemblyLive.reload(true);
+      }
       return;
     }
     if (busy) return;
@@ -1163,7 +1171,9 @@ function AppShell() {
         {page === "printing-parameters" && <Suspense fallback={<section className="panel"><Busy label="Загружаю параметры задания…" /></section>}><PrintingAreaRepair /></Suspense>}
         {page === "overview" && mode === "imported" && (
           <OverviewDashboard live={live.value} liveError={live.error}
-            printEvents={printingReport?.events} printJournalPending={!d1PrintingWork || ["syncing", "stale"].includes(d1PrintingWork.state)}
+            printEvents={printingReport?.events} boxPrintEvents={printingReport?.boxPrinting?.events}
+            printJournalPending={!d1PrintingWork || (cloudAuth.localProduction
+              ? d1PrintingWork.state !== "ready" : ["syncing", "stale"].includes(d1PrintingWork.state))}
             assembly={assemblyLive.value} assemblyError={assemblyLive.error} date={date} period={period} go={go} />
         )}
         {page === "overview" && mode === "demo" && (

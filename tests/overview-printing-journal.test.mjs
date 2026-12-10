@@ -21,9 +21,10 @@ const day = "2026-11-30";
 const archived = { id: "journal:roll-printing:a", date: day, article: "TEST", employee: "Тест",
   area: 2, quantity: 2, roll: "R1", spreadsheetId: "source", sheetId: 1 };
 const live = { events: [archived], sheets: [], supplies: [], issues: [] };
-function areaMetric(liveData, printEvents, pending = false) {
+function areaMetric(liveData, printEvents, pending = false, boxPrintEvents) {
   const html = renderToStaticMarkup(createElement(OverviewDashboard, { live: liveData, printEvents,
-    printJournalPending: pending, assembly: null, liveError: "", assemblyError: "", date: day, period: "day", go() {} }));
+    boxPrintEvents, printJournalPending: pending, assembly: null, liveError: "", assemblyError: "",
+    date: day, period: "day", go() {} }));
   const metric = html.match(/Напечатано за день<\/span><strong>([^<]*)<\/strong><small>([^<]*)<\/small>/u);
   assert.ok(metric, "The manager can see the printed-area total");
   return metric.slice(1);
@@ -62,6 +63,21 @@ test("overview distinguishes a partial journal from a confirmed zero", () => {
   assert.deepEqual(areaMetric(live, [archived], true), ["2,0 м²", "По доступным записям журнала"]);
   assert.deepEqual(areaMetric(live, [], true), ["—", "По доступным записям журнала"]);
   assert.deepEqual(areaMetric(live, []), ["0,0 м²", "По журналу печати"]);
+});
+
+test("overview includes the Box journal in the period total and labels missing areas", () => {
+  const box = { id: "box-print-b", date: day, area: 4 };
+  const report = { ...live, boxPrinting: { events: [box] } };
+  assert.deepEqual(areaMetric(report, [archived]), ["6,0 м²", "По журналу печати"]);
+  assert.deepEqual(areaMetric(report, [archived], false, [
+    { ...box, area: 7 }, { ...box, date: "2026-11-29", area: 50 },
+  ]), ["9,0 м²", "По журналу печати"]);
+  assert.deepEqual(areaMetric(report, [archived], false, [{ ...box, area: null }]),
+    ["2,0 м²", "По доступным записям журнала"]);
+  assert.deepEqual(areaMetric(report, [], false, [{ ...box, area: null }]),
+    ["—", "По доступным записям журнала"]);
+  assert.deepEqual(areaMetric({ ...report, stale: true }, [archived]),
+    ["6,0 м²", "По доступным записям журнала"]);
 });
 
 test("the office Box report keeps journal metrics and local links without sheet-only panels", () => {

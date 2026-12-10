@@ -187,7 +187,15 @@ type D1PrintingWork = {
   corrections: number;
 };
 
-export function useD1PrintingWork(enabled: boolean, date: string, period: Period) {
+type PrintingWorkRefresh = { overview?: boolean; revision?: string; refreshVersion?: number };
+const journalPollMs = 10_000;
+// Successful reads share an eight-second snapshot on the server.
+const journalRefreshMs = 8_000;
+
+export function useD1PrintingWork(
+  enabled: boolean, date: string, period: Period,
+  { overview = false, revision, refreshVersion }: PrintingWorkRefresh = {},
+) {
   const month = date.slice(0, 7);
   const weekStart = new Date(date + "T12:00:00Z");
   weekStart.setUTCDate(weekStart.getUTCDate() - (weekStart.getUTCDay() + 6) % 7);
@@ -195,12 +203,16 @@ export function useD1PrintingWork(enabled: boolean, date: string, period: Period
     ? weekStart.toISOString().slice(0, 7) : month;
   const [work, setWork] = useState<{ key: string; value: D1PrintingWork } | null>(null);
   const key = previousMonth + "/" + month;
+  const overviewRef = useRef(overview);
+  overviewRef.current = overview;
+  const refresh = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const months = [...new Set([previousMonth, month])];
     const abort = new AbortController();
     let timer: number | undefined;
     let checking = false;
+    let lastStarted = -Infinity;
     const empty = { checkedAt: null, rollPrint: [], rollCut: [], boxPrint: [], boxCut: [], corrections: 0 };
     const pages = new Map<string, D1PrintingWork>();
     const read = async (month: string) => {
@@ -224,6 +236,7 @@ export function useD1PrintingWork(enabled: boolean, date: string, period: Period
       if (checking || abort.signal.aborted || document.visibilityState !== "visible") return;
       window.clearTimeout(timer);
       checking = true;
+      lastStarted = performance.now();
       let poll = true;
       try {
         await Promise.all(months.map(read));
@@ -231,6 +244,7 @@ export function useD1PrintingWork(enabled: boolean, date: string, period: Period
         const values = [...pages.values()];
         const state = values.every(value => value.state === "disabled") ? "disabled"
           : values.some(value => value.state === "stale") ? "stale"
+          : overviewRef.current && values.some(value => value.state === "disabled") ? "stale"
           : values.some(value => value.state === "syncing") ? "syncing" : "ready";
         poll = state !== "disabled";
         setWork({
@@ -243,17 +257,37 @@ export function useD1PrintingWork(enabled: boolean, date: string, period: Period
         });
       } finally {
         checking = false;
-        if (poll && !abort.signal.aborted) timer = window.setTimeout(check, 10000);
+        if (poll && !abort.signal.aborted) timer = window.setTimeout(check, journalPollMs);
       }
     };
+    const revalidate = () => {
+      if (!overviewRef.current || checking || abort.signal.aborted || document.visibilityState !== "visible") return;
+      const delay = journalRefreshMs - (performance.now() - lastStarted);
+      if (delay <= 0) void check();
+      else {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(check, delay);
+      }
+    };
+    const visibilityChanged = () => {
+      if (overviewRef.current) revalidate();
+      else void check();
+    };
+    refresh.current = revalidate;
     void check();
-    document.addEventListener("visibilitychange", check);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("focus", revalidate);
+    window.addEventListener("online", revalidate);
     return () => {
       abort.abort();
       window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", check);
+      refresh.current = null;
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("focus", revalidate);
+      window.removeEventListener("online", revalidate);
     };
   }, [enabled, key, month, previousMonth]);
+  useEffect(() => { if (overview) refresh.current?.(); }, [overview, revision, refreshVersion]);
   return enabled && work?.key === key ? work.value : null;
 }
 
@@ -353,7 +387,7 @@ export function printingDataset(
     rolls,
   };
 }
-type PrintingRefreshOptions = { refreshOnOpen?: boolean; localReportPage?: "production" | "machines" };
+type PrintingRefreshOptions = { refreshOnOpen?: boolean; localReportPage?: "overview" | "production" | "machines" };
 
 export function useLivePrinting(enabled = true, { refreshOnOpen = false, localReportPage }: PrintingRefreshOptions = {}) {
   const [general, setGeneral] = useState<LivePrinting | null>(null),

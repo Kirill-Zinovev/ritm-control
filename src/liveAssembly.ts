@@ -307,7 +307,11 @@ export function useLiveAssembly(
   date: string,
   period: "day" | "week" | "month",
   enabled = true,
-  { range, assemblyOnly = false }: { range?: AssemblyDateRange; assemblyOnly?: boolean } = {},
+  { range, assemblyOnly = false, overview = false }: {
+    range?: AssemblyDateRange;
+    assemblyOnly?: boolean;
+    overview?: boolean;
+  } = {},
 ) {
   const [value, setValue] = useState<LiveAssembly | null>(() =>
     readSnapshot(date, period, range, assemblyOnly),
@@ -460,17 +464,19 @@ export function useLiveAssembly(
     if (!enabled) return;
     void reload(false);
     const updateIfVisible = () => {
-      if (document.visibilityState === "visible") void reload(false);
+      if (document.visibilityState === "visible" && (!overview || !active.current)) void reload(false);
     };
-    const timer = window.setInterval(updateIfVisible, 300000);
+    const timer = window.setInterval(updateIfVisible, overview ? 30_000 : 300_000);
     document.addEventListener("visibilitychange", updateIfVisible);
+    if (overview) window.addEventListener("online", updateIfVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", updateIfVisible);
+      if (overview) window.removeEventListener("online", updateIfVisible);
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
       retryTimer.current = null;
     };
-  }, [reload, enabled]);
+  }, [reload, enabled, overview]);
 
   useEffect(() => () => active.current?.abort(), []);
 

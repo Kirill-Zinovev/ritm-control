@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { ArrowRight, ChartBar, Factory, Package, Printer, Truck, Users, Warning } from "./icons";
-import type { LivePrinting } from "./livePrinting";
+import type { BoxPrintingEvent, LivePrinting } from "./livePrinting";
 import type { LiveAssembly } from "./liveAssembly";
 import { inPeriod, num, type Page, type Period } from "./model";
 import { buildProductionGroups, productionPackingFact, type Fact, type PackingFact } from "./productionData";
@@ -12,6 +12,7 @@ type Props = {
   live: LivePrinting | null;
   liveError: string;
   printEvents?: LivePrinting["events"];
+  boxPrintEvents?: BoxPrintingEvent[];
   printJournalPending?: boolean;
   assembly: LiveAssembly | null;
   assemblyError: string;
@@ -26,6 +27,21 @@ function Metric({ label, value, note, icon, tone = "blue" }: { label: string; va
   return <div className="ov-metric"><span className={`ov-icon is-${tone}`}>{icon}</span><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div></div>;
 }
 
+function packingCoverage(fact: Fact) {
+  return `Точный итог по ${num(fact.known)} из ${num(fact.expected)} позиций`;
+}
+
+function sumPrintedArea(events: ReadonlyArray<{ area: number | null; areaMissing?: boolean }>) {
+  let total = 0;
+  let known = 0;
+  for (const { area, areaMissing } of events) {
+    if (typeof area !== "number" || !Number.isFinite(area) || area < 0 || areaMissing === true) continue;
+    total += area;
+    known++;
+  }
+  return { total, known, incomplete: known !== events.length };
+}
+
 function Progress({ fact, plan, label, unit = "", missingNote = "Нет подтверждённых данных" }: { fact: Fact | PackingFact; plan: number; label: string; unit?: string; missingNote?: string }) {
   if (fact.value === null) return <div className="ov-progress"><span className="ov-progress-name">{label}</span><strong>—</strong><small>{missingNote}</small></div>;
   const percentage = plan > 0 ? fact.value / plan * 100 : null;
@@ -34,12 +50,12 @@ function Progress({ fact, plan, label, unit = "", missingNote = "Нет подт
     <span className="ov-progress-name">{label}</span>
     <div className="ov-progress-values"><strong>{partialPacking ? "≥ " : ""}{unit ? formatPrintQuantity(fact.value) : num(fact.value)} / {num(plan)}{unit}</strong><b>{fact.complete && percentage !== null ? percentText(percentage) : "Частично"}</b></div>
     <div className="ov-track" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.max(0, percentage ?? 0))}%` }} /></div>
-    {!fact.complete && <small>{partialPacking ? `Данные по ${fact.observed} из ${fact.expected} позиций` : `Подтверждено ${fact.known} из ${fact.expected}`}</small>}
+    {!fact.complete && <small>{partialPacking ? packingCoverage(fact) : `Подтверждено ${fact.known} из ${fact.expected}`}</small>}
     {fact.complete && fact.value > plan && <small className="ov-over">+{num(fact.value - plan)} сверх плана</small>}
   </div>;
 }
 
-export function OverviewDashboard({ live, liveError, printEvents, printJournalPending = false, assembly, assemblyError, date, period, go }: Props) {
+export function OverviewDashboard({ live, liveError, printEvents, boxPrintEvents, printJournalPending = false, assembly, assemblyError, date, period, go }: Props) {
   const groups = useMemo(() => buildProductionGroups(live), [live]);
   const machines = useMemo(() => {
     const keyed = new Map<string, WorkloadMachine[]>();
@@ -51,15 +67,24 @@ export function OverviewDashboard({ live, liveError, printEvents, printJournalPe
   }, [live]);
   const orders = groups.flatMap((group) => group.orders);
   const printingPartial = live?.quality?.status === "partial";
+  const stale = !!live && (live.stale || live.refreshFailed || !!liveError);
+  const periodEvents = (printEvents ?? live?.events ?? []).filter((event) => inPeriod(event.date, date, period));
+  const periodBoxEvents = (boxPrintEvents ?? live?.boxPrinting?.events ?? []).filter((event) => inPeriod(event.date, date, period));
+  const printed = sumPrintedArea([...periodEvents, ...periodBoxEvents]);
+  const journalPartial = !live || stale || printingPartial || printJournalPending || printed.incomplete;
+  const printedArea = printed.known || !journalPartial ? printed.total : null;
   const seasonal = (live?.sheets || []).filter((sheet) => sheet.sourceId === "seasonal-printing").map((sheet) => {
     const sheetOrders = (live?.supplies || []).filter((order) => order.sheetId === sheet.sheetId);
-    const sheetEvents = (live?.events || []).filter((event) => event.sheetId === sheet.sheetId && inPeriod(event.date, date, period));
+    const sheetEvents = periodEvents.filter((event) => event.sheetId === sheet.sheetId);
     const confirmedOrders = sheetOrders.filter((order) => order.sourceId === sheet.sourceId);
     const confirmedEvents = sheetEvents.filter((event) => event.sourceId === sheet.sourceId);
+    const printed = sumPrintedArea(confirmedEvents);
+    const incomplete = stale || printingPartial || sheetEvents.some((event) => !event.sourceId) || printed.incomplete;
     return {
       ...sheet,
       plan: sheetOrders.some((order) => !order.sourceId) ? null : confirmedOrders.reduce((sum, order) => sum + order.quantity, 0),
-      area: sheetEvents.some((event) => !event.sourceId) || (printingPartial && !confirmedEvents.length) ? null : confirmedEvents.reduce((sum, event) => sum + event.area, 0),
+      area: printed.known || !incomplete ? printed.total : null,
+      incomplete,
     };
   });
   const plan = orders.reduce((sum, order) => sum + order.quantity, 0);
@@ -67,9 +92,6 @@ export function OverviewDashboard({ live, liveError, printEvents, printJournalPe
   const missingPackingNote = live?.packing?.status === "unavailable"
     ? "Журнал упаковки недоступен"
     : "Нет сверенных записей упаковки";
-  const periodEvents = (printEvents ?? live?.events ?? []).filter((event) => inPeriod(event.date, date, period));
-  const journalPartial = !live || printingPartial || printJournalPending;
-  const printedArea = periodEvents.length || !journalPartial ? periodEvents.reduce((sum, event) => sum + event.area, 0) : null;
   const assignedMachines = machines.filter((machine) => machine.id !== "unknown");
   const machineWithRemaining = assignedMachines.filter((machine) => (machine.printRemaining.value ?? 0) > 0);
   const uncertainMachines = assignedMachines.filter((machine) => !machine.printRemaining.complete && (machine.printRemaining.value ?? 0) === 0).length;
@@ -84,14 +106,13 @@ export function OverviewDashboard({ live, liveError, printEvents, printJournalPe
   const overlap = work.some((row) => row.reconciliationStatus !== "clear");
   const bothSources = contributions.some((source) => source.sourceKind === "fbo") && contributions.some((source) => source.sourceKind === "assembly");
   const periodName = period === "day" ? "за день" : period === "week" ? "за неделю" : "за месяц";
-  const stale = !!live && (live.stale || live.refreshFailed || !!liveError);
   const printingWarning = live?.refreshInProgress
     ? "Обновляем данные печати. "
     : "Источник печати не подтвердил обновление. ";
   const assemblyStale = !!assembly && (assembly.stale || assembly.staleSnapshot || !!assemblyError);
   const issues = [
     ...(missingMachine ? [{ key: "machine", text: `Станок не определён: ${positions(missingMachine)}`, page: "machines" as Page }] : []),
-    ...(orders.length && !packed.complete ? [{ key: "packing", text: live?.packing?.status === "partial" ? "Часть записей упаковки не связалась с позициями поставок" : `Точный итог упаковки есть по ${num(packed.known)} из ${num(packed.expected)} позиций`, page: "production" as Page }] : []),
+    ...(orders.length && !packed.complete ? [{ key: "packing", text: live?.packing?.status === "partial" ? "Часть записей упаковки не связалась с позициями поставок" : packingCoverage(packed), page: "production" as Page }] : []),
     ...(printingPartial ? [{ key: "printing-quality", text: live?.quality?.invalidRecords ? `Часть записей печати не проверена: ${num(live.quality.invalidRecords)}` : "Источник печати сообщает о неполных данных", page: "printing" as Page }] : []),
     ...(liveError || stale ? [{ key: "printing", text: "Данные печати требуют обновления", page: "printing" as Page }] : []),
     ...(assemblyError || assemblyStale || (assembly && !assemblyComplete) ? [{ key: "assembly", text: "Данные сборщиков неполные или устарели", page: "assembly" as Page }] : []),
@@ -100,7 +121,7 @@ export function OverviewDashboard({ live, liveError, printEvents, printJournalPe
     {(stale || assemblyStale) && <div className="ov-warning"><Warning size={19} /><span>Показаны последние доступные данные. {stale ? printingWarning : ""}{assemblyStale ? "Источник сборщиков не подтвердил обновление." : ""}</span></div>}
     <section className="ov-metrics" aria-label="Общие показатели">
       <Metric label="Поставки рулона и бокса" value={live ? num(groups.length) : "—"} note="Объединены по общему ID" icon={<Truck size={24} />} />
-      <Metric label="Упаковано по поставкам" value={packed.value === null ? "—" : `${packed.complete ? "" : "≥ "}${num(packed.value)} шт.`} note={packed.value === null ? missingPackingNote : packed.complete ? `${num(plan)} шт. по плану · ${plan ? percentText(packed.value / plan * 100) : "план не указан"}` : `Данные по ${num(packed.observed)} из ${num(packed.expected)} позиций`} icon={<Package size={24} />} tone="teal" />
+      <Metric label="Упаковано по поставкам" value={packed.value === null ? "—" : `${packed.complete ? "" : "≥ "}${num(packed.value)} шт.`} note={packed.value === null ? missingPackingNote : packed.complete ? `${num(plan)} шт. по плану · ${plan ? percentText(packed.value / plan * 100) : "план не указан"}` : packingCoverage(packed)} icon={<Package size={24} />} tone="teal" />
       <Metric label={`Напечатано ${periodName}`} value={printedArea === null ? "—" : `${num(printedArea, 1)} м²`} note={journalPartial ? "По доступным записям журнала" : "По журналу печати"} icon={<Printer size={24} />} />
       <Metric label="Станки с остатком" value={live ? num(machineWithRemaining.length) : "—"} note={uncertainMachines ? `Ещё ${num(uncertainMachines)} без полного факта` : "По подтверждённым данным"} icon={<Factory size={24} />} tone="teal" />
     </section>
@@ -113,7 +134,7 @@ export function OverviewDashboard({ live, liveError, printEvents, printJournalPe
       {groups.length > 5 && <div className="ov-footer">Показано 5 из {num(groups.length)} поставок <button type="button" className="ov-link" onClick={() => go("production")}>Показать все <ArrowRight size={15} /></button></div>}
       <p className="ov-panel-note">План и готовность — на момент обновления. Листы сезонной печати доступны в разделе «Печать».</p>
     </section>
-    {!!seasonal.length && <section className="ov-panel ov-seasonal"><div className="ov-heading"><div><h2>Сезонная печать</h2><p>Листы печати · отдельно от объединённых поставок</p></div><button type="button" className="ov-link" onClick={() => go("printing")}>Все листы <ArrowRight size={17} /></button></div><div className="ov-seasonal-list">{seasonal.slice(0, 3).map((sheet) => <button type="button" className="ov-seasonal-item" key={`${sheet.sourceId}:${sheet.sheetId}`} onClick={() => go("printing")}><strong>{sheet.name}</strong><span>{sheet.plan === null ? "План не подтверждён" : `${num(sheet.plan)} шт. по плану`}</span><small>{sheet.area === null ? "Печать не подтверждена" : `${num(sheet.area, 1)} м² ${periodName}${printingPartial ? " · частично" : ""}`}</small></button>)}</div>{seasonal.length > 3 && <p className="ov-panel-note">Показано 3 из {num(seasonal.length)} листов.</p>}</section>}
+    {!!seasonal.length && <section className="ov-panel ov-seasonal"><div className="ov-heading"><div><h2>Сезонная печать</h2><p>Листы печати · отдельно от объединённых поставок</p></div><button type="button" className="ov-link" onClick={() => go("printing")}>Все листы <ArrowRight size={17} /></button></div><div className="ov-seasonal-list">{seasonal.slice(0, 3).map((sheet) => <button type="button" className="ov-seasonal-item" key={`${sheet.sourceId}:${sheet.sheetId}`} onClick={() => go("printing")}><strong>{sheet.name}</strong><span>{sheet.plan === null ? "План не подтверждён" : `${num(sheet.plan)} шт. по плану`}</span><small>{sheet.area === null ? "Печать не подтверждена" : `${num(sheet.area, 1)} м² ${periodName}${sheet.incomplete ? " · частично" : ""}`}</small></button>)}</div>{seasonal.length > 3 && <p className="ov-panel-note">Показано 3 из {num(seasonal.length)} листов.</p>}</section>}
     <div className="ov-bottom">
       <section className="ov-panel"><div className="ov-heading"><div><h2>Остаток по станкам</h2><p>Осталось напечатать по заданиям поставок</p></div><button type="button" className="ov-link" onClick={() => go("machines")}>Все станки <ArrowRight size={17} /></button></div>
         {!live ? <p className="ov-empty">Данные станков пока недоступны.</p> : !assignedMachines.length ? <p className="ov-empty">Подтверждённых назначений станков пока нет.</p> : <div className="ov-machines">{assignedMachines.map((machine) => <button type="button" className="ov-machine" key={machine.key} onClick={() => go("machines")}><span className="ov-machine-icon"><Printer size={21} /></span><span><strong>{machine.label}</strong><small>{machine.department === "box" ? "Бокс" : "Рулонная печать"} · {positions(machine.rows.length)}</small></span><span className="ov-machine-progress"><Progress label="Осталось" fact={machine.printRemaining} plan={machine.plan} unit=" шт." /></span></button>)}</div>}
