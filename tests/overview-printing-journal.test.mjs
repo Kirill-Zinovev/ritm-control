@@ -104,15 +104,19 @@ test("the Box FBS/FBO report matches the mockup totals and distinguishes zero fr
   ]);
   assert.match(populated, /<dt>FBS<\/dt><dd>235 листов/);
   assert.match(populated, /<dt>FBO<\/dt><dd>160 листов/);
+  assert.match(populated, /<dt>Общая площадь<\/dt><dd>157,60 м²/);
   assert.match(populated, /Акрил<\/th><td>160<small class="box-material-area">51,20 м²<\/small><\/td><td>105<small class="box-material-area">33,60 м²/);
   assert.match(populated, /ПЭТ<\/th><td>75<small class="box-material-area">42,00 м²<\/small><\/td><td>55<small class="box-material-area">30,80 м²/);
   assert.match(populated, /Всего 395 листов/);
+  assert.match(summary([{ acrylicFbs: 29, acrylicFbo: 0, petFbs: 89, petFbo: 0 }]), /<dt>Общая площадь<\/dt><dd>59,12 м²/);
   assert.match(summary([{ acrylicFbs: 0, acrylicFbo: 0, petFbs: 0, petFbo: 0 }]), /Всего 0 листов/);
+  assert.match(summary([{ acrylicFbs: 0, acrylicFbo: 0, petFbs: 0, petFbo: 0 }]), /<dt>Общая площадь<\/dt><dd>0,00 м²/);
   assert.match(summary([]), /За выбранный период записей нет/);
   assert.match(summary(null), /Загружаем листы FBS\/FBO/);
   const unavailable = renderToStaticMarkup(createElement(BoxFbsFboSummary, { entries: null, failed: true }));
   assert.match(unavailable, /Не удалось загрузить листы/);
   assert.doesNotMatch(unavailable, /Всего 0/);
+  assert.doesNotMatch(unavailable, /Общая площадь/);
 });
 
 test("the Box sheets report follows the same work-day, week, and month start boundaries", () => {

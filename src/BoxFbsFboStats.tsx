@@ -98,8 +98,10 @@ const printPieces = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 })
 const materialLabels = { acrylic: "Акрил", pet: "ПЭТ" } as const;
 const materials = ["acrylic", "pet"] as const;
 const squareMetersPerSheet: Materials = { acrylic: 0.32, pet: 0.56 };
+const areaForSheets = (sheets: number, material: keyof Materials) =>
+  sheets * squareMetersPerSheet[material];
 const sheetArea = (sheets: number, material: keyof Materials) =>
-  `${num(sheets * squareMetersPerSheet[material], 2)} м²`;
+  `${num(areaForSheets(sheets, material), 2)} м²`;
 
 function sumSheets(entries: SheetCounts[]) {
   return entries.reduce(
@@ -125,6 +127,8 @@ export function BoxFbsFboSummary({
   const totals = sumSheets(entries ?? []);
   const fbs = totals.acrylicFbs + totals.petFbs;
   const fbo = totals.acrylicFbo + totals.petFbo;
+  const totalArea = areaForSheets(totals.acrylicFbs + totals.acrylicFbo, "acrylic") +
+    areaForSheets(totals.petFbs + totals.petFbo, "pet");
 
   return (
     <section className="box-fbs-sheets box-fbs-fbo" aria-labelledby={title}>
@@ -152,6 +156,10 @@ export function BoxFbsFboSummary({
             <div>
               <dt>FBO</dt>
               <dd>{sheetCount(fbo)}</dd>
+            </div>
+            <div className="box-fbs-total-area">
+              <dt>Общая площадь</dt>
+              <dd>{num(totalArea, 2)} м²</dd>
             </div>
           </dl>
           <div className="table-wrap printing-employee-table box-fbs-materials">
