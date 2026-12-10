@@ -170,7 +170,11 @@ function stockInput(input, bindings) {
   if (!Object.hasOwn(listsByDestination, input?.destination) || !Array.isArray(input.lines) || !input.lines.length ||
       input.lines.length > 500 || input.lines.some(line => !validArticle(line?.article) || !isQty(line.quantity)))
     throw new CloudError("local_stock_input_invalid", "Укажите назначение, артикулы и целое количество в каждой строке.", 400);
-  const lines = input.lines.map(({ article, quantity }) => ({ article: articleKey(article), quantity }));
+  if (input.lines.some(line => line.urgent !== undefined && typeof line.urgent !== "boolean"))
+    throw new CloudError("local_stock_priority_invalid", "Укажите срочность артикула с помощью переключателя.", 400);
+  const lines = input.lines.map(({ article, quantity, urgent }) => ({
+    article: articleKey(article), quantity, ...(urgent !== undefined && { urgent }),
+  }));
   if (bindings.RITM_LOCAL_LAYOUTS !== "true" && input.manualRoutes !== undefined)
     throw new CloudError("missing_catalog_route_unavailable", "Ручной выбор доступен при подключённом участке «Макеты».", 409);
   const manualRoutes = normalizeMissingCatalogRoutes(input.manualRoutes, lines);
@@ -178,13 +182,30 @@ function stockInput(input, bindings) {
 }
 
 async function stockPlan(input, bindings, fetcher) {
+  const priorities = new Map();
+  for (const { article, urgent } of input.lines) {
+    if (urgent === undefined) continue;
+    if (priorities.has(article) && priorities.get(article) !== urgent) {
+      throw new CloudError("local_stock_priority_conflict", `У артикула «${article}» указана разная срочность.`, 400);
+    }
+    priorities.set(article, urgent);
+  }
   const articles = [...new Set(input.lines.map(line => articleKey(line.article)))];
   const catalog = await readAssemblyProductionCatalog(bindings, "OZON", articles, fetcher, { includePhotos: true, includeProductDetails: true });
   const manualRoutes = bindings.RITM_LOCAL_LAYOUTS === "true" ? input.manualRoutes || [] : undefined;
   const details = routeAssemblyCatalogLines(input.lines, catalog, "OZON", { stock: true, manualRoutes });
   const awaitingLayout = await awaitingLayoutLookup(bindings, details);
   try {
-    return planStockAddition({ ...input, existing: { roll: [], box: [] }, catalog, awaitingLayout, manualRoutes });
+    const plan = planStockAddition({ ...input, existing: { roll: [], box: [] }, catalog, awaitingLayout, manualRoutes });
+    if (!priorities.size) return plan;
+    return {
+      ...plan,
+      changes: plan.changes.map(change => {
+        const key = articleKey(change.article);
+        return priorities.has(key) ? { ...change, urgent: priorities.get(key) } : change;
+      }),
+      fingerprint: fingerprint([plan.fingerprint, [...priorities].sort(([a], [b]) => a.localeCompare(b, "en"))]),
+    };
   } catch (error) {
     throw new CloudError("local_stock_plan_invalid", error.message, 409);
   }
@@ -212,6 +233,7 @@ function newOrder(list, change, row, uid) {
   return {
     rawUid: uid, row, article: change.article, quantity: change.newQuantity,
     stockDestination: list.destination,
+    ...(typeof change.urgent === "boolean" && { urgent: change.urgent }),
     spreadsheetId: list.documentId, sheetId: list.sheetId, sheetName: list.name, sourceId: `${list.department}-printing`,
     productName: details.name || "", photoUrl: change.photoUrl || "", machine: change.machine,
     extension: change.extension, shop: change.store || "", shopCatalogStatus: change.store ? "matched" : "missing",
@@ -273,7 +295,8 @@ export async function createLocalStocks(body, bindings, store, fetcher, manager)
         baselineConfirmed: true, orders: [] };
       list.orders = plan.map((change, index) => {
         const uid = crypto.randomUUID();
-        added.push({ uid, quantity: change.quantity, article: change.article, department, destination: list.destination });
+        added.push({ uid, quantity: change.quantity, article: change.article, department, destination: list.destination,
+          ...(typeof change.urgent === "boolean" && { urgent: change.urgent }) });
         return newOrder(list, change, index + 5, uid);
       });
       state.lists.push(list);
@@ -550,7 +573,8 @@ export async function runLocalStockRoutes(bindings, store, {
         continue;
       }
       const createdAt = target.createdAt ?? list.createdAt ?? fact.createdAt;
-      const next = geometry ? { ...order, ...geometry } : newOrder(target, { ...change, article: order.article }, row, order.rawUid);
+      const next = geometry ? { ...order, ...geometry }
+        : newOrder(target, { ...change, article: order.article, urgent: order.urgent }, row, order.rawUid);
       const intent = { kind: "stock", shipmentName: list.name, market: "OZON", destination: list.destination,
         ...(review && { reviewedPlan: quantity }),
         ...(geometry && { geometryOnly: true }),
@@ -562,6 +586,7 @@ export async function runLocalStockRoutes(bindings, store, {
           row: { id: geometry ? position.rowId : next.rawUid, rawUid: next.rawUid, article: next.article, plan: next.quantity,
             name: next.productName, photo: next.photoUrl, machine: next.machine, extension: next.extension,
             store: next.shop, sheetsInProduct: next.sheetsInProduct, multiplicity: next.multiplicity,
+            ...(typeof next.urgent === "boolean" && { urgent: next.urgent }),
             size: stockSizeLabel(next),
             plannedArea: next.plannedArea } },
       };
@@ -601,6 +626,7 @@ function stockTask(list, order, positions) {
   const cut = phase(matches ? position.cut : facts.cut);
   return { id, uid, article, quantity, department: list.department, destination: list.destination, print, cut,
     ...(list.batchId && { batchName: list.name }),
+    ...(typeof order.urgent === "boolean" && { urgent: order.urgent }),
     ...(matches && { confirmed: print === "done" && cut === "done" }) };
 }
 

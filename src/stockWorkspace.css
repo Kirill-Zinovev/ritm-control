@@ -13,7 +13,8 @@
 .stock-destination > span { color: var(--muted); font-size: 13px; font-weight: 600; }
 .stock-destination-options { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
 .stock-destination-options > label { position: relative; }
-.stock-destination-options > label > span { display: block; padding: 5px 9px; border-radius: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.stock-destination-options > label > span { display: flex; align-items: center; gap: 5px; padding: 5px 9px; border-radius: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.stock-destination-options input:not(:checked) + span > svg { color: #b35310; }
 .stock-destination-options input:not(:disabled, :checked) + span:hover { background: var(--surface-hover); }
 .stock-destination-options input:checked + span { background: var(--primary); color: #fff; }
 .stock-destination-options input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -229,6 +230,19 @@
 .stock-routing-items, .stock-routing-issues ul { list-style: none; margin: 0; padding: 0; }
 .stock-routing-items { max-height: 25rem; overflow: auto; }
 .stock-routing-item { padding: 8px 13px; }
+.stock-routing-item[data-urgent="true"] { background: color-mix(in srgb, #f3a043 15%, var(--surface)); }
+.stock-routing-priority-hint { margin: 0; color: var(--muted); font-size: 13px; }
+.stock-item-priority {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 32px;
+  padding: 4px 8px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--surface); color: var(--muted); font: inherit; font-size: 12px;
+  white-space: nowrap; cursor: pointer;
+}
+.stock-item-priority[aria-pressed="true"] { color: #8a4008; background: #ffebc5; border-color: #dfab66; }
+.stock-item-priority[aria-pressed="true"] > svg { color: #b35310; }
+.stock-item-priority:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.stock-item-priority:disabled { opacity: .6; cursor: default; }
+.stock-routing-item-head > .stock-routing-item-actions { flex-wrap: nowrap; }
 .stock-routing-item + .stock-routing-item { border-top: 1px solid var(--border); }
 .stock-routing-item-head {
   display: grid;

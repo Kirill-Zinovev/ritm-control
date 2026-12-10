@@ -36,7 +36,8 @@ async function setup(t, overrides = {}) {
     assert.equal(JSON.parse(init.body).market, "OZON");
     return Response.json({ ok: true, productDetailsVersion: 1, entries: [sourceCatalog] });
   };
-  const input = { destination: "warehouse", lines: [{ article, quantity: plan }] };
+  const input = { destination: "warehouse", lines: [{ article, quantity: plan,
+    ...(typeof overrides.urgent === "boolean" && { urgent: overrides.urgent }) }] };
   const preview = await previewLocalStocks(input, env, fetcher);
   const batchId = randomUUID();
   const saved = await createLocalStocks({
@@ -106,6 +107,7 @@ async function setup(t, overrides = {}) {
       assert.equal(intent.target.supplyId, `ritm-stock-${batchId}:${intent.target.department === "roll" ? 1 : 2}`);
       assert.equal(intent.target.row.id, overrides.geometry ? rowId : rawUid);
       assert.equal(intent.target.row.plan, overrides.reviewedQuantity ?? plan);
+      assert.equal(intent.target.row.urgent, overrides.urgent);
       assert.equal(intent.reviewedPlan, overrides.reviewedQuantity);
       state.intent = intent;
       state.writes++;
@@ -181,7 +183,8 @@ for (const [label, choices, overrides] of [
 
 for (const loseResponse of [false, true]) {
   test(`an untouched stock order moves from Roll to Box exactly once${loseResponse ? " after a lost reply" : ""}`, async t => {
-    const { tick, readBatch, source, rawUid, state } = await setup(t, { loseResponse });
+    const urgent = !loseResponse;
+    const { tick, readBatch, source, rawUid, state } = await setup(t, { loseResponse, urgent });
     if (loseResponse) {
       await assert.rejects(tick(), /reply lost/);
       assert.equal((await readBatch("roll")).orders.length, 1);
@@ -198,6 +201,7 @@ for (const loseResponse of [false, true]) {
     assert.equal(box.destination, source.destination);
     assert.equal(box.name, source.name);
     assert.equal(box.createdAt, source.createdAt);
+    assert.equal(box.orders[0].urgent, urgent);
     assert.deepEqual(box.orders.map(order => ({
       rawUid: order.rawUid, article: order.article, plan: order.quantity,
       machine: order.machine, code: order.extension, multiplicity: order.multiplicity,

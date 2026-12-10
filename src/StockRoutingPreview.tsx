@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, Box, ExternalLink, Printer, TriangleAlert, Trash2, Workflow } from "lucide-react";
+import { ArrowDown, ArrowUp, Box, ExternalLink, Flame, Printer, TriangleAlert, Trash2, Workflow } from "lucide-react";
 import { localAssemblyUrl } from "./localRitmLinks";
 import type { SupplyImportLine } from "./supplySpreadsheet";
 import { Button } from "./ui";
@@ -16,6 +16,7 @@ export type RoundingChoice = {
   sheets?: number;
 };
 export type StockChange = SupplyImportLine & {
+  urgent?: boolean;
   catalogMissing?: boolean;
   extension?: string | null;
   department: Department | null;
@@ -28,6 +29,10 @@ export type StockChange = SupplyImportLine & {
   stockDetails?: { name: string; kind: string; size: string; printFolder: string };
   quantityRule?: { kind: "roll" | "xerox"; multiplicity: number; step: number; sheets?: number | null };
   rounding?: { kind: "roll" | "xerox"; multiplicity: number; choices: RoundingChoice[] };
+};
+type PriorityControl = {
+  urgent: boolean;
+  onPriority: (article: string, urgent: boolean) => void;
 };
 
 const departments = [
@@ -67,7 +72,14 @@ function correction(issue: string) {
   return "Проверьте карточку товара Ozon в справочнике и повторите проверку.";
 }
 
-function StockIssue({ row, disabled, onEdit, onRemove, onCatalogRoute }: {
+function StockPriorityButton({ article, urgent, disabled, onPriority }: PriorityControl & { article: string; disabled: boolean }) {
+  return <button type="button" className="stock-item-priority" disabled={disabled}
+    aria-label={`Срочность ${article}`} aria-pressed={urgent} onClick={() => onPriority(article, !urgent)}>
+    <Flame size={15} aria-hidden="true" /> {urgent ? "Срочно" : "Обычный"}
+  </button>;
+}
+
+function StockIssue({ row, urgent, disabled, onEdit, onRemove, onCatalogRoute, onPriority }: PriorityControl & {
   row: StockChange;
   disabled: boolean;
   onEdit: (article: string, field?: "article" | "quantity") => void;
@@ -83,6 +95,7 @@ function StockIssue({ row, disabled, onEdit, onRemove, onCatalogRoute }: {
       .replace(/\bAssembly\b|РИТМ Сборки/g, "«RITM Сборка»");
   const actions = (
     <div className="stock-routing-item-actions">
+      <StockPriorityButton article={row.article} urgent={urgent} disabled={disabled} onPriority={onPriority} />
       {unknown && <Button type="button" disabled={disabled} onClick={() => onEdit(row.article)}>Исправить артикул</Button>}
       <a href={catalogLink(row.article, !unknown)} target="_blank" rel="noreferrer">Справочник <ExternalLink size={13} aria-hidden="true" /></a>
       <button type="button" className="stock-remove" disabled={disabled} aria-label={`Убрать ${row.article} из списка`} onClick={() => onRemove(row.article)}><Trash2 size={16} aria-hidden="true" /></button>
@@ -107,7 +120,7 @@ function StockIssue({ row, disabled, onEdit, onRemove, onCatalogRoute }: {
   );
 }
 
-function StockRoutingItem({ row, chosen, disabled, onChoose, onEdit, onRemove, onCatalogRoute }: {
+function StockRoutingItem({ row, urgent, chosen, disabled, onChoose, onEdit, onRemove, onCatalogRoute, onPriority }: PriorityControl & {
   row: StockChange;
   chosen?: RoundingChoice;
   disabled: boolean;
@@ -121,14 +134,17 @@ function StockRoutingItem({ row, chosen, disabled, onChoose, onEdit, onRemove, o
     ? `Кратность Xerox ${format(rule.multiplicity)} · шаг плана ${format(rule.step)} шт.`
     : rule ? `Кратность ${format(rule.step)} шт.` : null;
   return (
-    <li className="stock-routing-item">
+    <li className="stock-routing-item" data-urgent={urgent}>
       <div className="stock-routing-item-head">
         <div>
           <strong>{row.article}</strong>
           {row.stockDetails?.name && <small className="stock-catalog-detail">{row.stockDetails.name}</small>}
         </div>
         <span className="stock-routing-quantity">{row.rounding && !chosen ? "К округлению" : chosen?.quantity === 0 ? "0 шт." : `${format(chosen?.quantity ?? row.quantity)} шт.`}</span>
-        <button type="button" className="stock-remove" disabled={disabled} aria-label={`Убрать ${row.article} из списка`} title="Убрать из списка" onClick={() => onRemove(row.article)}><Trash2 size={16} aria-hidden="true" /></button>
+        <div className="stock-routing-item-actions">
+          <StockPriorityButton article={row.article} urgent={urgent} disabled={disabled} onPriority={onPriority} />
+          <button type="button" className="stock-remove" disabled={disabled} aria-label={`Убрать ${row.article} из списка`} title="Убрать из списка" onClick={() => onRemove(row.article)}><Trash2 size={16} aria-hidden="true" /></button>
+        </div>
       </div>
       {row.catalogMissing && row.department && row.machine && row.extension && (
         <MissingCatalogRoute article={row.article} disabled={disabled} onChange={onCatalogRoute}
@@ -219,7 +235,7 @@ function useRoutingMotion(
   return { paths, arrived, traveling };
 }
 
-export default function StockRoutingPreview({ changes, layoutCheck, stage, form, choiceFor, onChoose, onEdit, onRemove, onSave, onCatalogRoute, busy, pending }: {
+export default function StockRoutingPreview({ changes, layoutCheck, stage, form, choiceFor, onChoose, onEdit, onRemove, onSave, onCatalogRoute, defaultUrgent, onPriority, busy, pending }: {
   changes: StockChange[];
   layoutCheck?: LayoutCheck;
   stage: RefObject<HTMLDivElement | null>;
@@ -230,6 +246,8 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
   onRemove: (article: string) => void;
   onSave: () => void;
   onCatalogRoute: (choice: CatalogRouteChange) => void;
+  defaultUrgent: boolean;
+  onPriority: PriorityControl["onPriority"];
   busy: boolean;
   pending: boolean;
 }) {
@@ -237,9 +255,11 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
   const skipped = changes.filter(row => row.action === "skip" || !row.department);
   const missingCards = skipped.filter(row => row.catalogMissing);
   const otherIssues = skipped.filter(row => !row.catalogMissing);
+  const isUrgent = (row: StockChange) => row.urgent ?? defaultUrgent;
   const groups = departments.map(department => ({
     ...department,
-    rows: changes.filter(row => row.action !== "skip" && row.department === department.id),
+    rows: changes.filter(row => row.action !== "skip" && row.department === department.id)
+      .sort((a, b) => Number(isUrgent(b)) - Number(isUrgent(a))),
   })).filter(group => group.rows.length > 0);
   const { paths, arrived, traveling } = useRoutingMotion(stage, form, review, groups.length);
   useEffect(() => {
@@ -257,10 +277,11 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
   const awaiting = groups.flatMap(group => group.rows).filter(row => row.rounding && !choiceFor(row)).length;
   const disabled = busy || pending;
   const renderIssue = (row: StockChange) => <StockIssue key={row.article} row={row} disabled={disabled}
-    onEdit={onEdit} onRemove={onRemove} onCatalogRoute={onCatalogRoute} />;
+    urgent={isUrgent(row)} onPriority={onPriority} onEdit={onEdit} onRemove={onRemove} onCatalogRoute={onCatalogRoute} />;
   return (
     <section className="stock-routing-review" ref={review} id="stock-routing-review" aria-label="Проверка заявки">
       <h3><span className="stock-heading-icon"><Workflow size={21} aria-hidden="true" /></span>Проверка заявки</h3>
+      <p className="stock-routing-priority-hint">Нажмите на огонёк, чтобы отметить срочный артикул.</p>
       <LayoutPreview check={layoutCheck} />
       {groups.map((group, index) => (
         <section key={group.id} className={`stock-routing-lane stock-routing-lane--${group.id}`} data-arrived={index < arrived}>
@@ -272,6 +293,7 @@ export default function StockRoutingPreview({ changes, layoutCheck, stage, form,
             <ul className="stock-routing-items">
               {group.rows.map(row => (
                 <StockRoutingItem key={row.article} row={row} chosen={choiceFor(row)} disabled={disabled}
+                  urgent={isUrgent(row)} onPriority={onPriority}
                   onChoose={onChoose} onEdit={onEdit} onRemove={onRemove} onCatalogRoute={onCatalogRoute} />
               ))}
             </ul>

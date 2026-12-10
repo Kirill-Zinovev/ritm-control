@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Box, Download, ExternalLink, FileSpreadsheet, ImageOff, Layers3, PackagePlus, Printer, Trash2 } from 'lucide-react';
+import { ArrowRight, Box, Download, ExternalLink, FileSpreadsheet, Flame, ImageOff, Layers3, PackagePlus, Printer, Trash2 } from 'lucide-react';
 import { Button, Notice } from './ui';
 import { createSupplyTemplate, formatSupplyLines, readSupplyFile, saveSupplyWorkbook, supplyColumnForHeader, type SupplyImportLine } from './supplySpreadsheet';
 import { runStockRequest } from './stockRecovery';
@@ -14,7 +14,9 @@ import './stockWorkspace.css';
 
 type Destination = 'warehouse' | 'urgent';
 type Preview = { fingerprint: string; changes: Change[]; layoutCheck?: LayoutCheck };
-type StockInput = { destination:Destination; lines:SupplyImportLine[]; manualRoutes?:CatalogRoute[] };
+type StockLine = SupplyImportLine & { urgent?: boolean };
+type StockInput = { destination:Destination; lines:StockLine[]; manualRoutes?:CatalogRoute[] };
+type PriorityChange = { article: string; urgent: boolean };
 type Pending = { operationId:string; input:StockInput & { rounding?:{article:string;direction:RoundingDirection}[] }; expectedFingerprint:string };
 type RecoveryStep = {department:'roll'|'box';status:string;plan?:{entries?:SupplyImportLine[]}};
 type RecoveryOperation = {status:string;message?:string;steps?:RecoveryStep[];batchName?:string};
@@ -63,6 +65,8 @@ export default function StockWorkspace(){
   const [historyRevision,setHistoryRevision]=useState(0);
   const [savedLayoutSource,setSavedLayoutSource]=useState<string | null>(null);
   const [checkedInput,setCheckedInput]=useState<StockInput|null>(null);
+  const [priorityOverrides, setPriorityOverrides] = useState(() => new Map<string, boolean>());
+  const [previewVersion, setPreviewVersion] = useState(0);
   const [rounding, setRounding] = useState(() => new Map<string, RoundingDirection>());
   const [checkIssue, setCheckIssue] = useState('');
   const routeStage = useRef<HTMLDivElement>(null);
@@ -114,24 +118,41 @@ export default function StockWorkspace(){
     setBusy(true);
     try {
       changeInput(formatSupplyLines(await readSupplyFile(file)));
+      setPriorityOverrides(new Map());
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Не удалось прочитать файл.');
     } finally {
       setBusy(false);
     }
   }
-  async function check(catalogRoute?: CatalogRouteChange) {
+  async function check({ catalogRoute, priority }: {
+    catalogRoute?: CatalogRouteChange;
+    priority?: PriorityChange;
+  } = {}) {
+    const update = catalogRoute || priority;
     setBusy(true);
     setMessage('');
-    if (catalogRoute) setCheckIssue('');
+    if (update) setCheckIssue('');
     else clearPreview();
     try {
-      const input: StockInput = { destination, lines: parseLines(text),
+      const nextPriorities = new Map(priorityOverrides);
+      if (priority) {
+        const key = articleKey(priority.article);
+        if (priority.urgent === (destination === 'urgent')) nextPriorities.delete(key);
+        else nextPriorities.set(key, priority.urgent);
+      }
+      const lines = parseLines(text).map(line => {
+        const urgent = localProduction ? nextPriorities.get(articleKey(line.article)) : undefined;
+        return urgent === undefined ? line : { ...line, urgent };
+      });
+      const input: StockInput = { destination, lines,
         ...(localProduction && catalogRoutes(preview?.changes ?? [], catalogRoute)) };
       const result = await request<{preview:Preview}>('/api/stocks/preview', input);
       setCheckedInput(input);
       setPreview(result.preview);
-      if (catalogRoute && preview) {
+      if (priority) setPriorityOverrides(nextPriorities);
+      else setPreviewVersion(value => value + 1);
+      if (update && preview) {
         const previous = new Map(preview.changes.map(row => [row.article, row]));
         setRounding(prior => new Map(result.preview.changes.flatMap(row => {
           const direction = prior.get(row.article), original = previous.get(row.article);
@@ -168,6 +189,11 @@ export default function StockWorkspace(){
   function removeDraft(article:string){
     if(pending||busy)return;
     const key = localProduction ? articleKey(article) : article.trim().toUpperCase();
+    setPriorityOverrides(previous => {
+      const next = new Map(previous);
+      next.delete(key);
+      return next;
+    });
     changeInput(text.split(/\r?\n/).filter(line => {
       const draft = draftArticle(line);
       return (localProduction ? articleKey(draft) : draft.toUpperCase()) !== key;
@@ -195,6 +221,7 @@ export default function StockWorkspace(){
         setMessage(result.message||result.operation?.message||'Запись не отправлена. Проверьте список заново.');
       }else if(result.operation?.status==='verified'){
         setPending(null);setRecovery(null);sessionStorage.removeItem('ritm:stock-pending');setPreview(null);setText('');
+        setPriorityOverrides(new Map());
         if (localProduction) setSavedLayoutSource(payload.operationId);
         setMessage(result.operation.batchName
           ? `«${result.operation.batchName}» создана.`
@@ -223,7 +250,11 @@ export default function StockWorkspace(){
             {destinations.map(([value, label]) => <label key={value}>
               <input className="stock-sr-only" type="radio" name={`${formId}-destination`} value={value}
                 checked={destination === value} onChange={() => {setDestination(value);clearPreview();}} />
-              <span>{label}</span>
+              <span>{localProduction
+                ? value === 'urgent'
+                  ? <><Flame size={15} aria-hidden="true" /> Срочные запасы · 2 этаж</>
+                  : 'Обычные запасы'
+                : label}</span>
             </label>)}
           </div>
         </fieldset>
@@ -261,8 +292,9 @@ export default function StockWorkspace(){
       </div>
       {checkIssue && <div className="stock-check-feedback" role="status"><Notice tone="warning">{displayStockMessage(checkIssue)}</Notice></div>}
     </div>
-    {localProduction ? preview && <StockRoutingPreview key={preview.fingerprint} changes={preview.changes} layoutCheck={preview.layoutCheck} stage={routeStage} form={routeForm}
-      onCatalogRoute={choice => void check(choice)}
+    {localProduction ? preview && <StockRoutingPreview key={previewVersion} changes={preview.changes} layoutCheck={preview.layoutCheck} stage={routeStage} form={routeForm}
+      defaultUrgent={destination === 'urgent'} onPriority={(article, urgent) => void check({ priority: { article, urgent } })}
+      onCatalogRoute={choice => void check({ catalogRoute: choice })}
       choiceFor={choiceFor} onChoose={chooseRounding} onEdit={editDraft} onRemove={removeDraft} onSave={()=>void save()} busy={busy} pending={!!pending} />
     : <aside className="stock-guide" aria-label="Работа с запасами"><div className="stock-guide-top"><span className="stock-guide-icon"><Layers3 size={22}/></span><h3>Как распределяются товары</h3><p>RITM определит участок по станку из справочника {CATALOG_NAME} и покажет результат перед добавлением.</p></div><div className="stock-route"><div><span className="stock-route-icon stock-route-icon--box"><Box size={18}/></span><span><strong>Бокс</strong><small>Задания для бокса</small></span></div><div><span className="stock-route-icon"><Printer size={18}/></span><span><strong>Рулонная печать</strong><small>Задания для рулонной печати</small></span></div></div><p className="stock-guide-note">Если артикул уже есть в выбранном списке запасов, количество прибавится к плану.</p>
       <div className="stock-workspace-links">

@@ -438,6 +438,66 @@ test("local stock requests keep their own plans and progress even when their art
   assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-stock'").get().count, 2);
 });
 
+test("stock article priority survives preview, save, receipt retries and both Printing feeds", async t => {
+  const { open, signed, db } = setup(t);
+  const initial = { destination: "urgent", lines: base.lines };
+  const input = {
+    ...initial,
+    lines: base.lines.map((line, index) => ({ ...line, urgent: index === 0 })),
+  };
+  const { preview: oldPreview } = await body(await open("/api/stocks/preview", initial));
+  const { preview } = await body(await open("/api/stocks/preview", input));
+  assert.notEqual(oldPreview.fingerprint, preview.fingerprint);
+  assert.deepEqual(oldPreview.changes.map(row => Object.hasOwn(row, "urgent")), [false, false]);
+  assert.deepEqual(preview.changes.map(row => [row.article, row.urgent]),
+    [[base.lines[0].article, true], [base.lines[1].article, false]]);
+  const operationId = randomUUID();
+  const save = {
+    operationId, expectedFingerprint: oldPreview.fingerprint,
+    input: { ...input, rounding: [{ article: base.lines[0].article, direction: "up" }] },
+  };
+  assert.equal((await body(await open("/api/stocks", save))).notSaved, true);
+  save.expectedFingerprint = preview.fingerprint;
+  const receipt = await body(await open("/api/stocks", save));
+  assert.equal(receipt.operation.status, "verified");
+  assert.equal(receipt.operation.batchName, "Срочные 2 этаж · Заявка №1");
+  assert.deepEqual(await body(await open("/api/stocks", save)), receipt);
+  await body(await open("/api/stocks", { ...save, input: { ...save.input, lines: base.lines } }), 409);
+
+  for (const [department, sheet, index] of [["roll", 1, 0], ["box", 2, 1]]) {
+    const listPath = "/api/printing-workspace-feed?stock=1&department=" + department;
+    const list = await body(await signed(listPath));
+    const id = `ritm-stock-${operationId}:${sheet}`;
+    assert.equal(list.supplies.find(group => group.id === id)?.destination, initial.destination);
+    const detail = await body(await signed(listPath + `&supply=${id}&revision=${list.sourceRevision}`));
+    assert.deepEqual(detail.rows.map(row => [row.article, row.urgent]), [[base.lines[index].article, index === 0]]);
+  }
+  const store = new CloudStore(db);
+  const { lists } = await store.readMeta("localStockState");
+  assert.deepEqual(lists.filter(list => list.batchId === operationId).map(list => list.orders[0].urgent).sort(),
+    [false, true]);
+  const history = await body(await open("/api/stocks/history"));
+  const flags = new Map(history.active.map(row => [row.article, row.urgent]));
+  assert.equal(flags.get(base.lines[0].article), true);
+  assert.equal(flags.get(base.lines[1].article), false);
+});
+
+test("stock preview rejects invalid or conflicting urgency values before reading the catalog", async t => {
+  const { open, outbound } = setup(t);
+  const article = base.lines[0].article;
+  const invalid = await body(await open("/api/stocks/preview", {
+    destination: "warehouse", lines: [{ article, quantity: 5, urgent: "true" }],
+  }), 400);
+  assert.equal(invalid.error, "local_stock_priority_invalid");
+  const conflicting = await body(await open("/api/stocks/preview", {
+    destination: "warehouse", lines: [
+      { article, quantity: 5, urgent: true }, { article: article.toLowerCase() + "(OZ)", quantity: 5, urgent: false },
+    ],
+  }), 400);
+  assert.equal(conflicting.error, "local_stock_priority_conflict");
+  assert.equal(outbound.length, 0);
+});
+
 test("local stock bootstrap accepts verified sources only and never replaces plans after the first local write", async t => {
   const { db, api, ownerRequest, signed } = setup(t);
   const H = { roll: "1vzLLRe7oi4IlvzIaWZd08dte7byCkqeXVAL4iSFqhOg", box: "1VWIy6t3cIJzTMHgtwkiZKUbzjHf1TBSDNV1TJSrUMaI" };
