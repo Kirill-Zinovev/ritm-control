@@ -361,7 +361,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       for (const row of printingRows) {
         const store = String(row.catalogStore || initial.store);
         if (typeof row.article !== "string" || !row.article.trim() || !/^(?:[12])?$/.test(store)) continue;
-        const key = catalogKey(supply.market,store,row.article);
+        const key = catalogKey(row.catalogMarket === "WB" ? "WB" : supply.market,store,row.article);
         const title = primaryTitles.has(key) ? primaryTitles.get(key) : aliasTitles.get(key);
         if (title) row.name = title;
       }
@@ -405,7 +405,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       if (Array.isArray(row)) { for (const item of row) walk(item,ctx); return; }
       const base = assemblySupplies.get(row.supplyId);
       const named = scopeFromName(row.sheetName || row.supplyName || base?.title);
-      const market = String(row.market || base?.market || named.market || ctx.market || "").toUpperCase();
+      const stockWb = app === "printing" && (supply?.kind === "stock" || row.kind === "stock") && row.catalogMarket === "WB";
+      const market = stockWb ? "WB" : String(row.market || base?.market || named.market || ctx.market || "").toUpperCase();
       const store = String(row.catalogStore || row.shop || row.store || base?.store || named.store || ctx.store || "");
       const sku = row.article || row.sku;
       for (const field of ["photoUrl","photo"]) {

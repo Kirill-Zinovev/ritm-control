@@ -1445,7 +1445,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
           return Response.json({ ok: true, result: printingRoute.cancelPrintingRoute({ dbFile, intent: value.intent }) });
         }
         const result = printingRoute.applyPrintingRoute({ dbFile, intent: value.intent });
-        if (value.intent?.geometryOnly === true && result.status === "applied") catalogRevision = Math.max(Date.now(), catalogRevision + 1);
+        if ((value.intent?.geometryOnly === true || value.intent?.catalogBackfill === true) && result.status === "applied")
+          catalogRevision = Math.max(Date.now(), catalogRevision + 1);
         return Response.json({ ok: true, result });
       } catch {
         const code = areaAction ? "printing-area-unavailable" : "printing-route-unavailable";

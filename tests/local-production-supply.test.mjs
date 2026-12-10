@@ -48,12 +48,16 @@ function setup(t) {
     { article: "TEST02.A0002", store: "1", machine: "УФ планшет", printExtension: "U3",
       name: "Учебный бокс", size: "40x12", sheetsPerUnit: "1" },
   ];
+  const wbCatalog = [];
   const outbound = [];
   async function fetcher(url, init) {
     assert.equal(url, assembly + catalogPath);
     assert.equal(init.method, "POST");
     const body = JSON.parse(init.body);
-    assert.deepEqual(body, { market: "OZON", articles: base.lines.map(line => line.article), includePhotos: true, includeProductDetails: true });
+    assert.ok(["OZON", "WB"].includes(body.market));
+    const articles = base.lines.map(line => line.article)
+      .filter(article => body.market === "OZON" || !catalog.some(entry => entry.article === article));
+    assert.deepEqual(body, { market: body.market, articles, includePhotos: true, includeProductDetails: true });
     const at = init.headers["x-assembly-v2-at"], nonce = init.headers["x-assembly-v2-nonce"];
     assert.match(at, /^\d{13}$/);
     assert.match(nonce, /^[a-f0-9-]{36}$/i);
@@ -61,7 +65,7 @@ function setup(t) {
     assert.equal(init.headers["x-assembly-v2-signature"],
       createHmac("sha256", assemblySecret).update(JSON.stringify([1, "POST", catalogPath, at, nonce, bodyHash])).digest("hex"));
     outbound.push({ url, body });
-    return Response.json({ ok: true, productDetailsVersion: 1, entries: catalog });
+    return Response.json({ ok: true, productDetailsVersion: 1, entries: body.market === "WB" ? wbCatalog : catalog });
   }
   const api = (request, envOverrides) => cloudApi(request, { ...env, ...envOverrides }, undefined, { fetcher });
   const ownerRequest = (path, input, acting = true) => new Request(origin + path, {
@@ -79,7 +83,7 @@ function setup(t) {
       "x-assembly-v2-signature": feedSignature(secret, { path, at, nonce }),
     } }), overrides);
   };
-  return { db, api, ownerRequest, open, signed, outbound, catalog };
+  return { db, api, ownerRequest, open, signed, outbound, catalog, wbCatalog };
 }
 
 async function body(response, status = 200) {
@@ -274,6 +278,28 @@ test("supply and stock previews bind a manager's machine to a confirmed missing 
     assert.equal(item.sheetsInProduct, null);
     assert.equal(item.multiplicity, null);
   }
+});
+
+test("the stock preview uses the exact WB card only when OZON has no card", async t => {
+  const { catalog, wbCatalog, open, signed, outbound } = setup(t);
+  catalog[0].rollMultiplicity = "6";
+  const item = catalog.pop();
+  wbCatalog.push({ ...item, name: "Изделие WB", store: "2" });
+  const input = { destination: "urgent", lines: base.lines };
+  const { preview } = await body(await open("/api/stocks/preview", input));
+  assert.equal(preview.changes[0].catalogMarket, undefined);
+  assert.equal(preview.changes[1].catalogMarket, "WB");
+  assert.equal(preview.changes[1].catalogMissing, undefined);
+  assert.equal(preview.changes[1].stockDetails.name, "Изделие WB");
+  assert.deepEqual(outbound.map(call => call.body.market), ["OZON", "WB"]);
+  const operationId = randomUUID();
+  const saved = await body(await open("/api/stocks", { operationId, input, expectedFingerprint: preview.fingerprint }));
+  assert.equal(saved.operation.status, "verified");
+  const prefix = "/api/printing-workspace-feed?department=box&stock=1";
+  const { sourceRevision } = await body(await signed(prefix));
+  const { rows } = await body(await signed(`${prefix}&supply=ritm-stock-${operationId}:2&revision=${sourceRevision}`));
+  assert.deepEqual(rows.map(row => [row.article, row.catalogMarket, row.store, row.size, row.plan]),
+    [[item.article, "WB", "2", "40 × 12", base.lines[1].quantity]]);
 });
 
 test("local Arkady reports delivery availability without using the imported Bitrix queue", async t => {

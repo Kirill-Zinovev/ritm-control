@@ -4,6 +4,7 @@ import test from "node:test";
 import { assemblyV2Origin } from "../worker/cloud/assemblyV2Transport.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { createLocalCatalogGeometryReport } from "../worker/cloud/localCatalogGeometryReport.mjs";
+import { initializeLocalLayouts } from "../worker/cloud/localLayoutWorkflow.js";
 import {
   createLocalStocks, previewLocalStocks, readLocalStockLists, runLocalStockRoutes,
 } from "../worker/cloud/localStocks.js";
@@ -31,13 +32,16 @@ async function setup(t, overrides = {}) {
     ...bindings, DB: db, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_STOCK_ROUTING: "true",
     RITM_ASSEMBLY_V2_TARGET_URL: assemblyV2Origin,
     RITM_ASSEMBLY_V2_FEED_SECRET: "db".repeat(32),
+    ...(overrides.manual && { RITM_LOCAL_LAYOUTS: "true" }),
   };
+  if (overrides.manual) await initializeLocalLayouts(env, { capturedAt: new Date(now).toISOString(), rows: [{ article }] });
   const fetcher = async (_url, init) => {
-    assert.equal(JSON.parse(init.body).market, "OZON");
-    return Response.json({ ok: true, productDetailsVersion: 1, entries: [sourceCatalog] });
+    assert.ok((overrides.manual ? ["OZON", "WB"] : ["OZON"]).includes(JSON.parse(init.body).market));
+    return Response.json({ ok: true, productDetailsVersion: 1, entries: overrides.manual ? [] : [sourceCatalog] });
   };
   const input = { destination: "warehouse", lines: [{ article, quantity: plan,
-    ...(typeof overrides.urgent === "boolean" && { urgent: overrides.urgent }) }] };
+    ...(typeof overrides.urgent === "boolean" && { urgent: overrides.urgent }) }],
+    ...(overrides.manual && { manualRoutes: [{ article, department: "roll", machine: "2-GO", extension: "CBI" }] }) };
   const preview = await previewLocalStocks(input, env, fetcher);
   const batchId = randomUUID();
   const saved = await createLocalStocks({
@@ -71,8 +75,13 @@ async function setup(t, overrides = {}) {
   } };
   const options = {
     readCatalog: async (_bindings, market, articles) => {
-      assert.equal(market, "OZON");
       assert.deepEqual(articles, [article]);
+      if (overrides.manual) return market === "OZON" ? [] : [
+        { ...sourceCatalog, name: "Изделие WB", store: "2", size: "100x40", sheetsPerUnit: "1",
+          rollMultiplicity: "10", photoUrl: "https://basket-01.wbbasket.ru/vol1/part10/10001/images/big/1.webp",
+          ...overrides.catalog }, ...(overrides.otherCatalog ?? []),
+      ];
+      assert.equal(market, "OZON");
       const current = overrides.geometry
         ? { ...sourceCatalog, size: "100х30", rollMultiplicity: "7", sizeEditedAt: state.sizeEditedAt }
         : targetCatalog;
@@ -105,7 +114,7 @@ async function setup(t, overrides = {}) {
       assert.equal(intent.source.supplyId, source.id);
       assert.equal(intent.source.expectedRevision, 7);
       assert.equal(intent.target.supplyId, `ritm-stock-${batchId}:${intent.target.department === "roll" ? 1 : 2}`);
-      assert.equal(intent.target.row.id, overrides.geometry ? rowId : rawUid);
+      assert.equal(intent.target.row.id, overrides.geometry || overrides.manual ? rowId : rawUid);
       assert.equal(intent.target.row.plan, overrides.reviewedQuantity ?? plan);
       assert.equal(intent.target.row.urgent, overrides.urgent);
       assert.equal(intent.reviewedPlan, overrides.reviewedQuantity);
@@ -117,7 +126,7 @@ async function setup(t, overrides = {}) {
   };
   const tick = () => {
     now += 60_000;
-    return runLocalStockRoutes(env, store, { ...options, reviewOnly: overrides.geometry === true });
+    return runLocalStockRoutes(env, store, { ...options, reviewOnly: overrides.geometry === true || overrides.manual === true });
   };
   const boxId = `ritm-stock-${batchId}:2`;
   const saveReview = async ({ choice, after } = {}) => store.withScope(async scope => {
@@ -137,6 +146,39 @@ async function setup(t, overrides = {}) {
   });
   return { tick, readBatch, source, rawUid, rowId, state, saveReview, saveSize, immediate };
 }
+
+test("an untouched manual stock job recovers an exact WB card without rounding the saved plan", async t => {
+  const { tick, readBatch, source, rawUid, state } = await setup(t, {
+    manual: true, urgent: true, actualRowId: "previous-row-id", loseResponse: true,
+  });
+  assert.equal(source.orders[0].catalogMissing, true);
+  await assert.rejects(tick, /reply lost/);
+  await tick();
+  await tick();
+  assert.equal(state.writes, 1);
+  assert.equal(state.recovered, 1);
+  assert.equal(state.intent.catalogBackfill, true);
+  assert.equal(state.intent.target.supplyId, source.id);
+  assert.equal(await readBatch("box"), undefined);
+  const { orders: [order] } = await readBatch("roll");
+  assert.equal(order.catalogMissing, undefined);
+  assert.deepEqual([order.rawUid, order.quantity, order.machine, order.extension, order.urgent], [rawUid, plan, "2-GO", "CBI", true]);
+  assert.deepEqual([order.productName, order.shop, order.catalogMarket, order.widthM, order.heightM, order.sheetsInProduct],
+    ["Изделие WB", "2", "WB", 1, 0.4, 1]);
+  assert.ok(order.photoUrl);
+  assert.ok(Math.abs(order.plannedArea - plan * 0.4) < 1e-8);
+});
+
+test("manual stock jobs with started work, differing routes or ambiguous cards are preserved", async t => {
+  for (const overrides of [
+    { hasWork: true }, { catalog: { printExtension: "CP" } }, { otherCatalog: [sourceCatalog] },
+  ]) {
+    const { tick, readBatch, state } = await setup(t, { manual: true, ...overrides });
+    assert.equal((await tick()).applied, 0);
+    assert.equal((await readBatch("roll")).orders[0].catalogMissing, true);
+    assert.equal(state.writes, 0);
+  }
+});
 
 test("reviewed rollover applies the selected quantity once using the live catalog of the exact shop", async t => {
   const { tick, readBatch, saveReview, state, rawUid } = await setup(t, {

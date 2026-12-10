@@ -141,7 +141,7 @@ export async function syncLocalCatalogGeometry(bindings, store, input, {
   }
   const options = { catalogCard, fetcher, sendPrinting, report };
   const suppliesUpdated = await runLocalSupplySizes(bindings, store, options);
-  const stock = market === "OZON" && bindings.RITM_LOCAL_STOCK_ROUTING === "true" && report.hasTime()
+  const stock = bindings.RITM_LOCAL_STOCK_ROUTING === "true" && report.hasTime()
     ? await runLocalStockRoutes(bindings, store, { ...options, reviewOnly: true }) : { applied: 0 };
   return { ok: true, status: "applied", suppliesUpdated, stockUpdated: stock.applied, report: report.finish() };
 }

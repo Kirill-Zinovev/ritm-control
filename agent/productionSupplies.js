@@ -181,6 +181,7 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, 
       };
       const size = text("size");
       return {...result, photoUrl:photos.size===1 ? [...photos][0] : "",
+        ...(matches.every(entry => entry.catalogMarket === "WB") && { catalogMarket: "WB" }),
         sheetsPerUnit:singleNumber("sheetsPerUnit"),
         stockMultiplicity:department==="roll"?singleNumber("rollMultiplicity"):
           machine.toUpperCase()==="XEROX"?singleNumber("xeroxMultiplicity"):null,

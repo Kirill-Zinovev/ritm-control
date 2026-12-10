@@ -125,6 +125,7 @@ function stockRows(group) {
       ...row, id: order.rawUid, rawUid: order.rawUid, row: order.row,
       ...layoutStatusFields(order, row.extension),
       ...(typeof order.urgent === "boolean" && { urgent: order.urgent }),
+      ...(order.catalogMarket === "WB" && { catalogMarket: "WB" }),
       layout: order.workspaceLayout || "unknown", material: order.workspaceMaterial || row.material,
       store: order.shop || "", storeStatus: order.shopCatalogStatus || "missing", areaPerPiece,
       size: positive(order.widthM) && positive(order.heightM)

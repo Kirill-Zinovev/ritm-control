@@ -89,7 +89,7 @@ export function planStockAddition({ destination, lines, catalog, existing, await
       map.set(key, row);
     }
   }
-  // Stocks are OZON-only: an absent OZON machine must not silently use WB.
+  // The legacy Sheets planner uses the OZON catalog. Local stock supplies a preselected catalog per article.
   const routed = Array.isArray(catalog) ? routeAssemblyCatalogLines([...combined.values()], catalog, 'OZON', {stock:true, awaitingLayout, manualRoutes}) : routeSupplyLines([...combined.values()], 'OZON', {
     ...catalog, WB: [['Артикул', 'Вид станка по умолчанию']],
   });
