@@ -105,6 +105,9 @@ export function normalizedRow(source, supply, department) {
     throw new Error(`Поставка ${supply.id} содержит строку без подтверждённого артикула, ID или количества.`);
   }
   const machine = boundedText(source.machine, 100);
+  if (supply.kind === 'stock' && source.urgent !== undefined && typeof source.urgent !== 'boolean') {
+    throw new Error('Приоритет задания запасов не подтверждён.');
+  }
   const sheetsInProduct = positiveInteger(source.sheetsInProduct) ? source.sheetsInProduct : null;
   const multiplicity = positiveInteger(source.multiplicity) ? source.multiplicity : null;
   const row = {
@@ -118,6 +121,7 @@ export function normalizedRow(source, supply, department) {
     material: boundedText(source.material, 160),
     extension: boundedText(source.extension, 100),
     ...(source.catalogMissing === true && { catalogMissing: true }),
+    ...(supply.kind === 'stock' && source.urgent !== undefined && { urgent: source.urgent }),
     size: boundedText(source.size, 160),
     layout: layouts.has(source.layout) ? source.layout : 'unknown',
     layoutUrl: secureUrl(source.layoutUrl),

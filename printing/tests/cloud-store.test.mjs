@@ -11,6 +11,7 @@ import { refreshCatalog } from '../worker/catalog.mjs';
 import { correctionPlan, progressFacts } from '../worker/workflow.mjs';
 import { transferPrinting } from '../scripts/import-snapshot.mjs';
 import { createPrintingSync } from '../scripts/office-printing-sync.mjs';
+import { syncPrintingStock } from '../scripts/office-stock-inbox.mjs';
 import { boxSelectionText, boxStockScope, boxTakeBlockReason, boxWorkComplete, boxWorkEntry, boxWorkRemaining, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from '../src/job-filters.mjs';
 import { rollBatchEntries, rollChoiceMatches, rollWorkChoice } from '../src/roll-batch-work.mjs';
@@ -2225,6 +2226,56 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
     rolls:rollSelection((await read()).inProgress)},use(cutterLogin.cookie));
   assert.equal(cut.value.quantity,5);
   assert.equal((await rollSummary()).status,'completed','archived rows do not prevent active stock work from completing');
+});
+
+test('Box and Roll receive urgent stock rows, retain regular rows, and refresh priority without rewriting work', async t=>{
+  const folder=mkdtempSync(path.join(tmpdir(),'ritm-stock-priority-'));
+  const dbFile=path.join(folder,'printing.sqlite');
+  const h=host(t,{dbFile});
+  t.after(() => {
+    for (const name of readdirSync(folder)) unlinkSync(path.join(folder,name));
+    rmdirSync(folder);
+  });
+  const data=snapshot();
+  await transferPrinting(data,h.admin);
+  for (const [index,department] of ['box','roll'].entries()) {
+    const row=JSON.parse(data.parts.positions[0][index][3]);
+    const regular={...row,rawUid:'regular',article:'SKU-REGULAR',urgent:false};
+    const urgent={...row,rawUid:'urgent',article:'SKU-URGENT',urgent:true,plan:4,printed:1};
+    const legacy={...row,rawUid:'legacy',article:'SKU-LEGACY'};
+    const stockId='fixture-stock-priority-'+department+':1';
+    const legacyId='fixture-stock-priority-'+department+':2';
+    const sync=(sourceRevision,rows,destination='warehouse')=>syncPrintingStock({
+      dbFile,department,sourceRevision,rows,archivedUids:[],
+      supply:{id:destination==='warehouse' ? stockId : legacyId, department,
+        market:'OZON',kind:'stock',destination,count:rows.length,
+        name:destination==='warehouse' ? 'Запасы склад' : 'Срочные 2 этаж'},
+    });
+    assert.equal(sync(1,[regular,urgent]).changed,2);
+    assert.equal(sync(1,[regular,legacy],'urgent').changed,2);
+    const {cookie}=await h.login(department);
+    const read=path=>h.call(list+department+path,null,use(cookie));
+    const detail=id=>'&supply='+encodeURIComponent(id);
+    const summary=async()=>(await read('')).value.supplies.find(group=>group.id===stockId);
+    assert.equal((await summary()).hasUrgentStockRows,true);
+    assert.deepEqual((await read(detail(stockId))).value.rows.map(r=>[r.id,r.urgent,r.printed]),
+      [['regular',false,0],['urgent',true,1]]);
+    assert.deepEqual((await read(detail(legacyId))).value.rows.map(r=>[r.id,r.urgent]),
+      [['regular',false],['legacy',true]]);
+    assert.deepEqual((await read(detail(legacyId)+'&search=SKU-URGENT')).value.hits.map(r=>[r.rowId,r.urgent]),
+      [['urgent',true]]);
+    const readSaved=()=>h.sql.prepare('SELECT * FROM printing_positions WHERE supply_id=? AND row_id=?').get(stockId,'urgent');
+    const before=readSaved();
+    assert.throws(()=>sync(2,[regular,{...urgent,urgent:'true'}]),/Приоритет задания запасов/);
+    assert.equal(sync(2,[regular,{...urgent,urgent:false}]).changed,1);
+    const after=readSaved();
+    assert.deepEqual({...after},{...before,revision:before.revision+1,
+      payload:JSON.stringify({...JSON.parse(before.payload),urgent:false})});
+    assert.equal(sync(2,[regular,urgent]).changed,0);
+    assert.equal(sync(3,[regular,{...urgent,urgent:undefined}]).changed,0);
+    assert.equal(Boolean((await summary()).hasUrgentStockRows),false);
+    assert.deepEqual(readSaved(),after);
+  }
 });
 
 test('missing cutter PIN leaves existing sign-ins available and cutter access fails closed', async t=>{

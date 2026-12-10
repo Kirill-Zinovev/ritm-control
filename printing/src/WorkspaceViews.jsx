@@ -6,12 +6,16 @@ import { CopyShipmentTitle, selectionWithinRow, useShipmentTitleCopy } from './S
 import { sortJobRowsByArticle } from './job-filters.mjs';
 import { layoutBlockReason, layoutLabel, layoutOwner } from './layout-status.mjs';
 import { printDeadlineDisplay } from './print-deadline.mjs';
-import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, localTotal, matchesRoll, normalize, printMachineLabel, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
+import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, isUrgentStockList, localTotal, matchesRoll, normalize, printMachineLabel, prioritizeUrgentStockRows, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
 const stockDate = new Intl.DateTimeFormat('ru-RU', {
   day:'2-digit', month:'2-digit', year:'numeric', timeZone:'Europe/Moscow',
 });
 const stockDestinations = {warehouse:'Запасы на склад', urgent:'Срочное на 2 этаж'};
+
+function UrgentStockBadge({urgent}) {
+  return urgent ? <small className="job-state urgent-stock"><span aria-hidden="true">🔥</span> Срочно</small> : null;
+}
 
 export function supplyLabel(supply) {
   if (supply?.kind !== 'stock') return supply?.name;
@@ -183,7 +187,7 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
         onClick={event => {
           if (!selectionWithinRow(event)) onPick(supply);
         }}>
-        <span className="shipment-name">{label}</span>
+        <span className="shipment-name">{label} <UrgentStockBadge urgent={isUrgentStockList(supply)}/></span>
         <span className="shipment-caret" aria-hidden="true"/>
         {!stock && <ShipmentDeadline supply={supply} now={deadlineNow}/>}
         <span className="shipment-count">{showAmount(supply.count)} поз.</span>
@@ -253,20 +257,22 @@ function RemainingQuantity({label, amount}) {
 }
 
 export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock, sortByArticle}) {
+  const hits = result?.hits || [];
+  const ordered = sortByArticle ? sortJobRowsByArticle(hits) : hits;
   return <section className="article-search-results" aria-labelledby="other-supplies-title">
     <h2 className="search-section-title" id="other-supplies-title">{stock ? 'В других списках запасов' : 'В других поставках'}</h2>
     {!result ? <p className="quiet" role="status">Ищем артикулы…</p> : result.error ?
       <p className="error" role="alert">{result.error}</p> : !result.total ?
       <p className="quiet" role="status">Совпадений нет.</p> : <>
         <ul className="article-matches">
-          {(sortByArticle ? sortJobRowsByArticle(result.hits) : result.hits).map(hit => {
+          {(stock ? prioritizeUrgentStockRows(ordered) : ordered).map(hit => {
             const boxScope = stock && !isRoll && boxStockScope({kind:hit.kind,id:hit.supplyId});
             const needsIntake = !isRoll && boxPrintUsesIntake(hit,boxScope) && !hit.stockArchived && hit.taken === 0 && hit.printed === 0;
             const remaining = isRoll ? workRemaining('print',hit.plan,hit.printed) : boxWorkRemaining(hit,[],'print',boxScope);
             return <li key={JSON.stringify([hit.supplyId,hit.rowId])}>
               <button className="article-match" type="button" disabled={busy} onClick={() => onOpen(hit)}>
                 <span className="match-product">
-                  <span className="product-heading"><strong>{hit.article}</strong><PrintExtension value={hit.extension}/>
+                  <span className="product-heading"><strong>{hit.article}</strong><UrgentStockBadge urgent={hit.urgent}/><PrintExtension value={hit.extension}/>
                     <MissingCatalogBadge row={hit}/></span>
                   <small>{supplyLabel({...hit,name:hit.supplyName})}</small>
                 </span>
@@ -343,7 +349,7 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
             <ProductPhoto key={row.photo} url={row.photo}/>
             <span className="product-copy">
               <span className="product-heading">
-                <strong>{row.article}</strong><PrintExtension value={row.extension}/>
+                <strong>{row.article}</strong><UrgentStockBadge urgent={row.urgent}/><PrintExtension value={row.extension}/>
                  <MissingCatalogBadge row={row}/>
                 {ready ? <small className="job-state done">{isBox ? 'Готово' : 'Напечатано'}</small> :
                   rollStage === 'printing' ? <small className="job-state">На печати</small> :
@@ -384,7 +390,7 @@ export function ArticleSummary({row, records, isRoll}) {
     <div className="article-summary">
       <ProductPhoto key={row.photo} url={row.photo} loading="eager"/>
       <div className="article-copy">
-        <div className="product-heading"><h2>{row.article}</h2><PrintExtension value={row.extension}/><MissingCatalogBadge row={row}/></div>
+        <div className="product-heading"><h2>{row.article}</h2><UrgentStockBadge urgent={row.urgent}/><PrintExtension value={row.extension}/><MissingCatalogBadge row={row}/></div>
         {row.name && <p className="article-name">{row.name}</p>}
         <div className="article-specs">
           {specs.length > 0 && <strong>{specs.join(' · ')}</strong>}

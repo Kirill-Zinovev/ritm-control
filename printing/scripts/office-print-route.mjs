@@ -108,7 +108,7 @@ function prepare(intent) {
   }
   const normalized = geometry ? { id:source.rowId, rawUid:stock?.uid ?? source.rawUid } :
     normalizedRow({ ...row, ...(updateStock && { id: source.rowId }), printed: 0, cut: 0, taken: 0,
-      rolls: target.department === 'roll' ? [] : undefined }, { id: target.supplyId }, target.department);
+      rolls: target.department === 'roll' ? [] : undefined }, { id: target.supplyId, kind }, target.department);
   const fingerprint = createHash('sha256').update(JSON.stringify([
     shipmentName, market, source.supplyId, source.rowId, source.department, source.article, source.plan,
     source.expectedRevision, source.machine, source.extension, target.supplyId, target.department, normalized,
@@ -474,7 +474,7 @@ function checkQueue(db, change) {
   })) {
     return { status:'counterpart-article-exists' };
   }
-  return { status:'ready', old, counterpart };
+  return { status:'ready', old, row, counterpart };
 }
 
 export function applyPrintingRoute({ dbFile, intent }) {
@@ -520,7 +520,9 @@ export function applyPrintingRoute({ dbFile, intent }) {
       updated = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1 ${sourceWhere}`)
         .run(payload,...sourceArgs);
     } else {
-      const payload = JSON.stringify(normalized);
+      const priority = stock && normalized.urgent === undefined && typeof checked.row.urgent === 'boolean'
+        ? { urgent: checked.row.urgent } : {};
+      const payload = JSON.stringify({ ...normalized, ...priority });
       const cutAvailable = availableToCut(normalized,target.department);
       if (updateStock) {
         updated = db.prepare(`UPDATE printing_positions SET payload=?,plan=?,cut_available=?,revision=revision+1 ${sourceWhere}`)

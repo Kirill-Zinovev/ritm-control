@@ -16,7 +16,7 @@ import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, printMachineLabel, prioritizeUrgentSupplies, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, hasUrgentStockRows, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, printMachineLabel, prioritizeUrgentStockRows, prioritizeUrgentSupplies, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const unknown = 'Не указано';
 const readiness = row => row.printed == null ? 'Не подтверждена' : row.printed >= row.plan ? 'Готово' : row.printed ? 'В работе' : 'Не начата';
@@ -230,8 +230,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
 
   const allSupplies = metadata?.supplies || empty;
   const supplies = useMemo(() => {
-    const matching = allSupplies.filter(item => (item.kind === 'stock') === stock);
-    return stock ? matching : prioritizeUrgentSupplies(matching);
+    return prioritizeUrgentSupplies(allSupplies.filter(item => (item.kind === 'stock') === stock));
   },[allSupplies,stock]);
   const supplyIds = useMemo(() => new Set(allSupplies.map(item => item.id)),[allSupplies]);
   const pendingWork = currentPending || (supplyIds.has(previousPending?.supplyId) ? previousPending : null);
@@ -324,7 +323,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       currentProgress.toTake = boxTakeCount(rows,working);
       currentProgress.toPrint = boxPrintCount(rows,boxScope);
     }
-    return supplies.map(item => item.id === id && item.count === rows.length ? {...item,progress:currentProgress} : item);
+    return prioritizeUrgentSupplies(supplies.map(item => item.id === id && item.count === rows.length ? {
+      ...item, progress:currentProgress,
+      ...(item.kind === 'stock' && {hasUrgentStockRows:hasUrgentStockRows(rows,item.stockDestination)}),
+    } : item));
   },[loadedDetails?.confirmedWrite,supplies,rows,boxScope,isRoll,working,id]);
   const deadlineNow = Date.now();
   const stockTakeCount = isRoll || !working ? 0 : (stock ? pickerSupplies : allSupplies)
@@ -419,9 +421,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const rollStage = articleRollStage ?? selectedRollStage ?? (supply?.status === 'completed' ? 'completed' : 'to-print');
   const sortBoxArticles = !isRoll && boxArticleOrder === 'article';
   const queueRows = useMemo(() => {
-    if (rollStages) return matchingRows.filter(row => rollStages.get(row.id) === rollStage);
-    return sortBoxArticles ? sortJobRowsByArticle(matchingRows) : matchingRows;
-  },[rollStages,rollStage,matchingRows,sortBoxArticles]);
+    const ordered = rollStages ? matchingRows.filter(row => rollStages.get(row.id) === rollStage)
+      : sortBoxArticles ? sortJobRowsByArticle(matchingRows) : matchingRows;
+    return stock ? prioritizeUrgentStockRows(ordered) : ordered;
+  },[rollStages,rollStage,matchingRows,sortBoxArticles,stock]);
   const selectable = !!(boxChoices || (rollChoices && rollStage !== 'completed'));
   const eligible = useMemo(() => new Set((selectable ? queueRows : [])
     .filter(row => {

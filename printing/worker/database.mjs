@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { boxStockScope, boxWorkComplete, matchesArticle, normalize, rollCanDelete, rollGroupKey } from '../src/printing-workflow.mjs';
+import { boxStockScope, boxWorkComplete, matchesArticle, normalize, rollCanDelete, rollGroupKey, stockRowIsUrgent } from '../src/printing-workflow.mjs';
 import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs';
 import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
@@ -12,6 +12,10 @@ const one = value => value.results[0];
 const response = (value,status=200) => ({value,status});
 const reject = message => response({rejected:true,message},409);
 const knownSupply = group => group && ['open','completed'].includes(group.status);
+const storedUrgency = `CASE WHEN s.kind='stock' THEN
+  CASE json_type(p.payload,'$.urgent') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END
+  END AS stockUrgency`;
+const unpackUrgency = value => value == null ? undefined : value === 1;
 
 const recoveryBindings = boxRecovery => boxRecovery ? [boxRecovery] : [];
 const recoveredBoxPosition = `s.department='box' AND s.kind='supply'
@@ -49,6 +53,7 @@ export async function searchPrintingPositions(db, department, excludedId, input,
     SELECT p.supply_id AS supplyId,s.name AS supplyName,s.market,p.row_id AS rowId,
       s.kind,s.stock_destination,s.stock_created_at,p.stock_archived,
       json_extract(p.payload,'$.article') AS article,json_extract(p.payload,'$.name') AS name,
+      ${storedUrgency},
       json_type(p.payload,'$.catalogMissing')='true' AS catalogMissing,
       json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,${layoutFields}
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
@@ -79,8 +84,9 @@ export async function searchPrintingPositions(db, department, excludedId, input,
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,extension,catalogMissing,kind,stock_destination,stock_created_at,stock_archived,taken,machine,layout,layoutUrl,...position} = hit;
+      const {market,catalogStore,extension,catalogMissing,kind,stock_destination,stock_created_at,stock_archived,stockUrgency,taken,machine,layout,layoutUrl,...position} = hit;
       const result = {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
+        ...(kind==='stock' && {urgent:stockRowIsUrgent({urgent:unpackUrgency(stockUrgency)},stock_destination)}),
         ...(catalogMissing === 1 ? {catalogMissing:true} : {}),
         ...(department==='box' ? {taken,machine} : {}),
         extension:extension || extensions.get(hit) || ''};
@@ -108,6 +114,7 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
         WHERE s.department=? AND ${supplyVisibility(boxRecovery)} ORDER BY s.sort_order`).bind(department,...recoveryBindings(boxRecovery)),
       db.prepare(`SELECT p.supply_id,p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
         p.stock_archived AS stockArchived,
+        ${storedUrgency},
         CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
         CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine,
         CASE WHEN s.kind='stock' AND s.department='box' THEN json_extract(p.payload,'$.fingerprint') END AS fingerprint
@@ -122,7 +129,8 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
     const visibleSupplies=supplies.results.flatMap(supply=>{
       const positions=bySupply.get(supply.id);
       if (supply.kind!=='stock') return [summarize(supply,positions)];
-      const active=positions.filter(position=>!position.stockArchived);
+      const active=positions.filter(position=>!position.stockArchived)
+        .map(position=>({...position,urgent:unpackUrgency(position.stockUrgency)}));
       if (!active.length && (positions.length || supply.status==='completed')) return [];
       return [summarize(supply,active)];
     });
@@ -140,8 +148,11 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   const [selection, positions, employees] = await db.batch(statements);
   const group=one(selection);
   if (group?.department!==department) return response({message:'Поставка отсутствует на этом участке.'},404);
-  const rows=positions.results.map(value=>({...JSON.parse(value.payload),workRevision:value.revision,
-    ...(value.stock_archived ? {stockArchived:true} : {})}));
+  const rows=positions.results.map(value=>{
+    const row=JSON.parse(value.payload);
+    return {...row,workRevision:value.revision,...(value.stock_archived ? {stockArchived:true} : {}),
+      ...(group.kind==='stock' && {urgent:stockRowIsUrgent(row,group.stock_destination)})};
+  });
   const activeRows=rows.filter(row=>!row.stockArchived);
   const complete=summarize(group,activeRows.map(row=>progressFacts(row,department))).status!=='open';
   const decorated=await decorateRows(db,group,rows);

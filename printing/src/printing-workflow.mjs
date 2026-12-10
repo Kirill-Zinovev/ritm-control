@@ -2,14 +2,32 @@ const EPSILON = 1e-8;
 export const MAX_ROLLS = 500;
 export const normalize = value => String(value ?? '').trim().toLocaleLowerCase('ru');
 
-export function prioritizeUrgentSupplies(supplies) {
+function urgentFirst(items, isUrgent) {
   const urgent = [], regular = [];
-  for (const supply of supplies) {
-    const group = supply.kind !== 'stock' && typeof supply.name === 'string' && supply.name.includes('🔥')
-      ? urgent : regular;
-    group.push(supply);
-  }
+  for (const item of items) (isUrgent(item) ? urgent : regular).push(item);
   return [...urgent,...regular];
+}
+
+export function stockRowIsUrgent(row, destination) {
+  return row.urgent === true || (row.urgent !== false && destination === 'urgent');
+}
+
+export function isUrgentStockList(supply) {
+  return supply?.kind === 'stock' && (supply.stockDestination === 'urgent' || supply.hasUrgentStockRows === true);
+}
+
+export function hasUrgentStockRows(rows, destination) {
+  return rows.some(row => row.plan > 0 && (row.printed == null || row.printed < row.plan) &&
+    stockRowIsUrgent(row, destination));
+}
+
+export function prioritizeUrgentSupplies(supplies) {
+  return urgentFirst(supplies, supply => supply.kind === 'stock' ? isUrgentStockList(supply)
+    : typeof supply.name === 'string' && supply.name.includes('🔥'));
+}
+
+export function prioritizeUrgentStockRows(rows) {
+  return urgentFirst(rows, row => row.urgent === true);
 }
 
 export function printMachineLabel(value) {

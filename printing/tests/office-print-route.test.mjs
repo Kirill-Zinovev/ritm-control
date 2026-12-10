@@ -474,6 +474,20 @@ test('moving an untouched stock row creates its counterpart, archives source, an
   assert.deepEqual(read(toStock.supplyId).rows,moved.rows);
 });
 
+test('moving an article keeps its stock priority when an older route omits it and accepts an explicit override', t => {
+  for (const urgent of [undefined,false]) {
+    const { dbFile, sourceRow, intent } = stockFixture(t);
+    open(dbFile, db => db.prepare('UPDATE printing_positions SET payload=?')
+      .run(JSON.stringify({...sourceRow,urgent:true})));
+    const target = {...intent.target,row:{...intent.target.row,urgent}};
+    const args = {dbFile,intent:{...intent,target}};
+    assert.equal(applyPrintingRoute(args).status,'applied');
+    assert.equal(applyPrintingRoute(args).status,'already-applied');
+    const moved=open(dbFile,db=>db.prepare('SELECT payload FROM printing_positions WHERE supply_id=?').get(target.supplyId));
+    assert.equal(JSON.parse(moved.payload).urgent,urgent ?? true);
+  }
+});
+
 test('stock routing checks the legacy UID and existing destination before reopening a counterpart', t => {
   const { dbFile, intent:request } = stockFixture(t,{ baseline:true, legacyUid:true });
   const {source:fromStock,target:toStock} = request;

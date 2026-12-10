@@ -1,4 +1,4 @@
-import { boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeCount, boxWorkRemaining, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
+import { boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeCount, boxWorkRemaining, hasUrgentStockRows, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
 import { rollCutAvailable, summarizeShipment } from '../src/shipment-progress.mjs';
 import { rollBatchQuantity } from '../src/roll-batch-work.mjs';
 import { boxPrintReporting } from './fbo-supply-articles.mjs';
@@ -41,6 +41,7 @@ export function summarize(group, positions) {
   return {
     id:group.id, name:group.name, department:group.department, sourceUrl:'',
     ...groupScope(group), status:emptyStock?'open':completed?'completed':group.status, count:progress.total, progress,
+    ...(group.kind === 'stock' && hasUrgentStockRows(positions, group.stock_destination) && {hasUrgentStockRows:true}),
   };
 }
 

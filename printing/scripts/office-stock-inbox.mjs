@@ -196,7 +196,7 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
         VALUES (?,?,?,?,?,?,?,?)`);
       const update = db.prepare(`UPDATE printing_positions SET payload=?,plan=?,cut_available=?,
         revision=revision+1,stock_archived=0 WHERE supply_id=? AND row_id=?`);
-      const updateArea = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1
+      const updatePayload = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1
         WHERE supply_id=? AND row_id=?`);
       for (const [uid, { row: incoming, confirmedArea }] of active) {
         const previous = byUid.get(uid);
@@ -210,12 +210,16 @@ export function syncPrintingStock({ dbFile, supply, rows, archivedUids, departme
           throw new Error('Артикул или состояние существующего задания запасов требует сверки.');
         }
         const area = missingRollArea(previous.row, incoming, confirmedArea);
+        const urgentChanged = incoming.urgent !== undefined && incoming.urgent !== previous.row.urgent;
+        const corrections = {
+          ...(area != null && { areaPerPiece: area }),
+          ...(urgentChanged && { urgent: incoming.urgent }),
+        };
         if (previous.row.plan === incoming.plan) {
-          if (area == null) continue;
-          updateArea.run(JSON.stringify({ ...previous.row, areaPerPiece: area }), supply.id, previous.row_id);
+          if (area == null && !urgentChanged) continue;
+          updatePayload.run(JSON.stringify({ ...previous.row, ...corrections }), supply.id, previous.row_id);
         } else {
-          const row = applyPlan(previous.row, incoming.plan, department);
-          if (area != null) row.areaPerPiece = area;
+          const row = { ...applyPlan(previous.row, incoming.plan, department), ...corrections };
           update.run(JSON.stringify(row), row.plan, availableToCut(row, department), supply.id, previous.row_id);
         }
         changed++;
