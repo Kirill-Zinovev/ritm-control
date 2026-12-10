@@ -90,6 +90,46 @@ const bitrixMethods = new Set([
 const hexKey = /^[a-f0-9]{64}$/;
 const sha = value => createHash("sha256").update(value).digest("hex");
 
+export function createPrintingDatabaseAccess() {
+  // The local D1 emulator and the direct SQLite import share one database file.
+  let pending = Promise.resolve();
+  let db;
+  function run(operation) {
+    const result = pending.then(operation);
+    pending = result.catch(() => undefined);
+    return result;
+  }
+  function connect(database) {
+    function wrap(statement) {
+      return {
+        statement,
+        bind: (...params) => wrap(statement.bind(...params)),
+        first: (...args) => run(() => statement.first(...args)),
+        all: () => run(() => statement.all()),
+      };
+    }
+    db = {
+      prepare: sql => wrap(database.prepare(sql)),
+      batch: statements => run(() => database.batch(statements.map(item => item.statement))),
+    };
+    return db;
+  }
+  async function fetch(request) {
+    if (request.url !== "https://printing-d1.internal/query" || request.method !== "POST")
+      return new Response(null, { status: 404 });
+    if (!db) return new Response(null, { status: 503 });
+    const queries = await request.json().catch(() => null);
+    if (!Array.isArray(queries) || !queries.length ||
+        queries.some(query => typeof query?.sql !== "string" || !Array.isArray(query.params)))
+      return new Response(null, { status: 400 });
+    try {
+      const statements = queries.map(({ sql, params }) => db.prepare(sql).bind(...params));
+      return Response.json(await db.batch(statements));
+    } catch { return new Response(null, { status: 503 }); }
+  }
+  return { run, connect, fetch };
+}
+
 export function createPrintingDeadlineReader(read, { deadlineMs = 2500, cacheMs = 10_000 } = {}) {
   const entries = new Map();
   return department => {
@@ -741,6 +781,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   let printingDb, assemblyDb, media, returns, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
   let catalogRevision = Date.now();
   const catalogFeedGate = createCatalogFeedGate();
+  const printingDatabase = createPrintingDatabaseAccess();
   let assemblyFeedFailure;
   let catalogRouteFailure;
   function start(app, folder, module, dbSettings, config) {
@@ -1172,7 +1213,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const held = await repairHold("hold");
       required(provedRepairPosition(held, approval.externalId) && held.hold?.moveId === approval.operationId &&
         held.hold.state === "held" && held.position.ready === false, "Сборка не подтвердила блокировку позиции.");
-      receipt = printingRoute.applyPrintingRoute({ dbFile: filenames.printing, intent });
+      receipt = await printingDatabase.run(() => printingRoute.applyPrintingRoute({ dbFile: filenames.printing, intent }));
       if (!["applied", "already-applied"].includes(receipt.status)) {
         await repairHold("release");
         return { status: receipt.status, backup: backupName };
@@ -1198,6 +1239,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       sourceRemoved: true, targetVerified: true, assemblyUpdated: true, backup: backupName };
   }
   const syncPrinting = createPrintingSync({ dbFile: filenames.printing, secret: keys.printing, activatedAt,
+    writePrinting: printingDatabase.run,
     fetcher: (url, init) => {
       const req = new Request(url, init);
       return req.url.startsWith(mainOrigin + "/api/printing-workspace-feed?") && req.method === "GET"
@@ -1333,6 +1375,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       ...(stageAccess.cutter && { PRINTING_CUTTER_PIN: JSON.stringify(stageAccess.cutter) }),
       ...(reviewerBootstrap && { PRINTING_REVIEWER_BOOTSTRAP: reviewerBootstrap }),
       PRINTING_CATALOG_READ_TOKEN: officeConfig.collectorToken, PRINTING_KPI_READ_KEY: keys.kpi,
+    }, serviceBindings: {
+      PRINTING_LOCAL_D1: async request => asLocal(await printingDatabase.fetch(request)),
     } });
     start("assembly", catalogFolder, entry(catalogFolder), settings.assembly, {
       r2Buckets: { BUCKET: "assembly-recovered-local" }, r2Persist: r2Folder,
@@ -1400,7 +1444,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         if (areaAction) {
           const action = printingRoute[areaAction];
           if (typeof action !== "function") return new Response(null, { status: 503 });
-          return Response.json(await action({ dbFile, target: value.target, dimensions: value.dimensions }));
+          return Response.json(await printingDatabase.run(() => action({ dbFile, target: value.target, dimensions: value.dimensions })));
         }
         if (url.pathname === "/route-geometry-candidates") {
           if (typeof printingRoute.listPrintingSupplyGeometryCandidates !== "function") return new Response(null, { status: 503 });
@@ -1442,9 +1486,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
           return Response.json({ ok: true, result: printingRoute.readPrintingRouteReceipt({ dbFile, intent: value.intent }) });
         }
         if (url.pathname === "/route-cancel") {
-          return Response.json({ ok: true, result: printingRoute.cancelPrintingRoute({ dbFile, intent: value.intent }) });
+          const result = await printingDatabase.run(() => printingRoute.cancelPrintingRoute({ dbFile, intent: value.intent }));
+          return Response.json({ ok: true, result });
         }
-        const result = printingRoute.applyPrintingRoute({ dbFile, intent: value.intent });
+        const result = await printingDatabase.run(() => printingRoute.applyPrintingRoute({ dbFile, intent: value.intent }));
         if ((value.intent?.geometryOnly === true || value.intent?.catalogBackfill === true) && result.status === "applied")
           catalogRevision = Math.max(Date.now(), catalogRevision + 1);
         return Response.json({ ok: true, result });
@@ -1483,7 +1528,9 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       designerPinConfigured = state.designerPinConfigured === true;
       layoutApprovalRecipients = state.approvalRecipients;
     }
-    [printingDb, assemblyDb] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
+    const [printingD1, assemblyD1] = await Promise.all(["printing","assembly"].map(app => apps.get(app).getD1Database("DB")));
+    printingDb = printingDatabase.connect(printingD1);
+    assemblyDb = assemblyD1;
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
       getBucket:() => apps.get("assembly").getR2Bucket("BUCKET")});
     returns = createReturnsApi({
