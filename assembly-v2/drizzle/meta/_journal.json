@@ -260,6 +260,13 @@
       "when": 1796823802559,
       "tag": "0036_warehouse_receipt_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1796901600000,
+      "tag": "0037_wb_external_shipment_removals",
+      "breakpoints": true
     }
   ]
 }

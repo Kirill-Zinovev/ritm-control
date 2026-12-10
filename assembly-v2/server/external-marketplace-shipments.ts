@@ -17,6 +17,8 @@ import { ozonExternalTemplate } from "./ozon-external-template";
 const stores = [1, 2] as const;
 const baseFields = "id,store,destination,status,revision,created_at,updated_at,lines,cartons";
 const draftConflict = "Подготовка уже изменилась. Откройте её заново.";
+const missingShipment = "Подготовка не найдена.";
+const removalTable = "av2_wb_external_shipment_removals";
 const shipmentId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const maxRequestBytes = 1_500_000;
 
@@ -120,9 +122,18 @@ export function externalMarketplaceShipments(store: SqlStore, market: Market) {
   const fields = baseFields + (isOzon ? ",extended" : "");
   const claimedCode = marketplaceLabelClaim(market, "external", true);
   const hasTable = () => hasExternalShipmentTable(store, market);
+  const hasRemovals = async () => (await store.all(
+    "select name from sqlite_schema where type='table' and name=?", [removalTable],
+  )).length > 0;
+
+  async function visibleShipment() {
+    return !isOzon && await hasRemovals()
+      ? `not exists(select 1 from ${removalTable} where shipment_id=shipment.id)`
+      : "1";
+  }
 
   async function find(id: string) {
-    const [row] = await store.all<ShipmentRow>(`select ${fields} from ${table} where id=?`, [id]);
+    const [row] = await store.all<ShipmentRow>(`select ${fields} from ${table} shipment where id=? and ${await visibleShipment()}`, [id]);
     return row ? fromRow(row) : null;
   }
 
@@ -132,7 +143,7 @@ export function externalMarketplaceShipments(store: SqlStore, market: Market) {
         json_array_length(lines) line_count,
         (select count(*) from json_each(cartons) where status='draft' or json_array_length(value,'$.items')>0) carton_count,
         (select sum(json_extract(value,'$.qty')) from json_each(lines)) unit_count
-      from ${table} order by updated_at desc,id desc`) : [];
+      from ${table} shipment where ${await visibleShipment()} order by updated_at desc,id desc`) : [];
     const shipments = rows.map(({ extended, ...summary }) => ({
       ...summary, ...(extended === undefined ? {} : { extended: Boolean(extended) }),
     }));
@@ -162,7 +173,9 @@ export function externalMarketplaceShipments(store: SqlStore, market: Market) {
       values(?,?,?,'draft',1,?,?,?,?,?,'[]'${isOzon ? ",?" : ""}) on conflict(id) do nothing returning ${fields}
     `, [id, shop, destination, now, now, actor, actor, JSON.stringify(resolved), ...(isOzon ? [Number(extended)] : [])]);
     if (row) return json(fromRow(row));
-    return repeatCreate((await find(id))!, shop, destination, lines, extended);
+    const saved = await find(id);
+    return saved ? repeatCreate(saved, shop, destination, lines, extended)
+      : json({ error: "Номер подготовки уже занят. Создайте новую подготовку." }, 409);
   }
 
   function repeatCreate(shipment: WbExternalShipment, shop: number, destination: string, lines: WbExternalLine[], extended: boolean) {
@@ -170,6 +183,30 @@ export function externalMarketplaceShipments(store: SqlStore, market: Market) {
     return shipment.store === shop && shipment.destination === destination && Boolean(shipment.extended) === extended && sameLines
       ? json(shipment)
       : json({ error: "Номер подготовки уже занят. Создайте новую подготовку." }, 409);
+  }
+
+  async function remove(id: string, revision: number, actor: string) {
+    if (!await hasTable()) return json({ error: missingShipment }, 404);
+    // Keep saved WB identifiers reserved by retaining the shipment and its cartons.
+    // Advance the shipment revision in the same transaction to reject concurrent edits.
+    const statements: Statement[] = [];
+    if (!await hasRemovals()) statements.push({
+      sql: `create table if not exists ${removalTable} (
+        shipment_id text primary key not null, shipment_revision integer not null,
+        removed_at text not null, removed_by text not null
+      )`, args: [],
+    });
+    await store.batch([
+      ...statements,
+      { sql: `insert into ${removalTable}(shipment_id,shipment_revision,removed_at,removed_by)
+          select id,revision,?,? from ${table} where id=? and revision=? on conflict(shipment_id) do nothing`,
+        args: [new Date().toISOString(), actor, id, revision] },
+      { sql: `update ${table} set revision=revision+1 where id=? and revision=? and changes()>0`, args: [id, revision] },
+    ]);
+    const [removal] = await store.all<{ shipmentRevision: number }>(
+      `select shipment_revision from ${removalTable} where shipment_id=?`, [id]);
+    if (removal?.shipmentRevision === revision) return json({ id });
+    return !removal && await find(id) ? json({ error: draftConflict }, 409) : json({ error: missingShipment }, 404);
   }
 
   async function refresh(shipment: WbExternalShipment, revision: number, actor: string) {
@@ -241,16 +278,16 @@ export function externalMarketplaceShipments(store: SqlStore, market: Market) {
     const id = segments[4];
     const action = segments[5];
     if (id !== undefined && !shipmentId.test(id)) return json({ error: "Проверьте номер подготовки." }, 400);
-    if ((action !== undefined && action !== "refresh" && !(isOzon && action === "template")) || segments.length > 6)
+    if ((action !== undefined && action !== "refresh" && action !== (isOzon ? "template" : "remove")) || segments.length > 6)
       return json({ error: "Страница не найдена." }, 404);
     if (action === "template" && id) {
       const shipment = await hasTable() ? await find(id) : null;
-      return shipment ? ozonExternalTemplate(request, shipment, files) : json({ error: "Подготовка не найдена." }, 404);
+      return shipment ? ozonExternalTemplate(request, shipment, files) : json({ error: missingShipment }, 404);
     }
     if (request.method === "GET" && !action) {
       if (!id) return list();
       const shipment = await hasTable() ? await find(id) : null;
-      return shipment ? json(shipment) : json({ error: "Подготовка не найдена." }, 404);
+      return shipment ? json(shipment) : json({ error: missingShipment }, 404);
     }
     if (request.method !== "POST") return json({ error: "Этот метод запроса недоступен." }, 405);
     if (request.headers.get("sec-fetch-site") === "cross-site")
@@ -269,8 +306,9 @@ export function externalMarketplaceShipments(store: SqlStore, market: Market) {
       return json({ error: "Проверьте формат запроса." }, 400);
     if (!id) return create(actor, input);
     if (!revisionNumber(input.revision)) return json({ error: "Откройте подготовку заново." }, 400);
+    if (action === "remove") return remove(id, input.revision, actor);
     const shipment = await hasTable() ? await find(id) : null;
-    if (!shipment) return json({ error: "Подготовка не найдена." }, 404);
+    if (!shipment) return json({ error: missingShipment }, 404);
     if (action === "refresh") return refresh(shipment, input.revision, actor);
     if (typeof input.confirm !== "boolean") return json({ error: "Укажите, нужно ли подтвердить состав коробов." }, 400);
     return save(shipment, input.revision, actor, input.cartons, input.confirm);

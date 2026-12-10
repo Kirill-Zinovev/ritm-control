@@ -120,6 +120,36 @@ test("при обновлении баркодов черновик сохран
   assert.deepEqual(shipments.map(({ cartonCount }: { cartonCount: number }) => cartonCount), [1, 1]);
 });
 
+test("менеджер удаляет подготовку WB из списка, сохраняя занятые ШК и соседние строки", async (t) => {
+  const { db, card, call, create } = await fixture(t);
+  // An existing office database can enable removal without a migration step.
+  db.sqlite.exec("drop table av2_wb_external_shipment_removals");
+  card("SKU-A", "0012345678901");
+  const draft = await create("SKU-A");
+  const neighbor = await create("SKU-A");
+  const mappedDraft = await create("SKU-A");
+  const cartons = [{ code: "BUSY-CODE", printCode: null, items: [{ sku: "SKU-A", qty: 10 }] }];
+  const route = (id: string) => `${path}/${id}`;
+  const remove = (shipment: WbExternalShipment, role: "manager" | "collector" = "manager") =>
+    call({ revision: shipment.revision }, `${route(shipment.id)}/remove`, role);
+  const mapped = await (await call({ revision: mappedDraft.revision, cartons, confirm: true }, route(mappedDraft.id))).json() as WbExternalShipment;
+  assert.equal(mapped.status, "mapped");
+  assert.equal((await remove(draft, "collector")).status, 403);
+  assert.equal((await remove(mappedDraft)).status, 409);
+  assert.equal((await remove(draft)).status, 200);
+  assert.equal((await remove(draft)).status, 200);
+  assert.equal((await call(undefined, route(draft.id))).status, 404);
+  assert.equal((await call({ revision: draft.revision, cartons: [], confirm: false }, route(draft.id))).status, 404);
+  const duplicate = await call({ id: draft.id, store: 1, destination: draft.destination, lines: [{ sku: "SKU-A", qty: 10 }] });
+  assert.equal(duplicate.status, 409);
+  assert.equal((await remove(mapped)).status, 200);
+  const { shipments } = await (await call()).json() as { shipments: WbExternalShipmentSummary[] };
+  assert.deepEqual(shipments.map(({ id }) => id), [neighbor.id]);
+  assert.equal((await call({ revision: neighbor.revision, cartons, confirm: true }, route(neighbor.id))).status, 409);
+  assert.equal(db.sqlite.prepare("select count(*) n from av2_wb_external_shipments").get()!.n, 3);
+  assert.equal(db.sqlite.prepare("select removed_by actor from av2_wb_external_shipment_removals where shipment_id=?").get(draft.id)!.actor, "manager");
+});
+
 test("общие баркоды двух карточек или двух указанных обозначений товара требуют проверки", async (t) => {
   const { card, call, create } = await fixture(t);
   card("SKU-A", "0012345678901", "1", ["SKU-A", "ALIAS-A"]);

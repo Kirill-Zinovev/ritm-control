@@ -72,6 +72,9 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, show
   const [listing, setListing] = useState(true);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
+  const [toRemove, setToRemove] = useState<WbExternalShipmentSummary | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState("");
   const section = useRef<HTMLElement>(null);
   const keepDraft = useDraftNavigation();
   const active = creating || selected !== null;
@@ -127,6 +130,23 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, show
     setCreating(false);
   }
 
+  async function remove() {
+    if (!toRemove || removing) return;
+    setRemoving(true);
+    setRemoveError("");
+    try {
+      await request<{ id: string }>(`${path}/${encodeURIComponent(toRemove.id)}/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: toRemove.revision }),
+      });
+      setShipments((current) => current.filter(({ id }) => id !== toRemove.id));
+      setToRemove(null);
+      setError("");
+    } catch (cause) { setRemoveError(errorText(cause)); }
+    finally { setRemoving(false); }
+  }
+
   if (!active && !shipments.length && !error) {
     return showEmpty && !listing ? <Empty title="Пока нет отгрузок WB">
       Начните новую подготовку для внешних коробов или коробов из РИТМа.
@@ -134,8 +154,22 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, show
   }
   if (!isOzon && !active) return <section className="wb-external-dashboard" aria-label="Внешние короба WB">
     {error && <p className="field-error" role="alert">{error}</p>}
-    {shipments.length > 0 && <WbExternalOverview shipments={shipments} disabled={disabled || opening}
-      onOpen={(id, step) => void open(id, step)} />}
+    {shipments.length > 0 && <WbExternalOverview shipments={shipments} disabled={disabled || opening || listing}
+      onOpen={(id, step) => void open(id, step)} onRemove={(entry) => {
+        setRemoveError("");
+        setToRemove(entry);
+      }} />}
+    {toRemove && <Dialog title="Удалить подготовку WB?" busy={removing} onClose={() => setToRemove(null)}>
+      <div className="stack">
+        <p><strong>{toRemove.destination}</strong> · Магазин {toRemove.store} · {number(toRemove.unitCount)} шт.</p>
+        <p>Подготовка исчезнет из списка отгрузок WB.{toRemove.status === "mapped" && " Сохранённые ШК останутся закреплены за её коробами."}</p>
+        {removeError && <p className="field-error" role="alert">{removeError}</p>}
+        <div className="actions">
+          <Button disabled={removing} onClick={() => setToRemove(null)}>Назад</Button>
+          <Button danger disabled={removing} onClick={() => void remove()}>Удалить подготовку</Button>
+        </div>
+      </div>
+    </Dialog>}
   </section>;
   return (
     <section className="wb-external" aria-label={`Внешние короба ${name}`} ref={section} tabIndex={-1}>
@@ -178,10 +212,11 @@ export function ExternalShipments({ market, startNew, refreshKey, disabled, show
   );
 }
 
-function WbExternalOverview({ shipments, disabled, onOpen }: {
+function WbExternalOverview({ shipments, disabled, onOpen, onRemove }: {
   shipments: WbExternalShipmentSummary[];
   disabled: boolean;
   onOpen: (id: string, step: ExternalStep) => void;
+  onRemove: (entry: WbExternalShipmentSummary) => void;
 }) {
   const boxes = shipments.reduce((total, shipment) => total + shipment.cartonCount, 0);
   const units = shipments.reduce((total, shipment) => total + shipment.unitCount, 0);
@@ -233,6 +268,9 @@ function WbExternalOverview({ shipments, disabled, onOpen }: {
               <div className="ozon-actions ozon-cargo-download">
                 <Button disabled={disabled} onClick={() => onOpen(entry.id, "cartons")}>
                   {mapped ? "Открыть состав коробов" : "Привязать короба"}<ChevronRight size={17} aria-hidden="true" />
+                </Button>
+                <Button disabled={disabled} onClick={() => onRemove(entry)}>
+                  <Trash2 size={16} aria-hidden="true" />Удалить подготовку
                 </Button>
               </div>
             </td>
