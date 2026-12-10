@@ -23,7 +23,7 @@ const validUid = value => typeof value === 'string' && value.length > 0 && value
 const validDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value;
 
-function prepareStock({ shipmentName, market, source, target, destination, geometryOnly }) {
+function prepareStock({ shipmentName, market, source, target, destination, geometryOnly, catalogBackfill }) {
   const sourceBatch = stockBatch.exec(source.supplyId);
   const targetBatch = stockBatch.exec(target.supplyId);
   const prefix = stockTitles[destination] + ' · Заявка №';
@@ -38,7 +38,7 @@ function prepareStock({ shipmentName, market, source, target, destination, geome
   const createdAt = target.list?.createdAt ?? null;
   const sortOrder = target.list?.sortOrder ?? null;
   if (market !== 'OZON' || !Object.hasOwn(stockTitles, destination) || (!batch && !baseline) ||
-      !validUid(source.rowId) || !validUid(uid) || target.row.id !== (geometryOnly ? source.rowId : uid) ||
+      !validUid(source.rowId) || !validUid(uid) || target.row.id !== (geometryOnly || catalogBackfill ? source.rowId : uid) ||
       target.row.rawUid !== uid ||
       (createdAt !== null && (!batch || !validDate(createdAt))) ||
       (sortOrder !== null && !Number.isSafeInteger(sortOrder))) {
@@ -69,7 +69,7 @@ function routeGeometry(source, row) {
 
 function prepare(intent) {
   const { operationId, shipmentName, market, source, target, kind = 'supply', reviewedPlan,
-    geometryOnly = false, updateSheets = false } = intent || {};
+    geometryOnly = false, updateSheets = false, catalogBackfill = false } = intent || {};
   const row = target?.row;
   const sameList = source?.supplyId === target?.supplyId;
   const reviewed = positiveInt(reviewedPlan) && reviewedPlan === row?.plan;
@@ -78,9 +78,10 @@ function prepare(intent) {
   if (!row || !uuid.test(operationId || '') || typeof shipmentName !== 'string' || !titleKey(shipmentName) ||
       !['OZON', 'WB'].includes(market) || !['supply', 'stock'].includes(kind) ||
       typeof geometryOnly !== 'boolean' || (geometryOnly && ((!updateStock && !updateSupplyGeometry) || reviewedPlan !== undefined)) ||
+      typeof catalogBackfill !== 'boolean' || (catalogBackfill && (!updateStock || geometryOnly || reviewedPlan !== undefined)) ||
       typeof updateSheets !== 'boolean' || (updateSheets && (!geometryOnly || !updateStock || !positiveInt(row.sheetsInProduct))) ||
       !departments.has(source?.department) || !departments.has(target?.department) ||
-      (source.department === target.department) !== sameList || (sameList && !reviewed && !geometryOnly) ||
+      (source.department === target.department) !== sameList || (sameList && !reviewed && !geometryOnly && !catalogBackfill) ||
       !supplyId.test(source.supplyId || '') || !supplyId.test(target.supplyId || '') ||
       !source.rowId || source.rowId.length > 240 || typeof source.machine !== 'string' ||
       typeof source.extension !== 'string' || !Number.isSafeInteger(source.expectedRevision) || source.expectedRevision < 0 ||
@@ -96,6 +97,11 @@ function prepare(intent) {
   }
   const stock = kind === 'stock' ? prepareStock(intent) : null;
   const geometry = geometryOnly ? routeGeometry(source, row) : null;
+  if (catalogBackfill && (!stockStore(row.store) || row.article !== source.article || row.machine !== source.machine ||
+      row.extension !== source.extension || row.catalogMissing === true ||
+      (row.catalogMarket !== undefined && row.catalogMarket !== 'WB'))) {
+    throw new Error('Для обновления карточки должны совпасть артикул, станок, расширение и план.');
+  }
   const xerox = !geometry && target.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim());
   if (xerox && (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
     throw new Error('Для задания Xerox нужны подтверждённые листы на изделие и кратность.');
@@ -115,9 +121,10 @@ function prepare(intent) {
     ...(stock ? [kind, stock.destination, stock.createdAt, stock.sortOrder] : []),
     ...(reviewed ? [reviewedPlan] : []),
     ...(geometry ? [stock ? (updateSheets ? 'stock-measurements-v1' : 'stock-geometry-v1') : 'supply-geometry-v1', geometry] : []),
+    ...(catalogBackfill ? ['stock-card-v1'] : []),
   ])).digest('hex');
   return { operationId, shipmentName, market, source, target, normalized, fingerprint, stock, sameList, updateStock,
-    geometry, writeSheets:!stock || updateSheets };
+    geometry, catalogBackfill, writeSheets:!stock || updateSheets };
 }
 
 function referencesRow(value, rowId) {
@@ -415,7 +422,7 @@ function fitsPhysicalSheets(row, sheets) {
 }
 
 function checkQueue(db, change) {
-  const { shipmentName, market, source, target, normalized, stock, sameList, geometry, writeSheets } = change;
+  const { shipmentName, market, source, target, normalized, stock, sameList, geometry, catalogBackfill, writeSheets } = change;
   const findSupply = db.prepare('SELECT * FROM printing_supplies WHERE id=?');
   const from = findSupply.get(source.supplyId);
   const to = findSupply.get(target.supplyId);
@@ -446,6 +453,8 @@ function checkQueue(db, change) {
   if (hasProductionWork(db,source,old,row)) {
     return { status:'source-work-exists' };
   }
+  if (catalogBackfill && (row.catalogMissing !== true ||
+      (row.catalogStore && row.catalogStore !== normalized.catalogStore))) return { status:'source-changed' };
   if (geometry) {
     const sheets = writeSheets ? geometry.sheetsInProduct : row.sheetsInProduct;
     if (stockStore(row.catalogStore) !== geometry.store || observedStore(row) !== geometry.store ||
@@ -480,7 +489,7 @@ function checkQueue(db, change) {
 export function applyPrintingRoute({ dbFile, intent }) {
   const change = prepare(intent);
   const { operationId, fingerprint, source, target, normalized, stock, updateStock, shipmentName, market,
-    geometry, writeSheets } = change;
+    geometry, catalogBackfill, writeSheets } = change;
   return routeTransaction(dbFile,false,db => {
     const prior = routeOutcome(db,change);
     if (prior) return prior;
@@ -519,6 +528,17 @@ export function applyPrintingRoute({ dbFile, intent }) {
         ...(nextFingerprint && { fingerprint:nextFingerprint }) });
       updated = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1 ${sourceWhere}`)
         .run(payload,...sourceArgs);
+    } else if (catalogBackfill) {
+      const { catalogMissing: _missing, ...existing } = checked.row;
+      const { catalogStore, catalogMarket, name, photo, size, areaPerPiece, sheetsInProduct, multiplicity } = normalized;
+      const next = { ...existing, catalogStore, ...(catalogMarket && { catalogMarket }),
+        name: name || existing.name, photo: photo || existing.photo, size: size || existing.size,
+        areaPerPiece: areaPerPiece ?? existing.areaPerPiece, sheetsInProduct: sheetsInProduct ?? existing.sheetsInProduct,
+        multiplicity: multiplicity ?? existing.multiplicity };
+      if (source.department === 'box') next.fingerprint = createHash('sha256')
+        .update(JSON.stringify(['stock-card-v1', existing.fingerprint, next.areaPerPiece, next.sheetsInProduct, next.multiplicity])).digest('hex');
+      updated = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1 ${sourceWhere}`)
+        .run(JSON.stringify(next),...sourceArgs);
     } else {
       const priority = stock && normalized.urgent === undefined && typeof checked.row.urgent === 'boolean'
         ? { urgent: checked.row.urgent } : {};

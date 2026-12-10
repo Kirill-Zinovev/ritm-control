@@ -2228,6 +2228,27 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
   assert.equal((await rollSummary()).status,'completed','archived rows do not prevent active stock work from completing');
 });
 
+test('both printing queues hide an empty urgent stock list until it has an active job', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const addList=h.sql.prepare(`INSERT INTO printing_supplies
+    (id,name,department,status,sort_order,market,kind,stock_destination)
+    VALUES (?,'Срочные 2 этаж',?,'open',2,'OZON','stock','urgent')`);
+  const addPosition=h.sql.prepare(`INSERT INTO printing_positions
+    (supply_id,row_id,sort_order,payload,plan,printed,cut) VALUES (?,'urgent-job',0,?,24,0,0)`);
+  for (const department of ['roll','box']) {
+    const id=`fixture-empty-urgent-${department}:1`;
+    addList.run(id,department);
+    const {cookie}=await h.login(department);
+    const read=async()=> (await h.call(list+department,null,use(cookie))).value.supplies.find(group=>group.id===id);
+    assert.equal(await read(),undefined);
+    addPosition.run(id,JSON.stringify({id:'urgent-job',article:'SKU',plan:24,printed:0,cut:0}));
+    assert.equal((await read()).count,1);
+    h.sql.prepare('UPDATE printing_positions SET stock_archived=1 WHERE supply_id=?').run(id);
+    assert.equal(await read(),undefined);
+  }
+});
+
 test('Box and Roll receive urgent stock rows, retain regular rows, and refresh priority without rewriting work', async t=>{
   const folder=mkdtempSync(path.join(tmpdir(),'ritm-stock-priority-'));
   const dbFile=path.join(folder,'printing.sqlite');

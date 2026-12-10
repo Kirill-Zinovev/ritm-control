@@ -190,6 +190,31 @@ function stockFixture(t, { baseline = false, legacyUid = false } = {}) {
     destination:'warehouse', source:stockSource, target:stockTarget } };
 }
 
+test('links a manual stock row to its confirmed card in place and preserves its route, work and urgency', t => {
+  const { dbFile, sourceRow, intent } = stockFixture(t, { baseline:true, legacyUid:true });
+  const { source } = intent;
+  const original = { ...sourceRow, urgent:true, layout:'available', layoutCheckPending:true, catalogMissing:true };
+  open(dbFile, db => db.prepare('UPDATE printing_positions SET payload=?').run(JSON.stringify(original)));
+  const row = { id:source.rowId, rawUid:source.rawUid, article, plan:source.plan, machine:source.machine,
+    extension:source.extension, store:'2', catalogMarket:'WB', name:'Изделие WB', size:'100 × 40',
+    photo:'https://basket-01.wbbasket.ru/vol1/part10/10001/images/big/1.webp',
+    sheetsInProduct:1, multiplicity:10, plannedArea:source.plan*0.4 };
+  const request = { ...intent, catalogBackfill:true, target:{ supplyId:source.supplyId, department:'roll', row } };
+  assert.throws(() => applyPrintingRoute({ dbFile, intent:{ ...request, target:{ ...request.target,
+    row:{ ...row, extension:'CP' } } } }), /должны совпасть/);
+  open(dbFile, db => db.exec('UPDATE printing_positions SET printed=1'));
+  assert.equal(applyPrintingRoute({ dbFile, intent:request }).status,'source-work-exists');
+  open(dbFile, db => db.exec('UPDATE printing_positions SET printed=0'));
+  assert.deepEqual(applyPrintingRoute({ dbFile, intent:request }),
+    { operationId:request.operationId, status:'applied', targetRowId:source.rowId });
+  assert.equal(applyPrintingRoute({ dbFile, intent:request }).status,'already-applied');
+  const saved = open(dbFile, db => db.prepare('SELECT * FROM printing_positions').get());
+  const { catalogMissing: _missing, ...previous } = original;
+  assert.deepEqual(JSON.parse(saved.payload),{ ...previous, catalogStore:'2', catalogMarket:'WB', name:row.name, photo:row.photo,
+    size:row.size, areaPerPiece:0.4, sheetsInProduct:1, multiplicity:10 });
+  assert.deepEqual([saved.row_id,saved.plan,saved.printed,saved.cut,saved.revision],[source.rowId,16,0,0,1]);
+});
+
 test('uses the original row ID for a reviewed stock format change within one list',t => {
   const { dbFile,intent:request } = stockFixture(t, { baseline:true, legacyUid:true });
   const { source:fromStock } = request;

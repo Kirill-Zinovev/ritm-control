@@ -55,7 +55,8 @@ export async function searchPrintingPositions(db, department, excludedId, input,
       json_extract(p.payload,'$.article') AS article,json_extract(p.payload,'$.name') AS name,
       ${storedUrgency},
       json_type(p.payload,'$.catalogMissing')='true' AS catalogMissing,
-      json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,${layoutFields}
+      json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,
+      json_extract(p.payload,'$.catalogMarket') AS catalogMarket,${layoutFields}
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine
@@ -74,8 +75,9 @@ export async function searchPrintingPositions(db, department, excludedId, input,
   const missingByMarket = new Map();
   for (const hit of hits) {
     if (!hit.market || hit.extension) continue;
-    if (!missingByMarket.has(hit.market)) missingByMarket.set(hit.market,[]);
-    missingByMarket.get(hit.market).push(hit);
+    const market=hit.kind==='stock' && hit.catalogMarket==='WB' ? 'WB' : hit.market;
+    if (!missingByMarket.has(market)) missingByMarket.set(market,[]);
+    missingByMarket.get(market).push(hit);
   }
   const extensions = new Map();
   await Promise.all([...missingByMarket].map(async ([market, items]) => {
@@ -84,7 +86,7 @@ export async function searchPrintingPositions(db, department, excludedId, input,
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,extension,catalogMissing,kind,stock_destination,stock_created_at,stock_archived,stockUrgency,taken,machine,layout,layoutUrl,...position} = hit;
+      const {market,catalogStore,catalogMarket,extension,catalogMissing,kind,stock_destination,stock_created_at,stock_archived,stockUrgency,taken,machine,layout,layoutUrl,...position} = hit;
       const result = {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
         ...(kind==='stock' && {urgent:stockRowIsUrgent({urgent:unpackUrgency(stockUrgency)},stock_destination)}),
         ...(catalogMissing === 1 ? {catalogMissing:true} : {}),
@@ -131,7 +133,7 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
       if (supply.kind!=='stock') return [summarize(supply,positions)];
       const active=positions.filter(position=>!position.stockArchived)
         .map(position=>({...position,urgent:unpackUrgency(position.stockUrgency)}));
-      if (!active.length && (positions.length || supply.status==='completed')) return [];
+      if (!active.length && (supply.stock_destination==='urgent' || positions.length || supply.status==='completed')) return [];
       return [summarize(supply,active)];
     });
     return response({

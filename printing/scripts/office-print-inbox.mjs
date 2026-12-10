@@ -122,6 +122,7 @@ export function normalizedRow(source, supply, department) {
     extension: boundedText(source.extension, 100),
     ...(source.catalogMissing === true && { catalogMissing: true }),
     ...(supply.kind === 'stock' && source.urgent !== undefined && { urgent: source.urgent }),
+    ...(supply.kind === 'stock' && source.catalogMarket === 'WB' && { catalogMarket: 'WB' }),
     size: boundedText(source.size, 160),
     layout: layouts.has(source.layout) ? source.layout : 'unknown',
     layoutUrl: secureUrl(source.layoutUrl),

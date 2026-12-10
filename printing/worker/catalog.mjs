@@ -35,18 +35,28 @@ function validPhoto(value) {
 
 export async function decorateRows(db, group, rows) {
   if (!group.market || !rows.length) return rows;
-  const keys=[...new Set(rows.map(row=>skuKey(group.market,row.article)))];
-  const {results}=await db.prepare(`SELECT sku,sku_key,store,name,extension,photo,size FROM printing_catalog_cards
-    WHERE market=? AND sku_key IN (SELECT value FROM json_each(?))`).bind(group.market,JSON.stringify(keys)).all();
-  const index=new Map();
-  for (const row of results) {
-    if (!index.has(row.sku_key)) index.set(row.sku_key,[]);
-    index.get(row.sku_key).push(row);
+  const marketFor=row=>group.kind==='stock' && row.catalogMarket==='WB' ? 'WB' : group.market;
+  const keys=new Map();
+  for (const row of rows) {
+    const market=marketFor(row);
+    if (!keys.has(market)) keys.set(market,new Set());
+    keys.get(market).add(skuKey(market,row.article));
   }
+  const indexes=new Map(await Promise.all([...keys].map(async ([market,articles])=>{
+    const {results}=await db.prepare(`SELECT sku,sku_key,store,name,extension,photo,size FROM printing_catalog_cards
+      WHERE market=? AND sku_key IN (SELECT value FROM json_each(?))`).bind(market,JSON.stringify([...articles])).all();
+    const index=new Map();
+    for (const row of results) {
+      if (!index.has(row.sku_key)) index.set(row.sku_key,[]);
+      index.get(row.sku_key).push(row);
+    }
+    return [market,index];
+  })));
   const groupStore=shopFromSupply(group.name);
   return rows.map(row=>{
     const store=clean(row.catalogStore)||(group.name ? groupStore : shopFromSupply(row.supplyName));
-    const candidates=index.get(skuKey(group.market,row.article))??[];
+    const market=marketFor(row);
+    const candidates=indexes.get(market).get(skuKey(market,row.article))??[];
     const scoped=store ? candidates.filter(card=>card.store===store) : candidates;
     if (!store && new Set(scoped.map(card=>card.store)).size>1) return row;
     const exact=scoped.filter(card=>card.sku===sku(row.article));
