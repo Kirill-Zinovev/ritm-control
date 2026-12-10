@@ -1,17 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { showAmount } from './BatchWork.jsx';
 import { FboAllocationFields, FboDailyReconciliation, FboSavedAllocation, allocationTotals } from './FboDailyAllocation.jsx';
-import { maxSheets, parseSheetQuantity, requestSheets, sheetRetryText } from './fbs-fbo-api.mjs';
+import { fboMaterials, formatSheetArea, maxSheets, parseSheetQuantity, requestSheets, sheetRetryText } from './fbs-fbo-api.mjs';
 import './fbs-fbo-sheets.css';
 
 const workDate = new Intl.DateTimeFormat('sv-SE', {
   year:'numeric', month:'2-digit', day:'2-digit', timeZone:'Europe/Moscow',
 });
-const materials = [
-  {label:'Акрил', fields:['acrylicFbs','acrylicFbo']},
-  {label:'ПЭТ', fields:['petFbs','petFbo']},
-];
 const modes = ['FBS','FBO'];
+const materials = fboMaterials.map(material => ({
+  ...material, fields:['Fbs','Fbo'].map(mode => material.key + mode),
+}));
 const quantityFields = materials.flatMap(material => material.fields);
 
 async function readDay(date, signal) {
@@ -26,16 +25,24 @@ async function readDay(date, signal) {
 function DailySheetEntries({entries, employee}) {
   return <section className="fbs-sheet-journal" aria-labelledby="fbs-entries-title">
     <h2 id="fbs-entries-title">Записи за день</h2>
-    {entries.length ? <div className="fbs-sheet-table-frame">
-      <table className="fbs-sheet-table fbs-sheet-entries" aria-labelledby="fbs-entries-title">
-        <thead><tr><th scope="col">Сотрудник</th><th scope="col">FBS, листы</th><th scope="col">FBO, листы</th></tr></thead>
-        <tbody>{entries.map(entry => <tr key={entry.employeeId} data-selected={entry.employeeId === employee}>
-          <th scope="row">{entry.employee}</th>
-          <td>{showAmount(entry.acrylicFbs + entry.petFbs)}</td>
-          <td>{showAmount(entry.acrylicFbo + entry.petFbo)}</td>
-        </tr>)}</tbody>
-      </table>
-    </div> : <p className="quiet" role="status">За этот день записей пока нет.</p>}
+    {entries.length ? <>
+      <dl className="fbs-sheet-day-area" aria-label="Площадь FBS и FBO за день">
+        {materials.map(({key,label,fields}) => {
+          const sheets = entries.reduce((sum,entry) => sum + entry[fields[0]] + entry[fields[1]],0);
+          return <div key={key}><dt>{label}</dt><dd>{formatSheetArea(key, sheets)}</dd></div>;
+        })}
+      </dl>
+      <div className="fbs-sheet-table-frame">
+        <table className="fbs-sheet-table fbs-sheet-entries" aria-labelledby="fbs-entries-title">
+          <thead><tr><th scope="col">Сотрудник</th><th scope="col">FBS, листы</th><th scope="col">FBO, листы</th></tr></thead>
+          <tbody>{entries.map(entry => <tr key={entry.employeeId} data-selected={entry.employeeId === employee}>
+            <th scope="row">{entry.employee}</th>
+            <td>{showAmount(entry.acrylicFbs + entry.petFbs)}</td>
+            <td>{showAmount(entry.acrylicFbo + entry.petFbo)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </> : <p className="quiet" role="status">За этот день записей пока нет.</p>}
   </section>;
 }
 

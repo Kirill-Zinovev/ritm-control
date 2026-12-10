@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { showAmount } from './BatchWork.jsx';
-import { fboMaterials, maxSheets, parseSheetQuantity, requestSheets } from './fbs-fbo-api.mjs';
+import { fboMaterials, formatSheetArea, maxSheets, parseSheetQuantity, requestSheets } from './fbs-fbo-api.mjs';
 import './fbs-fbo-sheets.css';
 
 function verifiedPlan(data,supplyId) {
@@ -103,7 +103,8 @@ export function FboSupplyPlan({supplyId, canEdit, refreshVersion, onSessionExpir
             <h3>{label}</h3>
             <dl>
               <div><dt>План FBO</dt><dd>{planned == null ? '—' : showAmount(planned)}</dd></div>
-              <div><dt title="Факт из дневных записей FBO">Факт</dt><dd>{showAmount(actual)}</dd></div>
+              <div><dt title="Факт из дневных записей FBO">Факт</dt>
+                <dd>{showAmount(actual)} <span className="fbo-plan-area">· {formatSheetArea(key, actual)}</span></dd></div>
               <div><dt>{planned != null && actual > planned ? 'Перерасход' : 'Остаток'}</dt>
                 <dd><Balance planned={planned} actual={actual} compact/></dd></div>
             </dl>
@@ -126,7 +127,8 @@ export function FboSupplyPlan({supplyId, canEdit, refreshVersion, onSessionExpir
                 setDraft({...draft,[key]:event.target.value});
                 if (!conflict) setFeedback(null);
               }}/></td>
-            <td>{showAmount(data.actual[key])} лист.</td>
+            <td>{showAmount(data.actual[key])} лист.{' '}
+              <span className="fbo-plan-area">· {formatSheetArea(key, data.actual[key])}</span></td>
             <td><Balance planned={data.plan?.[key]} actual={data.actual[key]}/></td>
           </tr>)}</tbody>
         </table>

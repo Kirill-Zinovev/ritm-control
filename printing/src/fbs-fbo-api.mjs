@@ -3,6 +3,18 @@ const requestTimeout = 12_000;
 
 export const maxSheets = 1_000_000;
 export const fboMaterials = [{key:'acrylic',label:'Акрил'},{key:'pet',label:'ПЭТ'}];
+const squareMetersPerSheet = {acrylic:0.32,pet:0.56};
+const sheetAreaFormat = new Intl.NumberFormat('ru-RU', {
+  minimumFractionDigits:2,
+  maximumFractionDigits:2,
+});
+
+export function formatSheetArea(material, sheets) {
+  const factor = squareMetersPerSheet[material];
+  return Number.isFinite(factor) && Number.isSafeInteger(sheets) && sheets >= 0
+    ? `${sheetAreaFormat.format(sheets * factor)} м²`
+    : '—';
+}
 
 export const sheetRetryText = {
   POST:'Сохранение не подтверждено. Повторите запись с теми же значениями.',

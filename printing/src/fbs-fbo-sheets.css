@@ -74,6 +74,15 @@
 .fbs-delete-dialog .fbs-sheet-actions { margin-top: 20px; }
 .fbs-sheet-journal { margin-top: 20px; }
 .fbs-sheet-journal h2 { margin-bottom: 10px; }
+.fbs-sheet-day-area {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  margin: 0 0 10px;
+  font-variant-numeric: tabular-nums;
+}
+.fbs-sheet-day-area > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.fbs-sheet-day-area dd { margin: 0; font-weight: 650; }
 .fbs-sheet-entries tbody tr { background: var(--paper); }
 .fbs-sheet-entries tbody tr[data-selected="true"] { background: var(--hover-row); }
 
@@ -140,6 +149,7 @@
   font-weight: 650;
 }
 .fbo-plan-material :is(dt,dd) { overflow-wrap: anywhere; }
+.fbo-plan-area { color: var(--muted); font-size: .86em; }
 @container (max-width: 860px) {
   .fbo-supply-plan-heading { grid-template-columns: minmax(0, 1fr) max-content; }
   .fbo-supply-plan-heading > button { grid-column: 2; grid-row: 1; }
