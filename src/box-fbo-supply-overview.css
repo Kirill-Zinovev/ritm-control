@@ -54,6 +54,19 @@
 .fbo-supply-summary-content > section { margin: 0; }
 .fbo-supply-summary-content > p { margin: 8px 0 2px; }
 
+.box-fbs-export-form {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  margin: 4px 0;
+}
+.box-fbs-export-form[hidden] { display: none; }
+.box-fbs-export-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+.box-fbs-export-form input { width: 145px; max-width: 100%; }
+.box-fbs-export-form p { flex: 1 1 100%; color: var(--danger); margin: 0; }
+
 .fbo-supply-board { padding: 15px 16px 3px; }
 .fbo-supply-board-heading h3 { margin: 0; font-size: 20px; }
 .fbo-supply-board-heading p { margin: 4px 0 12px; font-size: 13px; }

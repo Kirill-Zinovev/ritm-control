@@ -57,7 +57,7 @@ function fboSupplyReport(value, entries, unavailable) {
   return { unallocated, supplies };
 }
 
-export async function readD1FbsFboSheets(bindings, from, to, fetcher) {
+export async function readD1FbsFboSheets(bindings, from, to, fetcher, { includeEmployee = false } = {}) {
   const span = (parseCalendarDay(to) - parseCalendarDay(from)) / 86_400_000;
   if (!Number.isInteger(span) || span < 0 || span >= 31) {
     throw new CloudError("printing_fbs_fbo_range_invalid", "Выберите период не длиннее 31 дня.", 400);
@@ -80,7 +80,8 @@ export async function readD1FbsFboSheets(bindings, from, to, fetcher) {
     let total = 0;
     const entries = value.entries.map(row => {
       if (!row || !Number.isFinite(parseCalendarDay(row.date)) || row.date < from || row.date > to ||
-          !hasText(row.employeeId, 160) || materialFields.some(field => !Number.isSafeInteger(row[field]) || row[field] < 0))
+          !hasText(row.employeeId, 160) || (includeEmployee && !hasText(row.employee, 160)) ||
+          materialFields.some(field => !Number.isSafeInteger(row[field]) || row[field] < 0))
         throw unavailable();
       const identity = JSON.stringify([row.date, row.employeeId]);
       if (seen.has(identity)) throw unavailable();
@@ -88,9 +89,12 @@ export async function readD1FbsFboSheets(bindings, from, to, fetcher) {
       const { date, acrylicFbs, acrylicFbo, petFbs, petFbo } = row;
       total += acrylicFbs + acrylicFbo + petFbs + petFbo;
       if (!Number.isSafeInteger(total)) throw unavailable();
-      return { date, acrylicFbs, acrylicFbo, petFbs, petFbo };
+      return {
+        date, acrylicFbs, acrylicFbo, petFbs, petFbo,
+        ...(includeEmployee && { employeeId: row.employeeId, employee: row.employee.trim() }),
+      };
     });
-    if (value.supplyReport === undefined) return { entries };
+    if (includeEmployee || value.supplyReport === undefined) return { entries };
     return { entries, supplyReport: fboSupplyReport(value.supplyReport, entries, unavailable) };
   } catch {
     throw unavailable();

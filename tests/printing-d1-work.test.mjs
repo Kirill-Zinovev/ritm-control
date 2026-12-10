@@ -104,6 +104,26 @@ test("FBS/FBO preserves legacy shipments without a marketplace and rejects malfo
   }
 });
 
+test("the FBS/FBO export returns the saved employee and counts for each worker-day", async () => {
+  const workerDay = { ...firstDay, employeeId: "employee-one", employee: "Артём" };
+  const range = { ...crossingWeek, export: "1" };
+  let outbound = 0;
+  const response = async () => {
+    outbound++;
+    return Response.json({ entries: [{ ...workerDay, revision: 1 }], supplyReport: { supplies: [] } });
+  };
+  assert.equal((await fbsApi(range, response, { signedIn: false })).status, 401);
+  assert.equal(outbound, 0);
+  const result = await fbsApi(range, response);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await result.json(), { entries: [workerDay] });
+  const missingEmployee = await fbsApi(range, async () => Response.json({
+    entries: [{ ...workerDay, employee: "" }],
+  }));
+  assert.equal(missingEmployee.status, 503);
+});
+
 test("FBS/FBO is scoped to the local workspace, signed-in accounts and real calendar dates", async () => {
   let outbound = 0;
   const fetcher = async () => { outbound++; return Response.json({ entries: [] }); };

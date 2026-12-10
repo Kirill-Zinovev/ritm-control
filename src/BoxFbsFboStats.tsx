@@ -2,6 +2,9 @@ import { useEffect, useId, useState } from "react";
 import { CaretDown, CaretRight } from "./icons";
 import { countWord } from "./machineWorkloadData";
 import { num, periodStart, type Period } from "./model";
+import { areaForSheets } from "./boxSheetArea";
+import { BoxSheetExcelDownload } from "./BoxSheetExcelDownload";
+import type { BoxSheetDateRange } from "./boxSheetExportData";
 import "./box-fbo-supply-overview.css";
 
 type SheetCounts = {
@@ -97,9 +100,6 @@ const printPieces = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 })
 
 const materialLabels = { acrylic: "Акрил", pet: "ПЭТ" } as const;
 const materials = ["acrylic", "pet"] as const;
-const squareMetersPerSheet: Materials = { acrylic: 0.32, pet: 0.56 };
-const areaForSheets = (sheets: number, material: keyof Materials) =>
-  sheets * squareMetersPerSheet[material];
 const sheetArea = (sheets: number, material: keyof Materials) =>
   `${num(areaForSheets(sheets, material), 2)} м²`;
 
@@ -119,9 +119,11 @@ function sumSheets(entries: SheetCounts[]) {
 export function BoxFbsFboSummary({
   entries,
   failed = false,
+  exportRange,
 }: {
   entries: SheetCounts[] | null;
   failed?: boolean;
+  exportRange?: BoxSheetDateRange;
 }) {
   const title = useId();
   const totals = sumSheets(entries ?? []);
@@ -134,6 +136,7 @@ export function BoxFbsFboSummary({
     <section className="box-fbs-sheets box-fbs-fbo" aria-labelledby={title}>
       <div className="box-fbs-heading">
         <h3 id={title}>Листы FBS/FBO</h3>
+        {exportRange && <BoxSheetExcelDownload key={`${exportRange.from}:${exportRange.to}`} initialRange={exportRange} />}
       </div>
       {failed && (
         <p role="status">
@@ -291,11 +294,12 @@ function SupplyRow({ supply }: { supply: SupplySheets }) {
   );
 }
 
-export function BoxFboSupplyOverview({ entries, supplyReport, period, failed = false }: {
+export function BoxFboSupplyOverview({ entries, supplyReport, period, failed = false, exportRange }: {
   entries: SheetCounts[];
   supplyReport: SupplyReport;
   period: Period;
   failed?: boolean;
+  exportRange?: BoxSheetDateRange;
 }) {
   const title = useId();
   const summaryId = useId();
@@ -317,7 +321,7 @@ export function BoxFboSupplyOverview({ entries, supplyReport, period, failed = f
           <CaretDown size={17} aria-hidden /> Сводка FBS/FBO
         </button>
         <div id={summaryId} className="fbo-supply-summary-content" hidden={!summaryExpanded}>
-          <BoxFbsFboSummary entries={entries} />
+          <BoxFbsFboSummary entries={entries} exportRange={exportRange} />
           <p>Без распределения — акрил {sheetCount(unallocated.acrylic)}, ПЭТ {sheetCount(unallocated.pet)}.</p>
         </div>
       </div>
@@ -354,14 +358,18 @@ export function BoxFbsFboStats({
   period: Period;
   refreshVersion: number;
 }) {
-  const report = useReport(periodStart(date, period), date, refreshVersion);
+  const from = periodStart(date, period);
+  const exportRange = { from, to: date };
+  const report = useReport(from, date, refreshVersion);
   if (report?.entries && report.supplyReport) {
-    return <BoxFboSupplyOverview entries={report.entries} supplyReport={report.supplyReport} period={period} failed={report.failed} />;
+    return <BoxFboSupplyOverview entries={report.entries} supplyReport={report.supplyReport} period={period}
+      failed={report.failed} exportRange={exportRange} />;
   }
   return (
     <BoxFbsFboSummary
       entries={report?.entries ?? null}
       failed={report?.failed}
+      exportRange={exportRange}
     />
   );
 }
