@@ -114,7 +114,6 @@ const NAV = [
   { id: "printing", label: "Печать", icon: Printer },
   { id: "production", label: "Производство", icon: ChartBar },
   { id: "machines", label: "Загрузка станков", icon: Factory },
-  { id: "stock", label: "Склад", icon: Cube },
   { id: "reserves", label: "Запасы", icon: Package },
   { id: "supplies", label: "Поставки", icon: Truck },
   { id: "arkady", label: "Аркадий", icon: Bot },
@@ -170,7 +169,7 @@ function writeStorage(key: string, value: unknown) {
 }
 function initialPage(): Page {
   const value = new URLSearchParams(location.search).get("page");
-  if (value === "printing-parameters") return value;
+  if (value === "printing-parameters" || value === "stock") return value;
   return NAV.some((n) => n.id === value) ? (value as Page) : "overview";
 }
 function accessiblePage(page: Page, role: string | null, localProduction: boolean): Page {
