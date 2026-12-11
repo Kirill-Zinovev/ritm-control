@@ -37,7 +37,7 @@ function cellValue(cell) {
   );
 }
 
-function workPositionId(order) {
+export function workPositionId(order) {
   const shipmentId = workShipmentId(order);
   const identity = order.rawUid
     ? `uid:${String(order.rawUid)}`
@@ -215,9 +215,11 @@ export function attachAssemblyPacking(printing, workLog, checkedAt) {
   }
 
   const orderPositions = new Map();
+  const duplicatePositions = new Set();
   for (const order of orders) {
     if (!["roll-printing", "box-printing"].includes(order.sourceId)) continue;
     const key = workPositionId(order);
+    if (orderPositions.has(key)) duplicatePositions.add(key);
     orderPositions.set(key, order);
     byPosition.set(key, { quantity: 0, records: 0, eventIds: [] });
   }
@@ -250,6 +252,30 @@ export function attachAssemblyPacking(printing, workLog, checkedAt) {
     if (candidates.length === 1 && !orderPositions.has(alias)) orderPositions.set(alias, candidates[0]);
   }
 
+  // Verified identity repairs are scoped to one shipment, article and store.
+  // An existing exact/historical identity always takes precedence.
+  const linkedPositions = new Map();
+  const targetCounts = new Map();
+  for (const link of Array.isArray(workLog.positionLinks) ? workLog.positionLinks : []) {
+    if (!link || typeof link.sourcePositionId !== "string" || typeof link.shipmentId !== "string" ||
+        typeof link.article !== "string" || typeof link.store !== "string" || !link.store ||
+        orderPositions.has(link.sourcePositionId) || duplicatePositions.has(link.targetPositionId)) continue;
+    const target = orderPositions.get(link.targetPositionId);
+    if (!target || workPositionId(target) !== link.targetPositionId || workShipmentId(target) !== link.shipmentId ||
+        target.article !== link.article || String(target.shop ?? "").trim().replace(/^магазин\s+/iu, "") !== link.store ||
+        !link.sourcePositionId.startsWith(`${link.shipmentId}|`) || !link.sourcePositionId.endsWith(`|${link.article}`)) continue;
+    const previous = linkedPositions.get(link.sourcePositionId);
+    linkedPositions.set(link.sourcePositionId, previous === undefined ? target : null);
+    targetCounts.set(link.targetPositionId, (targetCounts.get(link.targetPositionId) || 0) + 1);
+  }
+  for (const [source, target] of linkedPositions) {
+    if (!target) continue;
+    const targetId = workPositionId(target);
+    if (targetCounts.get(targetId) !== 1) continue;
+    orderPositions.set(source, target);
+    if (affectedPositions.has(source)) affectedPositions.add(targetId);
+  }
+
   let eventCount = 0;
   let sourceUpdatedAt = null;
   for (const event of workLog.events || []) {
@@ -261,7 +287,7 @@ export function attachAssemblyPacking(printing, workLog, checkedAt) {
     const order = orderPositions.get(event.positionId);
     if (!order || order.article !== event.article) {
       invalidRecords++;
-      if (order) affectedPositions.add(event.positionId);
+      if (order) affectedPositions.add(workPositionId(order));
       else affectedShipments.add(event.shipmentId);
       continue;
     }

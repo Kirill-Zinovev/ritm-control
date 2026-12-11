@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { localProductionBaseline, localProductionReport } from "../worker/cloud/localProductionReport.js";
+import { localAssemblyPackingLinksKey, localProductionBaseline, localProductionReport } from "../worker/cloud/localProductionReport.js";
 
 const checkedAt = "2026-12-01T10:00:00.000Z";
 const title = "OZON Москва";
@@ -41,6 +41,7 @@ test("Main retires exactly the imported shipment parts while retaining work and 
   const store = {
     now: () => Date.parse(checkedAt),
     localProductionScope: async () => ({ operations, meta: () => null }),
+    readMeta: async () => null,
     snapshot: async key => {
       assert.equal(key, "printing");
       return { value: saved, at: Date.parse(checkedAt) };
@@ -98,4 +99,53 @@ test("parallel reports share immutable Assembly work and pick up a committed can
   assert.equal(corrected.supplies[0].packed, 0);
   await read();
   assert.equal(eventReads, 2);
+});
+
+test("verified packing links count old Assembly identities once and preserve cancellations", async () => {
+  const target = { ...order(box, "restored", shipmentId), shop: "Магазин 1" };
+  const unrelated = { ...order(box, "second-shop", shipmentId), shop: "2" };
+  const sourcePositionId = `${shipmentId}|uid:original|${article}`;
+  const targetPositionId = `${shipmentId}|box:${box.sheetId}|uid:restored|${article}`;
+  const link = { shipmentId, article, store: "1", sourcePositionId, targetPositionId };
+  const work = { kind: "work", id: "legacy-pack", eventId: "legacy-pack", shipmentId,
+    positionId: sourcePositionId, sku: article, qty: 7, operation: "packing", createdAt: checkedAt };
+  const current = { ...work, id: "new-pack", eventId: "new-pack", qty: 5, positionId: targetPositionId };
+  const value = { sheets: [box], supplies: [target, unrelated], _assemblyStages: { checkedAt, packing: { events: [{
+    ...work, quantity: work.qty, article,
+  }] } } };
+  const ledger = [work, current];
+  const db = { prepare: sql => sql.includes("AS tail")
+    ? { first: async () => ({ count: ledger.length, tail: ledger.at(-1)?.id }) }
+    : { all: async () => ({ results: ledger.map(payload => ({ payload: JSON.stringify(payload) })) }) } };
+  const store = { db, now: () => Date.parse(checkedAt),
+    localProductionScope: async () => ({ operations: new Map(), meta: () => null }),
+    snapshot: async () => ({ value, at: Date.parse(checkedAt) }),
+    readMeta: async key => {
+      assert.equal(key, localAssemblyPackingLinksKey);
+      return [link];
+    },
+  };
+  const bindings = { DB: db };
+  const baseline = await localProductionBaseline(bindings, store);
+  const report = links => localProductionReport(bindings, store, { ...baseline, packingPositionLinks: links }, { includeArea: false });
+
+  const before = await report([]);
+  assert.equal(before.supplies[0].packed, null);
+  assert.equal(before.supplies[0].packedConfirmed, 5);
+  assert.equal(before.packing.invalidRecords, 1);
+
+  const repaired = await report(baseline.packingPositionLinks);
+  assert.deepEqual(repaired.supplies.map(item => item.packed), [12, 0]);
+  assert.deepEqual(repaired.supplies[0].packingEventIds, ["legacy-pack", "new-pack"]);
+  assert.equal(repaired.packing.invalidRecords, 0);
+
+  for (const invalidLinks of [[{ ...link, store: "2" }], [link, { ...link, sourcePositionId: `${shipmentId}|uid:competing|${article}` }]]) {
+    assert.equal((await report(invalidLinks)).supplies[0].packed, null);
+  }
+
+  ledger.push({ kind: "cancel", id: "cancel-legacy", eventId: work.eventId });
+  const corrected = await report([link]);
+  assert.deepEqual(corrected.supplies.map(item => item.packed), [5, 0]);
+  assert.deepEqual(corrected.supplies[0].packingEventIds, ["new-pack"]);
+  assert.equal(value._assemblyStages.packing.events[0].positionId, sourcePositionId);
 });

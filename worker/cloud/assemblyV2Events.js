@@ -250,7 +250,7 @@ export function overlayAssemblyV2(snapshot, events) {
     },
   };
 }
-export function overlayPrintingV2(printing, events) {
+export function overlayPrintingV2(printing, events, { packingPositionLinks } = {}) {
   const warehouseIds = new Set(events.filter(e => e.kind === "warehouse-work").map(e => e.eventId));
   events = events.filter(e => e.kind !== "warehouse-work" && !(e.kind === "cancel" && warehouseIds.has(e.eventId)));
   const stages = printing._assemblyStages;
@@ -282,7 +282,7 @@ export function overlayPrintingV2(printing, events) {
         merged.set(e.eventId, normalizedV2Work(e));
     results[operation] = attachAssemblyPacking(
       printing,
-      { events: [...merged.values()], invalid: base.invalid },
+      { events: [...merged.values()], invalid: base.invalid, positionLinks: operation === "packing" ? packingPositionLinks : undefined },
       stages.checkedAt,
     );
   }

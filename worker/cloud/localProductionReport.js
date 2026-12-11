@@ -4,6 +4,8 @@ import { recoverLocalPrintingArea } from "./localPrintingArea.js";
 import { localProductionSource, withImportedProduction } from "./localProduction.js";
 import { localStockPlanRevision, readLocalStockPlans } from "./localStocks.js";
 
+export const localAssemblyPackingLinksKey = "localAssemblyPackingLinks";
+
 const partKey = (sourceId, documentId, sheetId) => JSON.stringify([sourceId, documentId, sheetId]);
 const reportRevision = (supply, stock, assembly, printing) =>
   `local:${supply || 0}:${stock ?? "unavailable"}:${assembly}:${printing ?? "unavailable"}`;
@@ -48,9 +50,10 @@ export async function readLocalProductionReportRevision(bindings, store) {
 }
 
 export async function localProductionBaseline(bindings, store) {
-  const [{ snapshot, scope, retirements, savedRevision }, previous] = await Promise.all([
+  const [{ snapshot, scope, retirements, savedRevision }, previous, packingPositionLinks] = await Promise.all([
     localProductionSource(store),
     store.snapshot("printing"),
+    store.readMeta(localAssemblyPackingLinksKey),
   ]);
   const saved = withImportedProduction(previous?.value || {}, bindings.RITM_LOCAL_STOCK_SEED);
   const current = snapshot.value;
@@ -64,6 +67,7 @@ export async function localProductionBaseline(bindings, store) {
     savedRevision,
     historicalCount: historicalSupplies.length,
     hasAssemblyArchive: Boolean(saved._assemblyStages),
+    packingPositionLinks,
     retiredHistory,
     value: {
       ...saved,
@@ -109,17 +113,18 @@ export async function localProductionReport(bindings, store, baseline, { fetcher
       production.staleReason = "Данные печати изменились во время сверки. Обновляем отчёт.";
     }
   }
+  const packing = { packingPositionLinks: baseline.packingPositionLinks };
   if (baseline.hasAssemblyArchive) {
-    if (!baseline.retiredHistory.length) return overlayPrintingV2(production, assemblyEvents);
+    if (!baseline.retiredHistory.length) return overlayPrintingV2(production, assemblyEvents, packing);
     // Historical Assembly work still needs its original position identities.
     const report = overlayPrintingV2({
       ...production, supplies: [...production.supplies, ...baseline.retiredHistory],
-    }, assemblyEvents);
+    }, assemblyEvents, packing);
     return { ...report, supplies: report.supplies.slice(0, production.supplies.length) };
   }
 
   // Only new local positions have a known empty journal baseline.
   const local = overlayPrintingV2({ ...production, supplies: production.supplies.slice(baseline.historicalCount),
-    _assemblyStages: { checkedAt: baseline.value.snapshotAt } }, assemblyEvents);
+    _assemblyStages: { checkedAt: baseline.value.snapshotAt } }, assemblyEvents, packing);
   return { ...local, supplies: [...production.supplies.slice(0, baseline.historicalCount), ...local.supplies] };
 }
