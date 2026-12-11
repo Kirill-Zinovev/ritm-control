@@ -248,8 +248,10 @@
 .wb-pair summary { display: grid; grid-template-columns: minmax(74px, .6fr) minmax(110px, 1.5fr) auto;
   gap: 12px; padding: 11px 14px; align-items: center; }
 .wb-pair summary strong { color: #174bc8; }
-.wb-pair summary span { overflow-wrap: anywhere; }
-.wb-pair summary span:last-child { justify-self: end; white-space: nowrap; }
+.wb-pair-carton { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.wb-pair-page { flex: 0 0 2ch; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.wb-pair summary > span { overflow-wrap: anywhere; }
+.wb-pair summary > span:last-child { justify-self: end; white-space: nowrap; }
 .wb-pair[open] summary { background: var(--canvas); }
 .wb-pair ul { list-style: none; padding: 0 14px; margin: 0; }
 .wb-pair li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; }

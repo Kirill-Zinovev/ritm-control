@@ -51,11 +51,14 @@ export async function wbLabelsPdf(group: OzonGroup) {
 }
 
 export async function downloadWbLabels(group: OzonGroup) {
-  const bytes = await wbLabelsPdf(group);
+  downloadWbPdf(await wbLabelsPdf(group), `WB — Этикетки коробов — ${group.dispatch.label}.pdf`);
+}
+
+export function downloadWbPdf(bytes: Uint8Array, filename: string) {
   const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = `WB — Этикетки коробов — ${group.dispatch.label}.pdf`;
+  link.download = filename;
   document.body.append(link);
   link.click();
   link.remove();

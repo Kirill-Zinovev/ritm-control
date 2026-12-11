@@ -38,6 +38,14 @@ export function wbCodesForBoxes(entries: WbCartonCode[], labels: OzonLabels | nu
   });
 }
 
+export function wbCartonPairs(group: OzonGroup, preview?: readonly WbCartonCode[]) {
+  return group.boxes.map((box, index) => ({
+    box,
+    page: index + 1,
+    code: preview ? preview[index]?.code : group.labels?.codes[index],
+  }));
+}
+
 export function wbProductBarcodes(group: OzonGroup) {
   return shipmentProductBarcodes(group.products ?? group.labels?.products ?? []);
 }
