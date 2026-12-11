@@ -343,11 +343,16 @@
     color: var(--supply-stage-accent);
   }
   & a.live-supply-source-pill:hover {
-    background: color-mix(in srgb, var(--supply-stage-accent) 23%, var(--surface-muted));
+    background: color-mix(in srgb, var(--supply-stage-accent) 18%, var(--surface-muted));
   }
 }
 
-:root[data-ritm-theme^="dark"] .live-supply-meter { background: var(--surface-hover); }
+:root[data-ritm-theme^="dark"] .live-supply-meter {
+  background: var(--surface-hover);
+
+  &.tone-blue > span { background: #5796ff; }
+  &.tone-violet > span { background: #a587f1; }
+}
 
 :root[data-ritm-theme^="dark"] .assembly-analytics {
   --assembly-blue: var(--palette-link);
