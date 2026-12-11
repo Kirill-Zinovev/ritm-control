@@ -7,5 +7,13 @@ export default defineConfig({
     outDir: "dist/client",
     sourcemap: false,
     chunkSizeWarningLimit: 950,
+    rollupOptions: {
+      output: {
+        // The office launcher accepts .js files as client assets. PDF.js still loads this worker as a module.
+        assetFileNames: ({ names }) => names.includes("pdf.worker.min.mjs")
+          ? "assets/[name]-[hash].js"
+          : "assets/[name]-[hash][extname]",
+      },
+    },
   },
 });
