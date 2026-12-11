@@ -65,6 +65,8 @@ async function fixture(t,{cache=true,fetchSource,role="manager",department="box"
       .run(market,store,sku,JSON.stringify({aliases,photoUrl}));
     card("OZON","2","MATCH(OZ)",["MATCH"],source);
     card("OZON","1","MATCH(OZ)",["MATCH"],other);
+    card("OZON","1","GI0001.A0018(OZ)",[],source);
+    card("WB","1","GI0001.A0018",[],other);
     card("WB","2","WB_ONLY",[],other);
     card("OZON","1","OTHER_STORE",[],other);
     card("OZON","2","CORRECTED(OZ)",["CORRECTED"],"");
@@ -123,6 +125,24 @@ test("stock history uses the saved catalog scope and signs only matching photos"
   assert.deepEqual(result.entries.map(row => row.photoUrl), ["", ""]);
   const photoRequest = new Request(new URL(result.active[0].photoUrl, request.url), { headers: request.headers });
   assert.deepEqual(Buffer.from(await (await media.image("main", photoRequest)).arrayBuffer()), png);
+});
+
+test("stock photos match Ozon cards whose only catalog key includes (OZ)", async t => {
+  const { media } = await fixture(t);
+  const request = new Request("https://zzz:8671/api/stocks/history", {
+    headers: { cookie: "__Host-ritm_owner_session=fixture-only" },
+  });
+  const active = [
+    { article: "GI0001.A0018", catalogStore: "1" },
+    { article: "GI0001.A0018", catalogStore: "1", catalogMarket: "OZON" },
+    { article: "GI0001.A0018 (OZ)", catalogStore: "1" },
+    { article: "GI0001.A0018", catalogStore: "2" },
+    { article: "GI0001.A0018", catalogStore: "1", catalogMarket: "WB" },
+  ];
+  const result = await (await media.decorate("main", request, Response.json({active}))).json();
+  for (const row of result.active.slice(0, 3)) assert.match(row.photoUrl, new RegExp(`/images/${hash(source)}/`));
+  assert.equal(result.active[3].photoUrl, "");
+  assert.match(result.active[4].photoUrl, new RegExp(`/images/${hash(other)}/`));
 });
 
 test("the local printing workspace hides links to imported sheet rows",async t => {

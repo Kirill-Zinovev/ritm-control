@@ -362,10 +362,16 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
         if (!Array.isArray(value?.[field])) continue;
         for (const row of value[field]) {
           if (typeof row?.article !== "string") continue;
-          const sku = normalizeSku(row.article).replace(/\(OZ\)$/u, "").trim();
+          const sku = normalizeSku(row.article).replace(/\s+\(OZ\)$/u, "(OZ)");
+          const baseSku = sku.replace(/\(OZ\)$/u, "");
+          const ozonSku = baseSku + "(OZ)";
           const store = String(row.catalogStore ?? "");
-          const market = row.catalogMarket || (indexed.has(catalogKey("OZON","",sku)) ? "OZON" : "WB");
-          const item = indexed.get(catalogKey(market,store,sku));
+          const hasOzonCard = sku !== baseSku || indexed.has(catalogKey("OZON","",baseSku)) ||
+            indexed.has(catalogKey("OZON","",ozonSku));
+          const market = row.catalogMarket || (hasOzonCard ? "OZON" : "WB");
+          const exact = indexed.get(catalogKey(market,store,sku));
+          const alternate = sku === baseSku ? ozonSku : baseSku;
+          const item = exact === undefined && market === "OZON" ? indexed.get(catalogKey(market,store,alternate)) : exact;
           row.photoUrl = item && session ? signedPhotoUrl(app,session,item) : "";
         }
       }
