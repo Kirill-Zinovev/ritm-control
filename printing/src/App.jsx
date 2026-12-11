@@ -1048,7 +1048,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
                       <button type="button" disabled={busy || !editable} aria-pressed={showBoxWork}
                         onClick={() => chooseBoxMode('work')}>Печать и порезка<QueueCount count={boxCounts?.work}/></button>
                       {canCorrect && <button type="button" disabled={busy} aria-pressed={boxCorrections}
-                        onClick={() => chooseBoxMode('correct')}>Исправления<QueueCount count={boxCounts?.correct}/></button>}
+                        onClick={() => chooseBoxMode('correct')}>Завершено<QueueCount count={boxCounts?.correct}/></button>}
                     </div>
                     {showBoxWork && <div className="segments box-queue-tabs" role="group" aria-label="Массовая операция">
                       {['print','cut'].map(operation => <button type="button" key={operation} disabled={busy}
