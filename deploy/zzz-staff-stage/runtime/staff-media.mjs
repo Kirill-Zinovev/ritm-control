@@ -218,6 +218,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   }
   const sign = (app, session, item) => createHmac("sha256",key)
     .update(JSON.stringify(["staff-photo-v1",app,session,item.namespace,item.id])).digest("hex");
+  const signedPhotoUrl = (app, session, item) =>
+    "/api/staff-media/" + item.namespace + "/" + item.id + "/" + sign(app,session,item);
   async function imageRole(app,req) {
     const endpoint = {main:"/api/runtime",assembly:"/api/access",printing:"/api/printing-access"}[app];
     if (!endpoint || !req.headers.get("cookie")) return null;
@@ -338,9 +340,14 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       return Response.json({ ...info, officePhotoLinks:true },{ status:response.status,headers });
     }
     const isCatalog = app === "assembly" && req.method === "GET" && ["/api/catalog","/api/catalog/entry"].includes(url.pathname);
-    if (!response.ok || !(isCatalog || rewriteable(app,url,req.method)) ||
+    const isStockHistory = app === "main" && req.method === "GET" && url.pathname === "/api/stocks/history";
+    if (!response.ok || !(isCatalog || isStockHistory || rewriteable(app,url,req.method)) ||
         !response.headers.get("content-type")?.includes("application/json")) return response;
-    refresh();
+    try { refresh(); }
+    catch (error) {
+      if (isStockHistory) return response;
+      throw error;
+    }
     const value = await response.json();
     const headers = new Headers(response.headers);
     for (const name of ["content-length","content-encoding","etag"]) headers.delete(name);
@@ -349,9 +356,23 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       else catalogThumbnail(value?.entry ?? value);
       return Response.json(value,{status:response.status,headers});
     }
+    const session = sessionKey(app,req);
+    if (isStockHistory) {
+      for (const field of ["active","ready","checking","completed","entries"]) {
+        if (!Array.isArray(value?.[field])) continue;
+        for (const row of value[field]) {
+          if (typeof row?.article !== "string") continue;
+          const sku = normalizeSku(row.article).replace(/\(OZ\)$/u, "").trim();
+          const store = String(row.catalogStore ?? "");
+          const market = row.catalogMarket || (indexed.has(catalogKey("OZON","",sku)) ? "OZON" : "WB");
+          const item = indexed.get(catalogKey(market,store,sku));
+          row.photoUrl = item && session ? signedPhotoUrl(app,session,item) : "";
+        }
+      }
+      return Response.json(value,{status:response.status,headers});
+    }
     const printingRows = app === "printing" && url.pathname === "/api/printing-workspace" && Array.isArray(value?.rows) ? value.rows : [];
     for (const row of printingRows) delete row.url;
-    const session = sessionKey(app,req);
     const identifier = url.searchParams.get("supply");
     const supply = app === "printing" && identifier
       ? printDb.prepare("SELECT market,name,kind,department FROM printing_supplies WHERE id=?").get(identifier) : null;
@@ -416,7 +437,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
           lookupUrl(row[field]) ||
           (app === "assembly" && gallery.get(JSON.stringify([row.photoCatalogImportId || row.catalogImportId,row.catalog?.photoId || row.photoId]))?.find(Boolean));
         row[field] = !item ? "" : app === "assembly" ? "/api/catalog/media?sha256=" + item.sha :
-          session ? "/api/staff-media/" + item.namespace + "/" + item.id + "/" + sign(app,session,item) : "";
+          session ? signedPhotoUrl(app,session,item) : "";
         if (app === "assembly" && !item) {
           if (Object.hasOwn(row,"photoId")) row.photoId = null;
           if (row.catalog && typeof row.catalog === "object" && Object.hasOwn(row.catalog,"photoId")) row.catalog.photoId = null;

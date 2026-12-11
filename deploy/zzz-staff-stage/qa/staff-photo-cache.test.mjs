@@ -102,6 +102,29 @@ test("local photos retain exact supply, marketplace, store and unambiguous alias
   assert.equal((await unresolved.json()).rows[0].photo,"");
 });
 
+test("stock history uses the saved catalog scope and signs only matching photos", async t => {
+  const { media } = await fixture(t);
+  const request = new Request("https://zzz:8671/api/stocks/history", {
+    headers: { cookie: "__Host-ritm_owner_session=fixture-only" },
+  });
+  const workspace = {
+    active: [{ article: "MATCH", catalogStore: "2", quantity: 400 }],
+    ready: [{ article: "WB_ONLY", catalogStore: "2", quantity: 250 }],
+    checking: [{ article: "OTHER_STORE", catalogStore: "2" }],
+    completed: [{ article: "MATCH(OZ)", catalogMarket: "OZON", catalogStore: "1" }],
+    entries: [{ article: "MATCH" }, { article: "MISSING", photoUrl: source }],
+  };
+  const result = await (await media.decorate("main", request, Response.json(workspace))).json();
+  assert.match(result.active[0].photoUrl, new RegExp(`/images/${hash(source)}/`));
+  assert.equal(result.active[0].quantity, 400);
+  assert.match(result.ready[0].photoUrl, new RegExp(`/images/${hash(other)}/`));
+  assert.match(result.completed[0].photoUrl, new RegExp(`/images/${hash(other)}/`));
+  assert.equal(result.checking[0].photoUrl, "");
+  assert.deepEqual(result.entries.map(row => row.photoUrl), ["", ""]);
+  const photoRequest = new Request(new URL(result.active[0].photoUrl, request.url), { headers: request.headers });
+  assert.deepEqual(Buffer.from(await (await media.image("main", photoRequest)).arrayBuffer()), png);
+});
+
 test("the local printing workspace hides links to imported sheet rows",async t => {
   const {media} = await fixture(t);
   const request = new Request(origin+"/api/printing-workspace",{headers:{cookie}});

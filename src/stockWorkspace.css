@@ -125,6 +125,9 @@
 .stock-task-table { border: 1px solid var(--border); border-radius: 10px; }
 .stock-task-table thead th { border-top: 0; background: var(--surface-muted); }
 .stock-task-table td { min-width: 90px; padding-block: 9px; }
+.stock-task-table td.stock-task-article-cell { padding-block: 6px; white-space: nowrap; }
+.stock-task-article { display: flex; align-items: center; gap: 10px; }
+.stock-task-article .stock-photo { width: 32px; height: 32px; border-radius: 6px; background: var(--surface-muted); color: var(--muted); }
 .stock-task-table th:first-child, .stock-task-table td:first-child { white-space: nowrap; }
 .stock-task-table td .button { min-height: 30px; padding: 4px 10px; white-space: nowrap; }
 .stock-history-note { color: var(--muted); font-size: 14px; margin: 12px 0 0; }

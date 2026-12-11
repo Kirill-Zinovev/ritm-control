@@ -718,7 +718,7 @@ export async function readLocalStockHistory(store, service, seed) {
   for (const list of state.lists) {
     for (const order of list.orders) {
       if (order.archived && !order.closedAt) continue;
-      const task = stockTask(list, order, positions);
+      const task = { ...stockTask(list, order, positions), catalogMarket: order.catalogMarket, catalogStore: order.shop };
       byKey.set(`${list.department}:${list.destination}:${order.rawUid}`, task);
       if (order.closedAt) {
         const { confirmed: _confirmed, ...data } = task;
@@ -732,6 +732,7 @@ export async function readLocalStockHistory(store, service, seed) {
     const task = byKey.get(`${row.department}:${row.destination}:${row.uid}`);
     return { ...row, id: `${value.id}:${index}`, date: value.date, manager: value.manager,
       ...(value.operation?.batchName && { batchName: value.operation.batchName }),
+      ...(task?.article === row.article && { catalogMarket: task.catalogMarket, catalogStore: task.catalogStore }),
       print: task?.print || "unknown", cut: task?.cut || "unknown", readyId: task?.confirmed ? task.id : undefined };
   }));
   const cutoff = store.now() - 7 * dayMs;

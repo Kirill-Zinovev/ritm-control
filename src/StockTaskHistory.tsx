@@ -1,11 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronRight, ClipboardCheck, RefreshCw, Search } from 'lucide-react';
+import { ChevronRight, ClipboardCheck, ImageOff, RefreshCw, Search } from 'lucide-react';
 import { Button, Modal, Notice } from './ui';
 import { runStockRequest } from './stockRecovery';
 import { stockCloseBatchSize } from '../shared/stockCloseBatch.js';
 
 type Source = { department: 'roll' | 'box'; destination: 'warehouse' | 'urgent'; batchName?: string };
-type Task = Source & { id: string; article: string; quantity: number };
+type Task = Source & { id: string; article: string; quantity: number; photoUrl?: string };
 type CloseTask = Task & { operationId: string };
 type Stage = 'done' | 'partial' | 'not_started' | 'unknown';
 type WorkTask = Task & { print: Stage; cut: Stage };
@@ -37,6 +37,18 @@ function showActiveTask(task: WorkTask, readiness: Readiness) {
 
 function StageBadge({ stage }: { stage: Stage }) {
   return <span className={`stock-history-status stock-history-status--${stage}`}>{labels[stage]}</span>;
+}
+
+function StockArticle({ article, photoUrl }: Pick<Task, 'article' | 'photoUrl'>) {
+  const [failedUrl, setFailedUrl] = useState('');
+  return <div className="stock-task-article">
+    <span className="stock-photo">
+      {photoUrl && photoUrl !== failedUrl
+        ? <img src={photoUrl} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailedUrl(photoUrl)} />
+        : <ImageOff size={16} aria-hidden="true" />}
+    </span>
+    <strong>{article}</strong>
+  </div>;
 }
 
 function readCloseBatch(): CloseBatch | null {
@@ -256,17 +268,17 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
           <th scope="col">Печать</th><th scope="col">Порезка</th>{showActions && <th scope="col">Действие</th>}</tr></thead>
         <tbody>
           {ready.map(task=><tr key={task.id}>
-            <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
+            <td className="stock-task-article-cell"><StockArticle {...task} /></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
             <td><StageBadge stage="done" /></td><td><StageBadge stage="done" /></td>
             <td><Button disabled={disabled || !!batch} onClick={()=>setConfirmation({tasks:[task],all:false})}>Завершить</Button></td>
           </tr>)}
           {checking.map(task=><tr key={task.operationId}>
-            <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
+            <td className="stock-task-article-cell"><StockArticle {...task} /></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
             <td><StageBadge stage="unknown" /></td><td><StageBadge stage="unknown" /></td>
             <td><Button disabled={disabled || !!batch} onClick={()=>void finish({tasks:[task],next:0,issues:[]})}>Проверить завершение</Button></td>
           </tr>)}
           {active.map(task => <tr key={task.id}>
-            <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
+            <td className="stock-task-article-cell"><StockArticle {...task} /></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
             <td><StageBadge stage={task.print} /></td><td><StageBadge stage={task.cut} /></td>{showActions && <td />}
           </tr>)}
         </tbody>
@@ -277,7 +289,7 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
         <thead><tr><th scope="col">Артикул</th><th scope="col">{sourceHeading}</th><th scope="col">Количество</th>
           <th scope="col">Завершено</th><th scope="col">Менеджер</th></tr></thead>
         <tbody>{completed.map(task => <tr key={task.id}>
-          <td><strong>{task.article}</strong></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
+          <td className="stock-task-article-cell"><StockArticle {...task} /></td><td>{sourceLabel(task)}</td><td>{pieces(task.quantity)}</td>
           <td><time dateTime={task.closedAt || task.date}>{dateFormat.format(new Date(task.closedAt || task.date))}</time></td>
           <td>{task.manager || 'Не указан'}</td>
         </tr>)}</tbody>
@@ -292,7 +304,8 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
         <tbody>{entries.map(item=>{
           const task=item.readyId ? readyById.get(item.readyId) : undefined;
           return <tr key={item.id}>
-            <td>{dateFormat.format(new Date(item.date))}</td><td>{item.manager||'Не указан'}</td><td><strong>{item.article}</strong></td>
+            <td>{dateFormat.format(new Date(item.date))}</td><td>{item.manager||'Не указан'}</td>
+            <td className="stock-task-article-cell"><StockArticle {...item} /></td>
             <td>{sourceLabel(item)}</td><td>{pieces(item.quantity)}{item.event==='close'?' · план':''}</td>
             <td><StageBadge stage={item.print} /></td>
             <td><StageBadge stage={item.cut} /></td>
