@@ -2,6 +2,7 @@ import { PDFDocument, grayscale } from "pdf-lib";
 import qrcode from "qrcode-generator";
 import type { OzonGroup } from "../../shared/ozon-shipment";
 import { isWbPrintCode } from "../../shared/wb-shipment";
+import { orderedWbPairs } from "../wb-pair-order";
 
 const mm = (value: number) => value * 72 / 25.4;
 
@@ -29,7 +30,8 @@ export async function wbLabelsPdf(group: OzonGroup) {
     throw Error("Сначала загрузите QR для всех коробов из файла WB.");
   const pdf = await PDFDocument.create();
   pdf.setTitle("QR коробов WB");
-  for (const [index, value] of labels.printCodes.entries()) {
+  for (const { index, box } of orderedWbPairs(group)) {
+    const value = labels.printCodes[index];
     const qr = qrcode(0, "M");
     qr.addData(value, "Byte");
     qr.make();
@@ -44,7 +46,7 @@ export async function wbLabelsPdf(group: OzonGroup) {
         });
       }
     }
-    const caption = await pdf.embedPng(labelCaption(group.boxes[index].label, labels.codes[index]));
+    const caption = await pdf.embedPng(labelCaption(box.label, labels.codes[index]));
     page.drawImage(caption, { x: mm(35), y: mm(4), width: mm(21), height: mm(32) });
   }
   return pdf.save();

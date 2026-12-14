@@ -1,8 +1,9 @@
-import { useId, useRef, useState, type ChangeEvent } from "react";
+import { useId, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { Download, FileSpreadsheet, ScanBarcode, Upload } from "lucide-react";
 import { countLabel, number } from "../shared/model";
 import { type OzonGroup } from "../shared/ozon-shipment";
-import { wbCartonPairs, wbCodesForBoxes, wbProductBarcodes, wbUnresolvedArticles, type WbCartonCode } from "../shared/wb-shipment";
+import { wbProductBarcodes, wbUnresolvedArticles, type WbCartonCode } from "../shared/wb-shipment";
+import { orderedWbPairs, previewWbCodes } from "./wb-pair-order";
 import { Button } from "./ui";
 import { CatalogArticleLink } from "./CatalogArticleLink";
 import type { orderWbOriginalPdf } from "./exports/wb-original-labels";
@@ -36,7 +37,7 @@ export function WbShipmentRow({ group, disabled, onSave, onDownload }: {
   let preview: WbCartonCode[] | undefined;
   let validation = "";
   if (file) {
-    try { preview = wbCodesForBoxes(file.entries, replaceCodes ? null : labels, boxes.length); }
+    try { preview = previewWbCodes(group, file.entries, replaceCodes); }
     catch (cause) { validation = errorMessage(cause); }
   }
 
@@ -138,7 +139,7 @@ export function WbShipmentRow({ group, disabled, onSave, onDownload }: {
               <h4><FileSpreadsheet size={19} aria-hidden="true" />Шаблон упаковки WB</h4>
               <p className="muted">{labels && !replaceCodes
                 ? "QR для печати сверяются с сохранёнными ШК коробов."
-                : "Сверьте порядок кодов из файла с номерами коробов RITM."}</p>
+                : "ШК из Excel назначаются по возрастанию номеров коробов. Проверьте пары перед сохранением."}</p>
               <input ref={input} hidden type="file" accept=".xlsx" disabled={blocked}
                 aria-label="Файл WB с кодами коробов" onChange={(event) => void readFile(event)} />
               <Button disabled={blocked} onClick={() => input.current?.click()}>
@@ -153,22 +154,25 @@ export function WbShipmentRow({ group, disabled, onSave, onDownload }: {
                 Заменить сохранённые ШК коробов кодами из файла
               </label>}
             </div>}
-            {panel === "pairs" && labels?.codes.length === boxes.length && boxes.length > 0 &&
-              <WbOriginalLabels key={labels.id} group={group} disabled={blocked} />}
-            {(panel !== "upload" || preview) && <WbPairs group={group} preview={panel === "upload" ? preview : undefined} />}
+            {panel === "pairs" && labels?.codes.length === boxes.length && boxes.length > 0
+              ? <WbOriginalLabels key={JSON.stringify([labels.id, dispatch.state, compositionChanged, labels.codes,
+                  boxes.map(({ id, qty }) => [id, qty])])} group={group} disabled={blocked}>
+                  {printCount === boxes.length && <div className="ozon-label-footer">
+                    <Button disabled={blocked || printing} onClick={() => void downloadLabels()}>
+                      <Download size={17} />{printing ? "Готовим PDF…" : "Скачать этикетки РИТМа"}
+                    </Button>
+                  </div>}
+                </WbOriginalLabels>
+              : (panel !== "upload" || preview) && <WbPairs group={group} preview={panel === "upload" ? preview : undefined} />}
             {(error || (panel === "upload" && validation)) && <p className="field-error" role="alert">{error || validation}</p>}
-            <div className="ozon-label-footer">
+            {panel !== "pairs" && <div className="ozon-label-footer">
               {panel === "generate" && <Button primary disabled={blocked || !!labels}
                 onClick={() => void save({ kind: "generate" })}>Сгенерировать и сохранить</Button>}
               {panel === "upload" && <Button primary disabled={blocked || !preview}
                 onClick={() => {
                   if (preview) void save({ kind: "upload", entries: preview, replaceCodes });
                 }}>Сохранить пары</Button>}
-              {panel === "pairs" && printCount === boxes.length && <Button disabled={disabled || printing}
-                onClick={() => void downloadLabels()}>
-                <Download size={17} />{printing ? "Готовим PDF…" : "Скачать этикетки PDF"}
-              </Button>}
-            </div>
+            </div>}
           </div>
         </section>
       </td>
@@ -176,8 +180,9 @@ export function WbShipmentRow({ group, disabled, onSave, onDownload }: {
   </>;
 }
 
-function WbOriginalLabels({ group, disabled }: { group: OzonGroup; disabled: boolean }) {
+function WbOriginalLabels({ group, disabled, children }: { group: OzonGroup; disabled: boolean; children: ReactNode }) {
   const [reading, setReading] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(true);
   const [result, setResult] = useState<Awaited<ReturnType<typeof orderWbOriginalPdf>> | null>(null);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -187,6 +192,7 @@ function WbOriginalLabels({ group, disabled }: { group: OzonGroup; disabled: boo
     const source = field.files?.[0];
     if (!source) return;
     setResult(null);
+    setShowOriginal(true);
     setError("");
     setReading(true);
     try {
@@ -197,34 +203,48 @@ function WbOriginalLabels({ group, disabled }: { group: OzonGroup; disabled: boo
     finally { setReading(false); field.value = ""; }
   }
 
-  return <div className="ozon-label-method">
-    <h4>Этикетки из кабинета WB</h4>
-    <p className="muted">Загрузите готовый PDF. Номер слева от короба покажет страницу в новом файле.</p>
-    <input ref={input} hidden type="file" accept=".pdf,application/pdf" disabled={disabled || reading}
-      aria-label="PDF с этикетками из WB" onChange={(event) => void readPdf(event)} />
-    <div className="ozon-actions">
-      <Button disabled={disabled || reading} onClick={() => input.current?.click()}>
-        <Upload size={16} aria-hidden="true" />Загрузить PDF из WB
-      </Button>
-      {result && <Button primary disabled={disabled} onClick={() => {
-        void import("./exports/wb-original-labels").then(({ downloadWbOriginalPdf }) => {
-          downloadWbOriginalPdf(result.bytes, group.dispatch.label);
-        }).catch((cause) => setError(errorMessage(cause)));
-      }}><Download size={17} aria-hidden="true" />Скачать в порядке пар</Button>}
+  const sourcePages = showOriginal ? result?.pageByCode : undefined;
+  return <>
+    <div className="ozon-label-method">
+      <h4>Этикетки из кабинета WB</h4>
+      {!result && <p className="muted">Сейчас показан порядок пар РИТМа. Загрузите PDF, чтобы увидеть короба в порядке печати WB.</p>}
+      <input ref={input} hidden type="file" accept=".pdf,application/pdf" disabled={disabled || reading}
+        aria-label="PDF с этикетками из WB" onChange={(event) => void readPdf(event)} />
+      <div className="ozon-actions">
+        <Button disabled={disabled || reading} onClick={() => input.current?.click()}>
+          <Upload size={16} aria-hidden="true" />Загрузить PDF из WB
+        </Button>
+        {result && !showOriginal && <Button primary disabled={disabled} onClick={() => {
+          void import("./exports/wb-original-labels").then(({ downloadWbOriginalPdf }) => {
+            downloadWbOriginalPdf(result.bytes, group.dispatch.label);
+          }).catch((cause) => setError(errorMessage(cause)));
+        }}><Download size={17} aria-hidden="true" />Скачать в порядке пар</Button>}
+      </div>
+      {reading && <p role="status">Сверяем этикетки с парами коробов…</p>}
+      {result && <p role="status">
+        Сверено · {countLabel(result.count, ["этикетка", "этикетки", "этикеток"])}
+        {result.skipped > 0 && ` · вне пар ${countLabel(result.skipped, ["страница", "страницы", "страниц"])}`}
+      </p>}
+      {result && <div className="ozon-actions" role="group" aria-label="Порядок коробов">
+        <Button primary={showOriginal} aria-pressed={showOriginal} onClick={() => setShowOriginal(true)}>Как в PDF WB</Button>
+        <Button primary={!showOriginal} aria-pressed={!showOriginal} onClick={() => setShowOriginal(false)}>По парам РИТМа</Button>
+      </div>}
+      {result && <p className="muted">{showOriginal
+        ? "Слева указана страница исходного PDF из WB. Печатайте исходный файл."
+        : "Слева указана страница нового PDF. Нажмите «Скачать в порядке пар»."}</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
     </div>
-    {reading && <p role="status">Сверяем этикетки с парами коробов…</p>}
-    {result && <p role="status">
-      Готово · {countLabel(result.count, ["этикетка", "этикетки", "этикеток"])}
-      {result.skipped > 0 && ` · вне пар ${countLabel(result.skipped, ["страница", "страницы", "страниц"])}`}
-    </p>}
-    {error && <p className="field-error" role="alert">{error}</p>}
-  </div>;
+    {!reading && <WbPairs key={sourcePages ? "wb" : "ritm"} group={group} sourcePages={sourcePages} />}
+    {!reading && !sourcePages && children}
+  </>;
 }
 
-function WbPairs({ group, preview }: { group: OzonGroup; preview?: WbCartonCode[] }) {
+function WbPairs({ group, preview, sourcePages }: {
+  group: OzonGroup; preview?: WbCartonCode[]; sourcePages?: ReadonlyMap<string, number>;
+}) {
   const barcodes = wbProductBarcodes(group);
   return <div className="wb-pairs">
-    {wbCartonPairs(group, preview).map(({ box, code, page }) => <details className="wb-pair" key={box.id}>
+    {orderedWbPairs(group, preview, sourcePages).map(({ box, code, page }) => <details className="wb-pair" key={box.id}>
       <summary>
         <strong className="wb-pair-carton">
           {code && <span className="wb-pair-page" aria-label={`Страница ${number(page)}`}>{number(page)}</span>}

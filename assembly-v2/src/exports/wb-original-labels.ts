@@ -3,7 +3,8 @@ import { GlobalWorkerOptions, getDocument } from "pdfjs-dist";
 import type { TextContent } from "pdfjs-dist/types/src/display/api";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { ozonBoxLimit, type OzonGroup } from "../../shared/ozon-shipment";
-import { isWbCartonCode, wbCartonPairs, wbCodeKey } from "../../shared/wb-shipment";
+import { isWbCartonCode, wbCodeKey } from "../../shared/wb-shipment";
+import { orderedWbPairs } from "../wb-pair-order";
 import { downloadWbPdf } from "./wb-labels";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -29,7 +30,7 @@ export async function orderWbOriginalPdf(source: ArrayBuffer, group: OzonGroup) 
     throw Error("Сначала проверьте состав коробов и подготовку.");
   if (!boxes.length || labels?.codes.length !== boxes.length || !labels.codes.every(isWbCartonCode))
     throw Error("Сначала сохраните пары коробов и ШК WB.");
-  const pairs = wbCartonPairs(group).map(({ box, code }) => ({ box, code: wbCodeKey(code ?? "") }));
+  const pairs = orderedWbPairs(group).map(({ box, code }) => ({ box, code: wbCodeKey(code ?? "") }));
   const boxesByCode = new Map(pairs.map(({ box, code }) => [code, box]));
   if (boxesByCode.size !== boxes.length) throw Error("В сохранённых парах есть повторяющиеся ШК.");
   if (source.byteLength > 25_000_000) throw Error("Выберите PDF размером до 25 МБ.");
@@ -66,7 +67,7 @@ export async function orderWbOriginalPdf(source: ArrayBuffer, group: OzonGroup) 
       const quantity = lines.find((line) => /^\d[\d\s]*\s*шт\.?$/iu.test(line));
       if (quantity && Number(quantity.replace(/\D/gu, "")) !== box.qty)
         throw Error(`Количество на этикетке ${box.label} отличается от состава короба.`);
-      pageByCode.set(code, pageNumber - 1);
+      pageByCode.set(code, pageNumber);
     }
   } finally {
     await loading.destroy();
@@ -81,9 +82,9 @@ export async function orderWbOriginalPdf(source: ArrayBuffer, group: OzonGroup) 
 
   const output = await PDFDocument.create();
   output.setTitle(`Этикетки WB в порядке пар · ${group.dispatch.label}`);
-  const pages = await output.copyPages(input, pairs.map(({ code }) => pageByCode.get(code)!));
+  const pages = await output.copyPages(input, pairs.map(({ code }) => pageByCode.get(code)! - 1));
   for (const page of pages) output.addPage(page);
-  return { bytes: await output.save(), count: pages.length, skipped: pageCount - pages.length };
+  return { bytes: await output.save(), count: pages.length, skipped: pageCount - pages.length, pageByCode };
 }
 
 export function downloadWbOriginalPdf(bytes: Uint8Array, dispatchLabel: string) {

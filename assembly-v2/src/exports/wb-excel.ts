@@ -2,6 +2,7 @@ import ExcelJS from "exceljs";
 import { summarizeOzonProducts, type OzonGroup } from "../../shared/ozon-shipment";
 import { isWbCartonCode, validateWbCartonCodes, wbProductBarcodes, type WbCartonCode } from "../../shared/wb-shipment";
 import { downloadWorkbook } from "./excel";
+import { orderedWbPairs } from "../wb-pair-order";
 
 const productHeaders = ["Баркод", "Количество"];
 const cartonHeaders = ["Баркод товара", "Кол-во товаров", "ШК короба", "Срок годности", "ШК короба для печати в стороннем сервисе"];
@@ -47,7 +48,7 @@ export function wbWorkbook(group: OzonGroup, kind: WbWorkbookKind) {
     return writeWbWorkbook(group.dispatch.createdAt, kind, wbRows(group, group.boxes));
   const labels = group.labels;
   if (labels?.codes.length !== group.boxes.length) throw Error("Сначала сохраните коды коробов.");
-  const rows = group.boxes.flatMap((box, index) =>
+  const rows = orderedWbPairs(group).flatMap(({ box, index }) =>
     wbRows(group, [box]).map(([barcode, qty]): WbWorkbookRow => [barcode, qty, labels.codes[index]]),
   );
   return writeWbWorkbook(group.dispatch.createdAt, kind, rows);
