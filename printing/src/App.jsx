@@ -14,7 +14,7 @@ import { printingDepartments } from './printing-departments.mjs';
 import { linkedPrintingPosition } from './printing-job-link.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
-import { rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
+import { printingListStatus, rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
 import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
 import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, hasUrgentStockRows, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, printMachineLabel, prioritizeUrgentStockRows, prioritizeUrgentSupplies, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
 
@@ -237,7 +237,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const linkedSupply = jobLink ? supplies.find(item => item.id === jobLink.supplyId) : null;
   const supply = linkedSupply || supplies.find(item => item.id === chosenSupplies[stock]) ||
     (stock && supplies.find(item => item.status === 'open' && item.progress?.[department === 'box' ? 'toTake' : 'toPrint'] > 0)) ||
-    supplies.find(item => item.status === 'open') || supplies[0];
+    supplies.find(item => printingListStatus(item) === 'open') || supplies[0];
   const id = supply?.id;
   const stockPositionCount = stock ? supply?.count : undefined;
   useEffect(() => {
@@ -310,8 +310,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       }
     }
   },[id,layoutStatuses]);
-  const rows = useMemo(() => (sourceRows || []).filter(row => !stock || !row.stockArchived)
-    .map(row => withQueueLayout(mergeRolls(row,draftRolls,id),queueLayouts)), [sourceRows,stock,draftRolls,id,queueLayouts]);
+  const stockClosed = supply?.stockClosed === true;
+  const rows = useMemo(() => (sourceRows || []).filter(row => !stock || stockClosed || !row.stockArchived)
+    .map(row => withQueueLayout(mergeRolls(row,draftRolls,id),queueLayouts)),
+    [sourceRows,stock,stockClosed,draftRolls,id,queueLayouts]);
   const isRoll = department === 'roll';
   const boxScope = !isRoll && boxStockScope(supply);
   const pickerSupplies = useMemo(() => {
@@ -328,6 +330,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       ...(item.kind === 'stock' && {hasUrgentStockRows:hasUrgentStockRows(rows,item.stockDestination)}),
     } : item));
   },[loadedDetails?.confirmedWrite,supplies,rows,boxScope,isRoll,working,id]);
+  const pickerSupply = pickerSupplies.find(item => item.id === id);
   const deadlineNow = Date.now();
   const stockTakeCount = isRoll || !working ? 0 : (stock ? pickerSupplies : allSupplies)
     .reduce((count, item) => item.kind === 'stock' ? count + (item.progress?.toTake || 0) : count, 0);
@@ -418,7 +421,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   }, [rollStages,loadedDetails]);
   // Follow the open article when its actual work stage changes, including hits from another supply.
   const articleRollStage = !batchView ? rollStages?.get(articleId) : undefined;
-  const rollStage = articleRollStage ?? selectedRollStage ?? (supply?.status === 'completed' ? 'completed' : 'to-print');
+  const rollStage = articleRollStage ?? selectedRollStage ??
+    (printingListStatus(pickerSupply) === 'completed' ? 'completed' : 'to-print');
   const sortBoxArticles = !isRoll && boxArticleOrder === 'article';
   const queueRows = useMemo(() => {
     const ordered = rollStages ? matchingRows.filter(row => rollStages.get(row.id) === rollStage)
@@ -984,7 +988,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
         <div className="printing-workspace" data-shipments-open={shipmentsOpen} data-queue-open={queueOpen} data-detail-open={detailVisible}>
           <aside className="shipment-sidebar" id="shipment-picker" aria-label={stock ? 'Запасы' : 'Поставки'} hidden={!shipmentsOpen}
             onKeyDown={event => { if (event.key === 'Escape') closeShipments(); }}>
-            {metadata && <ShipmentPicker key={department+':'+stock} supplies={pickerSupplies} current={supply}
+            {metadata && <ShipmentPicker key={department+':'+stock} supplies={pickerSupplies} current={pickerSupply}
               loading={summaryLoading} stale={metadata.stale || !!error} busy={busy} onPick={chooseSupply}
               isRoll={isRoll} stock={stock} stockTakeCount={stockTakeCount}
               onChangeSource={chooseJobSource} sourceDisabled={blocked} onOpenSheets={openSheets} deadlineNow={deadlineNow}/>}

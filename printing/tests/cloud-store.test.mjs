@@ -15,6 +15,7 @@ import { syncPrintingStock } from '../scripts/office-stock-inbox.mjs';
 import { boxSelectionText, boxStockScope, boxTakeBlockReason, boxWorkComplete, boxWorkEntry, boxWorkRemaining, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from '../src/job-filters.mjs';
 import { rollBatchEntries, rollChoiceMatches, rollWorkChoice } from '../src/roll-batch-work.mjs';
+import { printingListStatus } from '../src/shipment-progress.mjs';
 
 const boxSupply='fixture-workspace-box-0001:1';
 const rollSupply='fixture-workspace-roll-001:2';
@@ -983,7 +984,7 @@ test('local stock batches with repeated articles stay separate in Printing and t
   assert.deepEqual((await sync()).stocks.roll.value,{deferred:false,changed:1});
   assert.equal((await rollDetail(first)).rows[0].stockArchived,true);
   assert.equal((await rollDetail(second)).rows[0].printed,0);
-  assert.ok(!(await rollSummary()).some(group=>group.id===first));
+  assert.equal((await rollSummary()).find(group=>group.id===first).stockClosed,true);
   assert.ok(!(await cutterFeed()).completed.some(roll=>roll.supplyId===first));
   assert.ok(!(await cutterFeed()).supplies.some(group=>group.id===first));
   assert.deepEqual(await h.call(cutterWork,cutRequest,use(cutterCookie)),cut);
@@ -2232,8 +2233,13 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
 
   const rollLogin=await h.login('roll');
   const rollSummary=async()=> (await h.call(list+'roll',null,use(rollLogin.cookie))).value.supplies.find(s=>s.id===stockRoll);
-  assert.equal((await rollSummary()).status,'open','full print still leaves cutting for a stock group');
-  assert.equal((await rollSummary()).count,2,'archived rows are excluded from the visible stock total');
+  const printedStock=await rollSummary();
+  assert.equal(printedStock.status,'open','full print still leaves cutting for a stock group');
+  assert.equal(printingListStatus(printedStock),'completed','the printing list follows printing progress');
+  assert.equal(printedStock.count,2,'archived rows are excluded from the visible stock total');
+  assert.equal(printingListStatus({...printedStock,progress:{...printedStock.progress,printed:1}}),'open');
+  assert.equal(printingListStatus({...printedStock,progress:{total:0,printed:0}}),'open');
+  assert.equal(printingListStatus({...printedStock,department:'box'}),'open');
   const cutterLogin=await h.login('cutter');
   const read=async()=> (await h.call(cutter,null,use(cutterLogin.cookie))).value;
   const initial=await read();
@@ -2249,6 +2255,18 @@ test('stock search is scoped, archived rows are immutable, and cutter keeps the 
     rolls:rollSelection((await read()).inProgress)},use(cutterLogin.cookie));
   assert.equal(cut.value.quantity,5);
   assert.equal((await rollSummary()).status,'completed','archived rows do not prevent active stock work from completing');
+  h.sql.prepare("UPDATE printing_supplies SET status='completed' WHERE id=?").run(stockRoll);
+  h.sql.prepare('UPDATE printing_positions SET stock_archived=1 WHERE supply_id=?').run(stockRoll);
+  const closed=await rollSummary();
+  assert.equal(closed.status,'completed');
+  assert.equal(closed.stockClosed,true);
+  assert.equal(closed.count,3,'archived rows without finished work are excluded');
+  const rollDetail=await h.call(list+'roll&supply='+encodeURIComponent(stockRoll),null,use(rollLogin.cookie));
+  assert.equal(rollDetail.value.rows.length,closed.count);
+  assert.ok(rollDetail.value.rows.every(row=>row.stockArchived));
+  assert.equal(rollDetail.value.writeReady,false);
+  assert.equal(rollDetail.value.correctionReady,false);
+  assert.ok(!(await read()).ready.some(roll=>roll.kind==='stock'));
 });
 
 test('both printing queues hide an empty urgent stock list until it has an active job', async t=>{

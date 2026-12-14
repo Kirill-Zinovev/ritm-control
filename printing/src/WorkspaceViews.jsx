@@ -6,6 +6,7 @@ import { CopyShipmentTitle, selectionWithinRow, useShipmentTitleCopy } from './S
 import { sortJobRowsByArticle } from './job-filters.mjs';
 import { layoutBlockReason, layoutLabel, layoutOwner } from './layout-status.mjs';
 import { printDeadlineDisplay } from './print-deadline.mjs';
+import { printingListStatus } from './shipment-progress.mjs';
 import { boxPrintUsesIntake, boxStockScope, boxWorkComplete, boxWorkRemaining, isUrgentStockList, localTotal, matchesRoll, normalize, printMachineLabel, prioritizeUrgentStockRows, rollSizeLabel, rollTitle, takeRemaining, workRemaining } from './printing-workflow.mjs';
 
 const stockDate = new Intl.DateTimeFormat('ru-RU', {
@@ -159,7 +160,7 @@ export function RollJobFilters({groups, options, filters, onToggle, onReset, dis
 }
 
 export function ShipmentPicker({supplies, current, loading, stale, busy, onPick, isRoll, stock, stockTakeCount, onChangeSource, sourceDisabled, onOpenSheets, deadlineNow}) {
-  const currentTab = current?.status === 'completed' ? 'completed' : 'open';
+  const currentTab = printingListStatus(current) === 'completed' ? 'completed' : 'open';
   const [status, setStatus] = useState(currentTab);
   const [query, setQuery] = useState('');
   const copy = useShipmentTitleCopy();
@@ -170,8 +171,8 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
     const savedName = normalize(supply.name);
     return words.every(word => label.includes(word) || savedName.includes(word));
   };
-  const open = supplies.filter(item => item.status === 'open');
-  const completed = supplies.filter(item => item.status === 'completed');
+  const open = supplies.filter(item => printingListStatus(item) === 'open');
+  const completed = supplies.filter(item => printingListStatus(item) === 'completed');
   const visible = (status === 'open' ? open : completed).filter(matches);
   const unconfirmed = !isRoll && status === 'open' ? supplies.filter(item => item.status === 'unknown' && matches(item)) : [];
 
@@ -194,7 +195,8 @@ export function ShipmentPicker({supplies, current, loading, stale, busy, onPick,
         <ShipmentMeter label="Печать" total={supply.count} done={progress?.printed} known={progress?.printKnown}/>
         {!isRoll && <ShipmentMeter label="Порезка" total={supply.count} done={progress?.cut} known={progress?.cutKnown}/>}
         <span className="shipment-remaining">
-          {complete ? <strong className="shipment-done">{isRoll ? 'Всё напечатано' : 'Всё готово'}</strong> : <>
+          {supply.stockClosed ? <strong className="shipment-done">Список закрыт</strong>
+            : complete ? <strong className="shipment-done">{isRoll ? 'Всё напечатано' : 'Всё готово'}</strong> : <>
             {!isRoll && progress?.canCut > 0 && <strong>Можно порезать {showAmount(progress.canCut)} поз.</strong>}
             {stock && !isRoll && progress?.toTake > 0
               ? <strong>В работу {showAmount(progress.toTake)} поз.</strong>

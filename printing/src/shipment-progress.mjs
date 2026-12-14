@@ -3,6 +3,23 @@ import { isXerox, unitFactor } from './printing-workflow.mjs';
 const epsilon = 1e-8;
 const fact = value => Number.isFinite(value) && value >= 0 ? value : null;
 
+function reachedPlan(plan, value) {
+  return plan > 0 && fact(value) != null && value + epsilon >= plan;
+}
+
+export function stockPositionFinished({plan, printed, cut}) {
+  return reachedPlan(plan, printed) && reachedPlan(plan, cut);
+}
+
+export function printingListStatus(supply) {
+  const progress = supply?.progress;
+  if (supply?.status === 'open' && supply.kind === 'stock' && supply.department === 'roll' &&
+      progress?.total > 0 && progress.printed === progress.total) {
+    return 'completed';
+  }
+  return supply?.status;
+}
+
 export function shipmentOrderFacts(order) {
   const plan = fact(order.quantity);
   const table = {plan, printed:fact(order.printProgress ?? order.planningPrinted), cut:fact(order.cutProgress ?? order.planningCut)};
@@ -28,12 +45,12 @@ export function summarizeShipment(positions) {
 
     if (fact(printed) != null) {
       progress.printKnown++;
-      if (printed + epsilon >= plan) progress.printed++;
+      if (reachedPlan(plan, printed)) progress.printed++;
       else progress.toPrint++;
     }
     if (fact(cut) != null) {
       progress.cutKnown++;
-      if (cut + epsilon >= plan) { progress.cut++; continue; }
+      if (reachedPlan(plan, cut)) { progress.cut++; continue; }
     }
 
     const available = cutAvailable === undefined && fact(printed) != null && fact(cut) != null

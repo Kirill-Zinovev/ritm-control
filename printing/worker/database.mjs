@@ -4,6 +4,7 @@ import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs
 import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
 import { withRegisteredLayout } from './layout-registry.mjs';
+import { stockPositionFinished } from '../src/shipment-progress.mjs';
 
 const selectEmployees='SELECT id,name FROM printing_employees ORDER BY sort_order';
 const idsSql='SELECT value FROM json_each(?)';
@@ -133,6 +134,10 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
       if (supply.kind!=='stock') return [summarize(supply,positions)];
       const active=positions.filter(position=>!position.stockArchived)
         .map(position=>({...position,urgent:unpackUrgency(position.stockUrgency)}));
+      if (department==='roll' && !active.length && supply.status==='completed') {
+        const finished=positions.filter(stockPositionFinished);
+        return finished.length ? [{...summarize(supply,finished),stockClosed:true}] : [];
+      }
       if (!active.length && (supply.stock_destination==='urgent' || positions.length || supply.status==='completed')) return [];
       return [summarize(supply,active)];
     });
@@ -157,7 +162,8 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   });
   const activeRows=rows.filter(row=>!row.stockArchived);
   const complete=summarize(group,activeRows.map(row=>progressFacts(row,department))).status!=='open';
-  const decorated=await decorateRows(db,group,rows);
+  const closedRollStock=department==='roll' && group.kind==='stock' && group.status==='completed' && !activeRows.length;
+  const decorated=await decorateRows(db,group,closedRollStock ? rows.filter(stockPositionFinished) : rows);
   return response({
     id,...groupScope(group),rows:layoutRegistry ? decorated.map(row=>withRegisteredLayout(row,group.market,layoutRegistry)) : decorated,
     employees:employees?.results??[],
