@@ -4,6 +4,7 @@ import {
   type OzonBatch, type OzonGroup, type OzonProduct,
 } from "../../shared/ozon-shipment";
 import { downloadWorkbook } from "./excel";
+import { openOzonWorkbook } from "./ozon-workbook";
 
 const productHeaders = ["артикул", "имя (необязательно)", "количество"];
 const cargoHeaders = [
@@ -135,9 +136,7 @@ function candidateCode(cell: ExcelJS.Cell) {
 }
 
 export async function readOzonBarcodeWorkbook(buffer: ArrayBuffer, cluster?: string): Promise<string[]> {
-  if (buffer.byteLength > 10_000_000) throw Error("Размер файла со штрихкодами должен быть до 10 МБ.");
-  const book = new ExcelJS.Workbook();
-  await book.xlsx.load(buffer);
+  const book = await openOzonWorkbook(buffer);
   const sheets = book.worksheets.filter((sheet) => sheet.state === "visible");
   if (sheets.some((sheet) => sheet.rowCount > 50_000))
     throw Error("В файле слишком много строк. Загрузите список штрихкодов этой поставки.");
@@ -149,7 +148,8 @@ export async function readOzonBarcodeWorkbook(buffer: ArrayBuffer, cluster?: str
       const codeColumn = [...headers].find(([key]) => cargoHeader.test(key))?.[1];
       if (!codeColumn) continue;
       const clusterColumn = headers.get("кластер") ?? headers.get("кластер назначения");
-      const detailSheet = headers.has("артикул товара") && headers.has("кол во товаров");
+      const detailSheet = headers.has("артикул товара") &&
+        (headers.has("кол во товаров") || headers.has("количество товаров"));
       const codes: string[] = [];
       for (let index = rowIndex + 1; index <= sheet.rowCount; index++) {
         const row = sheet.getRow(index);

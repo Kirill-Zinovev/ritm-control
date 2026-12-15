@@ -11,8 +11,9 @@ import {
   WB_EXTERNAL_MAX_QUANTITY,
 } from "../../shared/wb-external-shipment";
 import { isWbCartonCode } from "../../shared/wb-shipment";
-import { downloadWorkbook, readTemplate } from "./excel";
+import { downloadWorkbook } from "./excel";
 import { ozonWorkbookHeader, readOzonBarcodeWorkbook, writeOzonCargoWorkbook, writeOzonProductsWorkbook } from "./ozon-excel";
+import { openOzonWorkbook } from "./ozon-workbook";
 import { readExternalSkuWorkbook } from "./wb-external-excel";
 
 const cargoFields = [
@@ -121,12 +122,10 @@ function cargoLayout(book: ExcelJS.Workbook, cluster?: string): CargoLayout | nu
 }
 
 async function openOzonTemplate(buffer: ArrayBuffer) {
-  try {
-    return await readTemplate(buffer);
-  } catch (error) {
-    if (error instanceof Error && /^(Размер|Шаблон)/u.test(error.message)) throw error;
-    throw Error("Не удалось открыть Excel Ozon. Выберите файл .xlsx.");
-  }
+  const book = await openOzonWorkbook(buffer);
+  if (book.worksheets.length > 20 || book.worksheets.some(sheet => sheet.rowCount > 10_000 || sheet.columnCount > 200))
+    throw Error("Шаблон слишком большой. Оставьте нужные листы и пустую область данных.");
+  return book;
 }
 
 export async function readOzonExternalProducts(buffer: ArrayBuffer): Promise<WbExternalLine[]> {

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
+import JSZip from "jszip";
 import { api } from "../server/api";
 import { openDatabase } from "../server/local-db";
 import { readRitmWarehousePage } from "../server/ritm-warehouse";
@@ -277,4 +278,27 @@ test("файл Ozon сохраняет длинные ШК, выбирает к�
   assert.deepEqual(await readOzonBarcodeWorkbook(await book.xlsx.writeBuffer(), "Ярославль"), ["1022124184353998"]);
   sheet.addRow([3, "Ярославль", "1022124184353998"]);
   await assert.rejects(readOzonBarcodeWorkbook(await book.xlsx.writeBuffer(), "Ярославль"), /повторяются/);
+});
+
+test("официальный шаблон Ozon с префиксом SpreadsheetML сохраняет порядок и точность ШК", async () => {
+  const book = new ExcelJS.Workbook();
+  const codes = ["1022132678901000", "1022132678900000"];
+  book.addWorksheet("Состав ГМ поставки").addRows([
+    ["Артикул товара", "Количество товаров", "Штрихкод грузоместа"],
+    ["SKU-A", 2, codes[0]],
+    ["SKU-B", 1, codes[0]],
+    ["SKU-C", 4, codes[1]],
+  ]);
+  book.addWorksheet("Инструкция").addRow(["Грузоместа Ozon"]);
+  const archive = await JSZip.loadAsync(await book.xlsx.writeBuffer());
+  for (const entry of Object.values(archive.files)) {
+    if (!/^xl\/(?:workbook|sharedStrings|styles|worksheets\/sheet\d+)\.xml$/u.test(entry.name)) continue;
+    const xml = (await entry.async("string"))
+      .replace('xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"',
+        'xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"')
+      .replace(/<(\/?)([A-Za-z][\w.-]*)(?=[\s/>])/gu, "<$1x:$2");
+    archive.file(entry.name, xml);
+  }
+  assert.deepEqual(await readOzonBarcodeWorkbook(await archive.generateAsync({ type: "arraybuffer" })), codes);
+  await assert.rejects(readOzonBarcodeWorkbook(new ArrayBuffer(16)), /Не удалось открыть Excel Ozon/);
 });
