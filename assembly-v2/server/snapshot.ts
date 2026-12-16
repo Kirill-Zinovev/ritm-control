@@ -16,7 +16,7 @@ import { catalogCartonCapacity, catalogForPositionScope, positionCatalogJoin, po
 import { groupDirections } from "../shared/directions";
 import type { RitmSchedule } from "../shared/ritm";
 import type { ManagedProduct } from "../shared/catalog-editor";
-import { positionNeedsStoreReviewSql } from "./position-search";
+import { positionNeedsStoreReviewSql, positionRetiredFromPlanSql } from "./position-search";
 
 type CartonRow = Omit<Snapshot["cartons"][number], "items" | "fill" | "qty">;
 type DispatchRow = Omit<Dispatch, "cartonIds"> & { cartonIds: string };
@@ -166,8 +166,9 @@ export async function readWorkspaceSnapshot(
     query(
       `with chosen as (select ${selected} id)
       select coalesce((select revision from av2_meta where id=1),0) revision,chosen.id selected_supply_id,
-      coalesce((select sum(p.plan) from av2_positions p where p.supply_id=chosen.id),0) plan,
-      coalesce((select sum(t.packing) from av2_positions p join av2_position_totals t on t.position_id=p.id where p.supply_id=chosen.id),0) packed from chosen`,
+      coalesce((select sum(p.plan) from av2_positions p where p.supply_id=chosen.id and not ${positionRetiredFromPlanSql}),0) plan,
+      coalesce((select sum(t.packing) from av2_positions p join av2_position_totals t on t.position_id=p.id
+        where p.supply_id=chosen.id and not ${positionRetiredFromPlanSql}),0) packed from chosen`,
       supplyId,
     ),
     query(directions ? "select 1 where 0" : rosterSql),
@@ -177,7 +178,9 @@ export async function readWorkspaceSnapshot(
       ,case when ${positionNeedsStoreReviewSql} then 1 else 0 end store_needs_review,
       s.store position_store,s.market position_market,
       ${positionWorkCatalogSql(false, true)} work_catalog
-      from av2_positions p join av2_supplies s on s.id=p.supply_id left join av2_position_totals t on t.position_id=p.id ${positionCatalogJoin("p", "pc", true)} where p.supply_id ${positionSelection} order by p.sku,p.id ${directions ? "" : "limit 500"}`,
+      from av2_positions p join av2_supplies s on s.id=p.supply_id left join av2_position_totals t on t.position_id=p.id
+      ${positionCatalogJoin("p", "pc", true)} where p.supply_id ${positionSelection} and not ${positionRetiredFromPlanSql}
+      order by p.sku,p.id ${directions ? "" : "limit 500"}`,
       positionArg,
     ),
     query(

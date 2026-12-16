@@ -31,7 +31,7 @@ import {
 } from "./catalog-store";
 import { catalogKey, digest, photoAllowed } from "../shared/catalog";
 import { prepareRitmImport } from "./ritm-import";
-import { ritmShipmentId, type RitmSupply } from "../shared/ritm";
+import { retiredRitmPositionId, ritmShipmentId, type RitmSupply } from "../shared/ritm";
 import { nextCartonLabel } from "../shared/carton-number";
 import { cancelWarehouseWorkPlan, previewWarehouseNumbers, readWarehouse, warehouseExportSelectionLimit, warehousePlan } from "./warehouse";
 import { marketplaceShipments } from "./marketplace-shipments";
@@ -293,6 +293,24 @@ export function createDatabase(
       return legacyAdoptCartonPlan(store, payload, actor, now);
     if (action === "ritm.carton.dispatch")
       return ritmCartonDispatchPlan(store,payload,actor,now,loadCartons);
+    if (action === "ritm.retirePositions") {
+      const ids = payload.ids;
+      assert(actor === "ritm-service" && Array.isArray(ids) && ids.length > 0 && ids.length <= 500 &&
+        ids.every(retiredRitmPositionId) && new Set(ids).size === ids.length, "Не подтверждены снятые с плана позиции.");
+      const targets = JSON.stringify(ids);
+      add(`insert or ignore into av2_quality_repairs(id,kind,entity_id,"before","after",evidence,actor,created_at)
+        select 'ritm-position:'||value,'ritm.positionRetired',value,'{}','{"sourceActive":false}','{}',?,? from json_each(?)`,
+        actor, now, targets);
+      add(`update av2_positions set source_active=0,ready=0 where id in (
+        select p.id from json_each(?) j join av2_positions p on p.external_id=j.value
+        join av2_supplies s on s.id=p.supply_id and s.origin_shipment_id=substr(j.value,1,instr(j.value,'|')-1))`, targets);
+      add(`update av2_supplies set source_active=0 where id in (
+        select p.supply_id from av2_positions p join json_each(?) j on p.external_id=j.value)
+        and not exists(select 1 from av2_positions p where p.supply_id=av2_supplies.id and
+          not exists(select 1 from av2_quality_repairs a where a.id='ritm-position:'||p.external_id))
+        and origin_shipment_id in (select substr(value,1,instr(value,'|')-1) from json_each(?))`, targets, targets);
+      return { statements: sql, result: { retired: ids.length } };
+    }
     if (action === "ritm.removeManualItem") {
       const { shipmentId, itemId, positionId } = payload;
       assert(actor === "ritm-service" && typeof shipmentId === "string" && ritmShipmentId(shipmentId) &&
@@ -629,6 +647,13 @@ export function createDatabase(
       );
       if (data.positions.some(p => p.externalId.includes("|manual:"))) {
         add("update av2_positions set source_active=0,ready=0 where supply_id=? and external_id in (select entity_id from av2_quality_repairs where kind='ritm.manualRetired')", supplyId);
+      }
+      if (data.originShipmentId) {
+        const archived = `external_id in (select entity_id from av2_quality_repairs where kind='ritm.positionRetired')`;
+        add(`update av2_positions set source_active=0,ready=0 where supply_id=? and ${archived}`, supplyId);
+        add(`update av2_supplies set source_active=0 where id=?
+          and exists(select 1 from av2_positions where supply_id=? and ${archived})
+          and not exists(select 1 from av2_positions where supply_id=? and not (${archived}))`, supplyId, supplyId, supplyId);
       }
       result = { supplyId };
     } else if (action === "ritm.import") {

@@ -8,6 +8,7 @@ import { readRitmDispatchReport } from "./ritm-dispatch-report";
 import { catalogRouteChanges, catalogRouteHold, catalogRouteProbe } from "./catalog-route-changes";
 import {
   ritmShipmentId,
+  retiredRitmPositionId,
   signRitmFeed,
   type RitmFeed,
   type RitmStatus,
@@ -186,6 +187,11 @@ function validateFeed(value: unknown): asserts value is RitmFeed {
       new Set(f.retiredShipmentIds).size === f.retiredShipmentIds.length,
     "РИТМ не подтвердил снятые с работы поставки.");
   }
+  if (f.retiredPositionIds !== undefined) {
+    check(Array.isArray(f.retiredPositionIds) && f.retiredPositionIds.length <= 25_000 &&
+      f.retiredPositionIds.every(retiredRitmPositionId) && new Set(f.retiredPositionIds).size === f.retiredPositionIds.length,
+    "РИТМ не подтвердил снятые с плана позиции.");
+  }
   check(
     Array.isArray(f.supplies) &&
       f.supplies.length <= 1000 &&
@@ -362,6 +368,17 @@ export async function syncRitm(
       for (let offset = 0; offset < todo.length; offset += 1000) {
         const ids = todo.slice(offset, offset + 1000).map(row => row.shipmentId);
         await db.command("ritm.retireConfirmed", {ids}, `ritm:retired-feed:${await digest(JSON.stringify(ids))}`, "ritm-service");
+      }
+    }
+    if (feed.retiredPositionIds?.length) {
+      const todo = await store.all<{ positionId: string }>(
+        `select j.value position_id from json_each(?) j where not exists(
+          select 1 from av2_quality_repairs a where a.id='ritm-position:'||j.value)`,
+        [JSON.stringify(feed.retiredPositionIds)],
+      );
+      for (let offset = 0; offset < todo.length; offset += 500) {
+        const ids = todo.slice(offset, offset + 500).map(row => row.positionId);
+        await db.command("ritm.retirePositions", { ids }, `ritm:position-feed:${await digest(JSON.stringify(ids))}`, "ritm-service");
       }
     }
     for (const source of feed.supplies) {

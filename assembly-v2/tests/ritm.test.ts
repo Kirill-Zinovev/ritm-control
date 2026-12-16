@@ -602,6 +602,35 @@ test("source plan reduction and removed row preserve saved facts, carton norm, f
     /готовность/,
   );
 });
+test("an explicitly retired source position leaves the plan while retaining packed work and carton contents", async t => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  await c.sync();
+  const original = await c.state();
+  const group = original.supplies.find(s => s.store === "1")!;
+  await c.cmd("employee.create", { name: "Проверка" });
+  const active = await c.state(group.id);
+  const p = active.positions[0];
+  const carton = String((await c.cmd("carton.create", { supplyId: group.id })).cartonId);
+  const work = { positionId: p.id, employeeId: active.employees[0].id, operation: "packing", qty: 1, cartonId: carton };
+  await c.cmd("work.save", work);
+  const next = feed([source()], Date.now() + 10);
+  c.setFeed({ ...next, retiredPositionIds: [p.externalId] });
+  const synced = await c.sync();
+  assert.equal(synced.status, "synced");
+  const current = await c.state(group.id);
+  assert.equal(current.positions.some(row => row.id === p.id), false);
+  assert.equal(current.progress.plan, active.progress.plan - p.plan);
+  assert.equal(current.progress.packed, 0);
+  assert.equal(current.cartons.find(item => item.id === carton)?.items[0].qty, 1);
+  assert.ok(current.works.some(row => row.positionId === p.id && row.qty === 1));
+  await assert.rejects(c.cmd("work.save", work), /готовность/);
+
+  c.setFeed(feed([source()], Date.now() + 20));
+  await c.sync();
+  assert.ok(!(await c.state(group.id)).positions.some(row => row.id === p.id));
+});
+
 test('an untouched unknown store can be confirmed from RITM without changing position identity',async t=>{
  const c=await context([catalog('SKU-A','1'),catalog('SKU-A','2')]);t.after(()=>c.db.sqlite.close());
  const only=source();only.positions=[position('SKU-A')];c.setFeed(feed([only]));await c.sync();

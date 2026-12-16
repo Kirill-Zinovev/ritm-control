@@ -51,6 +51,7 @@ export interface RitmFeed {
   sourceAt: string;
   activeShipmentIds: string[];
   retiredShipmentIds?: string[];
+  retiredPositionIds?: string[];
   supplies: RitmSupply[];
   issues: RitmIssue[];
 }
@@ -80,6 +81,12 @@ export interface RitmStatus {
 }
 export const ritmShipmentId = (value: string): boolean =>
   /^RITM-(?:ROLL-\d+|BOX-\d+|SUPPLY-[a-f0-9-]{36})$/i.test(value);
+export function retiredRitmPositionId(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 1500) return false;
+  const at = value.indexOf("|");
+  return at > 0 && ritmShipmentId(value.slice(0, at)) &&
+    /^(?:box:\d+\|)?(?:uid|row):[^|]+\|.+$/u.test(value.slice(at + 1));
+}
 export async function signRitmFeed(
   secret: string,
   path: string,
