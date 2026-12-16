@@ -9,6 +9,7 @@ import { awaitingLayoutLookup } from "./layout-workflow-store.js";
 
 const kind = "local-production-supply";
 const retirementKind = "local-production-retirement";
+const positionRetirementKind = "local-production-position-retirement";
 const skippedCancellationKind = "local-production-skipped-cancellation";
 const previewTtl = 600_000;
 const departments = ["roll", "box"];
@@ -96,6 +97,8 @@ class LocalSupplyPlan extends ProductionSupplyService {
 
 const localOperations = scope => [...scope.operations.values()].filter(row => row.kind === kind).map(row => row.value);
 const localRetirements = scope => [...scope.operations.values()].filter(row => row.kind === retirementKind).map(row => row.value);
+const localPositionRetirements = scope => [...scope.operations.values()]
+  .filter(row => row.kind === positionRetirementKind).map(row => row.value);
 const cancelledSkipped = (scope, id) => scope.operations.get(skippedCancellationKind + ":" + id)?.value.lines || [];
 
 function publicOperation(operation, cancelled = [], active = true) {
@@ -124,11 +127,15 @@ async function importedTargets(store, bindings, registry) {
   return importedRetirementTargets(archive, registry);
 }
 
-export async function localProductionStatus(store, bindings) {
+export async function localProductionStatus(store, bindings, removalId) {
   const [scope, registry, cancellations] = await Promise.all([
     store.localProductionScope(), store.readMeta("productionSupplies"), store.operationReadScope(skippedCancellationKind),
   ]);
   const { active, retiredIds } = supplyState(scope);
+  if (removalId !== null && removalId !== undefined) {
+    if (!idPattern.test(removalId)) throw new CloudError("local_position_invalid", "Неверный номер запроса.", 400);
+    return { ok: true, operation: scope.operations.get(positionRetirementKind + ":" + removalId)?.value.result ?? null };
+  }
   const operations = [...scope.operations.values()].filter(row => row.kind === kind || row.kind === retirementKind)
     .slice(-100).reverse().map(({ value }) => publicOperation(value, cancelledSkipped(cancellations, value.id),
       !retiredIds.has(value.supply?.id)));
@@ -139,7 +146,7 @@ export async function localProductionStatus(store, bindings) {
   return {
     ok: true, available: false, busy, mode: "local", reason: null, operations,
     production: {
-      available: true, canDeleteSupply: true, busy, operations, supplies: active.reverse().map(operation => operation.supply),
+      available: true, canDeleteSupply: true, canRemoveItem: true, busy, operations, supplies: active.reverse().map(operation => operation.supply),
       importedSupplies,
     },
   };
@@ -327,10 +334,87 @@ function localOrder(operation, part, line, index) {
   };
 }
 
+function localOrders(operations, options) {
+  return projectLocalCatalogRoutes(operations.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
+    .filter(line => line.department === part.department).map((line, index) => localOrder(operation, part, line, index)))), options);
+}
+
+function positionKey({ sourceId, spreadsheetId, sheetId, uid }) {
+  return JSON.stringify([sourceId, spreadsheetId, sheetId, uid]);
+}
+
+export function excludeLocalRetiredPositions(orders, removals) {
+  const keys = new Set(removals.map(({ position }) => positionKey(position)));
+  return orders.filter(order => !keys.has(positionKey(order)));
+}
+
+export async function retireLocalPosition(input, store, bindings, manager) {
+  const { action, operationId, explicitWriteApproval, sourceId, spreadsheetId, sheetId, uid, name, article, expectedQuantity } = input || {};
+  const department = sourceId === "box-printing" ? "box" : sourceId === "roll-printing" ? "roll" : null;
+  if (action !== "removeItem" || explicitWriteApproval !== true || !idPattern.test(operationId || "") ||
+      !department || typeof spreadsheetId !== "string" || !/^[\w-]{20,100}$/.test(spreadsheetId) ||
+      !Number.isSafeInteger(sheetId) || sheetId < 0 ||
+      ![uid, name, article].every(value => typeof value === "string" && value.trim() && value.length <= 240) ||
+      !Number.isSafeInteger(expectedQuantity) || expectedQuantity < 1 || expectedQuantity > 1_000_000)
+    throw new CloudError("local_position_invalid", "Подтвердите конкретный артикул поставки.", 400);
+  const position = { sourceId, spreadsheetId, sheetId, uid, name, article, quantity: expectedQuantity };
+  return store.withScope(async scope => {
+    const prior = scope.operations.get(positionRetirementKind + ":" + operationId)?.value;
+    if (prior && digest(prior.position) === digest(position)) return prior.result;
+    if (prior) throw new CloudError("local_position_conflict", "Этот запрос относится к другой позиции.", 409);
+
+    const { active, retirements } = supplyState(scope);
+    const matchesPart = part => part.department === department && part.documentId === spreadsheetId && part.sheetId === sheetId;
+    const retiredPart = retirements.some(receipt => receipt.parts.some(matchesPart));
+    const removals = localPositionRetirements(scope);
+    if (retiredPart || removals.some(receipt => positionKey(receipt.position) === positionKey(position)))
+      throw new CloudError("local_position_retired", "Позиция уже снята с работы. Обновите поставку.", 409);
+
+    let rows = localOrders(active, scope.operations);
+    let shipmentIds = [];
+    if (spreadsheetId !== localPrintingDocuments[sourceId]) {
+      const saved = await store.snapshot("printing");
+      const archive = withImportedProduction(saved?.value || {}, bindings.RITM_LOCAL_STOCK_SEED);
+      const groups = importedRetirementTargets(archive, scope.meta("productionSupplies")).filter(group => group.parts.some(matchesPart));
+      if (groups.length !== 1)
+        throw new CloudError("local_position_source_unconfirmed", "Не удалось однозначно определить поставку этого артикула.", 409);
+      shipmentIds = groups[0].shipmentIds;
+      rows = archive.supplies || [];
+    }
+    const matches = rows.filter(order => positionKey(order) === positionKey(position));
+    const order = matches[0];
+    if (matches.length !== 1 || order.sheetName !== name || order.article !== article || order.quantity !== expectedQuantity ||
+        !Number.isSafeInteger(order.row) || order.row < 1)
+      throw new CloudError("local_position_changed", "Состав изменился. Обновите поставку и выберите артикул заново.", 409);
+    if (!shipmentIds.length) shipmentIds = [order.assemblyShipmentId];
+    if (!shipmentIds.every(value => typeof value === "string" && productionShipmentId.test(value)))
+      throw new CloudError("local_position_source_unconfirmed", "Не подтверждена связь артикула со Сборкой.", 409);
+
+    const revision = Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1);
+    const at = new Date(revision).toISOString();
+    const result = {
+      id: operationId, action, mode: "local", status: "verified", name, sheetId, rows: 1,
+      updatedAt: at, spreadsheetUrl: "", message: "Артикул снят с плана. Печать и Сборка обновят очереди при синхронизации.",
+    };
+    const item = order.rawUid ? `uid:${order.rawUid}` : `row:${order.row}`;
+    const assembly = shipmentIds.map(shipmentId =>
+      `${shipmentId}|${department === "box" ? `box:${sheetId}|` : ""}${item}|${article}`);
+    const printing = { department, supplyId: `${spreadsheetId}:${sheetId}`, rowId: order.printingPositionId || `${uid}:${order.row}`,
+      rawUid: order.rawUid || "", article };
+    scope.putOperation(positionRetirementKind, {
+      id: operationId, position, printing, assembly, manager, createdAt: at, updatedAt: at, result,
+    });
+    scope.meta("localProductionRevision", revision);
+    return result;
+  }, { waitMs: 5000, reportAdmission: true });
+}
+
 export async function localProductionSource(store, { includeRetired = false } = {}) {
   const source = await store.localProductionScope();
   const { active, operations, retirements } = supplyState(source);
   const selected = includeRetired ? operations : active;
+  const removals = localPositionRetirements(source);
+  const orders = localOrders(selected, source.operations);
   const registry = active.map(operation => operation.supply);
   const savedRevision = source.meta("localProductionRevision") || 0;
   const revision = savedRevision || store.now();
@@ -361,8 +445,7 @@ export async function localProductionSource(store, { includeRetired = false } = 
       sourceId: part.department + "-printing", sourceName: DEPARTMENTS[part.department].name,
       spreadsheetId: part.documentId,
     }))),
-    supplies: projectLocalCatalogRoutes(selected.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
-      .filter(line => line.department === part.department).map((line, index) => localOrder(operation, part, line, index)))), source.operations),
+    supplies: includeRetired ? orders : excludeLocalRetiredPositions(orders, removals),
   };
-  return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements, savedRevision };
+  return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements, removals, savedRevision };
 }

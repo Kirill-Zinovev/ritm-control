@@ -1,7 +1,7 @@
 import { overlayPrintingV2, readAssemblyV2Events } from "./assemblyV2Events.js";
 import { localPrintingRevision, readLocalPrintingState } from "./local-printing-state.mjs";
 import { recoverLocalPrintingArea } from "./localPrintingArea.js";
-import { localProductionSource, withImportedProduction } from "./localProduction.js";
+import { excludeLocalRetiredPositions, localProductionSource, withImportedProduction } from "./localProduction.js";
 import { localStockPlanRevision, readLocalStockPlans } from "./localStocks.js";
 
 export const localAssemblyPackingLinksKey = "localAssemblyPackingLinks";
@@ -50,7 +50,7 @@ export async function readLocalProductionReportRevision(bindings, store) {
 }
 
 export async function localProductionBaseline(bindings, store) {
-  const [{ snapshot, scope, retirements, savedRevision }, previous, packingPositionLinks] = await Promise.all([
+  const [{ snapshot, scope, retirements, removals, savedRevision }, previous, packingPositionLinks] = await Promise.all([
     localProductionSource(store),
     store.snapshot("printing"),
     store.readMeta(localAssemblyPackingLinksKey),
@@ -60,8 +60,9 @@ export async function localProductionBaseline(bindings, store) {
   const retiredParts = new Set(retirements.flatMap(({ parts }) => parts.map(({ department, documentId, sheetId }) =>
     partKey(`${department}-printing`, documentId, sheetId))));
   const isRetired = item => retiredParts.has(partKey(item.sourceId, item.spreadsheetId, item.sheetId));
-  const historicalSupplies = (saved.supplies || []).filter(order => !isRetired(order));
-  const retiredHistory = (saved.supplies || []).filter(isRetired);
+  const historicalSupplies = excludeLocalRetiredPositions((saved.supplies || []).filter(order => !isRetired(order)), removals);
+  const activeHistory = new Set(historicalSupplies);
+  const retiredHistory = (saved.supplies || []).filter(order => !activeHistory.has(order));
   return {
     localSupplies: scope.meta("productionSupplies"),
     savedRevision,

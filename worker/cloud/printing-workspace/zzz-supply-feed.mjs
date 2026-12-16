@@ -239,7 +239,7 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
       throw new CloudError("zzz_stock_revision_changed", "РИТМ обновил запасы. Повторите чтение списка.", 409);
     return json(await projectLayoutMultiplicities(bindings, projectStockFeed(lists, sourceRevision, id, true), department, true));
   }
-  const result = await readConfirmedSupplySource(bindings, store, (feed, snapshot, retirements) => {
+  const result = await readConfirmedSupplySource(bindings, store, (feed, snapshot, retirements, removals) => {
     if (revision !== null && Number(revision) !== feed.sourceRevision) {
       throw new CloudError("zzz_supply_revision_changed", "РИТМ обновил состав. Запросите список поставок повторно.", 409);
     }
@@ -267,7 +267,9 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
     const retiredSupplyIds = [...new Set(retirements.flatMap(receipt => receipt.parts
       .filter(part => part.department === department)
       .map(part => `${part.documentId}:${part.sheetId}`)))].sort();
-    return { ...metadata, supplies, ...(retiredSupplyIds.length && { retiredSupplyIds }) };
+    const retiredPositions = removals.map(receipt => receipt.printing).filter(item => item.department === department);
+    return { ...metadata, supplies, ...(retiredSupplyIds.length && { retiredSupplyIds }),
+      ...(retiredPositions.length && { retiredPositions }) };
   }, true);
   return json(await projectLayoutMultiplicities(bindings, result, department));
 }

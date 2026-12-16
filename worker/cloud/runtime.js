@@ -28,7 +28,7 @@ import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingAre
 import { printingAreaRepair, printingAreaRepairPath } from "./printingAreaRepair.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
-import { cancelLocalSkipped, createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalSupply } from "./localProduction.js";
+import { cancelLocalSkipped, createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalPosition, retireLocalSupply } from "./localProduction.js";
 import { runLocalCatalogRouteTick, syncLocalCatalogGeometry, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
 import { previewCatalogRoute } from "./catalogRouteReview.mjs";
 import { localProductionBaseline, localProductionReport, readLocalProductionReportRevision } from "./localProductionReport.js";
@@ -1053,7 +1053,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (path === "/api/roll-supplies/status" || path === "/api/roll-supplies/operations") {
         methods(request, ["GET"]);
         if (url.searchParams.get("departmentMoves") === "1") return json({ ok: true, moves: [] });
-        return json(await localProductionStatus(store, bindings));
+        return json(await localProductionStatus(store, bindings, url.searchParams.get("removalId")));
       }
       if (path === "/api/roll-supplies/preview" || path === "/api/roll-supplies") {
         methods(request, ["POST"]);
@@ -1068,6 +1068,8 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
         const manager = principal.displayName || principal.username || "РИТМ";
         if (input?.action === "cancelSkipped")
           return json({ ok: true, operation: await cancelLocalSkipped(input, store, manager) });
+        if (input?.action === "removeItem")
+          return json({ ok: true, operation: await retireLocalPosition(input, store, bindings, manager) });
         const operation = input?.action === "deleteSupply"
           ? await retireLocalSupply(input, store, bindings, manager)
           : await createLocalSupply(input, bindings, store, fetcher, manager);

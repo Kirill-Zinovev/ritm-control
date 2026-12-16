@@ -481,7 +481,7 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
       "В РИТМ выполняется изменение поставок. Предыдущие данные нового Assembly сохранены.",
     );
   const local = localProductionEnabled(bindings);
-  const { snapshot, scope, retirements = [] } = local ? await localProductionSource(store) : {
+  const { snapshot, scope, retirements = [], removals = [] } = local ? await localProductionSource(store) : {
     snapshot: await (store.assemblySourceSnapshot ? store.assemblySourceSnapshot() : store.snapshot("printing")),
     scope: await (store.assemblyFeedContext ? store.assemblyFeedContext() : store.scope()),
   };
@@ -506,7 +506,10 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
   if (forAssembly && retirements.length) {
     feed.retiredShipmentIds = [...new Set(retirements.flatMap(receipt => receipt.shipmentIds || [receipt.shipmentId]))].sort();
   }
-  const result = await project(feed, snapshot.value, retirements);
+  if (forAssembly && removals.length) {
+    feed.retiredPositionIds = [...new Set(removals.flatMap(receipt => receipt.assembly))].sort();
+  }
+  const result = await project(feed, snapshot.value, retirements, removals);
   if (!await snapshotReadAllowed())
     fail(
       "assembly_v2_source_busy",

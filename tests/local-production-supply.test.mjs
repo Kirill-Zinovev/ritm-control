@@ -756,6 +756,38 @@ test("retiring a local supply removes its whole roster, retains position history
   assert.deepEqual(resumed.retiredShipmentIds, [shipmentId]);
 });
 
+test("a confirmed line can leave both plans without removing its original printing identity", async t => {
+  const { db, open, signed, api, ownerRequest } = setup(t);
+  const store = new CloudStore(db);
+  const endpoint = "/api/roll-supplies";
+  const input = { ...base, operationId: randomUUID(), lines: base.lines.map(line => ({ ...line, quantity: 20 })) };
+  const { preview } = await body(await open(endpoint + "/preview", input));
+  await body(await open(endpoint, { ...input, previewId: preview.id }));
+  const { snapshot: before } = await localProductionSource(store);
+  const box = before.value.supplies.find(order => order.sourceId === "box-printing");
+  const { sourceId, spreadsheetId, sheetId, uid, sheetName: name, article, quantity: expectedQuantity } = box;
+  const retire = { action: "removeItem", operationId: randomUUID(), explicitWriteApproval: true,
+    sourceId, spreadsheetId, sheetId, uid, name, article, expectedQuantity };
+  await body(await api(ownerRequest(endpoint, retire, false)), 401);
+  await body(await open(endpoint, { ...retire, expectedQuantity: expectedQuantity + 1 }), 409);
+  const reply = await body(await open(endpoint, retire));
+  assert.equal(reply.operation.status, "verified");
+  assert.deepEqual(await body(await open(endpoint, retire)), reply);
+  assert.deepEqual(await body(await open(endpoint + "/operations?removalId=" + retire.operationId)), reply);
+  const print = await body(await signed("/api/printing-workspace-feed?department=box"));
+  assert.deepEqual(print.supplies, []);
+  assert.deepEqual(print.retiredPositions, [{ department: "box", supplyId: box.printingSupplyId,
+    rowId: box.printingPositionId, rawUid: box.rawUid, article }]);
+  const feed = await body(await signed("/api/assembly-v2/feed"));
+  assert.deepEqual(feed.retiredPositionIds, [`${box.assemblyShipmentId}|box:${sheetId}|uid:${box.rawUid}|${article}`]);
+  assert.equal(feed.supplies[0].positions.length, 1);
+  assert.equal(feed.supplies[0].positions[0].sourceId, "roll-printing");
+  const report = await body(await open("/api/printing"));
+  assert.deepEqual(report.supplies.map(order => order.sourceId), ["roll-printing"]);
+  const { snapshot: history } = await localProductionSource(store, { includeRetired: true });
+  assert.deepEqual(history.value.supplies, before.value.supplies);
+});
+
 test("the signed Printing deadline projection reads current and imported production dates by physical supply", async t => {
   const { db, api, open, signed, ownerRequest } = setup(t);
   const store = new CloudStore(db);
@@ -839,7 +871,7 @@ test("an imported supply can be retired by its confirmed identity across local f
   const box = { sourceId: "box-printing", spreadsheetId: "verified-archive-box-book", sheetId: 19, name, assemblyShipmentId: shipmentId };
   const sameTitle = { ...roll, spreadsheetId: "verified-another-roll-book", assemblyShipmentId: peerId };
   const order = (sheet, rawUid) => ({ ...sheet, sheetName: sheet.name,
-    printingSupplyId: `${sheet.spreadsheetId}:${sheet.sheetId}`, row: 5, rawUid,
+    printingSupplyId: `${sheet.spreadsheetId}:${sheet.sheetId}`, row: 5, rawUid, uid: `${sheet.sheetId}::${rawUid}`,
     article: "TEST01.A0001", quantity: 24, printProgress: 24, cutProgress: 24 });
   const archived = { sheets: [roll, sameTitle], supplies: [order(roll, "roll-done"), order(sameTitle, "peer")], events: [], cutEvents: [] };
   await store.withScope(async scope => {
@@ -863,6 +895,20 @@ test("an imported supply can be retired by its confirmed identity across local f
   assert.deepEqual((await body(await signed(deadlinePath, feedSecret, localEnv))).deadlines, [
     { id: `${box.spreadsheetId}:19`, readyAt: "2026-12-11T13:00:00.000Z" },
   ]);
+
+  const removal = { action: "removeItem", explicitWriteApproval: true, operationId: randomUUID(),
+    sourceId: box.sourceId, spreadsheetId: box.spreadsheetId, sheetId: box.sheetId, name,
+    uid: "19::box-done", article: "TEST01.A0001", expectedQuantity: 24 };
+  const removed = await body(await open("/api/roll-supplies", removal));
+  assert.equal(removed.operation.status, "verified");
+  assert.deepEqual((await body(await open("/api/printing"))).supplies.map(row => row.rawUid), ["roll-done", "peer"]);
+  const positionFeed = await body(await signed("/api/assembly-v2/feed", assemblySecret, localEnv));
+  assert.deepEqual(positionFeed.retiredPositionIds,
+    ["RITM-BOX-19", shipmentId].map(id => `${id}|box:19|uid:box-done|TEST01.A0001`).sort());
+  const printingFeed = await body(await signed("/api/printing-workspace-feed?department=box", feedSecret, localEnv));
+  assert.deepEqual(printingFeed.retiredPositions, [{
+    department: "box", supplyId: `${box.spreadsheetId}:19`, rowId: "19::box-done:5", rawUid: "box-done", article: "TEST01.A0001",
+  }]);
 
   const input = { action: "deleteSupply", explicitWriteApproval: true, operationId: randomUUID(), shipmentId, name };
   await body(await open("/api/roll-supplies", { ...input, name: "Другая поставка" }), 404);

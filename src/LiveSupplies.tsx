@@ -168,6 +168,7 @@ type WriterState = {
     available: boolean;
     busy: boolean;
     canDeleteSupply?: boolean;
+    canRemoveItem?: boolean;
     operations: Operation[];
     supplies?: SupplyForRetirement[];
     importedSupplies?: SupplyForRetirement[];
@@ -211,7 +212,7 @@ type Operation = {
   department?: "roll" | "box" | null;
 };
 type SkippedCancellationLine = Pick<NonNullable<Operation["skippedLines"]>[number], "article" | "quantity">;
-const supplyPositionKey = (order: LiveOrder) => `${order.sourceId}:${boxPositionKey(order)}`;
+const supplyPositionKey = (order: LiveOrder) => `${order.sourceId}:${order.spreadsheetId}:${boxPositionKey(order)}`;
 type Props = {
   live: LivePrinting | null;
   loading: boolean;
@@ -1200,6 +1201,10 @@ export function LiveSuppliesWorkspace({
   // the server, so an older reporting snapshot can still supply a request.
   const canWriteItem = !!writer?.available && !!selected && !busy && !writer.busy &&
     !pendingProduction && (!boxRemoval.pending || !!independentRemoval);
+  const canRemoveLocalItem = isLocal && canReviewAttention && writer?.production?.canRemoveItem === true &&
+    !writer.busy && !busy;
+  const localRemoval = isLocal && itemTarget?.action === "removeItem";
+  const canSubmitItem = localRemoval ? canRemoveLocalItem : canWriteItem;
   const canRemoveOrder = (order: LiveOrder) =>
     (order.packed ?? 0) === 0 &&
     (order.packingRecords ?? 0) === 0 &&
@@ -1216,12 +1221,22 @@ export function LiveSuppliesWorkspace({
   const removalAction = (order: LiveOrder, reason: string | undefined, onClick: () => void) => (
     <span title={reason}>
       <Button className="supply-item-remove" disabled={!!reason} onClick={onClick}
-        aria-label={`Удалить ${order.article} из поставки`}>
-        <Trash size={15} /> Удалить
+        aria-label={isLocal ? `Снять ${order.article} с плана` : `Удалить ${order.article} из поставки`}>
+        <Trash size={15} /> {isLocal ? "Снять с плана" : "Удалить"}
       </Button>
     </span>
   );
-  const removeBoxAction = (order: LiveOrder) => removalAction(order, boxRemovalReason(order), () => boxRemoval.open(order));
+  const openItemRemoval = (order: LiveOrder) => {
+    setItemTarget({ action: "removeItem", order });
+    setItemQuantity("");
+    setItemFormError("");
+    setOperation(null);
+  };
+  const removeLocalAction = (order: LiveOrder) => removalAction(order,
+    canRemoveLocalItem && order.spreadsheetId && order.uid ? undefined : "Снятие с плана доступно руководителю по подтверждённой позиции",
+    () => openItemRemoval(order));
+  const removeBoxAction = (order: LiveOrder) => isLocal ? removeLocalAction(order)
+    : removalAction(order, boxRemovalReason(order), () => boxRemoval.open(order));
 
   const checkOperation = async (id: string) => {
     try {
@@ -1345,9 +1360,11 @@ export function LiveSuppliesWorkspace({
     setVerifiedSourceChanges(previous => new Set([...previous, supplyPositionKey(order)]));
     setItemTarget(null);
     setItemFormError("");
-    setNotice(`Артикул «${order.article}» удалён. Состав «RITM Сборка» обновляется.`);
+    setNotice(isLocal
+      ? `Артикул «${order.article}» снят с плана. Печать и Сборка обновляют очереди.`
+      : `Артикул «${order.article}» удалён. Состав «RITM Сборка» обновляется.`);
     void Promise.all([reloadWriter(), onRefresh()]).catch(() => {});
-  }, [reloadWriter, onRefresh]);
+  }, [isLocal, reloadWriter, onRefresh]);
 
   useEffect(() => {
     if (busy || itemTarget?.action !== "removeItem" || operation?.action !== "removeItem" ||
@@ -1832,7 +1849,7 @@ export function LiveSuppliesWorkspace({
   const submitItemChange = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!itemTarget || !selected) return;
-    if (!canWriteItem) {
+    if (!canSubmitItem) {
       setItemFormError(
         writer?.reason || "Запись недоступна до проверки источника.",
       );
@@ -1856,8 +1873,8 @@ export function LiveSuppliesWorkspace({
       id,
       action,
       status: "writing",
-      name: selected.sheet.name,
-      sheetId: selected.sheet.sheetId,
+      name: localRemoval ? order.sheetName : selected.sheet.name,
+      sheetId: localRemoval ? order.sheetId : selected.sheet.sheetId,
       rows: 1,
       message: null,
       spreadsheetUrl: "",
@@ -1873,11 +1890,12 @@ export function LiveSuppliesWorkspace({
           action,
           explicitWriteApproval: true,
           operationId: id,
-          name: selected.sheet.name,
-          sheetId: selected.sheet.sheetId,
+          name: pendingOperation.name,
+          sheetId: pendingOperation.sheetId,
           uid: order.uid,
           article: order.article,
           expectedQuantity: order.quantity,
+          ...(localRemoval && { sourceId: order.sourceId, spreadsheetId: order.spreadsheetId }),
           ...(action === "updateItem" ? { quantity } : {}),
         }),
         signal: AbortSignal.timeout(240000),
@@ -2986,16 +3004,11 @@ export function LiveSuppliesWorkspace({
                           >
                             <Pencil size={16} />
                           </button>}
-                          {selectedDepartment === "box" ? removeBoxAction(order) : removalAction(
+                          {isLocal ? removeLocalAction(order) : selectedDepartment === "box" ? removeBoxAction(order) : removalAction(
                             order,
                             !canWriteItem ? writeBlockedReason || "Дождитесь обновления состава" :
                               canRemoveOrder(order) ? undefined : (order.packed ?? 0) > 0 ? `Учтена упаковка ${num(order.packed!)} шт. Удаление требует сверки с «RITM Сборка».` : "По артикулу уже есть работа",
-                            () => {
-                              setItemTarget({ action: "removeItem", order });
-                              setItemQuantity("");
-                              setItemFormError("");
-                              setOperation(null);
-                            },
+                            () => openItemRemoval(order),
                           )}
                         </div>
                       ),
@@ -3482,7 +3495,7 @@ export function LiveSuppliesWorkspace({
         }}
         title={
           itemTarget?.action === "removeItem"
-            ? "Удалить артикул из поставки?"
+            ? localRemoval ? "Снять артикул с плана поставки?" : "Удалить артикул из поставки?"
             : "Изменить количество артикула"
         }
         description={
@@ -3518,6 +3531,11 @@ export function LiveSuppliesWorkspace({
                 </span>
               </div>
             </>
+          ) : localRemoval ? (
+            <div className="supply-delete-warning">
+              Артикул уйдёт из планов печати и упаковки. Выполненные работы останутся в журнале.
+              Если товар уже в коробе, его фактический состав нужно сверить отдельно.
+            </div>
           ) : itemTarget ? (
             <div className="supply-delete-warning" role="alert">
               Позиция будет убрана из списка. Удаление доступно только если
@@ -3560,14 +3578,14 @@ export function LiveSuppliesWorkspace({
               type="submit"
               disabled={
                 busy ||
-                !canWriteItem ||
+                !canSubmitItem ||
                 (!!operation && !["failed", "retry_same_request"].includes(operation.status))
               }
             >
               {busy
                 ? "Проверяю и сохраняю…"
                 : itemTarget?.action === "removeItem"
-                  ? "Удалить артикул"
+                  ? localRemoval ? "Снять с плана" : "Удалить артикул"
                   : "Сохранить количество"}
             </Button>
           </div>
