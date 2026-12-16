@@ -82,6 +82,43 @@ export function retirePrintingSupplies({ dbFile, supplies, retiredSupplyIds, dep
   }
 }
 
+export function retirePrintingPositions({ dbFile, retiredPositions, department }) {
+  const document = `RITM_LOCAL_D1_${department.toUpperCase()}_PRINTING`;
+  if (!departments.has(department) || !Array.isArray(retiredPositions) || retiredPositions.length > 25_000 ||
+      retiredPositions.some(item => item?.department !== department || !supplyIdPattern.test(item.supplyId) ||
+        item.supplyId.startsWith('RITM_LOCAL_D1_') && item.supplyId.split(':')[0] !== document ||
+        !boundedText(item.rowId, 240) || item.rowId.length > 240 ||
+        typeof item.rawUid !== 'string' || item.rawUid.length > 240 ||
+        !boundedText(item.article, 160) || item.article.length > 160)) {
+    throw new Error('Главный РИТМ не подтвердил снятые с плана позиции Печати.');
+  }
+  if (!retiredPositions.length) return 0;
+  const db = printDatabase(dbFile, false);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const find = db.prepare(`SELECT p.row_id AS id,p.stock_archived AS archived,
+        json_extract(p.payload,'$.rawUid') AS rawUid,json_extract(p.payload,'$.article') AS article
+      FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
+      WHERE s.department=? AND s.kind='supply' AND s.id=?
+        AND (p.row_id=? OR (?<>'' AND json_extract(p.payload,'$.rawUid')=?))`);
+    const retire = db.prepare(`UPDATE printing_positions SET stock_archived=1,revision=revision+1
+      WHERE supply_id=? AND row_id=? AND stock_archived=0`);
+    let changed = 0;
+    for (const { supplyId, rowId, rawUid, article } of retiredPositions) {
+      const candidates = find.all(department, supplyId, rowId, rawUid, rawUid);
+      const exact = candidates.find(row => row.id === rowId);
+      const row = exact || (candidates.length === 1 ? candidates[0] : null);
+      if (!row || row.article !== article || (rawUid && row.rawUid !== rawUid)) continue;
+      if (!row.archived) changed += retire.run(supplyId, row.id).changes;
+    }
+    db.exec('COMMIT');
+    return changed;
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  } finally { db.close(); }
+}
+
 function localRolls(source) {
   if (!Array.isArray(source)) return null;
   const identifiers = new Set();

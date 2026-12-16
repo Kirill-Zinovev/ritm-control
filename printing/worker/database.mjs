@@ -63,7 +63,7 @@ export async function searchPrintingPositions(db, department, excludedId, input,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine
     FROM printing_supplies s JOIN printing_positions p ON p.supply_id=s.id
     WHERE s.department=? AND ${positionVisibility(boxRecovery)} AND s.id<>coalesce(?,'')
-      AND (s.kind<>'stock' OR p.stock_archived=0)
+      AND p.stock_archived=0
       AND s.kind=coalesce((SELECT kind FROM printing_supplies WHERE id=? AND department=s.department AND retired=0),'supply')
     ORDER BY s.sort_order,p.sort_order`).bind(department,...recoveryBindings(boxRecovery),excludedId,excludedId).all();
   const exact = [], similar = [];
@@ -131,7 +131,10 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
     for (const item of facts.results) bySupply.get(item.supply_id).push(item);
     const visibleSupplies=supplies.results.flatMap(supply=>{
       const positions=bySupply.get(supply.id);
-      if (supply.kind!=='stock') return [summarize(supply,positions)];
+      if (supply.kind!=='stock') {
+        const active=positions.filter(position=>!position.stockArchived);
+        return positions.length && !active.length ? [] : [summarize(supply,active)];
+      }
       const active=positions.filter(position=>!position.stockArchived)
         .map(position=>({...position,urgent:unpackUrgency(position.stockUrgency)}));
       if (department==='roll' && !active.length && supply.status==='completed') {
@@ -163,7 +166,8 @@ export async function printingFeed(db, department, {id, journal=false, preview=f
   const activeRows=rows.filter(row=>!row.stockArchived);
   const complete=summarize(group,activeRows.map(row=>progressFacts(row,department))).status!=='open';
   const closedRollStock=department==='roll' && group.kind==='stock' && group.status==='completed' && !activeRows.length;
-  const decorated=await decorateRows(db,group,closedRollStock ? rows.filter(stockPositionFinished) : rows);
+  const visibleRows=group.kind!=='stock' ? activeRows : closedRollStock ? rows.filter(stockPositionFinished) : rows;
+  const decorated=await decorateRows(db,group,visibleRows);
   return response({
     id,...groupScope(group),rows:layoutRegistry ? decorated.map(row=>withRegisteredLayout(row,group.market,layoutRegistry)) : decorated,
     employees:employees?.results??[],

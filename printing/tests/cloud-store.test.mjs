@@ -1076,6 +1076,43 @@ test('confirmed local retirement hides Box and Roll tasks and blocks stale work 
 test('confirmed imported retirement hides the exact Box and Roll tasks including completed cutter rolls', t=>
   verifyPrintingSupplyRetirement(t,'imported'));
 
+test('a removed printed position leaves the roll plan and cutter queue while its facts stay intact', async t=>{
+  const folder=mkdtempSync(path.join(tmpdir(),'ritm-position-retirement-'));
+  const dbFile=path.join(folder,'printing.sqlite');
+  const h=host(t,{dbFile});
+  t.after(()=>{
+    for (const name of readdirSync(folder)) unlinkSync(path.join(folder,name));
+    rmdirSync(folder);
+  });
+  await transferPrinting(snapshot({extraRoll:true}),h.admin);
+  const target=h.sql.prepare('SELECT row_id,payload FROM printing_positions WHERE supply_id=? ORDER BY sort_order').get(rollSupply);
+  const row=JSON.parse(target.payload);
+  const roll={id:'retirement-roll',name:'п451',number:1,quantity:2,printed:2,cut:0};
+  h.sql.prepare(`UPDATE printing_positions SET payload=json_set(payload,'$.rolls',json(?),'$.printed',2),
+    printed=2,cut_available=2 WHERE supply_id=? AND row_id=?`).run(JSON.stringify([roll]),rollSupply,target.row_id);
+  const cutters=use((await h.login('cutter')).cookie), printers=use((await h.login('roll')).cookie);
+  const before=await h.call(cutter,null,cutters);
+  assert.equal(before.value.ready[0].name,"п451");
+  const record={department:'roll',supplyId:rollSupply,rowId:target.row_id,rawUid:row.rawUid || '',article:row.article};
+  const sync=createPrintingSync({dbFile,secret:hash,activatedAt:1,fetcher:async url=>{
+    const query=new URL(url).searchParams;
+    if (query.has('stock')) return new Response(null,{status:409});
+    return Response.json({stale:false,sourceRevision:10,supplies:[],
+      ...(query.get('department')==='roll' && {retiredPositions:[record]})});
+  }});
+  assert.equal((await sync()).roll.status,'fulfilled');
+  assert.equal((await sync()).roll.status,'fulfilled');
+  const detail=await h.call(list+'roll&supply='+encodeURIComponent(rollSupply),null,printers);
+  assert.equal(detail.value.rows.length,1);
+  assert.ok(detail.value.rows.every(row=>row.id!==target.row_id));
+  assert.deepEqual((await h.call(cutter,null,cutters)).value.ready,[]);
+  assert.equal((await h.call(cutterWork,{action:'take',requestId:randomUUID(),
+    rolls:rollSelection(before.value.ready)},cutters)).status,409);
+  const preserved=h.sql.prepare('SELECT printed,cut,stock_archived FROM printing_positions WHERE supply_id=? AND row_id=?')
+    .get(rollSupply,target.row_id);
+  assert.deepEqual({...preserved},{printed:2,cut:0,stock_archived:1});
+});
+
 test('approved Box rows resume on the original retired supply without reopening other rows or departments', async t=>{
   const completed='fixture-archived-box-0004:4';
   const untouched='fixture-archived-box-0005:5';

@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { missingPrintingSupplies, insertPrintingSupply, retirePrintingSupplies } from "./office-print-inbox.mjs";
+import { missingPrintingSupplies, insertPrintingSupply, retirePrintingPositions, retirePrintingSupplies } from "./office-print-inbox.mjs";
 import { pendingStockLists, syncPrintingStock, syncStockCreationDates, validateStockLists } from "./office-stock-inbox.mjs";
 
 const mainRitm = "https://ritm-erp.zinovevkirill234.chatgpt.site";
@@ -42,6 +42,8 @@ export function createPrintingSync({ dbFile, secret, activatedAt, origin = mainR
     if (!Array.isArray(list.supplies)) throw new Error("Печатная лента вернула неверный список.");
     const retiredSupplyIds = Object.hasOwn(list, 'retiredSupplyIds') ? list.retiredSupplyIds : [];
     await writePrinting(() => retirePrintingSupplies({ dbFile, supplies: list.supplies, retiredSupplyIds, department }));
+    if (list.retiredPositions !== undefined)
+      await writePrinting(() => retirePrintingPositions({ dbFile, retiredPositions: list.retiredPositions, department }));
     const eligible = list.supplies.filter(supply => Date.parse(supply?.createdAt) >= activatedAt);
     const pending = missingPrintingSupplies({ dbFile, supplies: eligible, department });
     let supplies = 0, skipped = 0;

@@ -22,8 +22,7 @@ async function loadSupplies(db, ids) {
   const projection=ids ? 'p.payload' : `json_object('id',p.row_id,'article',json_extract(p.payload,'$.article'),
     'name',json_extract(p.payload,'$.name'),'catalogStore',json_extract(p.payload,'$.catalogStore'),
     'rolls',json_extract(p.payload,'$.rolls')) AS payload`;
-  const positionFilter=ids ? '' : `AND json_array_length(p.payload,'$.rolls')>0
-    AND (s.kind<>'stock' OR p.stock_archived=0)`;
+  const positionFilter=ids ? '' : `AND json_array_length(p.payload,'$.rolls')>0 AND p.stock_archived=0`;
   const supplyFilter=ids ? 'AND s.id IN (SELECT value FROM json_each(?))' : 'AND s.retired=0';
   const selection=db.prepare(`
     SELECT s.id,s.name,s.status,s.market,s.kind,s.stock_destination,s.stock_created_at,s.retired,
