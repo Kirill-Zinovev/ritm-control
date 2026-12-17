@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { MoreHorizontal, RefreshCw } from "lucide-react";
+import { ChevronRight, RefreshCw } from "lucide-react";
 import type { Work } from "../shared/model";
 import { dateTime, number, operationLabels } from "../shared/model";
 import type { Workspace } from "./useWorkspace";
@@ -70,10 +70,10 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
   if (!state) return null;
   return (
     <main className="content manager-history">
-      <div className="page-title">
+      <div className="manager-heading">
         <div>
           <h1>Выработка</h1>
-          <p className="muted">
+          <p className="sr-only">
             Кто выполнил работу и как рассчитан коэффициент. Время — московское.
           </p>
         </div>
@@ -114,6 +114,7 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
           ))}
         </NativeSelect>
         <Search
+          placeholder="Поиск"
           value={query}
           onChange={(q) => {
             setQuery(q);
@@ -126,20 +127,17 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
           {error}
         </p>
       ) : null}
-      {data?.totals && !loading && (
-        <p className="muted">
-          По фильтрам без отмен: {number(data.totals.qty)} шт. ·{" "}
-          {data.totals.missingCoefficient
-            ? "Известный коэффициент"
-            : "Коэффициент"}
-          :{" "}
-          {data.totals.coefficient.toLocaleString("ru-RU", {
-            maximumFractionDigits: 4,
-          })}
-          {data.totals.missingCoefficient
-            ? ` · без подтверждённой нормы: ${data.totals.missingCoefficient} записей`
-            : ""}
-        </p>
+      {data?.totals && !loading && !error && (
+        <div className="work-totals">
+          <span>По фильтрам без отмен <strong>{number(data.totals.qty)} шт.</strong></span>
+          <span>
+            {data.totals.missingCoefficient ? "Известный коэффициент" : "Коэффициент"}{" "}
+            <strong>{data.totals.coefficient.toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</strong>
+          </span>
+          {data.totals.missingCoefficient > 0 && (
+            <span>Без подтверждённой нормы · {data.totals.missingCoefficient}</span>
+          )}
+        </div>
       )}
       {loading ? (
         <p role="status">Загружаем журнал…</p>
@@ -152,19 +150,19 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
                 <th>Сборщик</th>
                 <th>Товар и поставка</th>
                 <th>Операция</th>
-                <th>Количество</th>
-                <th>Норма</th>
-                <th>Коэффициент</th>
+                <th className="numeric">Количество, шт.</th>
+                <th className="numeric">Норма</th>
+                <th className="numeric">Коэффициент</th>
                 <th><span className="sr-only">Подробности записи</span></th>
               </tr>
             </thead>
             <tbody>
               {data.items.map((x) => (
-                <Fragment key={x.id}><tr className={expanded===x.id?'is-selected':x.canceled?'work-canceled':''}>
-                  <td>{dateTime(x.createdAt)}</td>
-                  <td><div className="employee-cell"><span className="avatar">{x.employee.slice(0,1)}</span>{x.employee}</div></td>
+                <Fragment key={x.id}><tr className={[expanded === x.id && 'is-selected', x.canceled && 'work-canceled'].filter(Boolean).join(' ')}>
+                  <td>{dateTime(x.createdAt)}<span className="work-mobile-label"> МСК</span></td>
+                  <td>{x.employee}</td>
                   <td>
-                    <div className="work-product"><ProductPhoto importId={x.catalogImportId || ''} id={x.photoId || null} sourceUrl={x.photoUrl} sku={x.sku}/><div><strong>{x.sku}</strong><p className="work-product-name">{x.name}</p>
+                    <div className="work-product"><ProductPhoto importId={x.catalogImportId || ''} id={x.photoId || null} sourceUrl={x.photoUrl} sku={x.sku}/><div><strong>{x.sku}</strong><p className="work-product-name" title={x.name}>{x.name}</p>
                     {x.scope === "warehouse" ? x.supply : <a
                       href={`?view=assembly&supply=${encodeURIComponent(x.supplyId)}&filter=all&q=${encodeURIComponent(x.sku)}`}
                     >
@@ -172,8 +170,9 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
                     </a>}</div></div>
                   </td>
                   <td><span className={`operation-pill ${x.operation}`}>{operationLabels[x.operation]}</span></td>
-                  <td className="numeric">{number(x.qty)} шт.</td>
+                  <td className="numeric"><span className="work-mobile-label">Кол-во, шт.</span>{number(x.qty)}</td>
                   <td className="numeric">
+                    <span className="work-mobile-label">Норма</span>
                     {x.norm
                       ? Number(x.norm).toLocaleString("ru-RU", {
                           maximumFractionDigits: 2,
@@ -181,16 +180,17 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
                       : "Не задана"}
                   </td>
                   <td className="coefficient numeric">
+                    <span className="work-mobile-label">Коэффициент</span>
                     {x.canceled
                       ? "Отменена"
                       : x.coefficient !== null && x.coefficient !== undefined
                         ? Number(x.coefficient).toLocaleString("ru-RU", {
-                            maximumFractionDigits: 4,
+                            minimumFractionDigits: 2, maximumFractionDigits: 4,
                           })
                         : "Нет нормы"}
                   </td>
                   <td>
-                    <button type="button" className="icon-button" aria-label={`Подробности ${x.sku} · ${x.employee}`} aria-expanded={expanded===x.id} onClick={()=>setExpanded(expanded===x.id?null:x.id)}><MoreHorizontal size={20}/></button>
+                    <button type="button" className="icon-button" aria-label={`Подробности ${x.sku} · ${x.employee}`} aria-expanded={expanded===x.id} onClick={()=>setExpanded(expanded===x.id?null:x.id)}><ChevronRight size={20}/></button>
                   </td>
                 </tr>
                 {expanded===x.id && <tr className="work-detail-row"><td colSpan={8}><div className="work-detail-actions"><span>{x.canceled ? `Отменена: ${x.cancelReason}` : x.norm && x.coefficient!=null ? `Расчёт: ${number(x.qty)} ÷ ${Number(x.norm).toLocaleString('ru-RU')} = ${Number(x.coefficient).toLocaleString('ru-RU',{maximumFractionDigits:4})}` : 'Норма не подтверждена'}{x.scope==='warehouse'?' · Работа в запас':''}</span>{!x.canceled && <Button danger onClick={()=>setCancel(x)}>Отменить запись</Button>}</div></td></tr>}

@@ -75,26 +75,41 @@ export function CartonDetails({
       setError((e as Error).message);
     }
   }
-  const Surface=inline ? ManagerPanel : Dialog;
+  const Surface = inline ? ManagerPanel : Dialog;
+  const status = current.state === "open" ? "Открыт" : "Закрыт";
   return (
     <Surface
-      title={`${current.label} · ${current.state === "open" ? "Открыт" : "Закрыт"}`}
+      title={inline ? current.label : `${current.label} · ${status}`}
+      {...(inline && { badge: <span className={`carton-state ${current.state}`}>{status}</span> })}
       className="legacy-carton-details"
       busy={w.busy}
       onClose={onClose}
     >
-      <p className="muted">
-        {current.market} · {current.store} · {current.destination}
-      </p>
-      <div className="box-summary">
-        <strong>{number(current.qty)} шт.</strong>
-        <span>
-          {current.capacityUnknown
-            ? "Вместимость не уточнена"
-            : `Заполнен на ${Math.round(current.fill * 100)}%`}
-        </span>
-      </div>
-      {inline && <><progress max={1} value={current.fill} aria-label="Заполнение выбранного короба"/><h3 className="carton-composition-heading">Состав короба · {current.items.length}</h3></>}
+      {inline ? (
+        <>
+          <CartonDestination box={current} full />
+          <div className="carton-fill-summary">
+            <strong>{current.capacityUnknown ? "Вместимость не уточнена" : `Заполнение · ${Math.round(current.fill * 100)}%`}</strong>
+            <strong>{number(current.qty)} шт.</strong>
+            {!current.capacityUnknown && <progress max={1} value={current.fill} aria-label="Заполнение выбранного короба" />}
+          </div>
+          <h3 className="carton-composition-heading">Состав короба · {current.items.length}</h3>
+        </>
+      ) : (
+        <>
+          <p className="muted">
+            {current.market} · {current.store} · {current.destination}
+          </p>
+          <div className="box-summary">
+            <strong>{number(current.qty)} шт.</strong>
+            <span>
+              {current.capacityUnknown
+                ? "Вместимость не уточнена"
+                : `Заполнен на ${Math.round(current.fill * 100)}%`}
+            </span>
+          </div>
+        </>
+      )}
       <div className="table-scroll">
         <table>
           <thead>
@@ -172,7 +187,7 @@ export function CartonDetails({
           {error}
         </p>
       ) : null}
-      {current.state === "open" && !remove ? (
+      {current.state === "open" && !remove && (!inline || confirmClose) ? (
         <div className="stack">
           {confirmClose ? (
             <div className="callout">
@@ -221,32 +236,148 @@ export function CartonDetails({
       {onReopened && current.state === "closed" && current.dispatchState === "draft" && (
         <p className="muted">Чтобы открыть короб, сначала отмените подготовленную отгрузку.</p>
       )}
-      {inline && <div className="carton-label-action"><Button onClick={()=>setPrinting(true)}><Printer size={17}/>Этикетка короба</Button></div>}
+      {inline && (
+        <div className="carton-label-action">
+          <Button onClick={() => setPrinting(true)}><Printer size={17} />Этикетка короба</Button>
+          {current.state === "open" && !remove && !confirmClose && (
+            <Button primary disabled={w.busy || !current.qty} onClick={() => setConfirmClose(true)}>
+              Закрыть короб
+            </Button>
+          )}
+        </div>
+      )}
       {printing && <CartonLabel box={current} onClose={()=>setPrinting(false)}/>}
     </Surface>
   );
 }
-export function Cartons({ workspace: w }: { workspace: Workspace }) {
-  const [search,setSearch]=useState(''),[city,setCity]=useState(''),[market,setMarket]=useState(''),[shop,setShop]=useState(''),[status,setStatus]=useState('open');
-  const [page,setPage]=useState(0),[openId,setOpenId]=useState<string|null>(null);
-  const state=w.state;if(!state)return null;
-  const cities=[...new Map(state.cartons.map(b=>{const c=warehouseCity(b);return [c.key,c] as const})).values()].sort((a,b)=>a.label.localeCompare(b.label,'ru'));
-  const shops=[...new Set(state.cartons.filter(b=>(!market||b.market===market)&&(!city||warehouseCity(b).key===city)).map(b=>b.store))].sort();
-  const boxes=state.cartons.filter(b=>(!city||warehouseCity(b).key===city)&&(!market||b.market===market)&&(!shop||b.store===shop)&&(!status||b.state===status)&&`${b.label} ${b.destination} ${b.items.map(i=>i.sku).join(' ')}`.toLocaleLowerCase('ru-RU').includes(search.toLocaleLowerCase('ru-RU')));
-  const pg=Math.min(page,Math.max(0,Math.ceil(boxes.length/30)-1));
-  const selected=openId==='' ? undefined : boxes.find(b=>b.id===openId) ?? boxes[pg*30];
-  return <main className="content manager-cartons">
-    <div className="page-title"><div><h1>Короба</h1><p className="muted">Состав и заполнение коробов, которые ещё не отправлены.</p></div></div>
-    <div className="toolbar"><Search label="Номер короба или артикул" value={search} onChange={v=>{setSearch(v);setPage(0)}}/>
-      <NativeSelect label="Город" value={city} onChange={e=>{setCity(e.target.value);setShop('');setPage(0)}}><option value="">Все города</option>{cities.map(c=><option key={c.key} value={c.key}>{c.label}</option>)}</NativeSelect>
-      <NativeSelect label="Магазин" value={shop} onChange={e=>{setShop(e.target.value);setPage(0)}}><option value="">Все магазины</option>{shops.map(s=><option key={s} value={s}>{s || 'Не определён'}</option>)}</NativeSelect>
-      <NativeSelect label="Маркетплейс" value={market} onChange={e=>{setMarket(e.target.value);setShop('');setPage(0)}}><option value="">Все</option><option>OZON</option><option>WB</option></NativeSelect>
+
+function shopLabel(store: string) {
+  if (!store) return "Магазин не определён";
+  return /^\d+$/.test(store) ? `Магазин ${store}` : store;
+}
+
+function CartonDestination({ box, full = false }: { box: Carton; full?: boolean }) {
+  const city = warehouseCity(box).label;
+  return (
+    <div className="carton-destination" title={box.destination}>
+      <span className={`market-pill ${box.market.toLowerCase()}`}>{box.market}</span>
+      <span>{full && box.destination ? box.destination : city} · {shopLabel(box.store)}</span>
     </div>
-    <div className="tabs">{[['open','Открытые'],['closed','Закрытые'],['','Все']].map(([key,label])=><button type="button" className="tab" key={key} aria-pressed={status===key} onClick={()=>{setStatus(key);setPage(0)}}>{label}</button>)}</div>
-    {boxes.length ? <div className="cartons-workspace"><section className="cartons-list-pane"><div className="table-scroll"><table className="manager-carton-table"><thead><tr><th>Короб</th><th>Направление</th><th>Товаров</th><th>Заполнение</th></tr></thead><tbody>
-      {boxes.slice(pg*30,(pg+1)*30).map(b=><tr key={b.id} className={selected?.id===b.id?'is-selected':''}><td><button className="text-action carton-select" aria-pressed={selected?.id===b.id} onClick={()=>setOpenId(b.id)}>{b.label}</button><small className="muted">{b.dispatchId?'На отгрузке':b.state==='open'?'Открыт':'Закрыт'}</small></td><td>{warehouseCity(b).label}<small>Магазин {b.store || 'не определён'}</small><span className={`market-pill ${b.market.toLowerCase()}`}>{b.market}</span></td><td><strong>{number(b.qty)} шт.</strong><small>{countLabel(b.items.length,['вложение','вложения','вложений'])}</small></td><td>{b.capacityUnknown?'Норма не уточнена':`${Math.round(b.fill*100)}%`}{!b.capacityUnknown && <progress max={1} value={b.fill} aria-label={`Заполнение ${b.label}`}/>}</td></tr>)}
-    </tbody></table></div><Pagination page={pg} size={30} total={boxes.length} onChange={setPage}/></section>
-    {selected && <CartonDetails key={selected.id} inline box={selected} workspace={w} onClose={()=>setOpenId('')}
-      onReopened={id=>{setStatus('open');setPage(0);setOpenId(id)}}/>}</div> : <Empty title="Коробов по выбранным фильтрам нет"><Button onClick={()=>{setSearch('');setCity('');setMarket('');setShop('');setStatus('')}}>Сбросить фильтры</Button></Empty>}
-  </main>;
+  );
+}
+
+const cartonStates = [["open", "Открытые"], ["closed", "Закрытые"], ["", "Все"]];
+const pageSize = 30;
+
+export function Cartons({ workspace: w }: { workspace: Workspace }) {
+  const [search, setSearch] = useState("");
+  const [city, setCity] = useState("");
+  const [market, setMarket] = useState("");
+  const [shop, setShop] = useState("");
+  const [status, setStatus] = useState("open");
+  const [page, setPage] = useState(0);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const state = w.state;
+  if (!state) return null;
+  const cities = [...new Map(state.cartons.map(box => {
+    const city = warehouseCity(box);
+    return [city.key, city] as const;
+  })).values()].sort((a, b) => a.label.localeCompare(b.label, "ru"));
+  const destinations = state.cartons.filter(box =>
+    (!city || warehouseCity(box).key === city) && (!market || box.market === market));
+  const shops = [...new Set(destinations.map(box => box.store))].sort();
+  const query = search.trim().toLocaleLowerCase("ru-RU");
+  const matches = destinations.filter(box =>
+    (!shop || box.store === shop) &&
+    (!query || [box.label, box.destination, ...box.items.map(item => item.sku)].join(" ").toLocaleLowerCase("ru-RU").includes(query)));
+  const boxes = matches.filter(box => !status || box.state === status);
+  const pg = Math.min(page, Math.max(0, Math.ceil(boxes.length / pageSize) - 1));
+  const visible = boxes.slice(pg * pageSize, (pg + 1) * pageSize);
+  const selected = openId === "" ? undefined : visible.find(box => box.id === openId) ?? visible[0];
+
+  function selectPage(next: number) {
+    setPage(next);
+    setOpenId(null);
+  }
+
+  return (
+    <main className="content manager-cartons">
+      <div className="manager-heading">
+        <h1>Короба</h1>
+        <p className="sr-only">Состав и заполнение коробов, которые ещё не отправлены.</p>
+      </div>
+      <div className="toolbar">
+        <Search label="Номер короба или артикул" value={search} onChange={v => { setSearch(v); selectPage(0); }} />
+        <NativeSelect label="Город" value={city} onChange={e => { setCity(e.target.value); setShop(""); selectPage(0); }}>
+          <option value="">Все города</option>
+          {cities.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+        </NativeSelect>
+        <NativeSelect label="Магазин" value={shop} onChange={e => { setShop(e.target.value); selectPage(0); }}>
+          <option value="">Все магазины</option>
+          {shops.map(s => <option key={s} value={s}>{shopLabel(s)}</option>)}
+        </NativeSelect>
+        <NativeSelect label="Маркетплейс" value={market} onChange={e => { setMarket(e.target.value); setShop(""); selectPage(0); }}>
+          <option value="">Маркетплейс</option><option>OZON</option><option>WB</option>
+        </NativeSelect>
+      </div>
+      <div className="tabs">
+        {cartonStates.map(([key, label]) => (
+          <button type="button" className="tab" key={key} aria-pressed={status === key}
+            onClick={() => { setStatus(key); selectPage(0); }}>{label}</button>
+        ))}
+      </div>
+      {boxes.length ? (
+        <div className="cartons-workspace">
+          <section className="cartons-list-pane">
+            <div className="table-scroll">
+              <table className="manager-carton-table">
+                <thead>
+                  <tr><th>Короб</th><th>Направление</th><th>Товаров</th><th>Заполнение</th></tr>
+                </thead>
+                <tbody>
+                  {visible.map(box => (
+                    <tr key={box.id} className={selected?.id === box.id ? "is-selected" : ""}
+                      onClick={event => {
+                        setOpenId(box.id);
+                        const panel = event.currentTarget.closest(".cartons-workspace");
+                        if (window.matchMedia("(max-width: 1050px)").matches) {
+                          requestAnimationFrame(() => panel?.querySelector(".manager-detail")?.scrollIntoView({ block: "start" }));
+                        }
+                      }}>
+                      <td>
+                        <button type="button" className="text-action carton-select" aria-pressed={selected?.id === box.id}>{box.label}</button>
+                        {box.dispatchId ? <small>На отгрузке</small> : !status && <small>{box.state === "open" ? "Открыт" : "Закрыт"}</small>}
+                      </td>
+                      <td><CartonDestination box={box} /></td>
+                      <td className="numeric" title={countLabel(box.items.length, ["вложение", "вложения", "вложений"])}>{number(box.qty)} шт.</td>
+                      <td>
+                        {box.capacityUnknown ? "Норма не уточнена" : (
+                          <div className="carton-fill">
+                            <progress max={1} value={box.fill} aria-label={`Заполнение ${box.label}`} />
+                            {Math.round(box.fill * 100)}%
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination page={pg} size={pageSize} total={boxes.length} onChange={selectPage} />
+          </section>
+          {selected && <CartonDetails key={selected.id} inline box={selected} workspace={w} onClose={() => setOpenId("")}
+            onReopened={id => {
+              const index = matches.filter(box => box.state === "open" || box.id === id).findIndex(box => box.id === id);
+              setStatus("open");
+              setPage(Math.max(0, Math.floor(index / pageSize)));
+              setOpenId(id);
+            }} />}
+        </div>
+      ) : (
+        <Empty title="Коробов по выбранным фильтрам нет">
+          <Button onClick={() => { setSearch(""); setCity(""); setMarket(""); setShop(""); setStatus(""); selectPage(0); }}>Сбросить фильтры</Button>
+        </Empty>
+      )}
+    </main>
+  );
 }

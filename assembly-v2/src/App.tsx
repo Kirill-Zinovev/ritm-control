@@ -9,6 +9,7 @@ import { useWorkspace } from "./useWorkspace";
 import { DraftGuard, useDraftNavigation } from "./DraftGuard";
 import { Access, useAccess, type AccessRole } from "./Access";
 import "./manager.css";
+import "./manager-views.css";
 const Catalog = lazy(() =>
   import("./Catalog").then((m) => ({ default: m.Catalog })),
 );
