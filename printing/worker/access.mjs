@@ -82,7 +82,11 @@ async function setupSession(db, hash, now = Date.now()) {
     AND NOT EXISTS (SELECT 1 FROM printing_reviewer_pin WHERE singleton=1)`).bind(hash,now).first() : null;
 }
 
-async function reserveLogin(db, request, department, now) {
+// The office gateway serves shared workstations. Only the server's local
+// database binding opts out of lockouts; hosted logins still reserve a slot.
+async function reserveLogin(db, request, env, department) {
+  if (typeof env.PRINTING_LOCAL_D1?.fetch==='function') return [];
+  const now=Date.now();
   const id=randomUUID();
   const client=sha(request.headers.get('CF-Connecting-IP')??'unknown');
   const [reserved]=await db.batch([
@@ -94,22 +98,22 @@ async function reserveLogin(db, request, department, now) {
       .bind(id,department,client,now,now-10*minute,client,now-15*minute,department,now-1440*minute),
     db.prepare('DELETE FROM printing_login_attempts WHERE department=? AND at<=?').bind(department,now-1440*minute),
   ]);
-  return reserved.meta.changes ? id : null;
+  if (!reserved.meta.changes) return null;
+  return [db.prepare('DELETE FROM printing_login_attempts WHERE id=?').bind(id)];
 }
 
 const limited=()=>json({message:'Слишком много попыток. Попробуйте позже.'},429,{'Retry-After':'900'});
 const setupUnavailable=()=>json({message:'Сеанс настройки завершён. Войдите в Бокс снова.'},409);
 const sessionLifetime=env=>validPrintingReportKey(env.PRINTING_KPI_READ_KEY) ? officeSessionSeconds : hostedSessionSeconds;
 const newToken=()=>randomBytes(32).toString('hex');
-const clearAttempt=(db,id)=>db.prepare('DELETE FROM printing_login_attempts WHERE id=?').bind(id);
 
-async function openSetup(db, configured, previous, attempt) {
+async function openSetup(db, configured, previous, clearAttempt) {
   const now=Date.now(),token=newToken(),expiresAt=now+setupSeconds*1000;
   const [created]=await db.batch([
     db.prepare(`INSERT INTO printing_reviewer_setup(token_hash,expires_at) SELECT ?,?
       WHERE NOT EXISTS (SELECT 1 FROM printing_reviewer_pin WHERE singleton=1)`).bind(sha(token),expiresAt),
     db.prepare('DELETE FROM printing_reviewer_setup WHERE expires_at<=?').bind(now),
-    clearAttempt(db,attempt),
+    ...clearAttempt,
     ...revoke(db,previous),
   ]);
   return created.meta.changes ? json({...configured,...setupChoice(expiresAt)},200,{'Set-Cookie':cookie(token,setupSeconds)})
@@ -122,8 +126,8 @@ async function setReviewerPin(db, request, env, input, {configured,records,cutte
   if (typeof pin!=='string' || !pinPattern.test(pin) || pin!==confirmPin) {
     return json({message:'Введите новый PIN из четырёх цифр и подтвердите его.'},400);
   }
-  const attempt=await reserveLogin(db,request,'box',Date.now());
-  if (!attempt) return limited();
+  const clearAttempt=await reserveLogin(db,request,env,'box');
+  if (!clearAttempt) return limited();
   const known=[bootstrap,records.box,records.roll,cutter].filter(Boolean);
   if ((await Promise.all(known.map(record=>matchesPin(pin,record)))).some(Boolean)) {
     return json({message:'Укажите другой PIN для проверяющего.'},400);
@@ -140,7 +144,7 @@ async function setReviewerPin(db, request, env, input, {configured,records,cutte
       .bind(sha(token),expiresAt,salt,hash),
     db.prepare(`DELETE FROM printing_reviewer_setup WHERE EXISTS
       (SELECT 1 FROM printing_reviewer_pin WHERE singleton=1) OR expires_at<=?`).bind(now),
-    clearAttempt(db,attempt),
+    ...clearAttempt,
   ]);
   if (!created.meta.changes || !opened.meta.changes) return setupUnavailable();
   return json({...configured,department:'box',expiresAt,role:'reviewer'},200,{'Set-Cookie':cookie(token,maxAge)});
@@ -189,14 +193,14 @@ export async function printingAccess(db, request, env) {
   const ready=await db.prepare('SELECT ready FROM printing_import WHERE singleton=1').first();
   if (ready?.ready!==1) return json({message:'Поставки ещё переносятся в облако.'},503);
 
-  const id=await reserveLogin(db,request,department,Date.now());
-  if (!id) return limited();
+  const clearAttempt=await reserveLogin(db,request,env,department);
+  if (!clearAttempt) return limited();
   let reviewer=false;
   if (!await matchesPin(pin,record)) {
     if (department==='box' && input.entry!=='layouts') {
       const saved=await db.prepare('SELECT salt,hash FROM printing_reviewer_pin WHERE singleton=1').first();
       if (validRecord(saved)) reviewer=await matchesPin(pin,saved);
-      else if (!saved && bootstrap && await matchesPin(pin,bootstrap)) return openSetup(db,configured,previous,id);
+      else if (!saved && bootstrap && await matchesPin(pin,bootstrap)) return openSetup(db,configured,previous,clearAttempt);
     }
     if (!reviewer) return json({message:'Неверный PIN.'},401);
   }
@@ -205,7 +209,7 @@ export async function printingAccess(db, request, env) {
   const token=newToken(),expiresAt=now+maxAge*1000;
   const table=reviewer ? 'printing_reviewer_sessions' : 'printing_sessions';
   const statements=[
-    clearAttempt(db,id),
+    ...clearAttempt,
     db.prepare(`DELETE FROM ${table} WHERE expires_at<=?`).bind(now),
     db.prepare(`INSERT INTO ${table}(token_hash,department,expires_at) VALUES(?,?,?)`).bind(sha(token),department,expiresAt),
     ...revoke(db,previous),

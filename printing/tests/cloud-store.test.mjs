@@ -157,6 +157,41 @@ test('opening Print appearance does not create access to a production workspace'
   assert.equal(h.sql.prepare('SELECT count(*) AS count FROM printing_sessions').get().count,1);
 });
 
+test('office workers can retry a PIN immediately even with old failed attempts on the department',async t=>{
+  const h=host(t,{officeDatabase:true,reviewerStarter:'5083'});
+  await transferPrinting(snapshot(),h.admin);
+  const oldAttempt=h.sql.prepare('INSERT INTO printing_login_attempts VALUES(?,?,?,?)');
+  for (const department of ['box','roll','cutter']) {
+    for (let i=0;i<30;i++) oldAttempt.run(randomUUID(),department,'old-client',Date.now());
+    const wrong=await h.login(department,'0000');
+    assert.equal(wrong.status,401);
+    assert.equal(wrong.setCookie,null);
+    const success=await h.login(department);
+    assert.equal(success.status,200);
+    assert.equal(success.value.department,department);
+    assert.ok(success.cookie);
+  }
+  const setup=await h.login('box','5083');
+  assert.equal(setup.value.reviewerSetupRequired,true);
+  const enrolled=await h.call('/api/printing-access',
+    {action:'set-reviewer-pin',pin:'8150',confirmPin:'8150'},use(setup.cookie));
+  assert.equal(enrolled.value.role,'reviewer');
+  assert.equal((await h.login('box','8150')).value.role,'reviewer');
+  assert.equal(h.sql.prepare('SELECT count(*) AS n FROM printing_login_attempts').get().n,90);
+});
+
+test('only the local Printing database allows more retries than the hosted limit',async t=>{
+  for (const officeDatabase of [true,false]) {
+    const h=host(t,{officeDatabase});
+    await transferPrinting(snapshot(),h.admin);
+    for (let i=0;i<5;i++) assert.equal((await h.login('roll','0000')).status,401);
+    const result=await h.login('roll');
+    assert.equal(result.status,officeDatabase ? 200 : 429);
+    assert.equal(Boolean(result.cookie),officeDatabase);
+    assert.equal(h.sql.prepare('SELECT count(*) AS n FROM printing_login_attempts').get().n,officeDatabase ? 0 : 5);
+  }
+});
+
 test('office PIN sessions remain valid across database connections, retain department scope and expire after 30 days', async t=>{
   const folder=mkdtempSync(path.join(tmpdir(),'ritm-print-sessions-'));
   const dbFile=path.join(folder,'printing.sqlite');
