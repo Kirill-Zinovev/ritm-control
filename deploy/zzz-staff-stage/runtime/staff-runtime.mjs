@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import path from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { staffMedia } from "./staff-media.mjs";
 import { createReturnsApi } from "./returns.mjs";
 import { createReturnsCatalog } from "./returns-catalog.mjs";
@@ -46,7 +47,7 @@ function waitForCatalogSweep(sweep, signal, waitMs) {
   });
 }
 
-// Keep periodic catalog reconciliation out of the signed Assembly snapshot read.
+// Both Assembly and Printing read the same production snapshot.
 // A manual route replay can call sync() itself and never joins this background gate.
 export function createCatalogFeedGate(waitMs = 5_000) {
   let background, retry;
@@ -79,6 +80,30 @@ export function createCatalogFeedGate(waitMs = 5_000) {
         }
       }
     },
+  };
+}
+
+export function createPrintingFeedFetcher(gate, readMain) {
+  return async (url, init) => {
+    const req = new Request(url, init);
+    if (req.method !== "GET" || !req.url.startsWith(mainOrigin + "/api/printing-workspace-feed?"))
+      throw new Error("Неизвестный адрес ленты Печати.");
+    // Stock lists have their own revisions and do not read the supply snapshot.
+    if (new URL(req.url).searchParams.get("stock") === "1") return readMain(req);
+
+    return gate.read(req.signal, async () => {
+      // A manager can still be saving a supply. Retry only a busy read, never
+      // a write or a changed revision. Keep the original request deadline.
+      for (const ms of [200, 500, 1000]) {
+        const response = await readMain(req);
+        if (response.status !== 409) return response;
+        const reason = await response.clone().json().catch(() => null);
+        if (reason?.error !== "assembly_v2_source_busy") return response;
+        await response.body?.cancel();
+        await delay(ms, undefined, { signal: req.signal });
+      }
+      return readMain(req);
+    }, () => new Response(null, { status: 409 }));
   };
 }
 
@@ -1240,11 +1265,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   }
   const syncPrinting = createPrintingSync({ dbFile: filenames.printing, secret: keys.printing, activatedAt,
     writePrinting: printingDatabase.run,
-    fetcher: (url, init) => {
-      const req = new Request(url, init);
-      return req.url.startsWith(mainOrigin + "/api/printing-workspace-feed?") && req.method === "GET"
-        ? fetchWorker("main", req) : Promise.reject(new Error("Неизвестный адрес ленты Печати."));
-    } });
+    fetcher: createPrintingFeedFetcher(catalogFeedGate, req => fetchWorker("main", req)) });
   function scheduleArkady() {
     if (closed || arkadyRunning) return;
     arkadyRunning = fetchWorker("main", new Request(mainOrigin + arkadyTickPath, {
