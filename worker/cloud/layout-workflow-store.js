@@ -1,7 +1,7 @@
 import { CloudError } from "./access.js";
 import { layoutAvailabilityFields, layoutAvailabilityFrom, layoutAvailabilityJoin, layoutAvailabilitySchema } from "./layoutCatalogAvailability.js";
 
-export const designExtensions = Object.freeze(["CB", "CBI", "CP", "CPB", "D", "G", "XPA"]);
+export const designExtensions = Object.freeze(["CB", "CBI", "CP", "CPB", "D", "G", "X", "XPA"]);
 
 export const isDesignExtension = extension => designExtensions.includes(String(extension ?? "").trim().toUpperCase());
 export const isDesignSource = (extension, source) => isDesignExtension(extension) || source.catalogMissing === true ||

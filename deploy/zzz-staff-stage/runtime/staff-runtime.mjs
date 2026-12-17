@@ -241,18 +241,21 @@ export async function forwardStaffBitrixRequest(app, req, fetcher = fetch) {
 }
 
 export function printingLayoutBlock(row, { printed, status, approved, requiredExtensions }) {
-  if (row.taken || printed || row.rolls?.length) return null;
-  if (status === "disabled") return { error: "layout_disabled", message: "Макет отключён. Причина указана в реестре макетов." };
   const extension = canonical(row.extension);
+  // Existing X rows can predate the approval requirement, even when already taken.
+  const requireXApproval = extension === "X" && (!requiredExtensions || requiredExtensions.has(extension));
+  if (!requireXApproval && (row.taken || printed || row.rolls?.length)) return null;
+  if (status === "disabled") return { error: "layout_disabled", message: "Макет отключён. Причина указана в реестре макетов." };
   const needsLayout = !requiredExtensions || requiredExtensions.has(extension) || row.catalogMissing === true;
   const article = canonical(row.article);
-  const unconfirmed = status ? status !== "approved" : row.layoutCheckPending === true &&
+  const unconfirmed = status ? status !== "approved" : (requireXApproval || row.layoutCheckPending === true) &&
     !approved.has(JSON.stringify([article, extension])) && !approved.has(JSON.stringify([article, ""]));
   if (needsLayout && unconfirmed) {
     return {
       error: "layout_pending",
       message: status === "designer" ? "Макет у дизайнера. Позиция станет доступна после проверки."
         : status === "review" ? "Макет на проверке. Позиция станет доступна после подтверждения."
+        : requireXApproval ? "Нужен макет. Передайте артикул дизайнеру и дождитесь согласования."
         : "Ожидается задача на макет. Обновите список после подтверждения.",
     };
   }
@@ -907,8 +910,9 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       if (Buffer.byteLength(text) > 260000) return null;
       input = JSON.parse(text);
     } catch { return null; }
-    if (typeof input?.supplyId !== "string" || !input.supplyId.match(/^(ritm-stock-|RITM_LOCAL_D1_)/) ||
-        !Array.isArray(input.items) || input.items.length > 500) return null;
+    if (typeof input?.supplyId !== "string" || !Array.isArray(input.items) || input.items.length > 500) return null;
+    const managed = /^(ritm-stock-|RITM_LOCAL_D1_)/.test(input.supplyId);
+    if (!managed && input.department !== "box") return null;
     const gated = input.items.filter(item => input.department === "roll" && input.command === "create" ||
       input.department === "box" && input.command === "work" && ["take", "print"].includes(item?.action));
     if (!gated.length) return null;
@@ -919,23 +923,26 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       if (headers.get("origin") !== url.origin) return null;
       const session = await printingSession(fetchWorker, url, headers.get("cookie"));
       if (session?.department !== input.department) return null;
+      const positions = await printingDb.prepare(`SELECT payload,printed FROM printing_positions
+        WHERE supply_id=? AND row_id IN (SELECT value FROM json_each(?))`)
+        .bind(input.supplyId, JSON.stringify(gated.map(item => item.rowId))).all();
+      const checked = positions.results.map(({ payload, printed }) => ({ row: JSON.parse(payload), printed }))
+        .filter(({ row }) => managed || canonical(row.extension) === "X");
+      if (!checked.length) return null;
       const response = await layoutService("GET");
       if (!response.ok) return unavailable();
       const { rows, requiredExtensions } = await response.json();
       const allowedExtensions = Array.isArray(requiredExtensions) && requiredExtensions.length &&
           requiredExtensions.every(value => typeof value === "string" && canonical(value))
         ? new Set(requiredExtensions.map(canonical)) : null;
-      const scoped = rows.filter(row => row.sources?.some(source => source.printingIds.includes(input.supplyId)));
+      const scoped = rows.filter(row => canonical(row.extension) === "X" ||
+        row.sources?.some(source => source.printingIds.includes(input.supplyId)));
       const keys = new Map(scoped.map(row => [JSON.stringify([row.article, row.extension]), row.status]));
       const availability = new Map(rows.filter(row => ["approved", "disabled"].includes(row.status))
         .map(row => [JSON.stringify([row.article, row.extension]), row.status]));
       const approved = new Set(rows.filter(row => row.status === "approved")
         .map(row => JSON.stringify([row.article, row.extension])));
-      const positions = await printingDb.prepare(`SELECT payload,printed FROM printing_positions
-        WHERE supply_id=? AND row_id IN (SELECT value FROM json_each(?))`)
-        .bind(input.supplyId, JSON.stringify(gated.map(item => item.rowId))).all();
-      for (const { payload, printed } of positions.results) {
-        const row = JSON.parse(payload);
+      for (const { row, printed } of checked) {
         const key = JSON.stringify([canonical(row.article), canonical(row.extension)]);
         const legacyKey = JSON.stringify([canonical(row.article), ""]);
         const status = availability.get(key) === "disabled" ? "disabled" :

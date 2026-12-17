@@ -235,9 +235,9 @@ test("previews and supply requests share the layout extension policy", async t =
   const candidate = (number, extension, extra = {}) => ({
     article: `ZZ0001.A${String(number).padStart(4, "0")}`, extension, department: "box", ...extra,
   });
-  const eligible = ["CB", "CBI", "CP", "CPB", "D", "G", "XPA"].map((extension, index) => candidate(index + 1, extension));
-  const missingCard = candidate(8, "U5", { department: "roll", catalogMissing: true });
-  const lines = [...eligible, missingCard, candidate(9, "U3"), candidate(10, "X"), candidate(11, "XPA2"),
+  const eligible = ["CB", "CBI", "CP", "CPB", "D", "G", "XPA", "X"].map((extension, index) => candidate(index + 1, extension));
+  const missingCard = candidate(15, "U5", { department: "roll", catalogMissing: true });
+  const lines = [...eligible, missingCard, candidate(9, "U3"), candidate(10, "XP"), candidate(11, "XPA2"),
     candidate(12, ""), candidate(13, "CBI", { action: "skip" }), candidate(14, "CBI", { department: "unknown" })];
   const pairs = rows => rows.map(({ article, extension }) => ({ article, extension }));
   const preview = await checkLayoutPreview(bindings, { lines });
@@ -285,7 +285,7 @@ test("existing out-of-scope tasks disappear from active views while missing-card
   const workspace = await localLayoutApi({ bindings, principal: manager, url: new URL("https://zzz:8671/api/layout-workflow") });
   assert.deepEqual(workspace.rows.map(row => row.article).sort(), [exception.article, allowed.article]);
   const printing = await layoutPrintingStatuses(bindings, store);
-  assert.deepEqual([...printing.requiredExtensions].sort(), ["CB", "CBI", "CP", "CPB", "D", "G", "XPA"]);
+  assert.deepEqual([...printing.requiredExtensions].sort(), ["CB", "CBI", "CP", "CPB", "D", "G", "X", "XPA"]);
   assert.deepEqual(printing.rows.map(row => row.article).sort(), [exception.article, allowed.article]);
   assert.deepEqual(printing.rows.find(row => row.article === exception.article).sources.map(({ id, printingIds }) => ({ id, printingIds })),
     [{ id: currentSupply.id, printingIds: ["printing:101"] }]);
@@ -563,7 +563,7 @@ test("Box registers an already ready design with catalog suggestions and a revie
     { input: { action: "register-approved", ...input }, signed });
   const capabilities = await (await call("box", { view: "capabilities" })).json();
   assert.equal(capabilities.canRegisterApproved, true);
-  assert.deepEqual(capabilities.registerApprovedOptions.find(option => option.extension === "X"), { extension: "X", unit: "xerox" });
+  assert.deepEqual(capabilities.registerApprovedOptions.filter(option => option.extension === "X"), [{ extension: "X", unit: "xerox" }]);
   assert.equal((await (await call("roll", { view: "capabilities" })).json()).canRegisterApproved, false);
   assert.equal(lookups, 0);
   assert.equal((await call("cutter", { view: "register-options", article: roll.article })).status, 403);
@@ -912,6 +912,47 @@ test("a standalone batch groups new work and links pending tasks without repeati
   assert.equal(a.tasks.length + b.tasks.length, 3);
   const newEvents = (await readLayoutEvents(bindings)).filter(event => [a.source.id, b.source.id].includes(event.source.id));
   assert.equal(newEvents.flatMap(event => event.articles).length, 2);
+});
+
+test("standalone Xerox batch resolves all four X cards and reaches Printing without duplicate requests", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", ...assemblyCatalog };
+  const articles = ["CS0003.A6029", "CS0003.A6032", "RT0001.A0051", "PT0003.A0070"];
+  const request = () => localLayoutApi({
+    bindings, principal: { id: "manager", role: "manager" }, url: new URL("https://zzz:8671/api/layout-workflow"),
+    input: { action: "create-standalone", rows: articles.map(article => ({ article })) },
+    fetcher: async (_, init) => Response.json({ ok: true, entries: JSON.parse(init.body).articles
+      .map(article => ({ article, printExtension: "X" })) }),
+  });
+  const first = await request();
+  assert.equal(first.created, 4);
+  assert.deepEqual(first.skipped, []);
+  assert.equal((await request()).created, 0);
+  const result = await layoutPrintingStatuses(bindings, {});
+  assert.ok(result.requiredExtensions.includes("X"));
+  assert.deepEqual(result.rows.map(row => [row.article, row.extension, row.status]).sort(),
+    articles.map(article => [article, "X", "designer"]).sort());
+  assert.equal((await readLayoutEvents(bindings)).length, 1);
+
+  const pair = { article: articles[0], extension: "X" };
+  bindings.RITM_LOCAL_LAYOUT_FILES = { fetch: async (_, init) => {
+    assert.deepEqual(JSON.parse(init.body), pair);
+    return Response.json({ found: true, path: String.raw`\\ZZZ\печать\Бокс\!НОВЫЙ FBO\CS0003.A6029(X).cdr` });
+  } };
+  const update = (displayName, action, expectedRevision, extra = {}) => localLayoutApi({
+    bindings, principal: { id: displayName, role: "manager", displayName }, url: new URL("https://zzz:8671/api/layout-workflow"),
+    input: { ...pair, action, expectedRevision, ...extra },
+  });
+  const forPrinting = async () => (await layoutPrintingStatuses(bindings, {})).rows.find(row => row.article === pair.article);
+  await update("Кирилл Хохлов", "handoff", 1);
+  assert.equal((await forPrinting()).status, "review");
+  await update("Константин Быков", "approve", 2, { xeroxMultiple: 8 });
+  const ready = await forPrinting();
+  assert.deepEqual([ready.status, ready.extension, ready.xeroxMultiple], ["approved", "X", 8]);
+  assert.equal((await request()).created, 0);
+  assert.equal((await forPrinting()).status, "approved");
 });
 
 test("standalone requests use confirmed catalog extensions and skip only ineligible known cards", async t => {

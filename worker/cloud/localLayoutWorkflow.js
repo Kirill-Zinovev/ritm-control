@@ -25,7 +25,7 @@ const unavailable = () => new CloudError("layouts_unavailable", "Реестр м
 const pairKey = ({ article, extension }) => JSON.stringify([canonical(article), canonical(extension)]);
 const printCatalogEditors = { box: "Бокс", roll: "Рулонная печать", cutter: "Резчик" };
 const layoutCatalogEdits = new Set(["edit-approved", "set-availability", "set-availability-batch"]);
-const registerApprovedOptions = [...designExtensions, "X"].map(extension => ({ extension, unit: extension === "X" ? "xerox" : null }));
+const registerApprovedOptions = designExtensions.map(extension => ({ extension, unit: extension === "X" ? "xerox" : null }));
 
 export const designPeople = Object.freeze({ designer: "Кирилл Хохлов", reviewer: "Константин Быков" });
 export const isDesignPerson = (name, role) => {

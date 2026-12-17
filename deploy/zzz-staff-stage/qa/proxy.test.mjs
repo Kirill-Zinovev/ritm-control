@@ -7,7 +7,7 @@ import { returnsScannerHandler, staffHandler, versionedClientAssets } from "../g
 import { forwardPrintingLayouts, printingLayoutBlock } from "../runtime/staff-runtime.mjs";
 
 test("the Printing gate waives legacy layout status only for out-of-policy catalog rows", () => {
-  const requiredExtensions = new Set(["CB", "CBI", "CP", "CPB", "D", "G", "XPA"]);
+  const requiredExtensions = new Set(["CB", "CBI", "CP", "CPB", "D", "G", "X", "XPA"]);
   const options = { printed: 0, status: "designer", approved: new Set(), requiredExtensions };
   const stale = { article: "ZZ0001.A0001", layoutCheckPending: true, taken: 0 };
   for (const extension of ["U3", "MU", "UD", "DTF", "L"]) {
@@ -20,6 +20,22 @@ test("the Printing gate waives legacy layout status only for out-of-policy catal
   assert.equal(printingLayoutBlock({ ...stale, extension: "U3", layoutMultiplicityPending: true }, options).error,
     "layout_print_format_pending");
   assert.equal(printingLayoutBlock({ ...stale, extension: "CBI", taken: 12 }, options), null);
+});
+
+test("X needs approval even on existing Box positions already taken or partially printed", () => {
+  const row = { article: "WT0022.A6851", extension: " x ", layoutCheckPending: false };
+  const options = { printed: 0, approved: new Set(), requiredExtensions: new Set(["X", "XPA"]) };
+  assert.match(printingLayoutBlock(row, options).message, /Нужен макет/);
+  const active = { ...row, taken: 10 };
+  for (const status of [undefined, "designer", "review"]) {
+    assert.equal(printingLayoutBlock(active, { ...options, printed: 3, status }).error, "layout_pending");
+  }
+  assert.equal(printingLayoutBlock(active, { ...options, status: "disabled" }).error, "layout_disabled");
+  assert.equal(printingLayoutBlock(active, { ...options, status: "approved" }), null);
+  options.approved.add(JSON.stringify([row.article, "XPA"]));
+  assert.equal(printingLayoutBlock(row, options).error, "layout_pending");
+  options.approved.add(JSON.stringify([row.article, "X"]));
+  assert.equal(printingLayoutBlock(row, options), null);
 });
 
 test("an explicitly disabled layout blocks new printing while started work can finish", () => {
