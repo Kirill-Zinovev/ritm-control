@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { mkdir } from "node:fs/promises";
 import { createServer as createViteServer } from "vite";
+import { returnsApi } from "./returns";
 import { openDatabase } from "./local-db";
 import { api } from "./api";
 import { catalogApi } from "./catalog-api";
@@ -56,6 +57,8 @@ const server = createServer(async (req, res) => {
             integration: ritmConfigured(ritmEnv),
           }),
         )
+      : new URL(request.url).pathname === "/api/returns"
+        ? await returnsApi(request, db.store, "owner", "local-owner")
       : req.url.startsWith("/api/ritm/")
         ? await ritmApi(request, db.store, db, "local-owner", ritmEnv)
         : req.url.startsWith("/api/labels")

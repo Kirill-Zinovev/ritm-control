@@ -17,11 +17,12 @@ import "./warehouse-inventory.css";
 const ExportDialog = lazy(() => import("./exports/ExportDialog"));
 const MarketplaceShipments = lazy(() => import("./MarketplaceShipments"));
 const DispatchHistory = lazy(() => import("./DispatchHistory"));
+const ReturnWarehouse = lazy(() => import("./returns/ReturnWarehouse"));
 export function Warehouse({ workspace: w }: { workspace: Workspace }) {
   const confirmNavigation = useDraftNavigation();
   const [tab, setTab] = useState(() => {
     const initial = new URLSearchParams(location.search).get("warehouse");
-    return initial === "ozon" || initial === "wb" || initial === "history" || initial === "stock" || initial === "draft" ? initial : "ready";
+    return initial === "ozon" || initial === "wb" || initial === "history" || initial === "stock" || initial === "returns" || initial === "draft" ? initial : "ready";
   });
   const [query, setQuery] = useState("");
   const [market, setMarket] = useState("");
@@ -59,7 +60,7 @@ export function Warehouse({ workspace: w }: { workspace: Workspace }) {
   const draftCount = state.dispatches.filter((dispatch) => dispatch.state === "draft").length;
   const departingCartons = send?.drafts.flatMap((draft) => draft.cartons) ?? [];
   const inventory = tab === "ready" || tab === "stock";
-  const standalone = inventory || tab === "ozon" || tab === "wb" || tab === "history";
+  const standalone = inventory || tab === "ozon" || tab === "wb" || tab === "history" || tab === "returns";
   function selectTab(key: string) {
     setTab(key);
     setPage(0);
@@ -175,6 +176,7 @@ export function Warehouse({ workspace: w }: { workspace: Workspace }) {
         {[
           ["ready", "Готовы к отгрузке"],
           ["stock", "Запас на складе"],
+          ["returns", "Короба возвратов"],
           ["draft", "Подготовленные"],
           ["ozon", "Отгрузки Ozon"],
           ["wb", "Отгрузки WB"],
@@ -192,7 +194,8 @@ export function Warehouse({ workspace: w }: { workspace: Workspace }) {
           </button>
         ))}
       </div>
-      {tab === "ozon" || tab === "wb" ? (
+      {tab === "returns" ? <Suspense fallback={<p role="status">Загружаем короба…</p>}><ReturnWarehouse/></Suspense>
+      : tab === "ozon" || tab === "wb" ? (
         <Suspense fallback={<p role="status">Загружаем отгрузки…</p>}>
           <MarketplaceShipments key={tab} workspace={w} market={tab === "wb" ? "WB" : "OZON"}
             initialNumbers={tab === "wb" ? wbNumbers : undefined} onPrepared={() => selectTab("draft")} />

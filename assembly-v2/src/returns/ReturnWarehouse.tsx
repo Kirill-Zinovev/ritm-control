@@ -1,0 +1,173 @@
+import { useState } from "react";
+import { Download, Package, RefreshCw } from "lucide-react";
+import { moscowDay, outcomes, type ReturnBox, type ReturnLine } from "../../shared/returns";
+import { useReturns } from "./useReturns";
+import { Button } from "../ui";
+import { ProductPhoto } from "../ProductPhoto";
+import "./returns.css";
+
+export function BoxContents({ box }: { box: ReturnBox }) {
+  return (
+    <div className="rv-items">
+      {box.items.map((item) => (
+        <div key={item.id}>
+          <ProductPhoto
+            sku={item.sku}
+            importId={item.catalogImportId || ""}
+            id={item.photoId}
+            sourceUrl={item.photoUrl}
+          />
+          <div>
+            <strong>{item.sku}</strong>
+            <small>{item.name}</small>
+            <small>
+              {item.market} · Магазин {item.store}
+            </small>
+          </div>
+          <b>{item.qty} шт.</b>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Boxes({ boxes }: { boxes: ReturnBox[] }) {
+  return (
+    <>
+      {!boxes.length && <p>За эту дату коробов нет.</p>}
+      {boxes.map((box) => (
+        <details key={box.id} className="rv-box-row">
+          <summary>
+            <Package size={22} />
+            <strong>{box.label}</strong>
+            <span>{box.employee}</span>
+            <span>
+              {box.closedAt
+                ? "Закрыт " +
+                  new Date(box.closedAt).toLocaleTimeString("ru-RU", {
+                    timeZone: "Europe/Moscow",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })
+                : "Открыт"}
+            </span>
+            <b>{box.qty} шт.</b>
+          </summary>
+          <BoxContents box={box} />
+        </details>
+      ))}
+    </>
+  );
+}
+
+export function Productivity({ lines }: { lines: ReturnLine[] }) {
+  return (
+    <>
+      <div className="rv-totals">
+        {Object.entries(outcomes).map(([action, title]) => (
+          <div key={action}>
+            {title}
+            <strong>{lines.reduce((sum, row) => sum + (row.action === action ? row.qty : 0), 0)} шт.</strong>
+          </div>
+        ))}
+      </div>
+      {lines.map((row, i) => (
+        <div className="rv-line" key={i}>
+          <strong>{row.sku}</strong>
+          <span>{row.employee}</span>
+          <span>
+            {row.carton ? "ВОЗ" + row.carton : outcomes[row.action]}
+            {row.missing && " · Нет листов " + row.missing}
+          </span>
+          <b>{row.qty} шт.</b>
+        </div>
+      ))}
+    </>
+  );
+}
+
+export default function ReturnWarehouse() {
+  const [day, setDay] = useState(moscowDay);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState("");
+  const { state, error, refresh } = useReturns(day);
+  const boxes = state?.boxes ?? [];
+  const chosen = boxes.filter((box) => selected.includes(box.id));
+  async function download() {
+    setSaving(true);
+    setFailure("");
+    try {
+      const { warehouseWorkbook, downloadWorkbook } = await import("../exports/excel");
+      const book = warehouseWorkbook(chosen, new Date().toISOString());
+      const info = book.getWorksheet("Параметры")!;
+      info.getCell("B5").value = "Возвраты · Закрытые короба по дате закрытия, МСК";
+      info.addRow(["Дата закрытия", day]);
+      await downloadWorkbook(book, `Возвраты — короба ВОЗ — ${day}.xlsx`);
+    } catch (e) {
+      setFailure(e instanceof Error ? e.message : "Не удалось скачать отчёт.");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <section className="rv rv-panel">
+      <div className="rv-bar">
+        <h2>Короба возвратов</h2>
+        <label>
+          Дата закрытия, МСК{" "}
+          <input
+            type="date"
+            value={day}
+            onChange={(e) => {
+              if (e.target.value) {
+                setDay(e.target.value);
+                setSelected([]);
+              }
+            }}
+          />
+        </label>
+        <Button onClick={refresh}>
+          <RefreshCw size={17} /> Обновить
+        </Button>
+        <Button primary disabled={!!error || saving || !chosen.length} onClick={download}>
+          <Download size={18} />
+          Скачать Excel ({chosen.length})
+        </Button>
+      </div>
+      {(error || failure) && <p role="alert">{error || failure}</p>}
+      {!state && !error && <p role="status">Загружаем короба…</p>}
+      {state && (
+        <>
+          {boxes.length ? (
+            <label className="rv-check">
+              <input
+                type="checkbox"
+                checked={chosen.length === boxes.length}
+                onChange={(e) => setSelected(e.target.checked ? boxes.map((b) => b.id) : [])}
+              />
+              Выбрать все · {boxes.length} кор.
+            </label>
+          ) : (
+            <p>Закрытых коробов за эту дату нет.</p>
+          )}
+          {boxes.map((box) => (
+            <div className="rv-choice" key={box.id}>
+              <input
+                type="checkbox"
+                aria-label={"Выбрать " + box.label}
+                checked={selected.includes(box.id)}
+                onChange={(e) =>
+                  setSelected(e.target.checked ? [...selected, box.id] : selected.filter((id) => id !== box.id))
+                }
+              />
+              <Boxes boxes={[box]} />
+            </div>
+          ))}
+          <h3>Выработка за день</h3>
+          <Productivity lines={state.lines} />
+        </>
+      )}
+    </section>
+  );
+}

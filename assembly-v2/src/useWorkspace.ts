@@ -30,7 +30,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export function useWorkspace(view = "all") {
   const role = useAccess();
   const statusOnly = role === "manager" && view === "setup";
-  const operational = view !== "learning" && !statusOnly;
+  const operational = view !== "learning" && view !== "returns" && !statusOnly;
   const cartonScope =
     role === "collector" || view === "assembly" ? "supply" : ["catalog","setup","work"].includes(view) ? "directory" : "all";
   const pollInterval = role === "collector" || view === "assembly" ? 5000 : 30000;

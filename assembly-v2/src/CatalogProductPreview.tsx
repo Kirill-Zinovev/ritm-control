@@ -34,7 +34,7 @@ export function CatalogProductTitle({ product }: { product: ManagedProduct }) {
   </div>;
 }
 
-function Barcode({ value }: { value: string }) {
+export function Barcode({ value }: { value: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;

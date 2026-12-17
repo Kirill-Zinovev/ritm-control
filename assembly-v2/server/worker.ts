@@ -1,4 +1,5 @@
 import { api, json } from "./api";
+import { returnsApi } from "./returns";
 import { createDatabase, camelRows } from "./database";
 import { catalogApi, type FileStore } from "./catalog-api";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
@@ -212,6 +213,7 @@ export default {
           : catalogApi(request, store, db, actor, files, undefined, env.RITM_LOCAL_LAYOUT_CATALOG, routeReview);
       }
       if (principal.role==="service") return json({error:"Служебный маршрут не разрешён."},403);
+      if (url.pathname === "/api/returns") return returnsApi(request, store, principal.role, actor);
       const response = await api(request, db, actor, principal.role, catalogFiles(env.BUCKET));
       if (
         ctx?.waitUntil &&

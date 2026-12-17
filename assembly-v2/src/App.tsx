@@ -14,18 +14,20 @@ const Catalog = lazy(() =>
   import("./Catalog").then((m) => ({ default: m.Catalog })),
 );
 const Training = lazy(() => import("./Training"));
+const Returns = lazy(() => import("./returns/Returns"));
 const screens = [
   ["assembly", "Сборка"],
   ["cartons", "Короба"],
   ["work", "Выработка"],
   ["warehouse", "Склад и отгрузки"],
+  ["returns", "Возвраты"],
   ["catalog", "Справочник"],
   ["setup", "Подключение"],
   ["learning", "Обучение"],
 ] as const;
 function canOpenScreen(view: string, role: AccessRole) {
   if (!screens.some(([id]) => id === view)) return false;
-  return role !== "collector" || ["assembly", "work"].includes(view);
+  return role !== "collector" || ["assembly", "work", "returns"].includes(view);
 }
 
 export default function App() {
@@ -45,7 +47,7 @@ function Application() {
   const safely = useDraftNavigation();
   useEffect(() => {
     const screen = screens.find(([id]) => id === view)?.[1];
-    document.title = screen && view !== "assembly" ? `RITM Сборка — ${screen}` : "RITM Сборка";
+    document.title = view === "returns" ? "RITM Возвраты" : screen && view !== "assembly" ? `RITM Сборка — ${screen}` : "RITM Сборка";
   }, [view]);
   function navigate(value: string) {
     if (w.busy || value === view || !canOpenScreen(value, role)) return;
@@ -58,13 +60,17 @@ function Application() {
     });
   }
   const availableScreens = screens.filter(([id]) => canOpenScreen(id, role));
+  if (view === "returns") return <Suspense fallback={<main className="content" role="status">Загружаем возвраты…</main>}>
+    <Returns onBack={() => navigate("assembly")} />
+  </Suspense>;
   if (view === "assembly") {
     const sidebarNavigation = (
       <>
         {role === "collector" ? (
+          <><Button onClick={() => navigate("returns")} disabled={w.busy}>Возвраты</Button>
           <Button onClick={() => navigate("work")} disabled={w.busy}>
             Выработка
-          </Button>
+          </Button></>
         ) : (
           <details className="review-navigation">
             <summary>Управление</summary>
