@@ -267,7 +267,8 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
     const retiredSupplyIds = [...new Set(retirements.flatMap(receipt => receipt.parts
       .filter(part => part.department === department)
       .map(part => `${part.documentId}:${part.sheetId}`)))].sort();
-    const retiredPositions = removals.map(receipt => receipt.printing).filter(item => item.department === department);
+    const retiredPositions = removals.flatMap(receipt => [receipt.printing, ...(receipt.printingAliases ?? [])])
+      .filter(item => item.department === department);
     return { ...metadata, supplies, ...(retiredSupplyIds.length && { retiredSupplyIds }),
       ...(retiredPositions.length && { retiredPositions }) };
   }, true);

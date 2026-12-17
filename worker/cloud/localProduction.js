@@ -5,6 +5,7 @@ import { CloudError } from "./access.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { importedRetirementTargets, productionShipmentId } from "./importedSupplyRetirement.js";
 import { projectLocalCatalogRoutes } from "./localCatalogRouteProjection.mjs";
+import { resolvePositionTargets } from "./localPositionTargets.js";
 import { awaitingLayoutLookup } from "./layout-workflow-store.js";
 
 const kind = "local-production-supply";
@@ -372,13 +373,15 @@ export async function retireLocalPosition(input, store, bindings, manager) {
 
     let rows = localOrders(active, scope.operations);
     let shipmentIds = [];
+    let group;
     if (spreadsheetId !== localPrintingDocuments[sourceId]) {
       const saved = await store.snapshot("printing");
       const archive = withImportedProduction(saved?.value || {}, bindings.RITM_LOCAL_STOCK_SEED);
       const groups = importedRetirementTargets(archive, scope.meta("productionSupplies")).filter(group => group.parts.some(matchesPart));
       if (groups.length !== 1)
         throw new CloudError("local_position_source_unconfirmed", "Не удалось однозначно определить поставку этого артикула.", 409);
-      shipmentIds = groups[0].shipmentIds;
+      group = groups[0];
+      shipmentIds = group.shipmentIds;
       rows = archive.supplies || [];
     }
     const matches = rows.filter(order => positionKey(order) === positionKey(position));
@@ -390,19 +393,26 @@ export async function retireLocalPosition(input, store, bindings, manager) {
     if (!shipmentIds.every(value => typeof value === "string" && productionShipmentId.test(value)))
       throw new CloudError("local_position_source_unconfirmed", "Не подтверждена связь артикула со Сборкой.", 409);
 
+    const supply = group ? scope.meta("productionSupplies")?.find(s => s.id === group.id)
+      : active.find(op => op.supply.id === order.assemblyShipmentId)?.supply;
+    const item = order.rawUid ? `uid:${order.rawUid}` : `row:${order.row}`;
+    const targets = await resolvePositionTargets(bindings.RITM_LOCAL_POSITION_TARGETS, {
+      position, rows, shipmentIds, parts: group?.parts ?? supply.parts, market: shipmentMarketplace(name),
+      store: supply?.catalogStores?.[article.trim().normalize("NFC").toUpperCase()] || order.shop,
+      assembly: shipmentIds.map(shipmentId =>
+        `${shipmentId}|${department === "box" ? `box:${sheetId}|` : ""}${item}|${article}`),
+      printing: { department, supplyId: `${spreadsheetId}:${sheetId}`, rowId: order.printingPositionId || `${uid}:${order.row}`,
+        rawUid: order.rawUid || "", article },
+    });
+
     const revision = Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1);
     const at = new Date(revision).toISOString();
     const result = {
       id: operationId, action, mode: "local", status: "verified", name, sheetId, rows: 1,
       updatedAt: at, spreadsheetUrl: "", message: "Артикул снят с плана. Печать и Сборка обновят очереди при синхронизации.",
     };
-    const item = order.rawUid ? `uid:${order.rawUid}` : `row:${order.row}`;
-    const assembly = shipmentIds.map(shipmentId =>
-      `${shipmentId}|${department === "box" ? `box:${sheetId}|` : ""}${item}|${article}`);
-    const printing = { department, supplyId: `${spreadsheetId}:${sheetId}`, rowId: order.printingPositionId || `${uid}:${order.row}`,
-      rawUid: order.rawUid || "", article };
     scope.putOperation(positionRetirementKind, {
-      id: operationId, position, printing, assembly, manager, createdAt: at, updatedAt: at, result,
+      id: operationId, position, ...targets, manager, createdAt: at, updatedAt: at, result,
     });
     scope.meta("localProductionRevision", revision);
     return result;

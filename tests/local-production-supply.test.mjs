@@ -11,7 +11,7 @@ import { readLayoutEvents } from "../worker/cloud/layout-workflow.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { validateApi } from "../agent/adapters.js";
 import { localPrintingStateService } from "../scripts/local-printing-state-service.mjs";
-import { readPrintingStateSnapshot } from "../deploy/zzz-staff-stage/runtime/staff-runtime.mjs";
+import { readPositionTargets, readPrintingStateSnapshot } from "../deploy/zzz-staff-stage/runtime/staff-runtime.mjs";
 import { bindings } from "./cloud-env.mjs";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
@@ -770,7 +770,20 @@ test("a confirmed line can leave both plans without removing its original printi
     sourceId, spreadsheetId, sheetId, uid, name, article, expectedQuantity };
   await body(await api(ownerRequest(endpoint, retire, false)), 401);
   await body(await open(endpoint, { ...retire, expectedQuantity: expectedQuantity + 1 }), 409);
-  const reply = await body(await open(endpoint, retire));
+  const expectedId = `${box.assemblyShipmentId}|box:${sheetId}|uid:${box.rawUid}|${article}`;
+  const reply = await body(await api(ownerRequest(endpoint, retire), { RITM_LOCAL_POSITION_TARGETS: {
+    async fetch(_url, init) {
+      const request = JSON.parse(init.body);
+      assert.deepEqual(request.shipmentIds, [box.assemblyShipmentId]);
+      assert(request.supplyIds.includes(box.printingSupplyId));
+      return Response.json({
+        assembly: [{ shipmentId: box.assemblyShipmentId, positionId: expectedId, title: name,
+          market: "OZON", store: "1", plan: expectedQuantity }],
+        printing: [{ supplyId: box.printingSupplyId, rowId: box.printingPositionId, rawUid: box.rawUid,
+          department: "box", title: name, store: "1", plan: expectedQuantity }],
+      });
+    },
+  } }));
   assert.equal(reply.operation.status, "verified");
   assert.deepEqual(await body(await open(endpoint, retire)), reply);
   assert.deepEqual(await body(await open(endpoint + "/operations?removalId=" + retire.operationId)), reply);
@@ -779,7 +792,7 @@ test("a confirmed line can leave both plans without removing its original printi
   assert.deepEqual(print.retiredPositions, [{ department: "box", supplyId: box.printingSupplyId,
     rowId: box.printingPositionId, rawUid: box.rawUid, article }]);
   const feed = await body(await signed("/api/assembly-v2/feed"));
-  assert.deepEqual(feed.retiredPositionIds, [`${box.assemblyShipmentId}|box:${sheetId}|uid:${box.rawUid}|${article}`]);
+  assert.deepEqual(feed.retiredPositionIds, [expectedId]);
   assert.equal(feed.supplies[0].positions.length, 1);
   assert.equal(feed.supplies[0].positions[0].sourceId, "roll-printing");
   const report = await body(await open("/api/printing"));
@@ -859,6 +872,70 @@ test("the signed Printing deadline projection reads current and imported product
     await body(await signed(bad), 400);
   }
   await body(await signed(path("box"), feedSecret, { RITM_LOCAL_D1_PRODUCTION: "false" }), 503);
+});
+
+test("retirement freezes actual print and assembly IDs when an imported line changed department", async t => {
+  const { db, api, ownerRequest, signed } = setup(t);
+  const downstream = new LocalD1();
+  t.after(() => downstream.close());
+  const name = "OZON Москва · тест", article = "TEST01.A0001", quantity = 15;
+  const shipmentId = "RITM-SUPPLY-" + randomUUID();
+  const roll = { sourceId: "roll-printing", spreadsheetId: "fixture-archive-roll-book", sheetId: 81, name, assemblyShipmentId: shipmentId };
+  const box = { sourceId: "box-printing", spreadsheetId: "fixture-archive-box-book", sheetId: 19, name, assemblyShipmentId: shipmentId };
+  const order = { ...box, sheetName: name, row: 5, uid: "19::now", rawUid: "now", article, quantity,
+    shop: "1", shopCatalogStatus: "matched", printProgress: quantity, cutProgress: quantity };
+  const store = new CloudStore(db);
+  await store.withScope(async scope => {
+    await store.saveSnapshot("printing", { sheets: [roll, box], supplies: [order], events: [], cutEvents: [] }, scope.lease);
+    scope.meta("productionSupplies", [{ id: shipmentId, name, parts: [roll, box].map(part => ({
+      documentId: part.spreadsheetId, sheetId: part.sheetId, department: part.sourceId.split("-")[0],
+    })) }]);
+  });
+  downstream.db.exec(`create table av2_supplies(id,title,market,store,source_active,origin_shipment_id,is_demo);
+    create table av2_positions(id,supply_id,external_id,sku,plan);
+    create table av2_quality_repairs(id,kind);
+    create table printing_supplies(id,name,kind,department,retired);
+    create table printing_positions(supply_id,row_id,payload,plan,stock_archived);
+    insert into av2_supplies values(1,'${name}','OZON','1',1,'${shipmentId}',0),(2,'${name}','OZON','1',1,'RITM-ROLL-899',0);
+    insert into av2_positions values(1,1,'${shipmentId}|uid:old|${article}','${article}',15),
+      (2,2,'RITM-ROLL-899|uid:old|${article}','${article}',15),
+      (3,1,'${shipmentId}|manual:test|${article}','${article}',15);
+    insert into printing_supplies values('${roll.spreadsheetId}:81','${name}','supply','roll',0);
+    insert into printing_positions values('${roll.spreadsheetId}:81','81::old:6',
+      '{"article":"${article}","rawUid":"old","catalogStore":"1","printed":15,"cut":15}',15,0)`);
+  const env = { RITM_LOCAL_POSITION_TARGETS: {
+    fetch: (url, init) => readPositionTargets(new Request(url, init), downstream, downstream),
+  } };
+  const remove = { action: "removeItem", operationId: randomUUID(), explicitWriteApproval: true, sourceId: box.sourceId,
+    spreadsheetId: box.spreadsheetId, sheetId: box.sheetId, uid: order.uid, name, article, expectedQuantity: quantity };
+  const request = () => ownerRequest("/api/roll-supplies", remove);
+  await body(await api(request(), { RITM_LOCAL_POSITION_TARGETS: { fetch: () => new Response(null, { status: 503 }) } }), 503);
+  for (const [change, restore] of [
+    ["update av2_supplies set store='2' where id=1", "update av2_supplies set store='1' where id=1"],
+    ["update av2_positions set plan=16 where id=1", "update av2_positions set plan=15 where id=1"],
+    ["update printing_positions set plan=16", "update printing_positions set plan=15"],
+    ["insert into av2_positions select 4,1,replace(external_id,'old','other'),sku,plan from av2_positions where id=1",
+      "delete from av2_positions where id=4"],
+  ]) {
+    downstream.db.exec(change);
+    await body(await api(request(), env), 409);
+    downstream.db.exec(restore);
+    assert.equal((await body(await api(ownerRequest("/api/printing")))).supplies.length, 1);
+  }
+  const result = await body(await api(request(), env));
+  assert.equal(result.operation.status, "verified");
+  assert.equal((await body(await api(ownerRequest("/api/printing")))).supplies.length, 0);
+  downstream.db.exec("update av2_positions set external_id=replace(external_id,'old','new')");
+  assert.deepEqual(await body(await api(request(), env)), result);
+  const feed = await body(await signed("/api/assembly-v2/feed", assemblySecret));
+  assert.deepEqual(feed.retiredPositionIds, [shipmentId + "|uid:old|" + article,
+    ...[shipmentId,"RITM-ROLL-81","RITM-BOX-19"].map(id => id + "|box:19|uid:now|" + article)].sort());
+  const print = await body(await signed("/api/printing-workspace-feed?department=roll"));
+  assert.deepEqual(print.retiredPositions, [{ department: "roll", supplyId: roll.spreadsheetId + ":81",
+    rawUid: "old", rowId: "81::old:6", article }]);
+  const original = await body(await signed("/api/printing-workspace-feed?department=box"));
+  assert.deepEqual(original.retiredPositions, [{ department: "box", supplyId: box.spreadsheetId + ":19",
+    rawUid: "now", rowId: "19::now:5", article }]);
 });
 
 test("an imported supply can be retired by its confirmed identity across local feeds", async t => {

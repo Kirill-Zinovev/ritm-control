@@ -444,6 +444,36 @@ export async function withPrintingSupplyDeadlines(request, response, readDeadlin
   }
 }
 
+// Read the actual downstream IDs while Main holds its production lease. The
+// client cannot call this binding or supply its own list of retirement IDs.
+export async function readPositionTargets(request, assemblyDb, printingDb) {
+  if (request.method !== "POST" || request.url !== "https://ritm-position.internal/targets")
+    return new Response(null, { status: 404 });
+  if (!assemblyDb || !printingDb) return new Response(null, { status: 503 });
+  const { shipmentIds, supplyIds, article } = await request.json();
+  const ids = list => Array.isArray(list) && list.length > 0 && list.length <= 1000 &&
+    list.every(id => typeof id === "string" && id.length > 0 && id.length <= 160);
+  if (!ids(shipmentIds) || !ids(supplyIds) || typeof article !== "string" || !article || article.length > 240)
+    return new Response(null, { status: 400 });
+  const [assembly, printing] = await Promise.all([
+    assemblyDb.prepare(`select s.origin_shipment_id shipmentId,s.title,s.market,s.store,
+        p.external_id positionId,p.plan
+      from av2_supplies s join av2_positions p on p.supply_id=s.id
+      where s.origin_shipment_id in (select value from json_each(?)) and s.is_demo=0
+        and s.source_active=1 and p.sku=? and instr(p.external_id,'|manual:')=0
+        and not exists(select 1 from av2_quality_repairs a where a.id='ritm-position:'||p.external_id
+          and a.kind='ritm.positionRetired') limit 501`).bind(JSON.stringify(shipmentIds), article).all(),
+    printingDb.prepare(`select s.id supplyId,s.name title,s.department,p.row_id rowId,p.plan,
+        coalesce(json_extract(p.payload,'$.rawUid'),'') rawUid,
+        json_extract(p.payload,'$.catalogStore') store
+      from printing_supplies s join printing_positions p on p.supply_id=s.id
+      where s.id in (select value from json_each(?)) and s.kind='supply' and s.retired=0
+        and p.stock_archived=0 and json_extract(p.payload,'$.article')=? limit 501`)
+      .bind(JSON.stringify(supplyIds), article).all(),
+  ]);
+  return Response.json({ assembly: assembly.results, printing: printing.results });
+}
+
 // The imported roster predates the local source. Retire only explicit IDs.
 export function stageFeed(feed, active, activatedAt, retired = new Set(),
   { currentSupply, knownShipmentIds = [] } = {}) {
@@ -1537,6 +1567,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       RITM_ZZZ_SUPPLY_SECRET: keys.printing, RITM_PRINTING_D1_WORK_KEY: keys.kpi,
     }, serviceBindings: {
       RITM_LOCAL_PRINTING_STATE: async request => asLocal(await printingState(request)),
+      RITM_LOCAL_POSITION_TARGETS: async request => asLocal(await readPositionTargets(request, assemblyDb, printingDb)),
       ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUT_FILES: async request => asLocal(await layoutFiles(request)) }),
     } });
     await Promise.all([...apps.values()].map(worker => worker.ready));
