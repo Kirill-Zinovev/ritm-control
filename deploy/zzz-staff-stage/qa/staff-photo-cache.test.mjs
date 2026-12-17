@@ -145,6 +145,19 @@ test("stock photos match Ozon cards whose only catalog key includes (OZ)", async
   assert.match(result.active[4].photoUrl, new RegExp(`/images/${hash(other)}/`));
 });
 
+test("Box matches either Ozon spelling within the confirmed marketplace and store", async t => {
+  const { rows, filenames } = await fixture(t);
+  const printer = new DatabaseSync(filenames.printing);
+  try {
+    printer.exec("INSERT INTO printing_supplies VALUES('ozon-1','OZON тест · Магазин 1','OZON','box','supply')");
+  } finally { printer.close(); }
+  for (const row of await rows(["GI0001.A0018(OZ)","GI0001.A0018 (OZ)","GI0001.A0018"], "ozon-1")) {
+    assert.match(row.photo, new RegExp("/images/" + hash(source) + "/"));
+  }
+  const [wrongStore] = await rows(["GI0001.A0018"]);
+  assert.equal(wrongStore.photo,"");
+});
+
 test("the local printing workspace hides links to imported sheet rows",async t => {
   const {media} = await fixture(t);
   const request = new Request(origin+"/api/printing-workspace",{headers:{cookie}});

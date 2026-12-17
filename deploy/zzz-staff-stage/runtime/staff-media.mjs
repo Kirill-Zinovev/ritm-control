@@ -127,6 +127,15 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   }
   const normalizeSku = sku => sku.trim().normalize("NFC").toUpperCase();
   const catalogKey = (market,store,sku) => JSON.stringify([market,store,normalizeSku(sku)]);
+  function catalogPhoto(market, store, article) {
+    const sku = normalizeSku(article);
+    if (market !== "OZON") return indexed.get(catalogKey(market,store,sku));
+    const suffixed = sku.endsWith("(OZ)");
+    const baseSku = sku.replace(/\s*\(OZ\)$/u, "");
+    const taggedSku = baseSku + "(OZ)";
+    const exact = indexed.get(catalogKey(market,store,suffixed ? taggedSku : baseSku));
+    return exact === undefined ? indexed.get(catalogKey(market,store,suffixed ? baseSku : taggedSku)) : exact;
+  }
   function indexLayoutPhoto({ sku, skus, retired }, image) {
     if (!image || retired) return;
     for (const article of skus) {
@@ -369,9 +378,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
           const hasOzonCard = sku !== baseSku || indexed.has(catalogKey("OZON","",baseSku)) ||
             indexed.has(catalogKey("OZON","",ozonSku));
           const market = row.catalogMarket || (hasOzonCard ? "OZON" : "WB");
-          const exact = indexed.get(catalogKey(market,store,sku));
-          const alternate = sku === baseSku ? ozonSku : baseSku;
-          const item = exact === undefined && market === "OZON" ? indexed.get(catalogKey(market,store,alternate)) : exact;
+          const item = catalogPhoto(market,store,sku);
           row.photoUrl = item && session ? signedPhotoUrl(app,session,item) : "";
         }
       }
@@ -438,7 +445,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       const sku = row.article || row.sku;
       for (const field of ["photoUrl","photo"]) {
         if (!(field in row) || (row[field] != null && typeof row[field] !== "string")) continue;
-        const item = (typeof sku === "string" && ["WB","OZON"].includes(market) && /^(?:[12])?$/.test(store) && indexed.get(catalogKey(market,store,sku))) ||
+        const item = (typeof sku === "string" && ["WB","OZON"].includes(market) && /^(?:[12])?$/.test(store) && catalogPhoto(market,store,sku)) ||
           originals.get(JSON.stringify([row.printingSupplyId || identifier,row.printingPositionId || row.id,sku])) ||
           lookupUrl(row[field]) ||
           (app === "assembly" && gallery.get(JSON.stringify([row.photoCatalogImportId || row.catalogImportId,row.catalog?.photoId || row.photoId]))?.find(Boolean));
