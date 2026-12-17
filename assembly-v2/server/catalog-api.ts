@@ -2,13 +2,14 @@ import { labelArticle, labelMime } from "../shared/labels";
 import { json, type Database } from "./api";
 import type { SqlStore, Statement } from "./database";
 import {
-  catalogFamilyKey, catalogHandoffBarcode, catalogHandoffStore,
+  catalogFamilyKey, catalogHandoffBarcode, catalogHandoffStore, catalogPrintSections,
   type CatalogFamilyCard, type CatalogFamilyMatches, type CatalogHandoffLookup,
 } from "../shared/catalog-editor";
 import {
   catalogBarcodeMatches,
   catalogDetail,
   catalogList,
+  catalogMachineExtensionsSql,
   findCatalogAliases,
   importManifest,
   requireCatalog as check,
@@ -209,14 +210,16 @@ export async function catalogApi(
     if (request.method === "GET" && url.pathname === "/api/catalog/options") {
       const [norms,machines,packing]=await Promise.all([
         store.all<{data:string}>("select data from av2_shift_norms order by type_key"),
-        store.all<{machine:string}>(`select distinct machine from ${selectableCatalog} where import_id=(select active_catalog_id from av2_meta where id=1) and machine<>'' order by machine`),
+        store.all<{machine:string;printExtension:string}>(catalogMachineExtensionsSql),
         store.all<{field:string;value:string}>(`with card_values as (
           select field.key field,trim(json_extract(e.data,'$.'||field.key)) value
           from ${selectableCatalog} e cross join json_each('{"packaging":0,"boxType":0}') field
           where e.import_id=(select active_catalog_id from av2_meta where id=1)
         ) select field,value from card_values where value<>'' and value not like '#%' and length(value)<=150
           group by field,value order by count(*) desc,value limit 200`)]);
-      return json({norms:norms.map(n=>JSON.parse(n.data)),machines:machines.map(n=>n.machine).filter(v=>!v.startsWith('#')),
+      return json({norms:norms.map(n=>JSON.parse(n.data)),
+        machines:[...new Set(machines.map(n=>n.machine).filter(v=>v && !v.startsWith('#')))],
+        printSections:catalogPrintSections(machines),
         packaging:packing.filter(row=>row.field==="packaging").map(row=>row.value),
         boxTypes:packing.filter(row=>row.field==="boxType").map(row=>row.value)});
     }

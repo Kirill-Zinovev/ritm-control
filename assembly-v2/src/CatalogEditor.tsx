@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Plus, Save, ImagePlus } from 'lucide-react';
 import { catalogKey, photoAllowed, spreadsheetError } from '../shared/catalog';
-import { catalogArticleForMarket, catalogFamilyKey, catalogMachineSection, emptyCatalogProduct, isCatalogMedia, productFields, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
+import { catalogArticleForMarket, catalogFamilyKey, catalogMachineSection, catalogSectionSuggestion, emptyCatalogProduct, isCatalogMedia, productFields, type CatalogPrintSection, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
 import type { PrintableLabel } from '../shared/labels';
 import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
 import { dateTime, operationLabels, type Operation } from '../shared/model';
@@ -63,7 +63,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   barcodeHandoff?: boolean;
 }) {
   const initial = item ?? initialDraft;
-  const [product,setProduct]=useState<ManagedProduct>(() => {
+  const [edited,setProduct]=useState<ManagedProduct>(() => {
     if (!item) return initialDraft ? { ...initialDraft } : emptyCatalogProduct();
     const { thumbnailUrl: _thumbnailUrl, storedLayoutMultiplicities: _storedLayoutMultiplicities, ...editable } = item;
     return editable;
@@ -74,7 +74,14 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const [tab,setTab]=useState(printingSave || item?.aliases.includes(normRequest?.article ?? '') && normFocus !== 'kind' ? 'Производство' : 'Товар'),[error,setError]=useState(''),[uploading,setUploading]=useState('');
   const [focusField,setFocusField]=useState('');
   const [changed,setChanged]=useState(!!initialDraft),[history,setHistory]=useState<HistoryItem[]|null>(null);
-  const [options,setOptions]=useState<{norms:ShiftNorm[];machines:string[];packaging:string[];boxTypes:string[]}>({norms:[],machines:[],packaging:[],boxTypes:[]});
+  const [options,setOptions]=useState<{norms:ShiftNorm[];machines:string[];packaging:string[];boxTypes:string[];printSections?:CatalogPrintSection[]}>({norms:[],machines:[],packaging:[],boxTypes:[]});
+  const [departmentMode,setDepartmentMode] = useState<'saved'|'auto'|'manual'>('saved');
+  // Keep the stored value intact until a route edit. Late option responses must respect manual input.
+  const awaitingSections = departmentMode === 'auto' && !!edited.printExtension?.trim() && !options.printSections;
+  const suggestion = awaitingSections ? {section:'', hint:'Проверяем расширение…'}
+    : catalogSectionSuggestion(edited.printExtension ?? '', edited.machine, options.printSections ?? []);
+  const autoSection = departmentMode === 'auto' && suggestion.section;
+  const product = autoSection ? {...edited, catalogDepartment:autoSection} : edited;
   const [help,setHelp]=useState<{key:string;value:FillHelp}>();
   const [base,setBase]=useState<ManagedDetail>();
   const [referenceLoading,setReferenceLoading]=useState('');
@@ -140,7 +147,15 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     }, 350);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [routeRequest, routeKey, currentRouteCheck, checkingRoute, routeReview]);
-  const set = <K extends keyof ManagedProduct>(key:K,value:ManagedProduct[K]) => {setProduct(p=>({...p,[key]:value}));setChanged(true);};
+  function suggestDepartment() {
+    setDepartmentMode(mode => mode === 'manual' ? mode : 'auto');
+  }
+  const set = <K extends keyof ManagedProduct>(key:K,value:ManagedProduct[K]) => {
+    if (key === 'catalogDepartment') setDepartmentMode('manual');
+    if (key === 'printExtension' || key === 'machine') suggestDepartment();
+    setProduct(p=>({...p,[key]:value}));
+    setChanged(true);
+  };
   function changeMarket(market: ManagedProduct['market']) {
     setBase(undefined);
     const returning = item && market === item.market;
@@ -167,7 +182,13 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     }
     setFocusField('');
   },[focusField,tab]);
-  useEffect(()=>{const c=new AbortController();void catalogRequest<typeof options>('/api/catalog/options',undefined,c.signal).then(setOptions).catch(()=>{});return()=>c.abort();},[]);
+  useEffect(()=>{
+    const c = new AbortController();
+    void catalogRequest<typeof options>('/api/catalog/options',undefined,c.signal)
+      .then(data=>setOptions({...data,printSections:data.printSections ?? []}))
+      .catch(()=>{if (!c.signal.aborted) setOptions(current=>({...current,printSections:[]}));});
+    return ()=>c.abort();
+  },[]);
   const sku = !item || identityChanged ? normalizedSku : '';
   const fillQuery = String(new URLSearchParams({market:product.market, sku, kind:product.kind.trim(), box:product.boxType.trim()}));
   useEffect(() => {
@@ -189,13 +210,14 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     : referenceLoading ? 'Открываем карточку…'
     : w.busy ? 'Сохраняем карточку…'
     : checkingRoute ? 'Проверяем поставки и запасы…'
+    : awaitingSections ? 'Проверяем расширение печати…'
     : needsBarcode ? `Введите штрихкод ${product.market === 'OZON' ? 'Ozon' : 'WB'}.`
     : changed ? 'Есть несохранённые изменения'
     : unchanged ? 'Внесите изменения, чтобы сохранить карточку.' : '';
   const selectedBase = base && references.some(reference=>reference.id===base.id) ? base : undefined;
   const fillFields = reusableFields.filter(([key]) => {
     const value = selectedBase?.[key]?.trim() || '';
-    return value && !spreadsheetError(value) && !product[key]?.trim();
+    return value && !spreadsheetError(value) && !product[key]?.trim() && !(key==='catalogDepartment' && departmentMode==='manual');
   });
   const fillPhoto = !product.photoUrl && !product.photoId ? selectedBase?.photoUrl || selectedBase?.photo?.primary : null;
   async function loadReference(card:ReferenceCard, action:'open'|'preview'|'family') {
@@ -206,7 +228,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       if (action==='open') onOpenExisting?.(detail);
       if (action==='preview') setBase(detail);
       if (action==='family') {
-        setProduct(current=>({...current,...templateValues(detail)}));
+        const values = templateValues(detail);
+        if (departmentMode === 'manual') delete values.catalogDepartment;
+        if (values.printExtension || values.machine) suggestDepartment();
+        setProduct(current=>({...current,...values}));
         setCapacity(detail.unitsPerBox?.toString() || '');
         setNorms({cut:String(detail.workNorms?.cut ?? ''),assembly:String(detail.workNorms?.assembly ?? ''),packing:String(detail.workNorms?.packing ?? '')});
         setBase(undefined);
@@ -218,6 +243,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   }
   function applyReference() {
     if (!selectedBase) return;
+    if (fillFields.some(([key])=>key==='machine' || key==='printExtension')) suggestDepartment();
     setProduct(current=>({...current,...Object.fromEntries(fillFields.map(([key])=>[key,selectedBase[key]])),
       ...(fillPhoto ? {photoUrl:fillPhoto} : {})}));
     setBase(undefined);
@@ -285,7 +311,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     }
   }
   async function save(event:FormEvent) {
-    event.preventDefault();if(busy || duplicate || needsBarcode)return;setError('');
+    event.preventDefault();if(busy || duplicate || needsBarcode || awaitingSections)return;setError('');
     const createPair = !initialDraft && (event.nativeEvent as SubmitEvent).submitter?.getAttribute('data-catalog-action') === 'pair';
     if (draftOutdated) {
       setError('Данные товара изменились. Сгенерируйте этикетку заново или загрузите новый файл.');
@@ -421,9 +447,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     onUpload={() => labelFile.current?.click()}/>;
   const kicker = item ? `${item.sku} · ${item.market} · ${item.store ? `Магазин ${item.store}` : 'Магазин не указан'}`
     : initialDraft ? `Черновик ${marketName}` : 'Справочник RITM Сборка';
-  const choiceLists = {machine:options.machines,kind:options.norms.map(norm=>norm.type),packaging:options.packaging,boxType:options.boxTypes};
+  const choiceLists = {machine:options.machines,kind:options.norms.map(norm=>norm.type),packaging:options.packaging,boxType:options.boxTypes,
+    printExtension:options.printSections?.map(rule=>rule.extension) ?? []};
   function choice(field:keyof typeof choiceLists,label:string) {
-    return <CatalogChoiceField label={label} value={product[field]} disabled={busy}
+    return <CatalogChoiceField label={label} value={product[field] ?? ''} disabled={busy}
       inputTag={field==='packaging'?'упаковка':undefined}
       options={choiceLists[field] ?? []} onChange={value=>set(field,value)}/>;
   }
@@ -546,9 +573,11 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
             {currentRouteCheck?.error && <Button disabled={busy} onClick={() => setRouteCheck(undefined)}>Повторить проверку</Button>}
           </div>}
           <div className="catalog-edit-grid">{productFields.filter(([k])=>!['name','barcode','category'].includes(k)).map(([key,label])=>
-            key==='kind' || key==='machine' || key==='packaging' || key==='boxType'
-              ? <CatalogChoiceField key={key} label={label} value={product[key]} options={choiceLists[key] ?? []} disabled={busy} onChange={value=>set(key,value)}/>
-              : <Field key={key} label={label} value={product[key] ?? ''} disabled={busy} onChange={e=>set(key,e.target.value)}/>)}
+            key==='kind' || key==='machine' || key==='packaging' || key==='boxType' || key==='printExtension'
+              ? <CatalogChoiceField key={key} label={label} value={product[key] ?? ''} options={choiceLists[key] ?? []} disabled={busy} onChange={value=>set(key,value)}/>
+              : <Field key={key} label={label} value={product[key] ?? ''} disabled={busy}
+                  hint={key==='catalogDepartment' && departmentMode==='auto' ? suggestion.hint : undefined}
+                  onChange={e=>set(key,e.target.value)}/>)}
             <Field label="Вместимость короба, шт." type="number" min={1} step={1} value={capacity} disabled={busy} onChange={e=>{setCapacity(e.target.value);setChanged(true)}}/>
           </div>
           {capacityHint}
@@ -578,12 +607,12 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         ) : <span id={saveStatusId} aria-live="polite">{saveStatus}</span>}
         <div>
           <Button disabled={busy} onClick={()=>safely(onClose)}>Отмена</Button>
-          <Button primary type="submit" aria-describedby={saveStatusId} disabled={busy || !!duplicate || needsBarcode || unchanged}>
+          <Button primary type="submit" aria-describedby={saveStatusId} disabled={busy || !!duplicate || needsBarcode || unchanged || awaitingSections}>
             {item ? <Save size={16}/> : <Plus size={16}/>} {w.busy ? 'Сохраняем…' : appliesToWork ? (changed ? 'Сохранить и подтянуть КЭФ' : 'Подтянуть КЭФ') : item ? 'Сохранить изменения' : 'Добавить товар'}
           </Button>
         </div>
         {!initialDraft && <Button className={`catalog-pair-create is-${pairedMarket.toLowerCase()}`} type="submit" data-catalog-action="pair"
-          disabled={busy || !!duplicate || !product.sku.trim() || !product.name.trim() || !product.store.trim()}>
+          disabled={busy || !!duplicate || awaitingSections || !product.sku.trim() || !product.name.trim() || !product.store.trim()}>
           <Plus size={16} aria-hidden="true"/>Создать карточку артикула для {pairedName}
         </Button>}
       </div>

@@ -234,6 +234,7 @@
 .catalog-editor-body { padding:22px; display:grid; gap:18px; }
 .catalog-edit-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
 .catalog-edit-grid .field-wrap { min-width:0; }
+.catalog-edit-grid .catalog-choice { align-self:start; }
 .catalog-edit-intro { display:flex; gap:16px; align-items:center; border:1px solid var(--border); border-radius:12px; padding:16px; background:#f8fbff; }
 .catalog-edit-intro p,.catalog-norm-panel p { margin:6px 0; color:var(--muted); font-size:12px; line-height:1.5; }
 .catalog-edit-intro .catalog-photo { width:68px; height:78px; flex-shrink:0; }

@@ -44,12 +44,51 @@ export function catalogMachineSection(machine: string) {
   if (['2 GO','УФ','УФ БЕЛ.','УФ. БЕЛ','УФ БЕЛЫЙ','УФ ДВУСТОРОННИЙ'].includes(value)) return 'Рулонная печать';
   return ['УФ ПЛАНШЕТ','DTF','XEROX'].includes(value) ? 'Бокс' : '';
 }
+export interface CatalogPrintSection {
+  extension: string;
+  section: ReturnType<typeof catalogMachineSection>;
+}
+
+// An extension can occur on several machines, including machines in different areas.
+export function catalogPrintSections(rows: { machine: string; printExtension: string }[]): CatalogPrintSection[] {
+  const sections = new Map<string, CatalogPrintSection['section']>();
+  for (const row of rows) {
+    const extension = catalogKey(row.printExtension);
+    if (!/^[\p{L}\p{N}._-]{1,32}$/u.test(extension)) continue;
+    const section = catalogMachineSection(row.machine);
+    if (!section) continue;
+    const previous = sections.get(extension);
+    sections.set(extension, previous === undefined || previous === section ? section : '');
+  }
+  // The main RITM production router reserves X for Xerox.
+  sections.set('X', 'Бокс');
+  return Array.from(sections, ([extension, section]): CatalogPrintSection => ({ extension, section }))
+    .sort((a, b) => a.extension.localeCompare(b.extension, 'ru', { numeric: true }));
+}
+
+export function catalogSectionSuggestion(extension: string, machine: string, rules: CatalogPrintSection[]) {
+  const code = catalogKey(extension);
+  if (!code) return { section: '', hint: '' };
+  const byMachine = catalogMachineSection(machine);
+  if (code === 'X' && machine.trim() && catalogKey(machine) !== 'XEROX') {
+    return { section: '', hint: 'Расширение X подходит только для Xerox.' };
+  }
+  if (machine.trim() && !byMachine) return { section: '', hint: 'Проверьте название станка.' };
+  const byExtension = rules.find(rule => rule.extension === code)?.section;
+  if (byMachine && byExtension && byMachine !== byExtension) {
+    return { section: '', hint: 'Участки по расширению и станку различаются. Проверьте выбор.' };
+  }
+  if (byMachine) return { section: byMachine, hint: 'По станку ' + machine.trim() };
+  if (byExtension) return { section: byExtension, hint: 'По расширению ' + code };
+  return { section: '', hint: 'Выберите станок, чтобы определить участок.' };
+}
+
 export const productFields = [
   ['name', 'Название товара'], ['barcode', 'Штрихкод'], ['kind', 'Вид для расчёта выработки'],
-  ['category', 'Категория'], ['machine', 'Станок'], ['catalogDepartment', 'Участок печати'],
+  ['category', 'Категория'], ['machine', 'Станок'],
+  ['printExtension', 'Расширение печати'], ['catalogDepartment', 'Участок печати'],
   ['packaging', 'Упаковка'], ['size', 'Размер'], ['sheetsPerUnit', 'Листов на изделие'],
   ['printFolder', 'Папка печати'], ['boxType', 'Тип короба'],
-  ['printExtension', 'Расширение печати'],
   ['rollMultiplicity', 'Кратность рулонной печати'], ['xeroxMultiplicity', 'Кратность Xerox'],
 ] as const;
 export const mediaPath = (sha: string) => `/api/catalog/media?sha256=${sha}`;

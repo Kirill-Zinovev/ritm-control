@@ -263,6 +263,9 @@ function effectiveCatalogPrintExtension(alias: string): string {
   return `coalesce(json_extract(${alias}.data,'$.printExtension'),${legacy},'')`;
 }
 
+export const catalogMachineExtensionsSql = `select distinct e.machine,trim(${effectiveCatalogPrintExtension("e")}) print_extension
+  from ${selectableCatalog} e where e.import_id=(select active_catalog_id from av2_meta where id=1) order by e.machine`;
+
 export function effectiveCatalogData(alias="e"):string {
   if(!/^[a-z]+$/.test(alias))throw new Error("Недопустимая таблица справочника.");
   const correction=`(select o.kind from av2_catalog_kind_overrides o where o.market=${alias}.market and o.store=${alias}.store and o.sku=${alias}.sku)`;
@@ -384,10 +387,7 @@ export async function catalogList(
       requested * 30,
       ...args,
     ),
-    q(
-      `select distinct e.machine,${extensionField} print_extension from ${selectableCatalog} e
-        where e.import_id=(select active_catalog_id from av2_meta where id=1) order by e.machine`,
-    ),
+    q(catalogMachineExtensionsSql),
   ]);
   const total = Number(rows[1][0].total);
   const active = rows[0][0];

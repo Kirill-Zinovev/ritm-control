@@ -4,7 +4,7 @@ import { labelsApi } from "../server/labels-api";
 import { arkadyWbIntakeApi } from "../server/arkady-wb-intake";
 import { hmac } from "../server/access";
 import worker, { type Env } from "../server/worker";
-import { arkadyWbIntakePath, catalogArticleForMarket, type ManagedProduct } from "../shared/catalog-editor";
+import { arkadyWbIntakePath, catalogArticleForMarket, catalogPrintSections, catalogSectionSuggestion, type ManagedProduct } from "../shared/catalog-editor";
 import { prepareRitmImport } from "../server/ritm-import";
 import { bootstrap } from "./fixtures";
 import test from "node:test";
@@ -175,6 +175,34 @@ async function context() {
   return { db, call, files, upload };
 }
 
+test("print areas wait for a machine for mixed extensions and never guess on conflicts", () => {
+  const rules = catalogPrintSections([
+    { machine: "УФ", printExtension: " CP " },
+    { machine: "Xerox", printExtension: "cp" },
+    { machine: "2-GO", printExtension: "CP" },
+    { machine: "УФ-планшет", printExtension: "FP" },
+    { machine: "DTF", printExtension: "fp" },
+    { machine: "УФ белый", printExtension: "CPB" },
+    { machine: "", printExtension: "UNKNOWN" },
+    { machine: "УФ", printExtension: "#REF!" },
+  ]);
+  const area = (code:string, machine = "") => catalogSectionSuggestion(code, machine, rules).section;
+  assert.deepEqual(rules.map(row=>row.extension), ["CP", "CPB", "FP", "X"]);
+  assert.equal(area("CP"), "");
+  assert.equal(area("cp", "УФ"), "Рулонная печать");
+  assert.equal(area(" CP ", "Xerox"), "Бокс");
+  assert.equal(area("fp"), "Бокс");
+  assert.equal(area("cpb"), "Рулонная печать");
+  assert.equal(area("CPB", "Xerox"), "");
+  assert.equal(area("FP", "УФ"), "");
+  assert.equal(area("FP", "незнакомый станок"), "");
+  assert.equal(area("X"), "Бокс");
+  assert.equal(area("X", "DTF"), "");
+  assert.equal(area("NEW"), "");
+  assert.equal(area("NEW", "2-GO"), "Рулонная печать");
+  assert.equal(area("", "XEROX"), "");
+});
+
 test("catalog filters effective print extensions before pagination and respects other filters", async (t) => {
   const c = await context();
   t.after(() => c.db.sqlite.close());
@@ -208,6 +236,14 @@ test("catalog filters effective print extensions before pagination and respects 
   ]);
   assert.deepEqual(filtered.printExtensions, ["FP", "U3"]);
   assert.deepEqual(filtered.machines, ["2-GO", "XEROX"]);
+  const options = await c.call("/options");
+  assert.equal(options.status, 200);
+  assert.deepEqual(options.value.machines, filtered.machines);
+  assert.deepEqual(options.value.printSections, [
+    { extension: "FP", section: "Рулонная печать" },
+    { extension: "U3", section: "" },
+    { extension: "X", section: "Бокс" },
+  ]);
   const scoped = await list({ printExtension: "U3", machine: "XEROX", store: "2", q: "EXPLICIT", missingLabel: "1" });
   assert.deepEqual(scoped.items.map((row) => row.sku), ["SKU-EXPLICIT"]);
   assert.deepEqual((await list({ printExtension: missingPrintExtension })).items.map((row) => row.sku), ["SKU-EMPTY"]);
