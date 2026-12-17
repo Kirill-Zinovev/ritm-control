@@ -1,3 +1,5 @@
+import { Plus, Upload } from "lucide-react";
+import { CatalogResults, useCatalogLayout } from "./CatalogResults";
 import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
 import { CatalogWbPhotos } from "./CatalogWbPhotos";
 import { useAccess } from "./Access";
@@ -36,6 +38,12 @@ import { ProductPhoto } from "./ProductPhoto";
 
 type DisplayCatalogPage = Omit<CatalogPage, "items"> & { items: WithCatalogThumbnail<CatalogListItem>[] };
 type DisplayCatalogDetail = WithCatalogThumbnail<ManagedDetail>;
+
+const cardCountRules = new Intl.PluralRules("ru-RU");
+function cardCount(total: number) {
+  const form = cardCountRules.select(total);
+  return number(total) + " " + (form === "one" ? "карточка" : form === "few" ? "карточки" : "карточек");
+}
 
 const labels: Record<string, string> = {
   article: "Артикул",
@@ -104,12 +112,12 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [opening,setOpening]=useState(false);
   const safely=useDraftNavigation();
   const editorRequest=useRef<AbortController | null>(null);
-  const catalogWorkspace = useRef<HTMLDivElement>(null);
+  const { layout, switcher } = useCatalogLayout();
+  const [lastOpened, setLastOpened] = useState<string>();
   useEffect(()=>()=>editorRequest.current?.abort(),[]);
   useEffect(() => {
-    if (!editor || !matchMedia("(max-width: 960px)").matches) return;
-    catalogWorkspace.current?.querySelector(".catalog-editor")?.scrollIntoView({ block: "start" });
-  }, [editor]);
+    if (activeCard) setLastOpened(activeCard.id);
+  }, [activeCard]);
   const openEntry = useCallback(async (params: URLSearchParams, keepPrintingSave = false) => {
     if (!keepPrintingSave) setPrintingSave(undefined);
     editorRequest.current?.abort();
@@ -218,32 +226,21 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     update();
     setPage(0);
   }
-  const hasEditor = !!editor && !!data?.active;
   const canOpenEditor = !w.busy && !opening;
   const printExtensions = data?.printExtensions ?? [];
-  const reviewDetails = (item: CatalogListItem) => item.issues.length ? (
-    <button className="catalog-review text-action" type="button" onClick={(event) => {
-      event.stopPropagation();
-      setDetail(item);
-    }}>
-      {item.issues.length} замеч.
-    </button>
-  ) : (
-    <span className="catalog-ok">Данные согласованы</span>
-  );
   return (
     <main className="content catalog-page">
-      <div ref={catalogWorkspace} className={`catalog-workspace ${hasEditor ? "has-editor" : ""}`}>
+      <div className="catalog-workspace">
       <div className="catalog-list-pane">
       <div className="section-heading">
-        <div>
+        <div className="catalog-title">
           <h1>Справочник</h1>
-          <p className="muted">Артикулы, упаковка, станки и фотографии</p>
+          {data?.active && <span>{cardCount(data.total)}{missingLabel && " без этикетки"}</span>}
         </div>
         <div className="catalog-heading-actions">
           {owner && <Button disabled={!data?.active} onClick={() => safely(() => setImportingPhotos(true))}>Загрузить фото WB</Button>}
-          <Button onClick={() => safely(() => setImporting(true))}>Загрузить Excel</Button>
-          <Button primary disabled={!data?.active || !canOpenEditor} onClick={() => safely(() => {editorRequest.current?.abort();setOpening(false);setEditor("new");})}>+ Добавить товар</Button>
+          <Button onClick={() => safely(() => setImporting(true))}><Upload size={18}/>Загрузить Excel</Button>
+          <Button primary disabled={!data?.active || !canOpenEditor} onClick={() => safely(() => {editorRequest.current?.abort();setOpening(false);setEditor("new");})}><Plus size={19}/>Добавить товар</Button>
         </div>
       </div>
       {notice ? (
@@ -275,24 +272,6 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           <Button disabled={opening} onClick={finishHandoff}>Закрыть</Button>
         </section>
       )}
-      {data?.active ? (
-        <div className="catalog-summary">
-          {missingLabel ? (
-            <span className="catalog-count-chip">Без этикетки <strong>{number(data.total)}</strong></span>
-          ) : (
-            <span><strong>{number(data.total)}</strong> карточек WB и OZON</span>
-          )}
-          <span>
-            <strong>{number(data.active.manifest.sourceRows)}</strong> исходные
-            строки
-          </span>
-          <span>
-            <strong>{number(data.active.manifest.photos)}</strong> записей
-            фотографий
-          </span>
-          <span>Обновлено {dateTime(data.active.createdAt)} МСК</span>
-        </div>
-      ) : null}
       <div className="catalog-filters">
         <Search
           label="Артикул, название или штрихкод"
@@ -305,7 +284,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           value={market}
           onChange={(e) => filter(() => setMarket(e.target.value))}
         >
-          <option value="">Все</option>
+          <option value="">Маркетплейс</option>
           <option>WB</option>
           <option>OZON</option>
         </NativeSelect>
@@ -314,7 +293,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           value={store}
           onChange={(e) => filter(() => setStore(e.target.value))}
         >
-          <option value="">Все</option>
+          <option value="">Магазин</option>
           <option value="1">Магазин 1</option>
           <option value="2">Магазин 2</option>
         </NativeSelect>
@@ -323,7 +302,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           value={machine}
           onChange={(e) => filter(() => setMachine(e.target.value))}
         >
-          <option value="">Все</option>
+          <option value="">Станок</option>
           {data?.machines.map((m) => (
             <option key={m}>{m}</option>
           ))}
@@ -333,7 +312,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           value={printExtension}
           onChange={(e) => filter(() => setPrintExtension(e.target.value))}
         >
-          <option value="">Все</option>
+          <option value="">Расширение</option>
           {printExtensions.map((extension) => (
             <option key={extension} value={extension}>{extension}</option>
           ))}
@@ -359,6 +338,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
             />
             Без этикетки
           </label>
+          {switcher}
         </div>
       </div>
       {error ? (
@@ -377,81 +357,9 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         ) : null}
         {data?.active ? (
           <>
-            <div className="table-scroll">
-              <table className="catalog-table">
-                <thead>
-                  <tr>
-                    <th>Товар</th>
-                    <th>Маркетплейс / магазин</th>
-                    <th>Упаковка / станок</th>
-                    <th>В коробке</th>
-                    {!hasEditor && <th>Проверка</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.items.map((e) => (
-                    <tr
-                      key={e.id}
-                      className={`${canOpenEditor ? "is-clickable" : ""} ${activeCard?.id === e.id ? "is-selected" : ""}`}
-                      onClick={canOpenEditor ? () => safely(() => void openEditor(e)) : undefined}
-                    >
-                      <td>
-                        <div className="catalog-product">
-                          <ProductPhoto
-                            importId={e.importId}
-                            id={e.photoId}
-                            sourceUrl={e.photoUrl}
-                            thumbnailUrl={e.thumbnailUrl}
-                            sku={e.sku}
-                          />
-                          <div>
-                            <button
-                              className="catalog-link"
-                              type="button"
-                              disabled={!canOpenEditor}
-                            >
-                              {e.sku}
-                            </button>
-                            <p>{e.name || "Название требует проверки"}</p>
-                            <small className="muted">
-                              {e.barcode || "Штрихкод не указан"}
-                            </small>
-                          </div>
-                        </div>
-                      </td>
-                      <td>
-                        <span className={`market-pill ${e.market.toLowerCase()}`}>{e.market}</span>
-                        <p className="muted">
-                          {e.store
-                            ? `Магазин ${e.store}`
-                            : "Магазин не определён"}
-                        </p>
-                      </td>
-                      <td>
-                        {e.packaging || "—"}
-                        <p className="muted">
-                          {e.machine || "Станок не определён"}
-                        </p>
-                      </td>
-                      <td>
-                        {e.unitsPerBox ? (
-                          `${number(e.unitsPerBox)} шт. · ${e.boxType}`
-                        ) : (
-                          <span className="catalog-review">Нужна проверка</span>
-                        )}
-                        {e.capacitySource === "user" ? (
-                          <p className="muted">Подтверждено вами</p>
-                        ) : null}
-                        {hasEditor && e.issues.length > 0 && (
-                          <p className="catalog-inline-review">{reviewDetails(e)}</p>
-                        )}
-                      </td>
-                      {!hasEditor && <td>{reviewDetails(e)}</td>}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <CatalogResults items={data.items} layout={layout} selected={activeCard?.id ?? lastOpened}
+              onOpen={canOpenEditor ? item => safely(() => void openEditor(item)) : undefined}
+              onReview={setDetail}/>
             {!data.items.length && !loading ? (
               <Empty title="По выбранным фильтрам ничего не найдено">
                 <Button
@@ -460,6 +368,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
                     setMarket("");
                     setStore("");
                     setMachine("");
+                    setPrintExtension("");
                     setReview(false);
                     setMissingLabel(false);
                     setPage(0);
@@ -484,7 +393,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         ) : null}
       </div>
       </div>
-      {editor && activeCatalogId ? <CatalogEditor key={activeCard?.id ?? (initialDraft ? `draft:${initialDraft.market}:${initialDraft.sku}` : "new")} inline item={activeCard}
+      {editor && activeCatalogId ? <CatalogEditor key={activeCard?.id ?? (initialDraft ? `draft:${initialDraft.market}:${initialDraft.sku}` : "new")} item={activeCard}
         initialDraft={initialDraft} importId={activeCard?.importId ?? draftEditor?.barcodeImportId ?? activeCatalogId} workspace={w}
         barcodeHandoff={!!draftEditor?.barcodeImportId}
         normRequest={!initialDraft ? normRequest : undefined}
@@ -514,6 +423,11 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       {data?.active ? (
         <details className="catalog-sources">
           <summary>Исходные файлы и правила переноса</summary>
+          <div className="catalog-summary">
+            <span>Исходных строк <strong>{number(data.active.manifest.sourceRows)}</strong></span>
+            <span>Записей фотографий <strong>{number(data.active.manifest.photos)}</strong></span>
+            <span>Обновлено {dateTime(data.active.createdAt)} МСК</span>
+          </div>
           <p>{data.active.manifest.decision}</p>
           <p>
             Нормы выработки в этих файлах отсутствуют. Названия станков

@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Plus, Save, ImagePlus } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Plus, Check, ImagePlus, Printer, Package, SlidersHorizontal, ChevronDown } from 'lucide-react';
 import { catalogKey, photoAllowed, spreadsheetError } from '../shared/catalog';
 import { catalogArticleForMarket, catalogFamilyKey, catalogMachineSection, catalogSectionSuggestion, emptyCatalogProduct, isCatalogMedia, productFields, type CatalogPrintSection, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
 import type { PrintableLabel } from '../shared/labels';
@@ -11,7 +11,7 @@ import { catalogRequest, fetchOfficeCatalogPhoto, type WithCatalogThumbnail } fr
 import { useDirty, useDraftNavigation } from './DraftGuard';
 import type { Workspace } from './useWorkspace';
 import { LabelDialog } from './LabelDialog';
-import { ManagerPanel } from './ManagerPanel';
+import { CatalogProductPreview, CatalogProductTitle } from './CatalogProductPreview';
 import { CatalogLabelPreview, type LabelLookup } from './CatalogLabelPreview';
 import { labelInputKey, missingLabelFields } from '../shared/product-label-fields';
 import { CatalogChoiceField } from './CatalogChoiceField';
@@ -53,9 +53,9 @@ async function uploadMedia(file: Blob) {
   return data;
 }
 
-export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClose, onSaved, onOpenExisting, normRequest, normFocus, printingSave, barcodeHandoff=false, inline=false }: {
+export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClose, onSaved, onOpenExisting, normRequest, normFocus, printingSave, barcodeHandoff=false }: {
   item:WithCatalogThumbnail<ManagedDetail> | null; initialDraft?:ManagedProduct; importId:string; workspace:Workspace;
-  onClose():void; onSaved(nextDraft?:ManagedProduct, workNotice?:{ text:string; pending:boolean }, printingNotice?:string, printingSave?:CatalogPrintingSave):void; inline?:boolean;
+  onClose():void; onSaved(nextDraft?:ManagedProduct, workNotice?:{ text:string; pending:boolean }, printingNotice?:string, printingSave?:CatalogPrintingSave):void;
   printingSave?: CatalogPrintingSave;
   onOpenExisting?(entry: ManagedDetail): void;
   normRequest?: { workIds:string[]; article:string; market:string|null; store:string|null };
@@ -71,7 +71,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const [aliases,setAliases]=useState(item ? editableAliases(item) : '');
   const [capacity,setCapacity]=useState(initial?.unitsPerBox?.toString() || '');
   const [norms,setNorms]=useState<Record<Operation,string>>({cut:String(initial?.workNorms?.cut ?? ''),assembly:String(initial?.workNorms?.assembly ?? ''),packing:String(initial?.workNorms?.packing ?? '')});
-  const [tab,setTab]=useState(printingSave || item?.aliases.includes(normRequest?.article ?? '') && normFocus !== 'kind' ? 'Производство' : 'Товар'),[error,setError]=useState(''),[uploading,setUploading]=useState('');
+  const [tab,setTab]=useState(printingSave || (item && item.store && !barcodeHandoff && normFocus !== 'kind') ? 'Производство' : 'Товар'),[error,setError]=useState(''),[uploading,setUploading]=useState('');
   const [focusField,setFocusField]=useState('');
   const [changed,setChanged]=useState(!!initialDraft),[history,setHistory]=useState<HistoryItem[]|null>(null);
   const [options,setOptions]=useState<{norms:ShiftNorm[];machines:string[];packaging:string[];boxTypes:string[];printSections?:CatalogPrintSection[]}>({norms:[],machines:[],packaging:[],boxTypes:[]});
@@ -310,9 +310,9 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       setGenerating(false);
     }
   }
-  async function save(event:FormEvent) {
-    event.preventDefault();if(busy || duplicate || needsBarcode || awaitingSections)return;setError('');
-    const createPair = !initialDraft && (event.nativeEvent as SubmitEvent).submitter?.getAttribute('data-catalog-action') === 'pair';
+  async function save(createPair: boolean) {
+    if (busy || duplicate || needsBarcode || awaitingSections || (createPair ? initialDraft : unchanged)) return;
+    setError('');
     if (draftOutdated) {
       setError('Данные товара изменились. Сгенерируйте этикетку заново или загрузите новый файл.');
       return;
@@ -432,7 +432,6 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   }
   const changedFields=(h:HistoryItem)=>[{key:'sku',label:'Артикул'},{key:'market',label:'Маркетплейс'},{key:'store',label:'Магазин'},...productFields.map(([k,label])=>({key:k,label})),{key:'unitsPerBox',label:'Вместимость'},{key:'photoUrl',label:'Фото'},{key:'labelSha',label:'Этикетка'},{key:'aliases',label:'Связанные артикулы'},{key:'workNorms',label:'Нормы'}]
     .filter(({key})=>JSON.stringify(historyValue(h.before,key as keyof ManagedProduct))!==JSON.stringify(historyValue(h.after,key as keyof ManagedProduct)));
-  const Surface=inline ? ManagerPanel : Dialog;
   const marketName = product.market === 'OZON' ? 'Ozon' : 'WB';
   const labelFields = missingLabelFields(product);
   const firstLabelField = labelFields[0]?.startsWith('упаковка') ? 'упаковка' : labelFields[0];
@@ -453,6 +452,12 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     return <CatalogChoiceField label={label} value={product[field] ?? ''} disabled={busy}
       inputTag={field==='packaging'?'упаковка':undefined}
       options={choiceLists[field] ?? []} onChange={value=>set(field,value)}/>;
+  }
+  const xerox = catalogKey(product.machine) === 'XEROX';
+  function productionInput(key:'catalogDepartment'|'printFolder'|'size'|'sheetsPerUnit'|'rollMultiplicity'|'xeroxMultiplicity', label:string) {
+    return <Field label={label} value={product[key] ?? ''} disabled={busy}
+      hint={key==='catalogDepartment' && departmentMode==='auto' ? suggestion.hint : undefined}
+      onChange={e=>set(key,e.target.value)}/>;
   }
   const section = catalogMachineSection(product.machine);
   const storeField = <NativeSelect label="Магазин" required data-label-input="номер магазина" value={product.store} disabled={busy}
@@ -515,15 +520,20 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     : routePreview?.status === 'unavailable' ? 'Проверка переноса доступна в РИТМ, подключённом к Печати.'
     : affected.length ? `Изменение затрагивает задания (${affected.length}). При сохранении откроется список поставок и запасов.`
     : 'Активных заданий, которых коснётся изменение, нет.';
-  if (review) return <Surface title="Перенос заданий" kicker={kicker} className="catalog-editor" busy={busy} onClose={backToProduction}>
+  if (review) return <Dialog title="Перенос заданий" kicker={kicker} className="catalog-editor" busy={busy} onClose={backToProduction}>
     <CatalogRouteReview key={`${review.preview.token}:${review.version}`} rows={review.preview.rows} busy={busy} error={error}
       onBack={backToProduction} onConfirm={choices => {
         setError('');
         void saveProduct(review.createPair, { token: review.preview.token, choices });
       }}/>
-  </Surface>;
-  return <Surface title={item ? 'Карточка товара' : 'Новый товар'} kicker={kicker} className="catalog-editor" busy={busy} onClose={()=>safely(onClose)}>
-    <form onSubmit={save}>
+  </Dialog>;
+  return <Dialog title={item ? 'Карточка товара' : 'Новый товар'} className="catalog-editor catalog-product-dialog" busy={busy} onClose={()=>safely(onClose)}>
+    <CatalogProductPreview barcode={product.barcode} lookup={identityChanged ? {state:'new'} : labelLookup}
+      draft={!!draftUrl} outdated={draftOutdated} openMedia={()=>setTab('Фото и этикетка')}>
+      {photoPreview}
+    </CatalogProductPreview>
+    <form onSubmit={event => {event.preventDefault(); void save(false);}}>
+      <CatalogProductTitle product={product}/>
       <input ref={labelFile} type="file" accept="image/png,image/jpeg,image/webp" aria-label="Загрузить этикетку" hidden disabled={busy}
         onChange={e=>{void stageLabel(e.target.files?.[0]);e.currentTarget.value='';}}/>
       <div className="catalog-editor-tabs" role="tablist" aria-label="Разделы карточки">{['Товар','Производство','Фото и этикетка',...(item?['История']:[])].map(t=><button key={t} type="button" role="tab" aria-selected={tab===t} className={tab===t?'active':''} onClick={()=>setTab(t)}>{t}</button>)}</div>
@@ -532,14 +542,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         {tab==='Товар' && <>
           {!item && identity}
           {item && <>
-            <div className="catalog-edit-intro">
-              {photoPreview}
-              <strong>{product.name || 'Название требует проверки'}</strong>
-            </div>
             {storeMissing && storeField}
             <section className="catalog-media-card catalog-label-overview">{labelPreview(true)}</section>
           </>}
-          {inline && <section className="catalog-quick-fields">
+          <section className="catalog-quick-fields">
             <h3>Упаковка</h3>
             {choice('packaging','Вид упаковки')}
             {choice('machine','Станок')}
@@ -556,15 +562,20 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
                 onChange={e=>{setCapacity(e.target.value);setChanged(true)}}/>
               {choice('boxType','Тип короба')}
             </div>
-          </section>}
+          </section>
           <Field label="Название товара" data-label-input="название товара" required={!storeMissing || !!item?.name} value={product.name} disabled={busy} onChange={e=>set('name',e.target.value)}/>
           {choice('kind','Вид товара')}
           {normsHint}
-          {inline && capacityHint}
+          {capacityHint}
           {item && identity}
           {!item && <section className="catalog-media-card catalog-label-overview">{labelPreview(true)}</section>}
           <Field label="Связанные артикулы" value={aliases} disabled={busy} hint="Через запятую. Например, артикул без суффикса (OZ)." onChange={e=>{setAliases(e.target.value);setChanged(true)}}/>
           <Field label="Категория" value={product.category} disabled={busy} onChange={e=>set('category',e.target.value)}/>
+          {!initialDraft && <Button className={`catalog-pair-create is-${pairedMarket.toLowerCase()}`} type="button"
+            onClick={event => {if (event.currentTarget.form?.reportValidity()) void save(true);}}
+            disabled={busy || !!duplicate || awaitingSections || !product.sku.trim() || !product.name.trim() || !product.store.trim()}>
+            <Plus size={16} aria-hidden="true"/>Создать карточку артикула для {pairedName}
+          </Button>}
         </>}
         {tab==='Производство' && <>
           {printingSave && <CatalogPrintingReport key={printingSave.revision} feedback={printingSave.feedback}/>}
@@ -572,20 +583,41 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
             <p role="status" tabIndex={-1} ref={routeNotice}>{routeSummary}</p>
             {currentRouteCheck?.error && <Button disabled={busy} onClick={() => setRouteCheck(undefined)}>Повторить проверку</Button>}
           </div>}
-          <div className="catalog-edit-grid">{productFields.filter(([k])=>!['name','barcode','category'].includes(k)).map(([key,label])=>
-            key==='kind' || key==='machine' || key==='packaging' || key==='boxType' || key==='printExtension'
-              ? <CatalogChoiceField key={key} label={label} value={product[key] ?? ''} options={choiceLists[key] ?? []} disabled={busy} onChange={value=>set(key,value)}/>
-              : <Field key={key} label={label} value={product[key] ?? ''} disabled={busy}
-                  hint={key==='catalogDepartment' && departmentMode==='auto' ? suggestion.hint : undefined}
-                  onChange={e=>set(key,e.target.value)}/>)}
-            <Field label="Вместимость короба, шт." type="number" min={1} step={1} value={capacity} disabled={busy} onChange={e=>{setCapacity(e.target.value);setChanged(true)}}/>
-          </div>
-          {capacityHint}
-          <section className="catalog-norm-panel"><h3>Нормы за смену</h3><p>Готовых изделий за смену. Пустое поле — норма выбранного вида товара.</p>
+          <section className="catalog-production">
+            <h3><Printer size={21}/>Печать</h3>
+            <div className="catalog-production-grid">
+              {choice('printExtension','Расширение печати')}
+              {choice('machine','Станок')}
+              {productionInput('catalogDepartment','Участок печати')}
+            </div>
+            <div className="catalog-production-grid is-four">
+              {productionInput('printFolder','Папка печати')}
+              {productionInput('size','Размер')}
+              {productionInput('sheetsPerUnit','Листов на изделие')}
+              {xerox ? productionInput('xeroxMultiplicity','Кратность Xerox') : productionInput('rollMultiplicity','Кратность рулонной печати')}
+            </div>
+          </section>
+          <section className="catalog-production">
+            <h3><Package size={21}/>Упаковка</h3>
+            <div className="catalog-production-grid">
+              {choice('packaging','Вид упаковки')}
+              {choice('boxType','Тип короба')}
+              <Field label="Вместимость короба, шт." type="number" min={1} step={1} value={capacity} disabled={busy}
+                onChange={e=>{setCapacity(e.target.value);setChanged(true)}}/>
+            </div>
+            {capacityHint}
+          </section>
+          <details className="catalog-norm-panel" open={appliesToWork || undefined}>
+            <summary><SlidersHorizontal size={18}/>Нормы за смену<ChevronDown size={18}/></summary>
+            <div className="catalog-edit-grid">
+              {choice('kind','Вид для расчёта выработки')}
+              {xerox ? productionInput('rollMultiplicity','Кратность рулонной печати') : productionInput('xeroxMultiplicity','Кратность Xerox')}
+            </div>
+            <p>Готовых изделий за смену. Пустое поле берёт норму выбранного вида товара.</p>
             {appliesToWork && <p role="status">Подтвердите норму для выбранных операций из отчёта.</p>}
             <div className="catalog-edit-grid">{(['cut','assembly','packing'] as const).map(op=><Field key={op} label={operationLabels[op]} type="number" min={0.01} step="any" value={norms[op]} disabled={busy} placeholder="По виду товара" hint={`Для новых записей: ${computed[op] ?? 'норма не задана'}${computed[op] ? ' шт./смену' : ''}`} onChange={e=>{setNorms(n=>({...n,[op]:e.target.value}));setChanged(true)}}/>)}</div>
-          </section>
-          <p className="muted help">Вместимость пересчитывается в коробах, ещё не выбранных на отгрузку. Количество товара не меняется.</p>
+          </details>
+          {capacity !== String(item?.unitsPerBox ?? '') && <p className="muted help">Вместимость пересчитывается в коробах, ещё не выбранных на отгрузку. Количество товара не меняется.</p>}
         </>}
         {tab==='Фото и этикетка' && <div className="catalog-media-grid">
           <section className="catalog-media-card"><h3><ImagePlus size={18}/>Фото товара</h3><div className="catalog-media-preview">{photoPreview}</div>
@@ -608,15 +640,11 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         <div>
           <Button disabled={busy} onClick={()=>safely(onClose)}>Отмена</Button>
           <Button primary type="submit" aria-describedby={saveStatusId} disabled={busy || !!duplicate || needsBarcode || unchanged || awaitingSections}>
-            {item ? <Save size={16}/> : <Plus size={16}/>} {w.busy ? 'Сохраняем…' : appliesToWork ? (changed ? 'Сохранить и подтянуть КЭФ' : 'Подтянуть КЭФ') : item ? 'Сохранить изменения' : 'Добавить товар'}
+            {item ? <Check size={18}/> : <Plus size={16}/>} {w.busy ? 'Сохраняем…' : appliesToWork ? (changed ? 'Сохранить и подтянуть КЭФ' : 'Подтянуть КЭФ') : item ? 'Сохранить изменения' : 'Добавить товар'}
           </Button>
         </div>
-        {!initialDraft && <Button className={`catalog-pair-create is-${pairedMarket.toLowerCase()}`} type="submit" data-catalog-action="pair"
-          disabled={busy || !!duplicate || awaitingSections || !product.sku.trim() || !product.name.trim() || !product.store.trim()}>
-          <Plus size={16} aria-hidden="true"/>Создать карточку артикула для {pairedName}
-        </Button>}
       </div>
     </form>
     {printing && item && <LabelDialog catalogEntryId={item.id} catalogImportId={importId} onClose={()=>setPrinting(false)}/>}
-  </Surface>;
+  </Dialog>;
 }

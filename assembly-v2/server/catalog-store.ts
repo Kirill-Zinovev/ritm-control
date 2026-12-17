@@ -382,7 +382,10 @@ export async function catalogList(
       ...args,
     ),
     q(
-      `${prefix} select e.import_id,json_remove(${effectiveCatalogData()},'$.rows','$.aliases') data from ${from} where ${filter} order by e.sku,e.market,e.store limit 30 offset min(?,max(0,((select count(*) from ${from} where ${filter})-1)/30)*30)`,
+      `${managedLabelIndex} select e.import_id,${missingLabel} needs_label,
+        json_remove(${effectiveCatalogData()},'$.rows','$.aliases') data
+        from ${catalogWithLabels} where ${filter} order by e.sku,e.market,e.store
+        limit 30 offset min(?,max(0,((select count(*) from ${from} where ${filter})-1)/30)*30)`,
       ...args,
       requested * 30,
       ...args,
@@ -397,6 +400,7 @@ export async function catalogList(
     items: rows[2].map((r) => ({
       ...JSON.parse(r.data as string),
       importId: r.importId,
+      hasLabel: r.needsLabel === 0,
     })),
     active: active
       ? {

@@ -114,6 +114,7 @@ export interface CatalogListItem extends Omit<
   "rows" | "aliases"
 > {
   importId: string;
+  hasLabel?: boolean;
 }
 export interface CatalogPage {
   total: number;

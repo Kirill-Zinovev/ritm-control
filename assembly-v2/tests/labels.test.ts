@@ -234,6 +234,7 @@ test("фильтр без этикеток проверяет весь спра�
   const before = await list();
   assert.equal(before.total, 40);
   assert.equal(before.items.length, 30);
+  assert.ok(before.items.every(item => item.hasLabel === false));
   assert.equal((await list("&page=20")).items.length, 10);
   assert.deepEqual((await list("&q=тест")).items.map(item => item.market), ["WB"]);
 
@@ -242,6 +243,9 @@ test("фильтр без этикеток проверяет весь спра�
   c.db.sqlite.prepare("insert into av2_catalog_products values(?,?,?,?,?,?,?,?,?,?,?)")
     .run(uploadId, "WB", "1", "MANUAL", "MANUAL", "2-GO", 0, JSON.stringify(product), 1, "test", "now");
   assert.equal((await list()).total, 38);
+  const page = await catalogList(c.db.store, new URL(origin + "/api/catalog"));
+  assert.equal(page.items.find(item => item.id === aliasId)?.hasLabel, true);
+  assert.equal(page.items.find(item => item.id === absentId)?.hasLabel, false);
   assert.equal((await list("&market=WB&store=1&q=MANUAL")).total, 0);
   assert.deepEqual((await list("&market=WB&store=2&q=MANUAL")).items.map(item => item.id), [absentId]);
   assert.equal((await list("&q=ALIAS")).total, 0);
