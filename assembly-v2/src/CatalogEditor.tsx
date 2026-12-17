@@ -534,6 +534,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     </CatalogProductPreview>
     <form onSubmit={event => {event.preventDefault(); void save(false);}}>
       <CatalogProductTitle product={product}/>
+      {item?.wbExport && <p className="muted">Выгрузка с WB</p>}
       <input ref={labelFile} type="file" accept="image/png,image/jpeg,image/webp" aria-label="Загрузить этикетку" hidden disabled={busy}
         onChange={e=>{void stageLabel(e.target.files?.[0]);e.currentTarget.value='';}}/>
       <div className="catalog-editor-tabs" role="tablist" aria-label="Разделы карточки">{['Товар','Производство','Фото и этикетка',...(item?['История']:[])].map(t=><button key={t} type="button" role="tab" aria-selected={tab===t} className={tab===t?'active':''} onClick={()=>setTab(t)}>{t}</button>)}</div>

@@ -3,12 +3,12 @@ import type { ManagedProduct } from './catalog-editor';
 
 export type LabelProduct = Pick<ManagedProduct, 'market' | 'sku' | 'name' | 'barcode' | 'store' | 'packaging'>;
 
-export function missingLabelFields(product: LabelProduct): string[] {
+export function missingLabelFields(product: LabelProduct, internalReturn = false): string[] {
   const fields = [
     [product.sku, 'артикул'],
     [product.barcode, 'штрихкод'],
     [product.store, 'номер магазина'],
-    product.market === 'WB' ? [product.packaging, 'упаковка (строка «Размер» на этикетке WB)'] : [product.name, 'название товара'],
+    product.market === 'WB' && !internalReturn ? [product.packaging, 'упаковка (строка «Размер» на этикетке WB)'] : [product.name, 'название товара'],
   ];
   return fields.filter(([value]) => !value.trim() || spreadsheetError(value)).map(([, field]) => field);
 }

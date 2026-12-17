@@ -69,6 +69,7 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
       </div>
     );
     const name = <p className="catalog-product-name" title={item.name}>{item.name || "Название требует проверки"}</p>;
+    const source = item.wbExport && <small className="muted">Выгрузка с WB</small>;
     const market = <span className={"market-pill " + item.market.toLowerCase()}>{item.market}</span>;
     const store = <span className="catalog-shop">{item.store ? "Магазин " + item.store : "Магазин не определён"}</span>;
     const capacity = item.unitsPerBox
@@ -83,7 +84,7 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
         {photo}
         <div className="catalog-tile-body">
           <div className="catalog-tile-title">{identity}{market}{store}</div>
-          {name}
+          {name}{source}
           <dl>
             <div><dt>Станок</dt><dd>{[item.machine, item.printExtension].filter(Boolean).join(" · ") || "—"}</dd></div>
             <div><dt>Упаковка</dt><dd>{item.packaging || "—"}</dd></div>
@@ -95,7 +96,7 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
     );
     return (
       <tr key={item.id} className={rowClass} onClick={open}>
-        <td><div className="catalog-product">{photo}<div>{identity}{name}</div></div></td>
+        <td><div className="catalog-product">{photo}<div>{identity}{name}{source}</div></div></td>
         <td>{market}</td>
         <td>{store}</td>
         <td>{item.machine || "—"}</td>

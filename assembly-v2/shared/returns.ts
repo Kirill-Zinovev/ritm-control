@@ -28,6 +28,7 @@ export type ReturnCard = Pick<
   | "sheetsPerUnit"
   | "photoId"
   | "photoUrl"
+  | "wbExport"
 >;
 export type ReturnBox = WarehouseCarton & { employee: ReturnEmployee };
 export interface ReturnLine {
@@ -56,9 +57,9 @@ export interface ReturnCommand {
 }
 
 export function returnCard(entry: ReturnCard): ReturnCard {
-  const { id, importId, market, store, sku, barcode, name, size, packaging, sheetsPerUnit, photoId, photoUrl } =
+  const { id, importId, market, store, sku, barcode, name, size, packaging, sheetsPerUnit, photoId, photoUrl, wbExport } =
     entry;
-  return { id, importId, market, store, sku, barcode, name, size, packaging, sheetsPerUnit, photoId, photoUrl };
+  return { id, importId, market, store, sku, barcode, name, size, packaging, sheetsPerUnit, photoId, photoUrl, ...(wbExport ? { wbExport } : {}) };
 }
 export function sheetCount(card: ReturnCard | null): number {
   const count = Number(

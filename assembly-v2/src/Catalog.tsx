@@ -533,6 +533,7 @@ function CatalogCard({
             />
             <div>
               <h3>{data.name || "Название требует проверки"}</h3>
+              {data.wbExport && <p className="muted">Выгрузка с WB</p>}
               <p>{data.barcode || "Штрихкод не указан"}</p>
               <p className="muted">
                 Связанные артикулы: {data.aliases.join(", ")}

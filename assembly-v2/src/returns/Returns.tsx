@@ -66,7 +66,7 @@ async function printBarcode(card: Card, qty: number) {
     style.textContent =
       "@page{size:58mm 40mm;margin:0}body{margin:0}img{display:block;width:58mm;height:40mm;break-inside:avoid}img+img{break-before:page}";
     doc.head.append(style);
-    const url = URL.createObjectURL(await generateProductLabel(card));
+    const url = URL.createObjectURL(await generateProductLabel(card, true));
     try {
       await Promise.all(
         Array.from({ length: qty }, () => {
@@ -115,7 +115,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   const [confirm, setConfirm] = useState<ReturnCommand>();
   const [retry, setRetry] = useState<ReturnCommand>();
   const count = sheetCount(card || null);
-  const missing = card ? missingLabelFields(card) : [];
+  const missing = card ? missingLabelFields(card, true) : [];
   const code = returnQuery(query);
   function reset(value: string) {
     setQuery(value);
@@ -139,7 +139,9 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
           request.signal,
         );
         if (request.signal.aborted) return;
-        const cards: Card[] = result.items;
+        const cards: Card[] = result.items.map((row) =>
+          row.wbExport?.barcodes.includes(code) ? { ...row, barcode: code } : row,
+        );
         const exact = cards.filter((row) => [row.sku, row.barcode].some((s) => s && catalogKey(s) === code));
         if (result.total === 1 && exact.length === 1) setCard(exact[0]);
         else if (result.total === cards.length && exact.length === 1 && catalogKey(exact[0].barcode) === code)
@@ -373,7 +375,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                   </button>
                   <span className="rv-source">
                     <CircleCheck size={18} />
-                    Из справочника РИТМ
+                    {card.wbExport ? "Выгрузка с WB" : "Из справочника РИТМ"}
                   </span>
                 </div>
                 <div className="rv-details">
@@ -415,6 +417,20 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                   </div>
                   <div className="rv-label">
                     <strong>Внутренний ШК товара</strong>
+                    {card.wbExport && card.wbExport.barcodes.length > 1 && (
+                      <label className="rv-bar">
+                        Баркод варианта
+                        <select value={card.barcode} disabled={locked} onChange={(event) => {
+                          const barcode = event.target.value;
+                          setCard({ ...card, barcode });
+                          setLabelled(false);
+                        }}>
+                          {[...new Set([card.barcode, ...card.wbExport.barcodes])].map((barcode) => (
+                            <option key={barcode} value={barcode}>{barcode}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                     <div className="rv-bar">
                       <Barcode value={card.barcode} />
                       <Button

@@ -22,7 +22,7 @@ type LabelAttachment = {
 };
 
 const cardSearch = (product: ManagedProduct) => catalogKey(
-  [product.sku, ...product.aliases, product.name, product.barcode, product.kind, product.machine].join(' '),
+  [product.sku, ...product.aliases, product.name, product.barcode, ...(product.wbExport?.barcodes ?? []), product.kind, product.machine].join(' '),
 );
 export function saveCard(product: ManagedProduct, actor: string, now: string) {
   return q(`insert into av2_catalog_products(entry_id,market,store,sku,search,machine,review,data,revision,actor,updated_at)

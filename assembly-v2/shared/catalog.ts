@@ -57,6 +57,7 @@ export interface CatalogPhoto {
   sources: { sheet: string; row: number; raw: string[] }[];
 }
 export interface CatalogEntry {
+  wbExport?: { id: string; barcodes: string[] };
   printExtension?: string;
   photoUrl?: string | null;
   /** Public photo for Sheets when the main catalog image cannot leave RITM. */

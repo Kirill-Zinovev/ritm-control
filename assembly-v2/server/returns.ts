@@ -132,6 +132,7 @@ async function verifiedCard(store: SqlStore, input: ReturnCard): Promise<ReturnC
   );
   check(entry, "Карточка недоступна. Найдите артикул заново.");
   const card = returnCard({ ...(JSON.parse(entry.data) as CatalogEntry), importId: input.importId });
+  if (card.wbExport?.barcodes.includes(input.barcode)) card.barcode = input.barcode;
   check(JSON.stringify(card) === JSON.stringify(returnCard(input)), "Карточка изменилась. Найдите артикул заново.");
   return card;
 }
@@ -197,7 +198,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   const missing = Array.from({ length: count }, (_, i) => i + 1).filter((n) => !checked.includes(n));
   if (action === "accept") {
     check(card && count && !missing.length, "Подтвердите все листы по справочнику.");
-    check(labelled === true && !missingLabelFields(card).length, "Проверьте штрихкод и подтвердите наклейку.");
+    check(labelled === true && !missingLabelFields(card, true).length, "Проверьте штрихкод и подтвердите наклейку.");
   }
   if (action === "incomplete") check(!count || missing.length, "Укажите, какие листы отсутствуют.");
   const now = new Date().toISOString();

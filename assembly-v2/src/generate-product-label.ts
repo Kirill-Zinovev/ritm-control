@@ -25,8 +25,8 @@ function linesThatFit(ctx: CanvasRenderingContext2D, text: string, maxWidth: num
   return lines;
 }
 
-export async function generateProductLabel(product: LabelProduct): Promise<Blob> {
-  const missing = missingLabelFields(product);
+export async function generateProductLabel(product: LabelProduct, internalReturn = false): Promise<Blob> {
+  const missing = missingLabelFields(product, internalReturn);
   if (missing.length) throw new Error(`Для генерации заполните: ${missing.join(', ')}.`);
   const barcode = product.barcode.trim();
   const ozon = product.market === 'OZON';
@@ -71,7 +71,7 @@ export async function generateProductLabel(product: LabelProduct): Promise<Blob>
   const shop = `(${product.store.trim()})`;
   const sku = `Артикул: ${product.sku.trim()}`;
   ctx.textAlign = 'left';
-  if (ozon) {
+  if (ozon || internalReturn) {
     ctx.font = '29px Arial';
     linesThatFit(ctx, product.name, textWidth, 3).forEach((line, index) => ctx.fillText(line, padding, 322 + index * 36));
     ctx.fillText(sku, padding, 436, textWidth - 74);
