@@ -37,9 +37,12 @@ test("the signed Design route accepts its dedicated PIN and keeps the session ou
     }), env);
   assert.equal((await call("employee-session", { signed: false })).status, 403);
   assert.equal((await call("employee-sign-in", { body: { pin }, requestOrigin: "https://zzz:8672" })).status, 403);
-  const denied = await call("employee-sign-in", { body: { pin: "2468" } });
-  assert.equal(denied.status, 401);
-  assert.equal(denied.headers.get("set-cookie"), null);
+  // Mistakes on a shared Printing workstation must not lock out the next login.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const denied = await call("employee-sign-in", { body: { pin: "2468" } });
+    assert.equal(denied.status, 401);
+    assert.equal(denied.headers.get("set-cookie"), null);
+  }
   const managerCookie = "__Host-ritm_session=" + "b".repeat(43);
   assert.equal((await call("printing-designer", { cookie: managerCookie })).status, 401);
   assert.deepEqual(await (await call("employee-session", { cookie: managerCookie })).json(), { ok: true, role: null });

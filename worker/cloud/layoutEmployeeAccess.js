@@ -9,7 +9,6 @@ const pinPattern = /^\d{4}$/u;
 const hashPattern = /^[a-f0-9]{64}$/u;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/u;
 const sessionMs = 30 * 24 * 60 * 60 * 1000;
-const windowMs = 15 * 60 * 1000;
 const designerPrincipal = Object.freeze({ id: "layout-designer", role: "manager", displayName: designPeople.designer });
 const pinInvalid = () => new CloudError("layout_pin_invalid", "PIN дизайнера не подошёл.", 401);
 const denied = () => new CloudError("layout_designer_required", "Войдите по PIN дизайнера.", 401);
@@ -20,8 +19,6 @@ export async function initializeLayoutDesigner({ DB, RITM_LAYOUT_DESIGNER_PIN_HA
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), pin_hash TEXT NOT NULL)`),
     DB.prepare(`CREATE TABLE IF NOT EXISTS ritm_layout_designer_sessions (
       token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)`),
-    DB.prepare(`CREATE TABLE IF NOT EXISTS ritm_layout_designer_attempts (
-      bucket TEXT PRIMARY KEY, window_start INTEGER NOT NULL, attempts INTEGER NOT NULL)`),
   ]);
   if (hashPattern.test(hash || "")) {
     await DB.prepare(`INSERT INTO ritm_layout_designer_pin(singleton,pin_hash) VALUES(1,?)
@@ -69,18 +66,6 @@ function sessionResponse(token = "", maxAge = 0) {
   } });
 }
 
-async function reserveAttempt(DB, ip, now) {
-  const bucket = ip || "office";
-  const start = Math.floor(now / windowMs) * windowMs;
-  const result = await DB.batch(["*", bucket].map(id => DB.prepare(`INSERT INTO ritm_layout_designer_attempts(bucket,window_start,attempts)
-    VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET
-    attempts=CASE WHEN window_start=excluded.window_start THEN min(attempts+1,51) ELSE 1 END,
-    window_start=excluded.window_start RETURNING attempts`).bind(id, start)));
-  if (result[0].results[0].attempts > 50 || result[1].results[0].attempts > 6)
-    throw new CloudError("layout_pin_rate_limited", "Слишком много попыток. Попробуйте через 15 минут.", 429);
-  return bucket;
-}
-
 export async function layoutEmployeeAccess(request, bindings, action, now = Date.now()) {
   const { DB } = bindings;
   if (action === "employee-session") {
@@ -100,13 +85,11 @@ export async function layoutEmployeeAccess(request, bindings, action, now = Date
   if (!hash) throw new CloudError("layout_pin_not_configured", "PIN дизайнера ещё не настроен.", 503);
   const input = await request.json().catch(() => null);
   if (typeof input?.pin !== "string" || !pinPattern.test(input.pin)) throw pinInvalid();
-  const bucket = await reserveAttempt(DB, request.headers.get("cf-connecting-ip"), now);
   if (!await verifyPin(bindings.RITM_LOCAL_LAYOUT_KEY, hash, input.pin)) throw pinInvalid();
   const token = encode64url(randomBytes(32));
   await DB.batch([
     DB.prepare("DELETE FROM ritm_layout_designer_sessions WHERE expires_at<=?").bind(now),
     DB.prepare("INSERT INTO ritm_layout_designer_sessions(token_hash,expires_at) VALUES(?,?)").bind(tokenHash(hash, token), now + sessionMs),
-    DB.prepare("DELETE FROM ritm_layout_designer_attempts WHERE bucket=? OR window_start<?").bind(bucket, now - windowMs),
   ]);
   return sessionResponse(token, sessionMs / 1000);
 }
