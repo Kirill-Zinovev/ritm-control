@@ -27,7 +27,7 @@ export function exactLayoutIndex(rows, supplyId) {
   for (const row of rows) {
     if (!row?.article || !Object.hasOwn(layoutTaskLabels,row.status)) continue;
     const matchesScope = row.sources?.some(source => source.printingIds?.includes(supplyId));
-    if (row.status !== 'approved' && row.status !== 'disabled' && !matchesScope) continue;
+    if (row.status !== 'approved' && row.status !== 'disabled' && !matchesScope && normalize(row.extension) !== 'X') continue;
     index.set(layoutKey(row),row);
   }
   return index;
@@ -58,6 +58,10 @@ export function requiredLayoutExtensions(value) {
 export function withQueueLayout(row, {index, requiredExtensions, standaloneVariants}) {
   const extension = normalize(row.extension);
   const task = layoutTaskFor(row,index);
+  // Earlier X positions have no pending flag. Require a registry match, also for standalone tasks.
+  if (extension === 'X' && (!requiredExtensions || requiredExtensions.has(extension))) {
+    return {...row,layoutTask:task,layoutVariant:undefined,requireXApproval:true,layoutCheckPending:!task};
+  }
   const variant = !task && row.layout !== 'available' ? standaloneVariants?.get(normalize(row.article)) : undefined;
   if (!['approved', 'disabled'].includes(task?.status) && requiredExtensions && row.catalogMissing !== true && extension && !requiredExtensions.has(extension)) {
     const layout = row.layout === 'available' ? 'available' : 'not-required';
@@ -68,6 +72,7 @@ export function withQueueLayout(row, {index, requiredExtensions, standaloneVaria
 
 export function layoutLabel(row) {
   const state = row.layoutTask?.status;
+  if (row.requireXApproval && !state) return 'Нужен макет';
   if (row.layoutVariant) return `Макет ${row.layoutVariant.extension} · ${layoutTaskLabels[row.layoutVariant.status].toLocaleLowerCase('ru-RU')}`;
   return Object.hasOwn(layoutTaskLabels,state) ? layoutTaskLabels[state] :
     row.layoutCheckPending === true ? legacyLabels.missing : legacyLabels[row.layout] || legacyLabels.unknown;
@@ -80,10 +85,11 @@ export function layoutOwner(row) {
 
 export function layoutBlockReason(row) {
   const {status} = row.layoutTask || {};
-  if (status === 'disabled' && !(row.taken > 0 || row.printed > 0 || row.rolls?.length))
+  if (status === 'disabled' && (row.requireXApproval || !(row.taken > 0 || row.printed > 0 || row.rolls?.length)))
     return row.layoutTask.disabledReason ? `Макет отключён · ${row.layoutTask.disabledReason}` : 'Макет отключён.';
   if (Object.hasOwn(layoutOwners,status))
     return `${layoutTaskLabels[status]} · ${layoutOwners[status]}. Работа доступна после проверки макета.`;
+  if (!status && row.requireXApproval) return 'Нужен макет. Передайте артикул дизайнеру и дождитесь согласования.';
   if (!status && row.layoutCheckPending === true) return 'Нет макета. Ожидается проверка.';
   if (row.layoutMultiplicityPending === true)
     return row.layoutMultiplicityReason || 'Уточните кратность и согласуйте количество с менеджером.';

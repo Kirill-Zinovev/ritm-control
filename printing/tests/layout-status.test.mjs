@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { exactLayoutIndex, layoutBlockReason, layoutLabel, layoutMoscowDay, standaloneLayoutIndex, submitLayoutBatch, withQueueLayout } from '../src/layout-status.mjs';
 
+test('X in Box needs an approved layout even for an old row with no pending flag', () => {
+  const article = 'WT0022.A6851';
+  const row = {article,extension:' x ',layout:'available',layoutCheckPending:false,taken:10,printed:3};
+  const show = tasks => withQueueLayout(row,{
+    index:exactLayoutIndex(tasks,'stock'),requiredExtensions:new Set(['X','XPA']),
+    standaloneVariants:standaloneLayoutIndex(tasks),
+  });
+  const task = {article,extension:'X',sources:[{kind:'standalone',printingIds:[]}]};
+  for (const tasks of [[],[{...task,extension:'XPA',status:'approved'}]]) {
+    assert.equal(layoutLabel(show(tasks)),'Нужен макет');
+    assert.match(layoutBlockReason(show(tasks)),/Нужен макет/);
+  }
+  for (const status of ['designer','review','disabled']) {
+    const queued = show([{...task,status}]);
+    assert.equal(queued.layoutTask.status,status);
+    assert.ok(layoutBlockReason(queued));
+  }
+  const ready = show([{...task,status:'approved'}]);
+  assert.equal(layoutLabel(ready),'Макет готов');
+  assert.equal(layoutBlockReason(ready),'');
+});
+
 test('shows an approved Xerox layout even when design review is optional', () => {
   const requiredExtensions = new Set(['CBI']);
   const article = 'PT0003.A0007';
