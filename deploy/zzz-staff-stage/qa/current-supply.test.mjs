@@ -143,7 +143,9 @@ test("Printing import retries retain live progress and fail closed on an identit
   assert.equal(db.prepare("SELECT printed FROM printing_positions WHERE supply_id = ?").get(id).printed, 16);
 
   db.prepare("UPDATE printing_positions SET plan = 21 WHERE supply_id = ?").run(id);
-  assert.throws(() => importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: assert.fail }), /отличается от среза/);
+  assert.deepEqual(importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: assert.fail }), []);
+  assert.deepEqual({ ...db.prepare("SELECT plan, printed FROM printing_positions WHERE supply_id = ?").get(id) },
+    { plan: 21, printed: 16 });
   assert.equal(db.prepare("SELECT COUNT(*) n FROM printing_supplies").get().n, 2);
   db.prepare("INSERT INTO printing_supplies VALUES (?,?,?)").run("duplicate-fixture-source:77", title.toLocaleLowerCase("ru"), "box");
   assert.throws(() => importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply: assert.fail }), /под другим ID/);
@@ -223,8 +225,10 @@ test("startup recognizes only exact confirmed Printing moves inside the seeded s
 
   addPosition(sourceId, source, 1);
   assert.deepEqual(verify(), []);
-  db.prepare("UPDATE printing_positions SET stock_archived=0 WHERE row_id=?").run(source.id);
-  assert.throws(verify, /отличается от среза/);
+  db.prepare("UPDATE printing_positions SET stock_archived=1 WHERE row_id=?").run(row.id);
+  assert.deepEqual(verify(), []);
+  assert.equal(db.prepare("SELECT stock_archived FROM printing_positions WHERE row_id=?").get(row.id).stock_archived, 1);
+  assert.throws(() => readConfirmedCurrentPrintingMove({ dbFile, seed, operationId }), /отличается от среза/);
 
   for (const corrupt of [
     () => db.exec("DELETE FROM printing_route_receipts"),
@@ -241,6 +245,7 @@ test("startup recognizes only exact confirmed Printing moves inside the seeded s
   ]) {
     reset();
     corrupt();
-    assert.throws(verify, /отличается от среза/);
+    assert.deepEqual(verify(), []);
+    assert.throws(() => readConfirmedCurrentPrintingMove({ dbFile, seed, operationId }), /отличается от среза/);
   }
 });

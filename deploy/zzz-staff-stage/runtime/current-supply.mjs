@@ -75,6 +75,12 @@ export function appendCurrentAssemblySupply(feed, seed, knownStageShipmentIds) {
 
 const compositionChanged = "Состав существующей поставки в Печати отличается от среза.";
 
+class PrintingSeedConflict extends Error {}
+
+function requireComposition(condition) {
+  if (!condition) throw new PrintingSeedConflict(compositionChanged);
+}
+
 function matchesSeededPosition(position, row) {
   if (!position || position.row_id !== row.id || position.plan !== row.plan) return false;
   const saved = JSON.parse(position.payload);
@@ -154,14 +160,14 @@ function verifyCurrentPrintingSupply(dbFile, seed) {
         requireValid(current.department === supply.department && current.name === supply.name,
           "ID импортируемой поставки уже занят в Печати.");
       } else {
-        requireValid(!receipts?.touches.get(supply.id, supply.id), compositionChanged);
+        requireComposition(!receipts?.touches.get(supply.id, supply.id));
       }
       const positions = current ? records.all(supply.id) : [];
       const actual = new Map(positions.map(position => [position.row_id, position]));
-      requireValid(actual.size === positions.length, compositionChanged);
+      requireComposition(actual.size === positions.length);
       return [supply.id, { supply, rows, current, actual, seeded: new Set(rows.map(row => row.id)), verified: new Set() }];
     }));
-    requireValid(parts.size === seed.printing.length, compositionChanged);
+    requireComposition(parts.size === seed.printing.length);
 
     for (const part of parts.values()) {
       const { supply, rows, current, actual, verified } = part;
@@ -171,19 +177,19 @@ function verifyCurrentPrintingSupply(dbFile, seed) {
       }
       for (const row of rows) {
         const existing = actual.get(row.id);
-        requireValid(!existing || matchesSeededPosition(existing, row), compositionChanged);
+        requireComposition(!existing || matchesSeededPosition(existing, row));
         if (existing) verified.add(row.id);
         if (existing && existing.stock_archived !== 1) continue;
 
         const receipt = receipts?.find(supply.id, row.id);
         const move = readMovedPosition(receipt, row, part, parts);
-        requireValid(move && !moves.has(move.operationId), compositionChanged);
+        requireComposition(move && !moves.has(move.operationId));
         parts.get(move.target.supplyId).verified.add(move.target.rowId);
         moves.set(move.operationId, move);
       }
     }
     for (const { actual, verified } of parts.values()) {
-      requireValid(actual.size === verified.size, compositionChanged);
+      requireComposition(actual.size === verified.size);
     }
     db.exec("COMMIT");
     return { pending, moves };
@@ -193,12 +199,21 @@ function verifyCurrentPrintingSupply(dbFile, seed) {
 }
 
 export function readConfirmedCurrentPrintingMove({ dbFile, seed, operationId }) {
-  requireValid(routeIdPattern.test(operationId ?? ""), compositionChanged);
+  requireComposition(routeIdPattern.test(operationId ?? ""));
   return verifyCurrentPrintingSupply(dbFile, seed).moves.get(operationId) ?? null;
 }
 
 export function importCurrentPrintingSupply({ dbFile, seed, insertPrintingSupply }) {
-  const { pending } = verifyCurrentPrintingSupply(dbFile, seed);
+  let pending;
+  try {
+    ({ pending } = verifyCurrentPrintingSupply(dbFile, seed));
+  } catch (error) {
+    if (!(error instanceof PrintingSeedConflict)) throw error;
+    // The startup snapshot is only a bootstrap source. A changed working
+    // shipment must remain available, and no part of this snapshot is replayed.
+    console.info("Начальный срез поставки пропущен. Печать использует сохранённый рабочий состав.");
+    return [];
+  }
   // The inbox is transactional per section. An interruption can be retried
   // without inserting rows twice or replacing locally recorded progress.
   return pending.map(({ supply, rows }) => ({
