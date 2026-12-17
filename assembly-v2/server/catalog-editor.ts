@@ -168,6 +168,7 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
   }, actor, now) : null;
   const product: ManagedProduct = {
     ...before, ...fields, id: entryId, market: input.market, store: shop, sku, aliases,
+    wbExport: identityChanged ? undefined : before?.wbExport,
     unitsPerBox: units, capacitySource: assigned && units === assigned.unitsPerBox ? assigned.capacitySource : units === null ? 'review' : 'user',
     photoId: before?.photoId || null, photoUrl, labelSha, workNorms,
     issues: assigned?.issues ?? (units === null ? ['Вместимость короба не задана'] : []),
