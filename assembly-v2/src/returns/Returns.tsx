@@ -7,6 +7,7 @@ import {
   CircleCheck,
   CircleX,
   PackageCheck,
+  Minus,
   Plus,
   Printer,
   RefreshCw,
@@ -19,6 +20,7 @@ import { catalogKey, type CatalogPage } from "../../shared/catalog";
 import { missingLabelFields } from "../../shared/product-label-fields";
 import {
   moscowDay,
+  maxReturnQty,
   outcomes,
   returnCard,
   returnEmployees,
@@ -53,7 +55,7 @@ function Photo({ card }: { card: Card }) {
   );
 }
 
-async function printBarcode(card: Card) {
+async function printBarcode(card: Card, qty: number) {
   const popup = window.open("", "_blank");
   if (!popup) throw new Error("Разрешите всплывающие окна для печати.");
   popup.opener = null;
@@ -61,15 +63,20 @@ async function printBarcode(card: Card) {
     const doc = popup.document;
     doc.title = "ШК · " + card.sku;
     const style = doc.createElement("style");
-    style.textContent = "@page{size:58mm 40mm;margin:0}body{margin:0}img{display:block;width:58mm;height:40mm}";
+    style.textContent =
+      "@page{size:58mm 40mm;margin:0}body{margin:0}img{display:block;width:58mm;height:40mm;break-inside:avoid}img+img{break-before:page}";
     doc.head.append(style);
-    const image = doc.createElement("img");
-    image.alt = card.sku;
     const url = URL.createObjectURL(await generateProductLabel(card));
-    image.src = url;
-    doc.body.append(image);
     try {
-      await image.decode();
+      await Promise.all(
+        Array.from({ length: qty }, () => {
+          const image = doc.createElement("img");
+          image.alt = card.sku;
+          image.src = url;
+          doc.body.append(image);
+          return image.decode();
+        }),
+      );
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -92,6 +99,15 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   const [card, setCard] = useState<Card>();
   const [checked, setChecked] = useState<number[]>([]);
   const [labelled, setLabelled] = useState(false);
+  const [quantity, setQuantity] = useState("1");
+  const qty = Number(quantity);
+  const validQty = /^\d+$/.test(quantity) && qty >= 1 && qty <= maxReturnQty;
+  function changeQty(value: string) {
+    if (value === quantity) return;
+    setQuantity(value);
+    setLabelled(false);
+    setChecked([]);
+  }
   const [zoom, setZoom] = useState(false);
   const [message, setMessage] = useState("");
   const [warning, setWarning] = useState("");
@@ -106,6 +122,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
     setMatches([]);
     setSearching(returnQuery(value).length >= 2);
     setCard(undefined);
+    setQuantity("1");
     setChecked([]);
     setLabelled(false);
     setWarning("");
@@ -142,6 +159,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   function command(action: ReturnCommand["action"]): ReturnCommand {
     return {
       requestId: crypto.randomUUID(),
+      qty: action === "close" ? 1 : qty,
       employee,
       action,
       carton: box ? Number(box.id) : null,
@@ -179,7 +197,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
       setMessage(
         input.action === "close"
           ? "ВОЗ" + input.carton + " закрыт. Короб доступен на складе."
-          : (input.card?.sku || input.code) + " · " + outcomes[input.action] + " · 1 шт.",
+          : (input.card?.sku || input.code) + " · " + outcomes[input.action] + " · " + input.qty + " шт.",
       );
       refresh();
       requestAnimationFrame(() => field.current?.focus());
@@ -270,7 +288,42 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
             </button>
           </div>
           <div className="rv-review">
-            <button disabled={blocked || !code || searching} onClick={() => setConfirm(command("review"))}>
+            {code && !searching && (card || !matches.length) && (
+              <div className="rv-quantity">
+                <label htmlFor="rv-qty">Количество</label>
+                <div>
+                  <button
+                    aria-label="Уменьшить количество"
+                    disabled={locked || !validQty || qty <= 1}
+                    onClick={() => changeQty(String(qty - 1))}
+                  >
+                    <Minus size={18} />
+                  </button>
+                  <input
+                    id="rv-qty"
+                    inputMode="numeric"
+                    value={quantity}
+                    aria-invalid={!validQty}
+                    disabled={locked}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => changeQty(e.target.value.trim())}
+                  />
+                  <button
+                    aria-label="Увеличить количество"
+                    disabled={locked || !validQty || qty >= maxReturnQty}
+                    onClick={() => changeQty(String(qty + 1))}
+                  >
+                    <Plus size={18} />
+                  </button>
+                </div>
+                шт.
+                {!validQty && <small role="alert">Введите от 1 до {maxReturnQty} шт.</small>}
+              </div>
+            )}
+            <button
+              disabled={blocked || !code || searching || !validQty}
+              onClick={() => setConfirm(command("review"))}
+            >
               {card ? "На проверку" : "Не нашли товар? На проверку"}
             </button>
           </div>
@@ -342,7 +395,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                     ))}
                   </div>
                   <div className="rv-bar">
-                    <h3>Комплектность</h3>
+                    <h3>{qty > 1 && validQty ? "Проверить у всех · " + qty + " шт." : "Комплектность"}</h3>
                     <b>{count ? checked.length + " из " + count : "Нет данных"}</b>
                   </div>
                   {!count && <p role="alert">Уточните число листов в справочнике или отправьте на проверку.</p>}
@@ -365,12 +418,12 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                     <div className="rv-bar">
                       <Barcode value={card.barcode} />
                       <Button
-                        disabled={locked || !!missing.length}
+                        disabled={locked || !!missing.length || !validQty}
                         onClick={async () => {
                           setBusy(true);
                           setWarning("");
                           try {
-                            await printBarcode(card);
+                            await printBarcode(card, qty);
                           } catch (e) {
                             setWarning(e instanceof Error ? e.message : "Ошибка печати.");
                           } finally {
@@ -379,7 +432,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                         }}
                       >
                         <Printer size={20} />
-                        Печать ШК
+                        Печать ШК{validQty && qty > 1 ? " × " + qty : ""}
                       </Button>
                     </div>
                     {missing.length ? (
@@ -388,11 +441,11 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                       <label className="rv-check">
                         <input
                           type="checkbox"
-                          disabled={locked}
+                          disabled={locked || !validQty}
                           checked={labelled}
                           onChange={(e) => setLabelled(e.target.checked)}
                         />
-                        ШК наклеен на товар
+                        {validQty && qty > 1 ? "ШК наклеены на все " + qty + " шт." : "ШК наклеен на товар"}
                       </label>
                     )}
                   </div>
@@ -401,23 +454,25 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
               <div className="rv-actions">
                 <Button
                   className="rv-warn"
-                  disabled={blocked || (!!count && checked.length === count)}
+                  disabled={blocked || !validQty || (!!count && checked.length === count)}
                   onClick={() => setConfirm(command("incomplete"))}
                 >
                   <AlertTriangle size={20} />
                   Некомплект
                 </Button>
-                <Button danger disabled={blocked} onClick={() => setConfirm(command("defect"))}>
+                <Button danger disabled={blocked || !validQty} onClick={() => setConfirm(command("defect"))}>
                   <CircleX size={20} />
                   Брак
                 </Button>
                 <Button
                   primary
-                  disabled={blocked || !count || checked.length !== count || !labelled || !!missing.length}
+                  disabled={
+                    blocked || !validQty || !count || checked.length !== count || !labelled || !!missing.length
+                  }
                   onClick={() => void save(command("accept"))}
                 >
                   <Plus />
-                  Добавить в {box?.label ?? "новый короб"} · 1 шт.
+                  Добавить в {box?.label ?? "новый короб"} · {validQty ? qty : "—"} шт.
                 </Button>
               </div>
             </>
@@ -477,7 +532,9 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
               : (confirm.card?.sku || confirm.code) +
                 " · " +
                 outcomes[confirm.action] +
-                ". Товар останется вне короба."}
+                " · " +
+                confirm.qty +
+                " шт. В короб не попадут."}
           </p>
           {confirm.action === "incomplete" && !!count && (
             <p>
@@ -499,16 +556,43 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   );
 }
 
-export default function Returns({ onBack }: { onBack: () => void }) {
-  const [employee, setEmployee] = useState<ReturnEmployee>();
+export default function Returns({
+  onBack,
+  assigned,
+}: { onBack: () => void; assigned?: never } | { assigned: ReturnEmployee; onBack?: never }) {
+  const [employee, setEmployee] = useState<ReturnEmployee | undefined>(assigned);
   const [tab, setTab] = useState<Tab>("Приёмка");
+  const [logoutError, setLogoutError] = useState(false);
+  useEffect(() => {
+    if (assigned) document.title = "RITM Возвраты · " + assigned;
+  }, [assigned]);
+  async function logout() {
+    try {
+      const response = await fetch("/api/access/returns/logout", { method: "POST" });
+      if (!response.ok && response.status !== 403) throw Error();
+      try {
+        localStorage.setItem("av2-return-session", crypto.randomUUID());
+      } catch {
+        /* Optional */
+      }
+      location.replace("?view=returns");
+    } catch {
+      setLogoutError(true);
+    }
+  }
   return (
     <div className="rv rv-desk">
       <header>
         <div className="rv-nav">
-          <button onClick={onBack} title="Перейти в Сборку">
-            <b>RITM</b> Возвраты
-          </button>
+          {assigned ? (
+            <span className="rv-brand">
+              <b>RITM</b> Возвраты
+            </span>
+          ) : (
+            <button onClick={onBack} title="Перейти в Сборку">
+              <b>RITM</b> Возвраты
+            </button>
+          )}
           {employee ? (
             <>
               <nav aria-label="Возвраты">
@@ -518,18 +602,27 @@ export default function Returns({ onBack }: { onBack: () => void }) {
                   </button>
                 ))}
               </nav>
-              <button
-                onClick={() => {
-                  setEmployee(undefined);
-                  setTab("Приёмка");
-                }}
-              >
-                <span aria-hidden="true" className="rv-avatar">
-                  {employee[0]}
-                </span>
-                {employee} · Сменить
-              </button>
-              <button onClick={onBack}>В Сборку</button>
+              {assigned ? (
+                <>
+                  <strong>{assigned}</strong>
+                  <button onClick={() => void logout()}>Выйти</button>
+                </>
+              ) : (
+                <>
+                  <button
+                    onClick={() => {
+                      setEmployee(undefined);
+                      setTab("Приёмка");
+                    }}
+                  >
+                    <span aria-hidden="true" className="rv-avatar">
+                      {employee[0]}
+                    </span>
+                    {employee} · Сменить
+                  </button>
+                  <button onClick={onBack}>В Сборку</button>
+                </>
+              )}
             </>
           ) : (
             <button onClick={onBack}>
@@ -540,6 +633,7 @@ export default function Returns({ onBack }: { onBack: () => void }) {
         <h1>{tab === "Приёмка" ? "Приёмка возвратов" : tab}</h1>
       </header>
       <main>
+        {logoutError && <p role="alert">Не удалось выйти. Проверьте соединение и повторите.</p>}
         {employee ? (
           <Intake key={employee} employee={employee} tab={tab} onTab={setTab} />
         ) : (

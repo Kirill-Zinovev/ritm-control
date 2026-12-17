@@ -7,6 +7,7 @@ import type { Workspace } from "./useWorkspace";
 import { Button, Field } from "./ui";
 import { useAccess, WorkplaceLink } from "./Access";
 import { ManagerAccessSettings } from "./ManagerAccess";
+import { ReturnLinks } from "./returns/ReturnLinks";
 export function Setup({ workspace: w }: { workspace: Workspace }) {
   const isOwner = useAccess() === "owner";
   const [name, setName] = useState("");
@@ -81,12 +82,13 @@ export function Setup({ workspace: w }: { workspace: Workspace }) {
         <div>
           <h1>Подключение</h1>
           <p className="muted">
-            {isOwner ? "Связь с РИТМ, рабочая ссылка и сотрудники." : "Статус передачи поставок и выполненных работ."}
+            {isOwner ? "Связь с РИТМ, рабочие ссылки и сотрудники." : "Статус обмена с РИТМом и личные ссылки для приёмки возвратов."}
           </p>
         </div>
       </div>
       {isOwner && <p className="owner-badge"><ShieldCheck size={16}/> Настройки владельца</p>}
       <div className="setup-grid">
+        <ReturnLinks/>
         {isOwner && <ManagerAccessSettings/>}
         {isOwner && <WorkplaceLink />}
         {isOwner && <section className="panel stack setup-employees">

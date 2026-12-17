@@ -2,6 +2,10 @@ import type { CatalogListItem } from "./catalog";
 import type { WarehouseCarton } from "./warehouse";
 
 export const returnEmployees = ["Даша", "Карина"] as const;
+export function isReturnEmployee(name: unknown): name is ReturnEmployee {
+  return returnEmployees.some((employee) => employee === name);
+}
+export const maxReturnQty = 999;
 export type ReturnEmployee = (typeof returnEmployees)[number];
 export const outcomes = {
   accept: "В коробе",
@@ -40,6 +44,7 @@ export interface ReturnState {
 }
 export interface ReturnCommand {
   requestId: string;
+  qty?: number;
   employee: ReturnEmployee;
   action: Outcome | "close";
   carton: number | null;

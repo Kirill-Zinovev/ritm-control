@@ -1,5 +1,7 @@
 import { api, json } from "./api";
 import { returnsApi } from "./returns";
+import { returnCard } from "../shared/returns";
+import { catalogList } from "./catalog-store";
 import { createDatabase, camelRows } from "./database";
 import { catalogApi, type FileStore } from "./catalog-api";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
@@ -122,6 +124,22 @@ export default {
           503,
         );
       const actor = principal.actor;
+      if (principal.role === "returns") {
+        if (url.pathname === "/api/returns")
+          return returnsApi(request, store, "collector", actor, principal.employee);
+        if (request.method === "GET" && url.pathname === "/api/catalog") {
+          const query = url.searchParams.get("q")?.trim() ?? "";
+          if (query.length < 2 || query.length > 150) return json({error:"Укажите артикул или штрихкод."}, 400);
+          const search = new URL(url.pathname, url.origin);
+          search.searchParams.set("q", query);
+          const result = await catalogList(store, search);
+          return json({total:result.total, items:result.items.map(returnCard)});
+        }
+        if (request.method === "GET" && ["/api/catalog/photo", "/api/catalog/media"].includes(url.pathname)) {
+          return catalogApi(request, store, createDatabase(store), actor, catalogFiles(env.BUCKET));
+        }
+        return json({error:"По этой ссылке доступны только возвраты."}, 403);
+      }
       const routeReview = env.RITM_LOCAL_CATALOG_ROUTE_REVIEW && {
         fetcher: env.RITM_LOCAL_CATALOG_ROUTE_REVIEW,
         layouts: env.RITM_LOCAL_LAYOUT_CATALOG,

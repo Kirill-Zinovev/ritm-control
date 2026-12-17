@@ -5,6 +5,7 @@ import { returnsApi } from "../server/returns";
 import { catalogList } from "../server/catalog-store";
 import { moscowDay, returnCard, returnQuery, type ReturnCommand, type ReturnState } from "../shared/returns";
 import { warehouseWorkbook } from "../src/exports/excel";
+import worker, { type Env } from "../server/worker";
 
 async function setup(t: TestContext) {
   const db = await openDatabase();
@@ -66,6 +67,140 @@ async function setup(t: TestContext) {
   };
   return { api, read, post, wb, oz, db };
 }
+
+test("Количество в возвратах учитывается один раз в коробе, выработке и Excel", async (t) => {
+  const { post, read } = await setup(t);
+  for (const qty of [0, -2, 1.1, 1000, NaN, "2", null]) {
+    assert.equal((await post({ qty: qty as number })).status, 409);
+  }
+  const requestId = crypto.randomUUID();
+  const batch = { qty: 5, requestId };
+  assert.deepEqual(
+    (await Promise.all([post(batch), post(batch)])).map((r) => r.status),
+    [200, 200],
+  );
+  assert.equal((await post({ ...batch, qty: 4 })).status, 409);
+  assert.equal((await post({ qty: 3, carton: 1, version: 4 })).status, 409);
+  assert.equal((await post({ qty: 3, carton: 1, version: 5 })).status, 200);
+  assert.equal((await post({ carton: 1, version: 8 })).status, 200);
+  assert.equal((await post({ action: "defect", qty: 4 })).status, 200);
+  assert.equal((await post({ action: "incomplete", qty: 2, checked: [1] })).status, 200);
+  const { boxes, lines } = await read();
+  assert.deepEqual([boxes[0].version, boxes[0].qty, boxes[0].items[0].qty], [9, 9, 9]);
+  assert.deepEqual(Object.fromEntries(lines.map((l) => [l.action, l.qty])), {
+    accept: 9,
+    defect: 4,
+    incomplete: 2,
+  });
+  assert.equal((await post({ action: "close", card: null, checked: [], version: 9, carton: 1 })).status, 200);
+  const book = warehouseWorkbook((await read("")).boxes, new Date().toISOString());
+  assert.equal(book.getWorksheet("Состав")?.getCell("F2").value, 9);
+  assert.equal(book.getWorksheet("Параметры")?.getCell("B4").value, 9);
+});
+
+test("Личные ссылки возвратов изолируют сотрудниц и закрывают маршруты Сборки", async (t) => {
+  const { db, wb } = await setup(t);
+  type Value = string | number | null;
+  type Results = { results: Record<string, unknown>[] };
+  type Prepared = { bind(...args: Value[]): Prepared; all(): Promise<Results>; execute(): Results };
+  const prepare = (sql: string, args: Value[] = []): Prepared => {
+    const execute = () => ({ results: db.sqlite.prepare(sql).all(...args) });
+    return { bind: (...next) => prepare(sql, next), all: async () => execute(), execute };
+  };
+  const env: Env = {
+    AV2_MANAGER_LINK_TOKEN: crypto.randomUUID().replaceAll("-", "").repeat(2),
+    AV2_SESSION_SECRET: crypto.randomUUID(),
+    AV2_COLLECTOR_ACCESS_HASH: "ab".repeat(32),
+    DB: {
+      prepare,
+      async batch(statements: Prepared[]) {
+        db.sqlite.exec("BEGIN");
+        try {
+          const results = statements.map((s) => s.execute());
+          db.sqlite.exec("COMMIT");
+          return results;
+        } catch (error) {
+          db.sqlite.exec("ROLLBACK");
+          throw error;
+        }
+      },
+    },
+  };
+  const url = "https://zzz:8672";
+  function call(path: string, cookie = "", body?: unknown, origin = url) {
+    return worker.fetch(
+      new Request(url + "/api/" + path, {
+        method: body ? "POST" : "GET",
+        headers: { cookie, origin, "content-type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      }),
+      env,
+    );
+  }
+  const session = (res: Response) => res.headers.get("set-cookie")!.split(";")[0];
+  const manager = session(await call("access/manager/link", "", { token: env.AV2_MANAGER_LINK_TOKEN }));
+  const issue = async (employee: string) => {
+    const r = await call("access/returns/link", manager, { employee });
+    assert.equal(r.status, 200);
+    return (await r.json()).token;
+  };
+  const token = await issue("Даша"),
+    other = await issue("Карина");
+  assert.ok(token && token !== other && token === (await issue("Даша")));
+  assert.equal((await call("access/returns/login", "", { token }, "https://other.test")).status, 403);
+  assert.equal((await call("access/returns/login", "", { token: token + "x" })).status, 403);
+  const login = await call("access/returns/login", manager, { token });
+  assert.ok(login.headers.getSetCookie().some((line) => line.startsWith("__Host-av2-manager-link=;")));
+  const dasha = session(login),
+    karina = session(await call("access/returns/login", "", { token: other }));
+  assert.equal((await (await call("access", dasha)).json()).employee, "Даша");
+  for (const path of [
+    "state",
+    "warehouse",
+    "returns",
+    "returns?employee=Карина",
+    "work-history",
+    "catalog/entry",
+    "labels",
+    "ritm/status",
+    "access/link",
+  ]) {
+    assert.equal((await call(path, dasha)).status, 403, path);
+  }
+  assert.equal((await call("catalog", dasha)).status, 400);
+  const list = await (await call("catalog?q=" + wb.sku, dasha)).json();
+  assert.equal(list.items.length, 2);
+  assert.equal(list.items[0].rows, undefined);
+  const command = {
+    employee: "Даша",
+    card: wb,
+    code: wb.sku,
+    qty: 5,
+    requestId: crypto.randomUUID(),
+    action: "accept",
+    carton: null,
+    version: 0,
+    checked: [1, 2, 3],
+    labelled: true,
+  };
+  for (const path of [
+    "access/returns/link",
+    "access/returns/revoke",
+    "command",
+    "catalog/import/start",
+    "returns",
+  ]) {
+    assert.equal((await call(path, karina, command)).status, 403, path);
+  }
+  assert.equal((await call("returns", dasha, command)).status, 200);
+  assert.equal((await (await call("returns?employee=Даша", dasha)).json()).boxes[0].qty, 5);
+  assert.equal((await call("access/returns/revoke", manager, { employee: "Даша" })).status, 200);
+  assert.equal((await call("returns?employee=Даша", dasha)).status, 401);
+  assert.equal((await call("access/returns/login", "", { token })).status, 403);
+  assert.ok((await issue("Даша")) !== token);
+  assert.equal((await call("returns?employee=Карина", karina)).status, 200);
+  assert.equal((await (await call("returns?employee=Даша", manager)).json()).boxes[0].qty, 5);
+});
 
 test("Returns read-only start, two employees, mixed boxes, exact-once packing and warehouse XLSX", async (t) => {
   const { api, post, read, oz, db } = await setup(t);

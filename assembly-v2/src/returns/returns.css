@@ -100,10 +100,12 @@
   margin: auto;
   min-height: 58px;
 }
+.rv-brand b,
 .rv-nav button:first-child b {
   font-size: 26px;
   letter-spacing: -1px;
 }
+.rv-brand,
 .rv-nav > button:first-child {
   margin-right: auto;
   font-size: 18px;
@@ -255,9 +257,53 @@
 }
 .rv-review {
   justify-content: end;
-  margin: 5px 0 15px;
+  flex-wrap: wrap;
+  margin: 10px 0 15px;
 }
-.rv-review button:not(.button) {
+.rv-quantity,
+.rv-quantity > div,
+.rv-quantity button:not(.button) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rv-quantity {
+  gap: 10px;
+  margin-right: auto;
+  flex-wrap: wrap;
+  font-weight: 650;
+}
+.rv-quantity > div {
+  border: 1px solid #aac3eb;
+  border-radius: 10px;
+  background: #f0f6ff;
+}
+.rv-quantity button:not(.button) {
+  width: 40px;
+  height: 38px;
+  color: var(--brand);
+  border-radius: 9px;
+}
+.rv-quantity button:not(:disabled):hover {
+  background: #deebff;
+}
+.rv-quantity input {
+  text-align: center;
+  font: inherit;
+  width: 66px;
+  height: 38px;
+  border-radius: 0;
+  border: 0;
+  border-inline: 1px solid #c0d0e8;
+  padding: 0;
+  color: var(--ink);
+  background: #fff;
+}
+.rv-quantity input[aria-invalid="true"] {
+  background: #fff1ea;
+  color: #a12716;
+}
+.rv-review > button:not(.button) {
   text-decoration: underline;
   color: var(--brand);
 }
@@ -590,7 +636,7 @@
     padding: 14px;
   }
   .rv-review {
-    margin: 2px 0 6px;
+    margin: 8px 0 10px;
   }
   .rv-product {
     grid-template-columns: minmax(0, 42fr) minmax(0, 58fr);
@@ -677,9 +723,11 @@
     height: 240px;
     aspect-ratio: auto;
   }
+  .rv-brand,
   .rv-nav > button:first-child {
     font-size: 14px;
   }
+  .rv-brand b,
   .rv-nav button:first-child b {
     font-size: 20px;
   }

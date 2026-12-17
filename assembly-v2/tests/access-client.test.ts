@@ -46,6 +46,22 @@ function mockBrowser(
   return { url, calls };
 }
 
+test("личная ссылка закрепляет профиль и убирает ключ из адреса", async t=>{
+  const {url,calls}=mockBrowser(t,[
+    {body:{employee:"Карина"}},
+    {body:{role:"collector",scope:"returns",employee:"Карина"}},
+    {body:{role:"collector",scope:"returns",employee:"Карина"}},
+  ]);
+  url.hash="#returns-access="+testToken;
+  assert.deepEqual(await openWorkplace(),{employee:"Карина"});
+  assert.equal(url.hash,"");
+  assert.equal(url.search,"?view=returns");
+  url.hash="#access="+testToken;
+  assert.deepEqual(await openWorkplace(),{employee:"Карина"});
+  assert.equal(url.hash,"");
+  assert.deepEqual(calls.map(c=>c.path),["/api/access/returns/login","/api/access","/api/access"]);
+});
+
 test("рабочий адрес остаётся полным для пересылки после открытия", async (t) => {
   const { url, calls } = mockBrowser(t, [
     { body: { role: null } },

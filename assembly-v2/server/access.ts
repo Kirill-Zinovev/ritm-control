@@ -1,6 +1,8 @@
 import { json } from "./api";
 import { digest } from "../shared/catalog";
 import type { SqlStore } from "./database";
+import { returnAccessApi, returnSession } from "./returns-access";
+import type { ReturnEmployee } from "../shared/returns";
 import {
   authenticateManager, clearManagerSessions, managerAccessApi, managerLinkEnabled,
 } from "./manager-access";
@@ -17,8 +19,8 @@ export type Principal = {
   role: "owner" | "manager" | "collector" | "service";
   actor: string;
   nonce?: string;
-};
-const cookieName = "__Host-av2-workplace";
+} | {role:"returns"; actor:string; employee:ReturnEmployee};
+export const cookieName = "__Host-av2-workplace";
 const duration = 180 * 24 * 60 * 60;
 const encoder = new TextEncoder();
 const signedRoutes = new Map([
@@ -120,6 +122,7 @@ export async function authenticate(
       .map((s) => s.trim())
       .find((s) => s.startsWith(cookieName + "="))
       ?.slice(cookieName.length + 1) || "";
+  if (cookie.startsWith("rv1.")) return store ? returnSession(cookie,env.AV2_SESSION_SECRET,store,now) : null;
   const [version, expires, device, mac, ...rest] = cookie.split(".");
   if (
     rest.length ||
@@ -145,9 +148,13 @@ export async function accessApi(
   store?: SqlStore,
 ): Promise<Response> {
   const url = new URL(request.url);
+  if(url.pathname.startsWith("/api/access/returns/"))return store ? returnAccessApi(request,env,store) : json({error:"База доступа недоступна."},503);
   if(url.pathname.startsWith('/api/access/manager/'))return store ? managerAccessApi(request,env,store) : json({error:'База доступа недоступна.'},503);
   if (request.method === "GET" && url.pathname === "/api/access") {
     const p = await authenticate(request, env, Date.now(), store);
+    // The ZZZ thumbnail gateway recognises the collector photo tier. The worker
+    // authorizes this restricted session separately, never as an ordinary collector.
+    if(p?.role==="returns") return json({role:"collector",scope:"returns",employee:p.employee});
     return json({ role: p?.role || null, ...(managerLinkEnabled(env) && { managerLinkEnabled: true }) });
   }
   if (request.method === "GET" && url.pathname === "/api/access/link") {

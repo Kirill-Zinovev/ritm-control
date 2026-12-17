@@ -4,7 +4,8 @@ import {
   moscowDay,
   outcomes,
   returnCard,
-  returnEmployees,
+  isReturnEmployee,
+  maxReturnQty,
   sheetCount,
   type ReturnBox,
   type ReturnCard,
@@ -38,9 +39,6 @@ const indexes = [
 class ReturnError extends Error {}
 function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new ReturnError(message);
-}
-function isEmployee(name: unknown): name is ReturnEmployee {
-  return returnEmployees.some((employee) => employee === name);
 }
 async function initialized(store: SqlStore) {
   return (await store.all("SELECT 1 FROM sqlite_master WHERE type='index' AND name='av2_return_open'")).length > 0;
@@ -140,8 +138,13 @@ async function verifiedCard(store: SqlStore, input: ReturnCard): Promise<ReturnC
 
 async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   const { requestId, employee, action, carton, version, checked, labelled } = input;
+  const qty = input.qty === undefined ? 1 : input.qty;
   check(
-    isEmployee(employee) &&
+    Number.isSafeInteger(qty) && qty >= 1 && qty <= maxReturnQty && (action !== "close" || qty === 1),
+    `Укажите целое количество от 1 до ${maxReturnQty}.`,
+  );
+  check(
+    isReturnEmployee(employee) &&
       typeof action === "string" &&
       (action === "close" || Object.hasOwn(outcomes, action)) &&
       typeof requestId === "string" &&
@@ -168,6 +171,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     input.code,
     checked,
     labelled,
+    ...(qty === 1 ? [] : [qty]),
   ]);
   const exists = await initialized(store);
   async function replay() {
@@ -211,10 +215,15 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     ? `(SELECT number FROM av2_return_boxes
     WHERE employee=? AND closed_at IS NULL AND qty=? AND (? IS NULL OR number=?))`
     : "NULL";
+  // Keep the original one-event-per-unit ledger. A single atomic statement
+  // gives all items the same validated carton. Only the first ID is a UUID
+  // accepted by the API, so retrying the batch replays exactly one intent.
   batch.push(
     sql(
-      `INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
-    VALUES(?,?,?,?,?,?,?,?,?,${target})`,
+      `WITH RECURSIVE units(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM units WHERE n<?)
+      INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
+      SELECT ? || CASE WHEN n=1 THEN '' ELSE ':'||n END,?,?,?,?,?,?,?,?,${target} FROM units`,
+      qty,
       requestId,
       employee,
       action,
@@ -230,8 +239,9 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   if (action === "accept")
     batch.push(
       sql(
-        `UPDATE av2_return_boxes SET qty=qty+1
+        `UPDATE av2_return_boxes SET qty=qty+?
     WHERE number=(SELECT carton FROM av2_return_events WHERE request_id=?)`,
+        qty,
         requestId,
       ),
     );
@@ -251,13 +261,15 @@ export async function returnsApi(
   store: SqlStore,
   role: "owner" | "manager" | "collector",
   actor: string,
+  assigned?: ReturnEmployee,
 ) {
   try {
     const url = new URL(req.url);
     if (req.method === "GET") {
       const employee = url.searchParams.get("employee");
+      if (assigned && employee !== assigned) return json({ error: "Доступны только свои возвраты." }, 403);
       if (!employee && role === "collector") return json({ error: "Выберите сотрудника." }, 403);
-      check(employee === null || isEmployee(employee), "Проверьте сотрудника.");
+      check(employee === null || isReturnEmployee(employee), "Проверьте сотрудника.");
       return json(await readState(store, employee, url.searchParams.get("day") ?? moscowDay()));
     }
     if (req.method !== "POST") return json({ error: "Метод не поддерживается." }, 405);
@@ -266,6 +278,7 @@ export async function returnsApi(
     check(body.length <= 16000, "Слишком длинная запись.");
     const command = JSON.parse(body);
     check(command && typeof command === "object", "Проверьте запись.");
+    if (assigned && command.employee !== assigned) return json({ error: "Доступны только свои возвраты." }, 403);
     await write(store, actor, command);
     return json({ ok: true });
   } catch (error) {
