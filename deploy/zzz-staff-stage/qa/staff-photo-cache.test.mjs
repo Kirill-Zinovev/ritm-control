@@ -16,7 +16,7 @@ const cookie = "__Host-ritm-print-d1=fixture-only";
 const origin = "https://zzz:8673";
 const rowId = "123::ritm-01234567-89ab-cdef-abcd-0123456789ab-42:15";
 
-async function fixture(t,{cache=true,fetchSource,role="manager",department="box"}={}) {
+async function fixture(t,{cache=true,fetchSource,role="manager",department="box",cards=[]}={}) {
   const root = await mkdtemp(path.join(os.tmpdir(),"ritm-staff-photo-test-"));
   const files = [], dirs = [];
   let media;
@@ -72,6 +72,8 @@ async function fixture(t,{cache=true,fetchSource,role="manager",department="box"
     card("OZON","2","CORRECTED(OZ)",["CORRECTED"],"");
     card("OZON","2","SHARED",[],"");
     card("WB","1","SHARED",[],"");
+    for (const entry of cards) a.prepare("INSERT INTO av2_resolved_catalog_entries VALUES(?,?,?,?,?)")
+      .run(entry.market,entry.store,entry.sku,entry.importId,JSON.stringify(entry));
     for (const sku of ["CORRECTED","SHARED"]) a.prepare("INSERT INTO av2_photo_overrides VALUES(?,?,?)").run(sku,source,"today");
     p.prepare("INSERT INTO printing_positions VALUES('spb',?,?)").run(rowId,JSON.stringify({article:"NATIVE",photo:""}));
     const external = "RITM-SUPPLY-01234567-89ab-cdef-abcd-0123456789ab|box:123|uid:ritm-01234567-89ab-cdef-abcd-0123456789ab-42|NATIVE";
@@ -387,6 +389,61 @@ test("a collector cannot fetch uncached URLs and non-image responses never becom
   const manager = await fixture(t,{fetchSource});
   assert.equal((await manager.media.image("assembly",request)).status,502);
   assert.equal(downloads,1);
+});
+
+test("WB photos on current catalog cards load for returns collectors through the authenticated application", async t => {
+  const product = (sku, photoUrl, wbId, retiredIdentity = false) => ({
+    market:"WB", store:"1", sku, importId:"current", id:JSON.stringify(["WB","1",sku]),
+    photoId:null, photoUrl, wbExport:{id:wbId}, ...(retiredIdentity && {retiredIdentity}),
+  });
+  const uncachedUrl = source + "?1796121155282";
+  const article = product("WB_EXPORTED",uncachedUrl,"1234056");
+  const cached = product("WB_ALREADY_CACHED",source,"1234056");
+  const mismatch = product("WB_MISMATCH",source + "?1796121155283","1250056");
+  const retired = product("WB_RETIRED",source + "?1796121155284","1234056",true);
+  const unknown = product("WB_UNKNOWN",source + "?1796121155285","1234056");
+  const calls = [];
+  const {media} = await fixture(t,{
+    role:"collector", cards:[article,cached,mismatch,retired],
+    fetchSource:async (url,options) => {
+      calls.push({url,options});
+      return new Response(png,{headers:{"content-type":"image/png"}});
+    },
+  });
+  const base = "https://zzz:8672";
+  const authenticated = {cookie:"fixture=1"};
+  const request = (route,headers=authenticated) => new Request(base+route,{headers});
+  const response = await media.decorate("assembly",request("/api/catalog?q=WB_EXPORTED"),
+    Response.json({items:[article,cached,mismatch,retired,unknown]}));
+  const {items} = await response.json();
+  const thumb = "/api/catalog/media?sha256=" + hash("catalog-wb-photo-v1:" + uncachedUrl);
+  const cachedThumb = "/api/catalog/media?sha256=" + hash(png);
+  assert.deepEqual(items.map(item=>item.thumbnailUrl),[thumb,cachedThumb,"","",""]);
+  assert.equal(items[0].photoUrl,uncachedUrl);
+  const detail = await media.decorate("assembly",request("/api/catalog/entry?sku=WB_EXPORTED"),
+    Response.json({status:"found",entry:article}));
+  assert.equal((await detail.json()).entry.thumbnailUrl,thumb);
+
+  assert.equal((await media.image("assembly",request(thumb,{}))).status,401);
+  assert.equal((await media.image("assembly",request("/api/catalog/photo?"+new URLSearchParams({source:uncachedUrl})))).status,404);
+  const unregistered = "/api/catalog/media?sha256=" + hash("catalog-wb-photo-v1:" + unknown.photoUrl);
+  const denied = await media.image("assembly",request(unregistered));
+  assert.ok(denied === null || denied.status === 404);
+  const oldPhoto = await media.image("assembly",request(cachedThumb));
+  assert.equal(oldPhoto.status,200);
+  assert.deepEqual(Buffer.from(await oldPhoto.arrayBuffer()),png);
+  assert.equal(calls.length,0);
+
+  for (let read = 0; read < 2; read++) {
+    const photo = await media.image("assembly",request(thumb));
+    assert.equal(photo.status,200);
+    assert.equal(photo.headers.get("content-type"),"image/png");
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()),png);
+  }
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,uncachedUrl);
+  assert.equal(calls[0].options.redirect,"error");
+  assert.equal(new Headers(calls[0].options.headers).has("cookie"),false);
 });
 
 test("the stock draft preview uses local photos without changing its fingerprint or write response",async t => {

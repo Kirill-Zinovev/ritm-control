@@ -42,6 +42,14 @@ function assemblyPositionId(department, rowId, sku) {
   return "RITM-SUPPLY-" + parts[3] + "|" + sheet + "uid:" + parts[2] + "|" + sku;
 }
 
+function importedWbPhoto(data) {
+  const name = data?.photoUrl, wbId = data?.wbExport?.id;
+  if (data?.market !== "WB" || data.retiredIdentity || typeof wbId !== "string" ||
+      !/^\d{3,20}$/.test(wbId) || typeof name !== "string" || name.length > 3000 ||
+      !wbImageUrl.test(name) || /\/part\d+\/(\d+)\/images\//.exec(name)?.[1] !== wbId) return null;
+  return { source:name, id:hash("catalog-wb-photo-v1:" + name) };
+}
+
 async function loadWbPhoto(source, fetchSource) {
   const response = await fetchSource(source,{
     redirect:"error", signal:AbortSignal.timeout(5000), headers:{accept:"image/webp,image/jpeg,image/png,image/avif"},
@@ -104,7 +112,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   let printDb;
   try { printDb = new DatabaseSync(filenames.printing,{readOnly:true}); }
   catch (e) { db.close(); throw e; }
-  const indexed = new Map(), gallery = new Map();
+  const indexed = new Map(), gallery = new Map(), importedPhotoUrls = new Map();
   const layoutPrimaryPhotos = new Map(), layoutAliasPhotos = new Map();
   const primaryTitles = new Map(), aliasTitles = new Map();
   let updated = -Infinity, revision = null;
@@ -164,6 +172,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       }
     }
     indexed.clear(); gallery.clear(); layoutPrimaryPhotos.clear(); layoutAliasPhotos.clear();
+    importedPhotoUrls.clear();
     primaryTitles.clear(); aliasTitles.clear();
     const photoIds = new Set();
     for (const row of db.prepare(`SELECT p.import_id,p.photo_id,p.data FROM av2_catalog_photos p
@@ -185,6 +194,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       if (!row.sku || !["OZON","WB"].includes(row.market)) continue;
       const data = JSON.parse(row.data);
       if (data.retiredIdentity) continue;
+      const registeredPhoto = row.market === "WB" && importedWbPhoto(data);
+      if (registeredPhoto) importedPhotoUrls.set(registeredPhoto.id, registeredPhoto.source);
       const candidate = [data.photoUrl,...photos(data.photo)].map(lookupUrl).find(Boolean) ||
         (photoIds.has(data.photoId) && gallery.get(JSON.stringify([row.import_id,data.photoId]))?.find(Boolean));
       const aliases = Array.isArray(data.aliases) ? data.aliases : [];
@@ -262,6 +273,48 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     return new Response(req.method === "HEAD" ? null : bytes,{headers:{...localHeader,"content-type":type,"content-length":String(bytes.length)}});
   }
   let activeDownloads = 0;
+  const photoMemory = new Map(), pendingPhotos = new Map(), waitingDownloads = [];
+  let activeImportedDownloads = 0;
+  async function useImportedDownloadSlot() {
+    if (activeImportedDownloads < 4) {
+      activeImportedDownloads++;
+      return true;
+    }
+    if (waitingDownloads.length >= 48) return false;
+    await new Promise(resolve => waitingDownloads.push(resolve));
+    return true;
+  }
+  async function downloadRegisteredPhoto(source) {
+    if (!await useImportedDownloadSlot()) return {status:429};
+    try {
+      const photo = await loadWbPhoto(source,fetchSource).catch(() => null);
+      return photo ? {status:200,photo} : {status:502};
+    } finally {
+      const next = waitingDownloads.shift();
+      if (next) next();
+      else activeImportedDownloads--;
+    }
+  }
+  async function serveRegisteredPhoto(id,source,req) {
+    let entry = photoMemory.get(id);
+    photoMemory.delete(id);
+    if (!entry || entry.until <= Date.now()) {
+      if (!pendingPhotos.has(id)) pendingPhotos.set(id,downloadRegisteredPhoto(source));
+      const download = pendingPhotos.get(id);
+      const result = await download;
+      if (pendingPhotos.get(id) === download) pendingPhotos.delete(id);
+      entry = { ...result, until:Date.now() + (result.photo ? 600_000 : 60_000) };
+    }
+    if (entry.status !== 429) {
+      photoMemory.set(id,entry);
+      // loadWbPhoto caps each response to one megabyte.
+      if (photoMemory.size > 64) photoMemory.delete(photoMemory.keys().next().value);
+    }
+    if (!entry.photo) return new Response(null,{status:entry.status,headers:localHeader});
+    const {bytes,type} = entry.photo;
+    return new Response(req.method === "HEAD" ? null : bytes,{headers:{...localHeader,
+      "content-type":type,"content-length":String(bytes.length)}});
+  }
   async function image(app,req) {
     const u = new URL(req.url);
     const route = mediaRoute.exec(u.pathname);
@@ -281,6 +334,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     if (u.pathname === "/api/catalog/media") {
       const digest = u.searchParams.get("sha256");
       const item = bytesIndex.get(digest);
+      const source = !item && importedPhotoUrls.get(digest);
+      if (source) return serveRegisteredPhoto(digest,source,req);
       // The editor may have just uploaded this content-addressed object between
       // index refreshes. The native GET reads the same local bucket directly.
       return !item && hex.test(digest || "") ? null : serve(item,req);
@@ -336,8 +391,10 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     }
     const item = [entry.photoUrl,...photos(entry.photo)].map(lookupUrl).find(Boolean) ||
       gallery.get(JSON.stringify([entry.importId,entry.photoId]))?.find(Boolean);
+    const registered = !item && importedWbPhoto(entry);
+    const id = item?.sha || (registered && importedPhotoUrls.has(registered.id) ? registered.id : null);
     // Keep the source value for the product editor, which saves it back.
-    entry.thumbnailUrl = item ? "/api/catalog/media?sha256=" + item.sha : "";
+    entry.thumbnailUrl = id ? "/api/catalog/media?sha256=" + id : "";
   }
   async function decorate(app,req,response) {
     const url = new URL(req.url);
