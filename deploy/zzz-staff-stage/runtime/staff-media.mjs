@@ -136,8 +136,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     const exact = indexed.get(catalogKey(market,store,suffixed ? taggedSku : baseSku));
     return exact === undefined ? indexed.get(catalogKey(market,store,suffixed ? baseSku : taggedSku)) : exact;
   }
-  function indexLayoutPhoto({ sku, skus, retired }, image) {
-    if (!image || retired) return;
+  function indexLayoutPhoto({ sku, skus }, image) {
+    if (!image) return;
     for (const article of skus) {
       const index = article === sku ? layoutPrimaryPhotos : layoutAliasPhotos;
       const prior = index.get(article);
@@ -184,13 +184,14 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       JOIN av2_catalog_imports i ON i.id=e.import_id WHERE i.state='active'`).iterate()) {
       if (!row.sku || !["OZON","WB"].includes(row.market)) continue;
       const data = JSON.parse(row.data);
+      if (data.retiredIdentity) continue;
       const candidate = [data.photoUrl,...photos(data.photo)].map(lookupUrl).find(Boolean) ||
         (photoIds.has(data.photoId) && gallery.get(JSON.stringify([row.import_id,data.photoId]))?.find(Boolean));
       const aliases = Array.isArray(data.aliases) ? data.aliases : [];
       const skus = new Set([row.sku,...aliases].filter(v => typeof v === "string" && v.trim()).map(normalizeSku));
       // If a supply omits its store, only an unambiguous card in its marketplace can supply a photo.
       const scopes = new Set(["",String(row.store || "")]);
-      const card = {market:row.market,scopes,skus,sku:normalizeSku(row.sku),candidate,retired:!!data.retiredIdentity};
+      const card = {market:row.market,scopes,skus,sku:normalizeSku(row.sku),candidate};
       const title = typeof data.name === "string" ? data.name.trim() : "";
       indexLayoutPhoto(card,candidate);
       for (const sku of skus) {
@@ -202,10 +203,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       for (const sku of skus) for (const store of scopes) {
         const ck = catalogKey(row.market,store,sku);
         indexed.set(ck,indexed.has(ck) ? false : candidate || null);
-        if (!card.retired) {
-          const titles = sku === card.sku ? primaryTitles : aliasTitles;
-          titles.set(ck,titles.has(ck) ? "" : title);
-        }
+        const titles = sku === card.sku ? primaryTitles : aliasTitles;
+        titles.set(ck,titles.has(ck) ? "" : title);
       }
     }
     for (const correction of manual.values()) {

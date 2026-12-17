@@ -158,6 +158,24 @@ test("Box matches either Ozon spelling within the confirmed marketplace and stor
   assert.equal(wrongStore.photo,"");
 });
 
+test("Box displays a current uploaded Ozon photo when an old card has the same article", async t => {
+  const { rows, image, filenames } = await fixture(t);
+  const a = new DatabaseSync(filenames.assembly);
+  try {
+    const uploaded = hash(png);
+    a.prepare("INSERT INTO av2_catalog_media VALUES (?)").run(uploaded);
+    const card = a.prepare("INSERT INTO av2_resolved_catalog_entries VALUES('OZON','2',?,'current',?)");
+    const photoUrl = "/api/catalog/media?sha256=" + uploaded;
+    card.run("YD0003.A0102",JSON.stringify({retiredIdentity:true,photoUrl}));
+    card.run("YD0003.A0102(OZ)",JSON.stringify({aliases:["YD0003.A0102","YD0003.A0102(OZ)"],photoUrl}));
+    card.run("OLD_ONLY",JSON.stringify({retiredIdentity:true,photoUrl}));
+  } finally { a.close(); }
+  const [active,retired] = await rows(["YD0003.A0102","OLD_ONLY"]);
+  assert.match(active.photo, new RegExp("/media/" + hash(png) + "/"));
+  assert.deepEqual(Buffer.from(await (await image(active.photo)).arrayBuffer()),png);
+  assert.equal(retired.photo,"");
+});
+
 test("the local printing workspace hides links to imported sheet rows",async t => {
   const {media} = await fixture(t);
   const request = new Request(origin+"/api/printing-workspace",{headers:{cookie}});
