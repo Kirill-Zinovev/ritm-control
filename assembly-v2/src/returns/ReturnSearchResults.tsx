@@ -1,7 +1,7 @@
 import { useId } from "react";
-import { ArrowRight, Barcode, Minus, Plus } from "lucide-react";
+import { ArrowRight, Barcode, Minus, PackageCheck, Plus } from "lucide-react";
 import { missingLabelFields } from "../../shared/product-label-fields";
-import { maxReturnQty, type ReturnSearchCard } from "../../shared/returns";
+import { maxReturnQty, sheetCount, type ReturnSearchCard } from "../../shared/returns";
 import type { WithCatalogThumbnail } from "../catalog-client";
 import { ProductPhoto } from "../ProductPhoto";
 import { Button } from "../ui";
@@ -15,7 +15,7 @@ export type ReturnSearchResultRow = {
   selected?: boolean;
 };
 
-type SelectedResult = { code: string; card: ReturnSearchResultCard; qty: number };
+export type ReturnSearchSelection = { code: string; card: ReturnSearchResultCard; qty: number };
 type ResultActions = {
   disabled?: boolean;
   onChoose: (code: string, card: ReturnSearchResultCard) => void;
@@ -57,6 +57,7 @@ function ResolvedResult({ row, card, disabled, onChoose, onQuantity, onSelect, o
   const missing = missingLabelFields(card, true);
   const variants = [...new Set(card.wbExport?.barcodes.filter(Boolean) ?? [])];
   const selected = row.selected !== false && missing.length === 0;
+  const missingSheets = selected && !sheetCount(card);
   const name = `${card.sku}, ${card.market}, магазин ${card.store || "не указан"}`;
 
   return (
@@ -64,8 +65,8 @@ function ResolvedResult({ row, card, disabled, onChoose, onQuantity, onSelect, o
       <label className="rv-search-result-select">
         <input
           type="checkbox"
-          aria-label={`Выбрать ${name} для этикеток`}
-          aria-describedby={missing.length ? `${id}-label` : undefined}
+          aria-label={`Выбрать ${name}`}
+          aria-describedby={missing.length ? `${id}-label` : missingSheets ? `${id}-sheets` : undefined}
           checked={selected}
           disabled={disabled || missing.length > 0}
           onChange={(event) => onSelect(row.code, event.target.checked)}
@@ -88,6 +89,9 @@ function ResolvedResult({ row, card, disabled, onChoose, onQuantity, onSelect, o
           </select>
         </label>}
         {missing.length > 0 && <small id={`${id}-label`} className="rv-search-result-issue">Для этикетки нужно заполнить: {missing.join(", ")}.</small>}
+        {missingSheets && <small id={`${id}-sheets`} className="rv-search-result-issue">
+          Для добавления в короб заполните число листов в справочнике.
+        </small>}
       </div>
       <div className="rv-search-result-actions">
         <div className="rv-quantity">
@@ -162,19 +166,30 @@ function UnresolvedResult({ row, disabled, onChoose }: {
   );
 }
 
-export function ReturnSearchResults({ rows, onQueue, ...actions }: ResultActions & {
+export function ReturnSearchResults({ rows, onQueue, onAccept, acceptDisabled, onSelectAll, ...actions }: ResultActions & {
   rows: ReturnSearchResultRow[];
-  onQueue: (entries: SelectedResult[]) => void;
+  onQueue: (entries: ReturnSearchSelection[]) => void;
+  onAccept: (entries: ReturnSearchSelection[]) => void;
+  acceptDisabled?: boolean;
+  onSelectAll?: (selected: boolean) => void;
 }) {
   const found = rows.filter((row) => row.card).length;
   const clarify = rows.filter((row) => !row.card && row.matches.length > 0).length;
-  const selected = rows.filter((row) => row.selected !== false && row.card && missingLabelFields(row.card, true).length === 0);
+  const eligible = rows.filter((row) => row.card && missingLabelFields(row.card, true).length === 0);
+  const selected = eligible.filter((row) => row.selected !== false);
   const entries = selected.flatMap(({ code, card, quantity }) => {
     const qty = resultQuantity(quantity);
     return card && qty !== null ? [{ code, card, qty }] : [];
   });
   const total = entries.reduce((sum, entry) => sum + entry.qty, 0);
   const canQueue = !actions.disabled && total > 0 && entries.length === selected.length;
+  const missingSheets = selected.some((row) => !sheetCount(row.card));
+  const canAccept = canQueue && !acceptDisabled && total <= maxReturnQty && !missingSheets;
+  const allSelected = eligible.length > 0 && selected.length === eligible.length;
+  function selectAll(include: boolean) {
+    if (onSelectAll) onSelectAll(include);
+    else for (const row of eligible) actions.onSelect(row.code, include);
+  }
 
   return (
     <section className="rv-search-results" aria-label="Результаты поиска">
@@ -186,6 +201,16 @@ export function ReturnSearchResults({ rows, onQueue, ...actions }: ResultActions
           <span>Не найдено <strong>{rows.length - found - clarify}</strong></span>
         </div>
       </header>
+      {eligible.length > 0 && <label className="rv-check rv-search-results-select-all">
+        <input
+          type="checkbox"
+          ref={(element) => { if (element) element.indeterminate = selected.length > 0 && !allSelected; }}
+          checked={allSelected}
+          disabled={actions.disabled}
+          onChange={(event) => selectAll(event.target.checked)}
+        />
+        Выбрать все
+      </label>}
       <ol className="rv-search-result-list">
         {rows.map((row) => row.card
           ? <ResolvedResult key={row.code} row={row} card={row.card} {...actions} />
@@ -196,7 +221,13 @@ export function ReturnSearchResults({ rows, onQueue, ...actions }: ResultActions
           <Barcode size={18} aria-hidden="true" />
           В список этикеток · {total} шт.
         </Button>
+        <Button disabled={!canAccept} onClick={() => { if (canAccept) onAccept(entries); }}>
+          <PackageCheck size={18} aria-hidden="true" />
+          Добавить выбранные в короб · {total} шт.
+        </Button>
       </div>
+      {total > maxReturnQty && <p className="rv-search-result-issue">За раз можно добавить в короб до {maxReturnQty} шт.</p>}
+      {missingSheets && <p className="rv-search-result-issue">Для добавления в короб снимите выбор с товаров без числа листов.</p>}
     </section>
   );
 }

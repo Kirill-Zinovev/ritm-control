@@ -85,6 +85,17 @@ export interface ReturnCommand {
   itemIds?: string[];
   removeQty?: number;
 }
+export interface ReturnBatchCommand {
+  action: "accept-batch";
+  requestId: string;
+  employee: ReturnEmployee;
+  carton: number | null;
+  version: number;
+  boxName?: string;
+  complete: boolean;
+  labelled: boolean;
+  items: { card: ReturnCard; qty: number }[];
+}
 
 export function returnCard(entry: ReturnCard): ReturnCard {
   const { id, importId, market, store, sku, barcode, name, size, packaging, sheetsPerUnit, photoId, photoUrl, wbExport } =

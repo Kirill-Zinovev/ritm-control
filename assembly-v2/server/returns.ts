@@ -5,11 +5,13 @@ import {
   outcomes,
   returnCard,
   isReturnEmployee,
+  maxReturnBatchArticles,
   maxReturnBoxNameLength,
   maxReturnQty,
   returnBoxLabel,
   sheetCount,
   type ReturnBox,
+  type ReturnBatchCommand,
   type ReturnCard,
   type ReturnCommand,
   type ReturnEmployee,
@@ -46,6 +48,8 @@ const cancellationsTable = sql(`CREATE TABLE IF NOT EXISTS av2_return_cancellati
 // The lifetime accepted count and recorded corrections advance the version independently of current stock.
 const boxVersion = `(b.qty + (SELECT count(*) FROM av2_return_events revision
   WHERE revision.carton=b.number AND revision.action IN ('remove-box','remove-items')))`;
+const openBoxTarget = `(SELECT b.number FROM av2_return_boxes b
+  WHERE b.employee=? AND b.closed_at IS NULL AND ${boxVersion}=? AND (? IS NULL OR b.number=?))`;
 const activeEvent = (alias: string) => `NOT EXISTS (
   SELECT 1 FROM av2_return_cancellations canceled WHERE canceled.event_id=${alias}.request_id)`;
 const receiptUnits = "units(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM units WHERE n<?)";
@@ -70,6 +74,9 @@ function checkedBoxName(value: unknown): string {
   check(name.length <= maxReturnBoxNameLength, message);
   return name;
 }
+const validBoxVersion = (carton: number | null, version: number) => Number.isSafeInteger(version) &&
+  version >= 0 && (carton === null ? version === 0 : Number.isSafeInteger(carton) && carton > 0 && version > 0);
+const validRequestId = (requestId: unknown) => typeof requestId === "string" && /^[a-f0-9-]{36}$/i.test(requestId);
 
 async function readState(store: SqlStore, employee: ReturnEmployee | null, day: string): Promise<ReturnState> {
   const start = Date.parse(day + "T00:00:00+03:00");
@@ -175,6 +182,14 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
   return { boxes: [...boxes.values()], lines };
 }
 
+function verifyReturnCard(input: ReturnCard, data: string | null | undefined): ReturnCard {
+  check(data, "Карточка недоступна. Найдите артикул заново.");
+  const card = returnCard({ ...(JSON.parse(data) as CatalogEntry), importId: input.importId });
+  if (card.wbExport?.barcodes.includes(input.barcode)) card.barcode = input.barcode;
+  check(JSON.stringify(card) === JSON.stringify(returnCard(input)), "Карточка изменилась. Найдите артикул заново.");
+  return card;
+}
+
 async function verifiedCard(store: SqlStore, input: ReturnCard): Promise<ReturnCard> {
   check(typeof input.id === "string" && typeof input.importId === "string", "Выберите товар заново.");
   const [entry] = await store.all<{ data: string }>(
@@ -182,11 +197,120 @@ async function verifiedCard(store: SqlStore, input: ReturnCard): Promise<ReturnC
     WHERE e.import_id=(SELECT active_catalog_id FROM av2_meta WHERE id=1) AND e.import_id=? AND e.entry_id=?`,
     [input.importId, input.id],
   );
-  check(entry, "Карточка недоступна. Найдите артикул заново.");
-  const card = returnCard({ ...(JSON.parse(entry.data) as CatalogEntry), importId: input.importId });
-  if (card.wbExport?.barcodes.includes(input.barcode)) card.barcode = input.barcode;
-  check(JSON.stringify(card) === JSON.stringify(returnCard(input)), "Карточка изменилась. Найдите артикул заново.");
-  return card;
+  return verifyReturnCard(input, entry?.data);
+}
+
+async function prepareReceipt(store: SqlStore, requestId: string, actor: string, intent: string) {
+  const exists = await initialized(store);
+  async function replay() {
+    const [prior] = await store.all<{ intent: string; actor: string }>(
+      "SELECT intent,actor FROM av2_return_events WHERE request_id=?",
+      [requestId],
+    );
+    check(!prior || (prior.intent === intent && prior.actor === actor), "Номер операции уже использован.");
+    return !!prior;
+  }
+  const recorded = exists && await replay();
+  async function commit(batch: Statement[]) {
+    try {
+      await store.batch(batch);
+    } catch (error) {
+      if ((await initialized(store)) && (await replay())) return;
+      if (/NOT NULL constraint failed: av2_return_events\.sku/i.test(String(error)))
+        throw new ReturnError("Карточки изменились. Найдите артикулы заново.");
+      if (/constraint/i.test(String(error)))
+        throw new ReturnError("Короб уже изменён. Обновите список перед продолжением.");
+      throw error;
+    }
+  }
+  return { exists, recorded, commit };
+}
+
+async function initializeReceiptTables(store: SqlStore, exists: boolean, needsNames: boolean) {
+  // Some D1 adapters prepare every statement before executing the first one.
+  if (!exists) {
+    await store.batch(tables);
+    await store.batch(indexes);
+  }
+  if (needsNames) await store.batch([boxNamesTable]);
+}
+
+const setBoxName = (name: string, requestId: string) => sql(
+  `INSERT INTO av2_return_box_names(number,name)
+  SELECT carton,? FROM av2_return_events WHERE request_id=?
+  ON CONFLICT(number) DO UPDATE SET name=excluded.name`,
+  name, requestId,
+);
+
+// The proof covers the fields in returnCard; a catalog change between read and receipt invalidates the batch.
+const returnCardProof = (data: string) => `json_extract(${data}, '$.id','$.market','$.store','$.sku','$.barcode',
+  '$.name','$.size','$.packaging','$.sheetsPerUnit','$.photoId','$.photoUrl','$.wbExport')`;
+
+async function writeBatch(store: SqlStore, actor: string, input: ReturnBatchCommand) {
+  const { requestId, employee, carton, version, complete, labelled, items, boxName } = input;
+  check(isReturnEmployee(employee) && validRequestId(requestId), "Проверьте сотрудника и действие.");
+  check(validBoxVersion(carton, version), "Обновите данные короба.");
+  const name = boxName === undefined ? "" : checkedBoxName(boxName);
+  check(!name || !carton, "Выберите текущий короб или укажите название для нового.");
+  check(complete === true && labelled === true, "Подтвердите проверку комплектов и наклейку штрихкодов.");
+  check(Array.isArray(items) && items.length > 0 && items.length <= maxReturnBatchArticles,
+    `Выберите от 1 до ${maxReturnBatchArticles} позиций.`);
+  check(items.every(item => Number.isSafeInteger(item?.qty) && item.qty >= 1 && item.qty <= maxReturnQty &&
+    typeof item.card?.id === "string" && typeof item.card.importId === "string"), "Проверьте карточки и количество.");
+  const qty = items.reduce((sum, item) => sum + item.qty, 0);
+  check(qty <= maxReturnQty, `За один раз можно добавить до ${maxReturnQty} шт.`);
+  const intent = JSON.stringify([employee, input.action, carton, version, name,
+    items.map(item => [returnCard(item.card), item.qty])]);
+  const { exists, recorded, commit } = await prepareReceipt(store, requestId, actor, intent);
+  if (recorded) return;
+
+  const catalogIds = items.map(({ card }) => [card.importId, card.id]);
+  const snapshots = await store.all<{ data: string | null; proof: string | null }>(
+    `WITH current AS (
+      SELECT CAST(i.key AS INTEGER) item_order,${effectiveCatalogData()} data
+      FROM json_each(?) i LEFT JOIN ${selectableCatalog} e ON e.import_id=json_extract(i.value,'$[0]')
+        AND e.entry_id=json_extract(i.value,'$[1]') AND e.import_id=(SELECT active_catalog_id FROM av2_meta WHERE id=1))
+    SELECT data,${returnCardProof("data")} proof FROM current ORDER BY item_order`,
+    [JSON.stringify(catalogIds)],
+  );
+  const accepted = items.map((item, index) => {
+    const snapshot = snapshots[index];
+    const card = verifyReturnCard(item.card, snapshot?.data);
+    check(sheetCount(card), `Укажите число листов в справочнике для «${card.sku}».`);
+    check(!missingLabelFields(card, true).length, `Проверьте данные для этикетки «${card.sku}».`);
+    return { importId: card.importId, id: card.id, sku: card.sku, card: JSON.stringify(card),
+      qty: item.qty, proof: snapshot.proof };
+  });
+  await initializeReceiptTables(store, exists, Boolean(name));
+  const now = new Date().toISOString();
+  const batch: Statement[] = [];
+  if (carton === null) batch.push(sql("INSERT INTO av2_return_boxes(employee,created_at) VALUES(?,?)", employee, now));
+  batch.push(sql(
+    `WITH RECURSIVE items(item_order,id,import_id,sku,card,qty,proof) AS (
+      SELECT CAST(key AS INTEGER),json_extract(value,'$.id'),json_extract(value,'$.importId'),
+        json_extract(value,'$.sku'),json_extract(value,'$.card'),json_extract(value,'$.qty'),json_extract(value,'$.proof')
+      FROM json_each(?)
+    ), units(item_order,copy) AS (
+      SELECT item_order,1 FROM items
+      UNION ALL SELECT units.item_order,copy+1 FROM units JOIN items USING(item_order) WHERE copy<items.qty
+    ), numbered AS (
+      SELECT row_number() OVER (ORDER BY item_order,copy) n,sku,card FROM units JOIN items USING(item_order)
+    ), verified AS (
+      SELECT count(*) n FROM items JOIN ${selectableCatalog} e
+        ON e.import_id=items.import_id AND e.entry_id=items.id AND e.import_id=(SELECT active_catalog_id FROM av2_meta WHERE id=1)
+      WHERE ${returnCardProof(effectiveCatalogData())}=items.proof
+    )
+    INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
+    SELECT ${receiptUnitId},?,'accept',?,
+      CASE WHEN (SELECT n FROM verified)=? THEN sku END,card,'',CASE WHEN n=1 THEN ? ELSE '' END,?,
+      ${openBoxTarget}
+    FROM numbered ORDER BY n`,
+    JSON.stringify(accepted), requestId, employee, actor, accepted.length, intent, now,
+    employee, version, carton, carton,
+  ));
+  if (name) batch.push(setBoxName(name, requestId));
+  batch.push(addToLifetimeQty(qty, requestId));
+  await commit(batch);
 }
 
 function removalStatements(input: ReturnCommand, itemIds: string[], actor: string, intent: string, now: string): Statement[] {
@@ -270,8 +394,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     isReturnEmployee(employee) &&
       typeof action === "string" &&
       (action === "close" || rename || correction || Object.hasOwn(outcomes, action)) &&
-      typeof requestId === "string" &&
-      /^[a-f0-9-]{36}$/i.test(requestId),
+      validRequestId(requestId),
     "Проверьте сотрудника и действие.",
   );
   check(
@@ -279,9 +402,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
       checked.length <= 500 &&
       typeof input.code === "string" &&
       input.code.length <= 150 &&
-      Number.isSafeInteger(version) &&
-      version >= 0 &&
-      (carton === null ? version === 0 : Number.isSafeInteger(carton) && carton > 0 && version > 0),
+      validBoxVersion(carton, version),
     "Обновите данные короба.",
   );
   const name = input.boxName === undefined && !rename ? "" : checkedBoxName(input.boxName);
@@ -320,26 +441,8 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     ...(correction ? [{ closedAt: input.previousClosedAt, itemIds: selected,
       ...(removeQty === undefined ? {} : { removeQty }) }] : []),
   ]);
-  const exists = await initialized(store);
-  async function replay() {
-    const [prior] = await store.all<{ intent: string; actor: string }>(
-      "SELECT intent,actor FROM av2_return_events WHERE request_id=?",
-      [requestId],
-    );
-    check(!prior || (prior.intent === intent && prior.actor === actor), "Номер операции уже использован.");
-    return !!prior;
-  }
-  if (exists && (await replay())) return;
-  async function commit(batch: Statement[]) {
-    try {
-      await store.batch(batch);
-    } catch (error) {
-      if ((await initialized(store)) && (await replay())) return;
-      if (/constraint/i.test(String(error)))
-        throw new ReturnError("Короб уже изменён. Обновите список перед продолжением.");
-      throw error;
-    }
-  }
+  const { exists, recorded, commit } = await prepareReceipt(store, requestId, actor, intent);
+  if (recorded) return;
   if (correction) {
     check(exists, "Обновите данные короба.");
     await store.batch([cancellationsTable]);
@@ -367,24 +470,13 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   }
   if (action === "incomplete") check(!count || missing.length, "Укажите, какие листы отсутствуют.");
   const now = new Date().toISOString();
-  // Some D1 adapters prepare every statement before executing the first one.
-  if (!exists) {
-    await store.batch(tables);
-    await store.batch(indexes);
-  }
-  if (name || rename) await store.batch([boxNamesTable]);
+  await initializeReceiptTables(store, exists, Boolean(name || rename));
   const batch: Statement[] = [];
   if (action === "accept" && !carton)
     batch.push(sql("INSERT INTO av2_return_boxes(employee,created_at) VALUES(?,?)", employee, now));
   // A stale box or revision yields NULL and invalidates the entire batch, including a new carton.
   const affectsBox = action === "accept" || action === "close";
-  const target = affectsBox
-    ? `(SELECT b.number FROM av2_return_boxes b
-    WHERE b.employee=? AND b.closed_at IS NULL AND ${boxVersion}=? AND (? IS NULL OR b.number=?))`
-    : "NULL";
-  // Keep the original one-event-per-unit ledger. A single atomic statement
-  // gives all items the same validated carton. Only the first ID is a UUID
-  // accepted by the API, so retrying the batch replays exactly one intent.
+  const target = affectsBox ? openBoxTarget : "NULL";
   if (rename) {
     // NOT NULL on employee makes a stale name or a closed carton fail the whole batch.
     batch.push(
@@ -415,15 +507,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
       ...(affectsBox ? [employee, version, carton, carton] : []),
     ),
   );
-  if (name || rename)
-    batch.push(
-      sql(
-        `INSERT INTO av2_return_box_names(number,name)
-        SELECT carton,? FROM av2_return_events WHERE request_id=?
-        ON CONFLICT(number) DO UPDATE SET name=excluded.name`,
-        name, requestId,
-      ),
-    );
+  if (name || rename) batch.push(setBoxName(name, requestId));
   if (action === "accept") batch.push(addToLifetimeQty(qty, requestId));
   if (action === "close") batch.push(sql("UPDATE av2_return_boxes SET closed_at=? WHERE number=?", now, carton));
   await commit(batch);
@@ -448,14 +532,16 @@ export async function returnsApi(
     if (req.method !== "POST") return json({ error: "Метод не поддерживается." }, 405);
     check(req.headers.get("content-type")?.startsWith("application/json"), "Проверьте формат запроса.");
     const body = await req.text();
-    check(body.length <= 16000, "Слишком длинная запись.");
+    check(body.length <= 160_000, "Слишком длинная запись.");
     const command = JSON.parse(body);
     check(command && typeof command === "object", "Проверьте запись.");
+    check(command.action === "accept-batch" || body.length <= 16_000, "Слишком длинная запись.");
     if (assigned && command.employee !== assigned) return json({ error: "Доступны только свои возвраты." }, 403);
     if (!assigned && role === "collector" &&
       (command.action === "remove-box" || command.action === "remove-items" || command.action === "add-items"))
       return json({ error: "Для исправления короба откройте свою личную ссылку возвратов." }, 403);
-    await write(store, actor, command);
+    if (command.action === "accept-batch") await writeBatch(store, actor, command);
+    else await write(store, actor, command);
     return json({ ok: true });
   } catch (error) {
     if (error instanceof ReturnError) return json({ error: error.message }, 409);

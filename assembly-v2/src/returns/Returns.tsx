@@ -35,6 +35,7 @@ import {
   returnQuery,
   sheetCount,
   type Outcome,
+  type ReturnBatchCommand,
   type ReturnBatchSearch,
   type ReturnBox,
   type ReturnCommand,
@@ -47,8 +48,9 @@ import { catalogRequest, type WithCatalogThumbnail } from "../catalog-client";
 import { generateProductLabel } from "../generate-product-label";
 import { ProductPhoto } from "../ProductPhoto";
 import { Button, Dialog, Field } from "../ui";
+import { ReturnBatchAcceptDialog } from "./ReturnBatchAcceptDialog";
 import { ReturnLabelQueue, type QueuedReturnLabel } from "./ReturnLabelQueue";
-import { ReturnSearchResults, type ReturnSearchResultRow } from "./ReturnSearchResults";
+import { ReturnSearchResults, type ReturnSearchResultRow, type ReturnSearchSelection } from "./ReturnSearchResults";
 import { Boxes, BoxContents, Productivity } from "./ReturnWarehouse";
 import { useReturns } from "./useReturns";
 import "./returns.css";
@@ -57,6 +59,12 @@ type Card = WithCatalogThumbnail<ReturnSearchCard>;
 type BatchResult = { key: string; rows: ReturnSearchResultRow[]; error?: string };
 type ReceiptAction = Outcome | "close";
 type ReceiptCommand = ReturnCommand & { action: ReceiptAction };
+type ReturnWriteCommand = ReturnCommand | ReturnBatchCommand;
+type BatchAcceptance = {
+  target: string;
+  entries: ReturnSearchSelection[];
+  command: Omit<ReturnBatchCommand, "complete" | "labelled">;
+};
 type ReturnBoxItem = ReturnBox["items"][number];
 type RemovalTarget = { box: ReturnBox; item?: ReturnBoxItem; quantity: string };
 type AdditionTarget = { box: ReturnBox; item: ReturnBoxItem };
@@ -177,6 +185,7 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   const [checked, setChecked] = useState<number[]>([]);
   const [labelled, setLabelled] = useState(false);
   const [labelQueue, setLabelQueue] = useState<QueuedReturnLabel[]>([]);
+  const [batchAcceptance, setBatchAcceptance] = useState<BatchAcceptance>();
   const [removal, setRemoval] = useState<RemovalTarget>();
   const [addition, setAddition] = useState<AdditionTarget>();
   const [newBoxName, setNewBoxName] = useState("");
@@ -195,7 +204,7 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   const [warning, setWarning] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<ReceiptCommand>();
-  const [retry, setRetry] = useState<ReturnCommand>();
+  const [retry, setRetry] = useState<ReturnWriteCommand>();
   const count = sheetCount(card || null);
   const missing = card ? missingLabelFields(card, true) : [];
   const batchQueries = returnBatchQueries(query);
@@ -358,10 +367,11 @@ function Intake({ employee, tab, onTab, canCorrect }: {
       ...(action === "accept" && !box && newBoxName.trim() ? { boxName: newBoxName.trim() } : {}),
     };
   }
-  async function save(input: ReturnCommand) {
+  async function save(input: ReturnWriteCommand) {
     if (busy) return;
     setBusy(true);
     setConfirm(undefined);
+    setBatchAcceptance(undefined);
     setRename(undefined);
     setRemoval(undefined);
     setAddition(undefined);
@@ -384,7 +394,19 @@ function Intake({ employee, tab, onTab, canCorrect }: {
         throw Error();
       }
       setRetry(undefined);
-      if (input.action === "rename") {
+      if (input.action === "accept-batch") {
+        const total = input.items.reduce((sum, item) => sum + item.qty, 0);
+        setBatchResult((previous) => previous?.key === batchKey ? {
+          ...previous,
+          rows: previous.rows.map((row) => {
+            const selected = row.card;
+            return selected && input.items.some(({ card }) => card.id === selected.id &&
+              card.importId === selected.importId && card.barcode === selected.barcode) ? { ...row, selected: false } : row;
+          }),
+        } : previous);
+        if (input.carton === null) setNewBoxName("");
+        setMessage(`Добавлено в короб ${total} шт.`);
+      } else if (input.action === "rename") {
         setMessage("Название короба сохранено.");
       } else if (input.action === "remove-box") {
         setMessage("Короб удалён.");
@@ -413,6 +435,24 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   const locked = busy || !!retry;
   const blocked = locked || !!error || !state;
   const target = box?.label ?? (newBoxName.trim() ? "короб «" + newBoxName.trim() + "»" : "новый короб");
+  function chooseBatchAcceptance(entries: ReturnSearchSelection[]) {
+    if (blocked) return;
+    setWarning("");
+    setMessage("");
+    setBatchAcceptance({
+      target,
+      entries,
+      command: {
+        requestId: crypto.randomUUID(),
+        action: "accept-batch",
+        employee,
+        carton: box ? Number(box.id) : null,
+        version: box?.version ?? 0,
+        ...(!box && newBoxName.trim() ? { boxName: newBoxName.trim() } : {}),
+        items: entries.map(({ card, qty }) => ({ card: returnCard(card), qty })),
+      },
+    });
+  }
   function chooseRemoval(targetBox: ReturnBox, item?: ReturnBoxItem) {
     setRemoval({ box: targetBox, item, quantity: "1" });
   }
@@ -603,13 +643,20 @@ function Intake({ employee, tab, onTab, canCorrect }: {
             </div> : <ReturnSearchResults
               rows={activeBatch.rows}
               disabled={locked}
+              acceptDisabled={blocked}
               onChoose={(code, chosen) => updateBatchRow(code, (row) => ({
                 ...row,
                 card: batchCard(chosen, row.card?.id === chosen.id ? chosen : undefined),
               }))}
               onQuantity={(code, quantity) => updateBatchRow(code, (row) => ({ ...row, quantity }))}
               onSelect={(code, selected) => updateBatchRow(code, (row) => ({ ...row, selected }))}
+              onSelectAll={(selected) => setBatchResult((previous) => previous?.key === batchKey ? {
+                ...previous,
+                rows: previous.rows.map((row) => row.card && !missingLabelFields(row.card, true).length
+                  ? { ...row, selected } : row),
+              } : previous)}
               onOpen={openBatchCard}
+              onAccept={chooseBatchAcceptance}
               onQueue={(entries) => {
                 if (!enqueueLabels(entries)) return;
                 const added = new Set(entries.map(({ code }) => code));
@@ -900,6 +947,15 @@ function Intake({ employee, tab, onTab, canCorrect }: {
         </div>
       </div>
       {removalDialog}
+      {batchAcceptance && <ReturnBatchAcceptDialog
+        entries={batchAcceptance.entries}
+        target={batchAcceptance.target}
+        disabled={blocked}
+        onClose={() => setBatchAcceptance(undefined)}
+        onConfirm={() => {
+          if (!blocked) void save({ ...batchAcceptance.command, complete: true, labelled: true });
+        }}
+      />}
       {zoom && card && (
         <Dialog title={card.sku} className="rv-zoom" onClose={() => setZoom(false)}>
           <Photo card={card} />

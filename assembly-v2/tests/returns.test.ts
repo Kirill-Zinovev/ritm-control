@@ -3,8 +3,8 @@ import test, { type TestContext } from "node:test";
 import { openDatabase } from "../server/local-db";
 import { returnsApi } from "../server/returns";
 import { catalogList, searchReturnCatalog, searchReturnCatalogBatch } from "../server/catalog-store";
-import { maxReturnBatchArticles, maxReturnBatchQueryLength, moscowDay, returnBatchQueries, returnCard, returnQuery,
-  type ReturnBatchSearch, type ReturnCommand, type ReturnEmployee, type ReturnState } from "../shared/returns";
+import { maxReturnBatchArticles, maxReturnBatchQueryLength, maxReturnQty, moscowDay, returnBatchQueries, returnCard, returnQuery,
+  type ReturnBatchCommand, type ReturnBatchSearch, type ReturnCommand, type ReturnEmployee, type ReturnState } from "../shared/returns";
 import { warehouseWorkbook } from "../src/exports/excel";
 import worker, { type Env } from "../server/worker";
 
@@ -38,13 +38,14 @@ async function setup(t: TestContext) {
   }
   const catalog = await catalogList(db.store, new URL("https://zzz/api/catalog?q=KS0002.A7665"));
   const [wb, oz] = catalog.items.map(returnCard);
-  const api = (s: string, body?: ReturnCommand, role: "manager" | "collector" = "collector", assigned?: ReturnEmployee) =>
+  const api = (s: string, body?: ReturnCommand | ReturnBatchCommand, role: "manager" | "collector" = "collector",
+    assigned?: ReturnEmployee, store = db.store) =>
     returnsApi(
       new Request(
         "https://zzz/api/returns" + s,
         body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {},
       ),
-      db.store,
+      store,
       role,
       "workplace",
       assigned,
@@ -69,6 +70,98 @@ async function setup(t: TestContext) {
   };
   return { api, read, post, wb, oz, db };
 }
+
+test("Возвраты принимают несколько товаров в один короб, учитывают все штуки и безопасно повторяют запрос", async (t) => {
+  const { api, db, oz, post, read, wb } = await setup(t);
+  const altBarcode = "123450002";
+  wb.wbExport = { id: "23456789", barcodes: [wb.barcode, altBarcode] };
+  db.sqlite.prepare("update av2_catalog_entries set data=json_set(data,'$.wbExport',json(?)) where entry_id=?")
+    .run(JSON.stringify(wb.wbExport), wb.id);
+  const batch: ReturnBatchCommand = {
+    action: "accept-batch", requestId: crypto.randomUUID(), employee: "Даша", carton: null, version: 0,
+    boxName: "Смена", complete: true, labelled: true,
+    items: [{ card: wb, qty: 2 }, { card: oz, qty: 3 }, { card: { ...wb, barcode: altBarcode }, qty: 1 }],
+  };
+  const submit = (body: ReturnBatchCommand, assigned: ReturnEmployee = "Даша") => api("", body, "collector", assigned);
+  assert.equal((await submit({ ...batch, employee: "Карина" })).status, 403);
+  assert.deepEqual((await Promise.all([submit(batch), submit(batch)])).map(r => r.status), [200, 200]);
+  const [box] = (await read()).boxes;
+  assert.deepEqual([box.id, box.label, box.qty, box.version], ["1", "ВОЗ1 · Смена", 6, 6]);
+  assert.deepEqual(Object.fromEntries(box.items.map(({ barcode, qty }) => [barcode, qty])), {
+    [wb.barcode]: 2, [oz.barcode]: 3, [altBarcode]: 1,
+  });
+  assert.deepEqual((await read("Карина")).boxes, []);
+  assert.equal((await submit({ ...batch, items: [{ card: wb, qty: 4 }] })).status, 409);
+
+  const append = { ...batch, requestId: crypto.randomUUID(), carton: 1, version: 6, boxName: undefined,
+    items: [{ card: oz, qty: 2 }] };
+  assert.equal((await submit({ ...append, employee: "Карина" }, "Карина")).status, 409);
+  assert.equal((await submit({ ...append, version: 5 })).status, 409);
+  assert.equal((await submit(append)).status, 200);
+  assert.equal((await submit(append)).status, 200);
+  const current = (await read()).boxes[0];
+  assert.deepEqual([current.qty, current.version], [8, 8]);
+  const ozItem = current.items.find(({ market }) => market === "OZON")!;
+  assert.equal(ozItem.id, batch.requestId + ":3");
+  assert.equal(ozItem.qty, 5);
+  assert.equal((await post({
+    action: "remove-items", carton: 1, version: 8, card: null, code: "", checked: [], labelled: false,
+    previousClosedAt: null, itemIds: [ozItem.id], removeQty: 1,
+  }, "Даша")).status, 200);
+  assert.equal((await post({ action: "close", carton: 1, version: 9, card: null, checked: [] }, "Даша")).status, 200);
+  const boxes = (await read("")).boxes;
+  assert.equal(boxes[0].qty, 7);
+  assert.equal((await read()).lines.reduce((sum, { qty }) => sum + qty, 0), 7);
+  const book = warehouseWorkbook(boxes, new Date().toISOString());
+  assert.equal(book.getWorksheet("Параметры")?.getCell("B4").value, 7);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM av2_return_events WHERE action='accept'").get()!.n, 8);
+});
+
+test("Групповая приёмка целиком отклоняется без комплектности, этикеток, свежих карточек или допустимого количества", async (t) => {
+  const { api, db, oz, read, wb } = await setup(t);
+  const batch: ReturnBatchCommand = {
+    action: "accept-batch", requestId: crypto.randomUUID(), employee: "Даша", carton: null, version: 0,
+    complete: true, labelled: true, items: [{ card: wb, qty: 2 }, { card: oz, qty: 3 }],
+  };
+  for (const patch of [
+    { complete: false }, { labelled: false }, { items: [] },
+    { items: Array.from({ length: maxReturnBatchArticles + 1 }, () => ({ card: wb, qty: 1 })) },
+    { items: [{ card: wb, qty: maxReturnQty }, { card: oz, qty: 1 }] },
+    { items: [{ card: wb, qty: 2 }, { card: oz, qty: 1.5 }] },
+    { items: [{ card: wb, qty: 2 }, { card: { ...oz, sheetsPerUnit: "4" }, qty: 3 }] },
+    { items: [{ card: wb, qty: 2 }, { card: { ...oz, barcode: "999" }, qty: 3 }] },
+  ]) {
+    assert.equal((await api("", { ...batch, ...patch }, "collector", "Даша")).status, 409);
+  }
+  const updateOz = db.sqlite.prepare("UPDATE av2_catalog_entries SET data=json_set(data,?,?) WHERE entry_id=?");
+  updateOz.run("$.sheetsPerUnit", "", oz.id);
+  assert.equal((await api("", { ...batch, items: [batch.items[0], { card: { ...oz, sheetsPerUnit: "" }, qty: 3 }] },
+    "collector", "Даша")).status, 409);
+  updateOz.run("$.sheetsPerUnit", oz.sheetsPerUnit, oz.id);
+  updateOz.run("$.barcode", "", oz.id);
+  assert.equal((await api("", { ...batch, items: [batch.items[0], { card: { ...oz, barcode: "" }, qty: 3 }] },
+    "collector", "Даша")).status, 409);
+  updateOz.run("$.barcode", oz.barcode, oz.id);
+  assert.equal(db.sqlite.prepare("SELECT name FROM sqlite_master WHERE name='av2_return_boxes'").get(), undefined);
+
+  // Change the second card after verification, just before the transaction that creates the carton and its receipts.
+  const racingStore: typeof db.store = {
+    ...db.store,
+    batch: async statements => {
+      if (statements.some(statement => statement.sql.includes("WITH RECURSIVE items(")))
+        updateOz.run("$.sheetsPerUnit", "4", oz.id);
+      return db.store.batch(statements);
+    },
+  };
+  const conflict = await api("", batch, "collector", "Даша", racingStore);
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /Карточки изменились/);
+  assert.deepEqual(await read(), { boxes: [], lines: [] });
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM av2_return_boxes").get()!.n, 0);
+  updateOz.run("$.sheetsPerUnit", oz.sheetsPerUnit, oz.id);
+  assert.equal((await api("", batch, "collector", "Даша")).status, 200);
+  assert.equal((await read()).boxes[0].qty, 5);
+});
 
 test("Количество в возвратах учитывается один раз в коробе, выработке и Excel", async (t) => {
   const { post, read } = await setup(t);
