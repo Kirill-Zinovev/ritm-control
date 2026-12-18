@@ -18,10 +18,11 @@ const layoutSourceKinds = {supply:'Поставки',stock:'Запасы',standa
 const empty = [];
 const searchable = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('ru');
 const sources = row => (row.sources || []).map(source => source.name).filter(Boolean).join(' · ');
-const displayExtension = row => (!row.keepStandaloneCode && row.catalogExtension) || row.extension || '';
+const usesCatalogCode = row => !row.keepStandaloneCode && !row.extensionCorrectedByReviewer;
+const displayExtension = row => (usesCatalogCode(row) && row.catalogExtension) || row.extension || '';
 const extensionChoice = row => displayExtension(row) ? `code:${displayExtension(row)}` : 'unspecified';
 const caption = row => [departmentLabel[row.department] || row.department,
-  !row.keepStandaloneCode && row.catalogExtension && row.extension && row.catalogExtension !== row.extension
+  usesCatalogCode(row) && row.catalogExtension && row.extension && row.catalogExtension !== row.extension
     ? `${row.extension} → ${row.catalogExtension}`
     : displayExtension(row) || 'Расширение не указано'].filter(Boolean).join(' · ');
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
@@ -263,6 +264,35 @@ function ApprovedLayoutMultiples({row, editable, onUpdate}) {
   </>;
 }
 
+function EditLayoutExtension({row,onUpdate}) {
+  const [draft,setDraft] = useState(null);
+  if (!draft) return <button type="button" className="outline layout-edit-approved-button"
+    onClick={() => setDraft({extension:row.extension || '',revision:row.revision})}>Изменить расширение</button>;
+
+  const nextExtension = draft.extension.trim().toUpperCase();
+  const suggest = row.catalogExtension && row.catalogExtension !== nextExtension && row.catalogExtension !== row.extension;
+
+  async function save(event) {
+    event.preventDefault();
+    const result = await onUpdate(row,'edit-extension',{expectedRevision:draft.revision,nextExtension});
+    if (result === 'saved' || result === 'conflict') setDraft(null);
+  }
+
+  return <form className="layout-handoff-fields" onSubmit={save}>
+    <label>Расширение печати
+      <input value={draft.extension} required maxLength={40} autoFocus autoComplete="off" spellCheck={false}
+        onChange={event => setDraft({...draft,extension:event.target.value})}/>
+    </label>
+    {row.status === 'review' && <small className="quiet">Дизайнер заново передаст файл с исправленным расширением на проверку.</small>}
+    <div className="layout-create-actions">
+      <button type="submit" className="primary" disabled={!nextExtension || nextExtension === row.extension}>Сохранить</button>
+      <button type="button" className="outline" onClick={() => setDraft(null)}>Отмена</button>
+      {suggest && <button type="button" className="outline"
+        onClick={() => setDraft({...draft,extension:row.catalogExtension})}>Взять {row.catalogExtension} из справочника</button>}
+    </div>
+  </form>;
+}
+
 function DeleteLayout({row, onUpdate}) {
   const dialog = useRef(null);
   const target = useRef(null);
@@ -309,7 +339,7 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
   const reviewer = role === 'reviewer' && row.status === 'review';
   const multiple = (value) => value === '' ? undefined : Number(value);
   const file = row.fileName || row.filePath?.split(/[\\/]/).at(-1);
-  const catalogHandoffFile = designer && !row.keepStandaloneCode && row.extension && row.catalogExtension && row.catalogExtension !== row.extension
+  const catalogHandoffFile = designer && usesCatalogCode(row) && row.extension && row.catalogExtension && row.catalogExtension !== row.extension
     ? `${row.article}(${row.catalogExtension}).cdr` : '';
   const handoffLabel = batchActive ? 'Передать этот макет на проверку' : 'Передать на проверку';
 
@@ -333,7 +363,7 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
       <div>
         <div className="layout-article-actions"><h2>{row.article}</h2><CopyLayoutArticle article={row.article}/></div>
         <p className="quiet">{caption(row)}</p>
-        {row.keepStandaloneCode && row.catalogExtension && row.catalogExtension !== row.extension &&
+        {!usesCatalogCode(row) && row.catalogExtension && row.catalogExtension !== row.extension &&
           <p className="quiet">Код в справочнике · {row.catalogExtension}</p>}
         {row.status === 'approved' && row.disabled === true ? <LayoutCatalogState row={row}/> : <LayoutState row={row}/>}
       </div>
@@ -345,6 +375,8 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
       {copied.startsWith('Скопируйте') && <input readOnly aria-label="Путь к файлу" value={row.filePath} onFocus={event => event.currentTarget.select()}/>}
     </div>}
     <LayoutProgress row={row}/>
+    {canEditApproved && row.source === 'manual' && (row.status === 'designer' || row.status === 'review') &&
+      <EditLayoutExtension row={row} onUpdate={onUpdate}/>}
     {row.comment && <div className="layout-remark">
       <strong>Доработка{row.commentBy ? ' · '+row.commentBy : ''}</strong>
       <p>{row.comment}</p>
@@ -791,13 +823,13 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           const rows = value.data.rows.map(entry => keyFor(entry) === keyFor(row) ? {...entry,...task} : entry);
           return {...value,data:{...value.data,rows}};
         });
-      } else if (task && ['edit-approved','handoff','take','approve','return'].includes(action)) {
+      } else if (task && ['edit-approved','edit-extension','handoff','take','approve','return'].includes(action)) {
         const oldKey = keyFor(row), nextKey = keyFor(task);
         const nextTask = action === 'handoff' && oldKey !== nextKey ? {catalogExtension: '',...task} : task;
         const catalogRecord = action === 'handoff' && task.source === 'import';
         setSelected(nextKey);
         if (catalogRecord) setTab('catalog');
-        else if (action === 'handoff' && tab !== task.status) setTab(task.status);
+        else if ((action === 'handoff' || action === 'edit-extension') && tab !== task.status) setTab(task.status);
         if (sourceFilter && !sourceMatches(task, sourceFilter)) setSourceFilter(null);
         if (sourceKind && !task.sources?.some(source => source.kind === sourceKind)) setSourceKind('');
         if (extension && extensionChoice(task) !== extension) setExtension('');
@@ -827,7 +859,9 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       }
       const notices = {take:`Задание ${row.article} взято в работу.`,handoff:'Макет передан на проверку.',
         return:'Макет возвращён Кириллу.',approve:'Макет подтверждён.',
-        'edit-approved':'Кратность сохранена.', 'set-availability':changes.disabled ? 'Макет отключён.' : 'Макет снова доступен.',
+        'edit-approved':'Кратность сохранена.',
+        'edit-extension':row.status === 'review' ? 'Расширение сохранено. Задание возвращено дизайнеру.' : 'Расширение сохранено.',
+        'set-availability':changes.disabled ? 'Макет отключён.' : 'Макет снова доступен.',
         'delete-layout':'Запись о макете удалена.'};
       const existing = {review:'Макет уже на проверке.',approved:'Макет уже подтверждён.'};
       setFeedback({message:(action === 'handoff' && reused && existing[task?.status]) || notices[action]});
