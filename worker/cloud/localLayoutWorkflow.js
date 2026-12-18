@@ -11,7 +11,7 @@ import { handoffLayoutBatch } from "./layoutBatchReview.js";
 import { drainLayoutIntake } from "./layoutIntakeQueue.js";
 import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, keepsStandaloneLayoutCode, layoutPair } from "./layout-workflow-store.js";
 import {
-  applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, followLayoutCatalogCode,
+  applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, editPendingLayoutExtension, followLayoutCatalogCode,
   installLayoutWorkflow, importLayoutRegistry,
   lookupApprovedLayouts, readLayoutWorkflow, registerApprovedLayout, takeLayoutTask,
 } from "./layout-workflow.js";
@@ -24,7 +24,7 @@ const sourceMissing = () => new CloudError("layout_source_missing", "Дейст�
 const unavailable = () => new CloudError("layouts_unavailable", "Реестр макетов пока недоступен. Повторите проверку.", 503);
 const pairKey = ({ article, extension }) => JSON.stringify([canonical(article), canonical(extension)]);
 const printCatalogEditors = { box: "Бокс", roll: "Рулонная печать", cutter: "Резчик" };
-const layoutCatalogEdits = new Set(["edit-approved", "set-availability", "set-availability-batch"]);
+const layoutCatalogEdits = new Set(["edit-approved", "edit-extension", "set-availability", "set-availability-batch"]);
 const registerApprovedOptions = designExtensions.map(extension => ({ extension, unit: extension === "X" ? "xerox" : null }));
 
 export const designPeople = Object.freeze({ designer: "Кирилл Хохлов", reviewer: "Константин Быков" });
@@ -215,7 +215,8 @@ export async function followLayoutCatalogChanges(bindings, changes, fetcher, rea
 async function handoffCatalogCodes(bindings, pairs, fetcher) {
   if (!assemblyV2Configured(bindings)) return new Map();
   const states = await lookupApprovedLayouts(bindings, pairs);
-  const candidates = states.filter(({ article, task }) => article.length <= 120 && task && !keepsStandaloneLayoutCode(task));
+  const candidates = states.filter(({ article, task }) => article.length <= 120 && task &&
+    !task.extensionCorrectedByReviewer && !keepsStandaloneLayoutCode(task));
   const extensions = await catalogExtensionsFor(bindings, candidates.map(pair => pair.article), fetcher, { timeout: 2500 }).catch(() => {
     throw new CloudError("layout_catalog_unavailable", "Не удалось сверить код печати со справочником. Повторите передачу на проверку.", 503);
   });
@@ -345,7 +346,14 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
 
 async function editLayoutCatalog(bindings, input, actor) {
   if (actor.role !== "reviewer")
-    throw new CloudError("layout_role", "Изменять кратность и доступность макетов может только проверяющий.", 403);
+    throw new CloudError("layout_role", "Редактировать параметры макета может только проверяющий.", 403);
+  if (input.action === "edit-extension") {
+    const pair = layoutPair(input, true);
+    const nextExtension = canonical(input.nextExtension);
+    const requestId = idempotencyKey(layoutActionId(actor, { ...input, ...pair }), nextExtension);
+    return { ok: true, ...await editPendingLayoutExtension(bindings, { ...input, ...pair, nextExtension, requestId },
+      { actor: { ...actor, name: designPeople.reviewer } }) };
+  }
   if (input.action === "set-availability-batch") return setLayoutAvailabilityBatch(bindings, input, actor);
   if (input.action === "set-availability") {
     return { ok: true, task: await setLayoutAvailability(bindings, input, actor) };

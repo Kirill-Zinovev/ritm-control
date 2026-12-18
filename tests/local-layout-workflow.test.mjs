@@ -475,6 +475,96 @@ test("only reviewers can change approved layout numbers and availability from Ma
   assert.equal(results[1].task.disabledReason, reason);
 });
 
+test("the signed reviewer corrects an existing standalone layout using its catalog code", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, ...assemblyCatalog, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    RITM_LOCAL_LAYOUT_KEY: "a".repeat(32) };
+  const manager = { id: "manager", role: "owner", displayName: "Руководитель" };
+  const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
+  const pair = { article: "TEST.A1000", extension: "X" };
+  const alternate = { ...pair, extension: "XPA" };
+  const fetcher = async (_url, init) => Response.json({ ok: true,
+    entries: JSON.parse(init.body).articles.map(article => ({ article, printExtension: "CBI" })) });
+  const main = (principal, input) => localLayoutApi({ bindings, principal, input, fetcher,
+    url: new URL("https://zzz:8671/api/layout-workflow") });
+  const printing = (input, department = "box", reviewer = true) => cloudApi(new Request(
+    `https://zzz:8671/api/layout-workflow-internal?action=printing-catalog&department=${department}&reviewer=${reviewer ? "1" : "0"}`, {
+      method: input ? "POST" : "GET",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bindings.RITM_LOCAL_LAYOUT_KEY}` },
+      ...(input && { body: JSON.stringify(input) }),
+    }), bindings, undefined, { fetcher });
+
+  await main(manager, { action: "create-standalone", rows: [pair, alternate] });
+  const original = (await main(manager)).rows.find(row => row.extension === pair.extension);
+  assert.equal(original.catalogExtension, "CBI");
+  const action = { ...pair, action: "edit-extension", nextExtension: " cbi ", expectedRevision: original.revision };
+  for (const principal of [manager, designer]) await assert.rejects(main(principal, action), { status: 403 });
+  assert.equal((await printing(action, "box", false)).status, 403);
+  assert.equal((await printing(action, "roll")).status, 403);
+  assert.equal((await printing({ ...action, nextExtension: alternate.extension })).status, 409);
+  const first = await printing(action);
+  const retry = await printing({ ...action, nextExtension: "CBI" });
+  assert.equal(first.status, 200);
+  assert.equal(retry.status, 200);
+  const reply = await first.json();
+  assert.deepEqual(await retry.json(), reply);
+  assert.equal(reply.task.extension, "CBI");
+  assert.equal(reply.task.status, "designer");
+  assert.equal(reply.task.updatedBy, "Константин Быков");
+  assert.equal(reply.task.createdAt, original.createdAt);
+  assert.equal(reply.task.sources[0].id, original.sources[0].id);
+  assert.equal(reply.task.revision, original.revision + 1);
+  assert.deepEqual((await main(manager)).rows.map(row => row.extension).sort(), ["CBI", "XPA"]);
+  assert.equal((await printing({ ...action, nextExtension: "G" })).status, 409);
+  assert.equal((await readLayoutEvents(bindings)).length, 1);
+});
+
+test("correcting a layout on review retires the old file and the next handoff uses the corrected code", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const designer = { id: "designer", role: "manager", displayName: "Кирилл Хохлов" };
+  const reviewer = { id: "reviewer", role: "manager", displayName: "Константин Быков" };
+  const pair = { article: "TEST.A1001", extension: "CBI", department: "roll" };
+  const files = [];
+  const bindings = { DB, ...assemblyCatalog, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true",
+    RITM_LOCAL_LAYOUT_FILES: { fetch: async (_url, init) => {
+      const { article, extension } = JSON.parse(init.body);
+      files.push(extension);
+      return Response.json({ found: true, path: `\\\\ZZZ\\Макеты\\${article}(${extension}).cdr` });
+    } },
+  };
+  const fetcher = async () => Response.json({ ok: true, entries: [{ article: pair.article, printExtension: "CBI" }] });
+  const main = (principal, input) => localLayoutApi({ bindings, principal, input, fetcher,
+    url: new URL("https://zzz:8671/api/layout-workflow") });
+  const source = { kind: "stock", id: "fixture-stock", name: "Запасы" };
+  await createLayoutRequests(bindings, { source, requestId: "fixture-request", rows: [pair] },
+    { actor: { id: "manager", role: "manager" } });
+  const { task: submitted } = await main(designer, { ...pair, action: "handoff", expectedRevision: 1 });
+  const { task: corrected } = await main(reviewer, { ...pair, action: "edit-extension", nextExtension: "CP", expectedRevision: 2 });
+  assert.equal(corrected.status, "designer");
+  assert.equal(corrected.handedOffAt, null);
+  assert.equal(corrected.filePath, null);
+  assert.equal(corrected.createdAt, submitted.createdAt);
+  assert.equal(corrected.designerStartedAt, submitted.designerStartedAt);
+  assert.deepEqual(corrected.sources, submitted.sources.map(link => ({ ...link, catalogRecoded: true })));
+  assert.equal((await readLayoutEvents(bindings, { kind: "review" })).length, 0);
+  const history = await DB.prepare("SELECT snapshot FROM ritm_layout_deletions WHERE article=? AND extension=?")
+    .bind(pair.article, pair.extension).first("snapshot");
+  assert.equal(JSON.parse(history).filePath, submitted.filePath);
+  const [current] = (await main(designer)).rows;
+  assert.equal(current.extension, "CP");
+  assert.equal(current.extensionCorrectedByReviewer, true);
+  assert.equal(current.catalogExtension, "CBI");
+  const { task: reviewedAgain } = await main(designer, { article: pair.article, extension: "CP", action: "handoff", expectedRevision: current.revision });
+  assert.equal(reviewedAgain.status, "review");
+  assert.equal(reviewedAgain.extension, "CP");
+  assert.match(reviewedAgain.filePath, /\(CP\)\.cdr$/u);
+  assert.deepEqual(files, ["CBI", "CP"]);
+});
+
 test("only the reviewer can delete an exact layout and the same standalone request starts a new revision", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());

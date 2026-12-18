@@ -102,6 +102,7 @@ export function taskFrom(row) {
     approvedAt: row.approved_at ?? null,
     comment: row.comment, commentBy: row.comment_by, updatedAt: row.updated_at,
     updatedBy: row.updated_by, sources: JSON.parse(row.sources || "[]"),
+    ...(row.extension_corrected_by_reviewer === 1 && { extensionCorrectedByReviewer: true }),
     ...(row.registered_approved === 1 && { registeredApproved: true }),
     ...(row.availability_revision && layoutAvailabilityFrom(row)),
   };
@@ -152,7 +153,13 @@ CASE WHEN w.source='manual' AND w.status='approved' THEN coalesce((
 ),(SELECT json_extract(c.result,'$.task.approvedAt') FROM ritm_layout_commands c
    WHERE c.id=w.created_command AND json_extract(c.intent,'$[0]')='register-approved')) END AS approved_at,
 EXISTS(SELECT 1 FROM ritm_layout_commands c WHERE c.id=w.created_command AND
-  json_extract(c.intent,'$[0]')='register-approved') AS registered_approved`;
+  json_extract(c.intent,'$[0]')='register-approved') AS registered_approved,
+CASE WHEN w.source='manual' THEN EXISTS (
+  SELECT 1 FROM ritm_layout_deletions d JOIN ritm_layout_commands c ON c.id=d.command_id
+  WHERE d.article=w.article AND json_extract(d.snapshot,'$.movedToExtension')=w.extension
+    AND json_extract(c.intent,'$[0]')='edit-extension'
+    AND json_extract(c.result,'$.task.revision')>${deletedLayoutRevisionSql("w.article", "w.extension")}
+) END AS extension_corrected_by_reviewer`;
 
 export async function readLayoutWorkflow(bindings, { source, search, tasksOnly = false } = {}) {
   const db = layoutDb(bindings);

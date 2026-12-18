@@ -236,10 +236,12 @@ function transitionEvent(db, id, kind, now, article, extension) {
 }
 
 async function moveLayoutToExtension(db, { id, intent, before, readTask, extension, path, roll, xerox, now, person,
-  catalogCorrection = false }) {
+  correction = null }) {
   const { article, extension: previousExtension } = before;
+  const catalogCorrection = correction === "catalog";
+  const reviewerCorrection = correction === "reviewer";
   const target = await readTask(extension);
-  if (previousExtension && target) {
+  if ((previousExtension || correction) && target) {
     const saved = await receipt(db, id, intent);
     if (saved) return saved;
     throw new CloudError("layout_target_exists", "Для актуального кода уже есть отдельная запись макета. Откройте её в списке.", 409);
@@ -254,15 +256,16 @@ async function moveLayoutToExtension(db, { id, intent, before, readTask, extensi
   const joined = [...sources.keys()].sort().map(key => sources.get(key));
   const row = { ...base, sources: JSON.stringify(joined) };
   if (transfers) Object.assign(row, {
-    extension, status: catalogCorrection ? "designer" : "review", revision: Math.max(base.revision, past) + 1,
-    roll_multiple: roll ?? (catalogCorrection || !previousExtension ? base.roll_multiple : null),
-    xerox_multiple: xerox ?? (catalogCorrection || !previousExtension ? base.xerox_multiple : null),
-    file_path: path, handed_off_at: catalogCorrection ? null : now, updated_at: now, updated_by: person.name,
+    extension, status: correction ? "designer" : "review", revision: Math.max(base.revision, past) + 1,
+    roll_multiple: roll ?? (correction || !previousExtension ? base.roll_multiple : null),
+    xerox_multiple: xerox ?? (correction || !previousExtension ? base.xerox_multiple : null),
+    file_path: path, handed_off_at: correction ? null : now, updated_at: now, updated_by: person.name,
+    ...(reviewerCorrection && { extension_corrected_by_reviewer: 1 }),
   });
-  if (transfers && before.designer_started_at &&
-      (!base.designer_started_at || before.designer_started_at < base.designer_started_at))
-    row.designer_started_at = before.designer_started_at;
-  const eventId = transfers && !catalogCorrection ? id : null;
+  const startedAt = before.designer_started_at ?? (reviewerCorrection ? before.handed_off_at : null);
+  if (transfers && startedAt && (!base.designer_started_at || startedAt < base.designer_started_at))
+    row.designer_started_at = startedAt;
+  const eventId = transfers && !correction ? id : null;
   const result = { task: taskFrom(row), eventId, ...(transfers ? {} : { reused: true }) };
   const targetSql = target
     ? "EXISTS (SELECT 1 FROM ritm_layout_workflow WHERE article=? AND extension=? AND status=? AND revision=?)"
@@ -272,8 +275,8 @@ async function moveLayoutToExtension(db, { id, intent, before, readTask, extensi
   // The receipt reserves both row versions. A failed reserve aborts the entire rename.
   const reserve = db.prepare(`INSERT INTO ritm_layout_commands(id,intent,result)
     VALUES(?,?,(SELECT ? WHERE EXISTS (SELECT 1 FROM ritm_layout_workflow w
-      WHERE article=? AND extension=? AND status='designer' AND source='manual' AND revision=? ${autoCondition}) AND ${targetSql}))`).bind(
-    id, intent, JSON.stringify(result), article, previousExtension, before.revision, ...targetArgs);
+      WHERE article=? AND extension=? AND status=? AND source='manual' AND revision=? ${autoCondition}) AND ${targetSql}))`).bind(
+    id, intent, JSON.stringify(result), article, previousExtension, before.status, before.revision, ...targetArgs);
   const statements = [reserve];
   if (!target) {
     statements.push(db.prepare(`INSERT INTO ritm_layout_workflow
@@ -301,7 +304,7 @@ async function moveLayoutToExtension(db, { id, intent, before, readTask, extensi
       SELECT ${sourcesSql} FROM ritm_layout_workflow w WHERE w.article=? AND w.extension=?))) WHERE id=?`)
       .bind(article, extension, id),
   );
-  if (previousExtension) {
+  if (previousExtension || reviewerCorrection) {
     // Keep the old pair's revision and audit record while retaining pending notifications for other pairs.
     const snapshot = { ...taskFrom(before), createdCommand: before.created_command, lastCommand: before.last_command,
       movedToExtension: extension };
@@ -311,7 +314,7 @@ async function moveLayoutToExtension(db, { id, intent, before, readTask, extensi
         FROM ritm_layout_workflow w WHERE w.article=? AND w.extension=?`)
         .bind(id, now, person.name, JSON.stringify(snapshot), article, previousExtension),
     );
-    if (!catalogCorrection) statements.push(
+    if (!correction) statements.push(
       db.prepare(`INSERT OR IGNORE INTO ritm_layout_deleted_event_rows(event_id,article,extension)
         SELECT e.id,a.value->>'$.article',a.value->>'$.extension'
         FROM ritm_layout_events e JOIN json_each(e.payload,'$.articles') a ON true
@@ -319,6 +322,14 @@ async function moveLayoutToExtension(db, { id, intent, before, readTask, extensi
         .bind(article, previousExtension),
     );
   }
+  // Keep the original request, but retire review notices for the superseded files.
+  if (reviewerCorrection) statements.push(
+    db.prepare(`INSERT OR IGNORE INTO ritm_layout_deleted_event_rows(event_id,article,extension)
+      SELECT e.id,a.value->>'$.article',a.value->>'$.extension'
+      FROM ritm_layout_events e JOIN json_each(e.payload,'$.articles') a ON true
+      WHERE e.kind IN ('review','return') AND a.value->>'$.article'=? AND a.value->>'$.extension' IN (?,?)`)
+      .bind(article, previousExtension, extension),
+  );
   statements.push(
     db.prepare("DELETE FROM ritm_layout_sources WHERE article=? AND extension=?").bind(article, previousExtension),
     db.prepare("DELETE FROM ritm_layout_workflow WHERE article=? AND extension=?").bind(article, previousExtension),
@@ -326,7 +337,7 @@ async function moveLayoutToExtension(db, { id, intent, before, readTask, extensi
   if (eventId) statements.push(transitionEvent(db, id, "review", now, article, extension));
   return execute(db, id, intent, statements, async () => {
     const [current, exact] = await Promise.all([readTask(previousExtension), readTask(extension)]);
-    return current?.status === "designer" && current.revision === before.revision &&
+    return current?.status === before.status && current.revision === before.revision &&
       (!catalogCorrection || canFollowCatalog(current, before.created_at_workflow)) &&
       (target ? exact?.revision === target.revision && exact?.status === target.status : !exact && await readPast() === past);
   });
@@ -334,7 +345,7 @@ async function moveLayoutToExtension(db, { id, intent, before, readTask, extensi
 
 function canFollowCatalog(row, changedAt) {
   if (row?.status !== "designer" || row.source !== "manual" || row.file_path != null ||
-      row.designer_started_at || row.handed_off_at || row.comment ||
+      row.designer_started_at || row.handed_off_at || row.comment || row.extension_corrected_by_reviewer ||
       !(Date.parse(row.created_at_workflow) <= Date.parse(changedAt))) return false;
   return isDesignTask(taskFrom(row));
 }
@@ -353,11 +364,36 @@ export async function followLayoutCatalogCode(bindings, { requestId, article, fr
   if (!canFollowCatalog(before, changedAt) || await readTask(extension)) return null;
   try {
     return await moveLayoutToExtension(db, { id, intent, before, readTask, extension, path: null,
-      now: new Date().toISOString(), person: { name: "Справочник РИТМ" }, catalogCorrection: true });
+      now: new Date().toISOString(), person: { name: "Справочник РИТМ" }, correction: "catalog" });
   } catch (error) {
     if (error?.code === "layout_conflict" || error?.code === "layout_target_exists") return null;
     throw error;
   }
+}
+
+export async function editPendingLayoutExtension(bindings, input, { actor } = {}) {
+  const db = layoutDb(bindings);
+  const reviewer = requireActor(actor, "reviewer");
+  const id = field(input.requestId, 240, "Идентификатор запроса");
+  const { article, extension } = layoutPair(input, true);
+  const { extension: next } = layoutPair({ article, extension: input.nextExtension });
+  const revision = input.expectedRevision;
+  if (!printExtensionPattern.test(next) || next.includes("..")) invalid("Проверьте новое расширение печати.");
+  if (next === extension) invalid("Укажите другое расширение печати.");
+  if (!Number.isSafeInteger(revision) || revision < 1) invalid("Проверьте версию задания.");
+  const intent = JSON.stringify(["edit-extension", reviewer.id, article, extension, revision, next]);
+  const saved = await receipt(db, id, intent);
+  if (saved) return saved;
+  const readTask = taskReader(db, article);
+  const before = await readTask(extension);
+  if (!before || before.revision !== revision || before.status === "approved" ||
+      before.source !== "manual" || !isDesignTask(taskFrom(before))) {
+    const concurrent = await receipt(db, id, intent);
+    if (concurrent) return concurrent;
+    throw conflict();
+  }
+  return moveLayoutToExtension(db, { id, intent, before, readTask, extension: next, path: null,
+    now: new Date().toISOString(), person: reviewer, correction: "reviewer" });
 }
 
 export async function applyLayoutAction(bindings, input, { actor, findFile, catalogExtension, clearMissingFilePath = false } = {}) {

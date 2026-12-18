@@ -420,7 +420,7 @@ test("a reviewer in Box retains Layout review rights alongside a designer sign-i
     forwardPrintingLayouts(req, new Headers(req.headers), cookie, deps));
   const headers = { origin: "https://zzz:8673", "content-type": "application/json", cookie: `${printCookie}; ${designerCookie}` };
   assert.equal(JSON.parse((await call(endpoint, "GET", headers)).body).role, "reviewer");
-  const updates = ["approve", "edit-approved", "set-availability", "set-availability-batch"]
+  const updates = ["approve", "edit-approved", "edit-extension", "set-availability", "set-availability-batch"]
     .map(action => ({ action, article: "AA01", extension: "D" }));
   for (const action of updates)
     assert.equal((await call(endpoint, "POST", headers, JSON.stringify(action))).status, 200);
