@@ -3,6 +3,9 @@ import qrcode from "qrcode-generator";
 import type { OzonGroup } from "../../shared/ozon-shipment";
 import { isWbPrintCode } from "../../shared/wb-shipment";
 import { orderedWbPairs } from "../wb-pair-order";
+import { downloadPdf } from "./download-pdf";
+
+export { downloadPdf as downloadWbPdf } from "./download-pdf";
 
 const mm = (value: number) => value * 72 / 25.4;
 
@@ -53,16 +56,5 @@ export async function wbLabelsPdf(group: OzonGroup) {
 }
 
 export async function downloadWbLabels(group: OzonGroup) {
-  downloadWbPdf(await wbLabelsPdf(group), `WB — Этикетки коробов — ${group.dispatch.label}.pdf`);
-}
-
-export function downloadWbPdf(bytes: Uint8Array, filename: string) {
-  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  downloadPdf(await wbLabelsPdf(group), `WB — Этикетки коробов — ${group.dispatch.label}.pdf`);
 }

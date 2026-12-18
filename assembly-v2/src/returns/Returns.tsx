@@ -18,6 +18,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { catalogKey } from "../../shared/catalog";
+import { labelBatchLimit, labelCopyLimit } from "../../shared/labels";
 import { missingLabelFields } from "../../shared/product-label-fields";
 import {
   moscowDay,
@@ -39,6 +40,7 @@ import { catalogRequest, type WithCatalogThumbnail } from "../catalog-client";
 import { generateProductLabel } from "../generate-product-label";
 import { ProductPhoto } from "../ProductPhoto";
 import { Button, Dialog } from "../ui";
+import { ReturnLabelQueue, type QueuedReturnLabel } from "./ReturnLabelQueue";
 import { Boxes, BoxContents, Productivity } from "./ReturnWarehouse";
 import { useReturns } from "./useReturns";
 import "./returns.css";
@@ -105,6 +107,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   const [card, setCard] = useState<Card>();
   const [checked, setChecked] = useState<number[]>([]);
   const [labelled, setLabelled] = useState(false);
+  const [labelQueue, setLabelQueue] = useState<QueuedReturnLabel[]>([]);
   const [newBoxName, setNewBoxName] = useState("");
   const [rename, setRename] = useState<{ box: NonNullable<typeof box>; name: string }>();
   const [quantity, setQuantity] = useState("1");
@@ -135,6 +138,29 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
     setLabelled(false);
     setWarning("");
     setMessage("");
+  }
+  function addToLabelQueue(item: Card, copies: number) {
+    setWarning("");
+    setMessage("");
+    const { market, store, sku, barcode, name, packaging } = item;
+    const id = JSON.stringify([market, store, sku, barcode.trim()]);
+    const previous = labelQueue.find((row) => row.id === id);
+    const total = copies + labelQueue.reduce((sum, row) => sum + row.copies, 0);
+    if ((!previous && labelQueue.length >= labelBatchLimit) || total > labelCopyLimit) {
+      setWarning(`В один список можно добавить до ${labelBatchLimit} позиций и ${labelCopyLimit} этикеток.`);
+      return;
+    }
+    if (previous && previous.copies + copies > maxReturnQty) {
+      setWarning(`Для одного товара в списке можно подготовить до ${maxReturnQty} этикеток.`);
+      return;
+    }
+    const row: QueuedReturnLabel = {
+      id, product: { market, store, sku, barcode, name, packaging }, copies: (previous?.copies ?? 0) + copies, selected: true,
+    };
+    setLabelQueue((current) => previous ? current.map((entry) => entry.id === id ? row : entry) : [...current, row]);
+    setMessage(`${sku} · добавлено в список этикеток ${copies} шт.`);
+    field.current?.focus();
+    field.current?.select();
   }
   useEffect(() => {
     if (code.length < 2 || card) return;
@@ -477,6 +503,12 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                         Печать ШК{validQty && qty > 1 ? " × " + qty : ""}
                       </Button>
                     </div>
+                    <div className="rv-bar">
+                      <Button disabled={locked || !!missing.length || !validQty} onClick={() => addToLabelQueue(card, qty)}>
+                        <Plus size={18} />
+                        Добавить в список этикеток
+                      </Button>
+                    </div>
                     {missing.length ? (
                       <small role="alert">Не заполнено — {missing.join(", ")}</small>
                     ) : (
@@ -520,57 +552,60 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
             </>
           )}
         </section>
-        <section className="rv-panel rv-current">
-          <div className="rv-bar">
-            <h2>Текущий короб</h2>
-            <button aria-label="Обновить короб" onClick={refresh} disabled={locked}>
-              <RefreshCw size={18} />
-            </button>
-          </div>
-          {state ? (
-            box ? (
-              <>
-                <div className="rv-banner">
-                  <Box size={46} />
-                  <strong className="rv-box-label">{box.label}</strong>
-                  <b>Открыт</b>
-                  <strong>{box.qty} шт.</strong>
+        <div className="rv-side">
+          {labelQueue.length > 0 && <ReturnLabelQueue entries={labelQueue} onChange={setLabelQueue} disabled={locked} />}
+          <section className="rv-panel rv-current">
+            <div className="rv-bar">
+              <h2>Текущий короб</h2>
+              <button aria-label="Обновить короб" onClick={refresh} disabled={locked}>
+                <RefreshCw size={18} />
+              </button>
+            </div>
+            {state ? (
+              box ? (
+                <>
+                  <div className="rv-banner">
+                    <Box size={46} />
+                    <strong className="rv-box-label">{box.label}</strong>
+                    <b>Открыт</b>
+                    <strong>{box.qty} шт.</strong>
+                  </div>
+                  <h3>Состав короба</h3>
+                  <BoxContents box={box} />
+                  <div className="rv-footer">
+                    <Button disabled={blocked} onClick={() => setRename({ box, name: box.name ?? "" })}>
+                      <Pencil size={18} />
+                      Изменить название
+                    </Button>
+                    <Button disabled={blocked} onClick={() => setConfirm(command("close"))}>
+                      <PackageCheck />
+                      Закрыть короб
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <div className="rv-empty">
+                  <Box size={60} />
+                  <h3>Новый короб</h3>
+                  <label className="rv-box-name">
+                    Название короба
+                    <input
+                      disabled={locked}
+                      maxLength={maxReturnBoxNameLength}
+                      placeholder="Например, Магниты"
+                      value={newBoxName}
+                      onChange={(e) => setNewBoxName(e.target.value)}
+                    />
+                  </label>
+                  <p>Название по желанию. Номер ВОЗ появится с первым товаром.</p>
+                  <Button onClick={() => onTab("Мои короба")}>Мои короба</Button>
                 </div>
-                <h3>Состав короба</h3>
-                <BoxContents box={box} />
-                <div className="rv-footer">
-                  <Button disabled={blocked} onClick={() => setRename({ box, name: box.name ?? "" })}>
-                    <Pencil size={18} />
-                    Изменить название
-                  </Button>
-                  <Button disabled={blocked} onClick={() => setConfirm(command("close"))}>
-                    <PackageCheck />
-                    Закрыть короб
-                  </Button>
-                </div>
-              </>
+              )
             ) : (
-              <div className="rv-empty">
-                <Box size={60} />
-                <h3>Новый короб</h3>
-                <label className="rv-box-name">
-                  Название короба
-                  <input
-                    disabled={locked}
-                    maxLength={maxReturnBoxNameLength}
-                    placeholder="Например, Магниты"
-                    value={newBoxName}
-                    onChange={(e) => setNewBoxName(e.target.value)}
-                  />
-                </label>
-                <p>Название по желанию. Номер ВОЗ появится с первым товаром.</p>
-                <Button onClick={() => onTab("Мои короба")}>Мои короба</Button>
-              </div>
-            )
-          ) : (
-            !error && <p>Загружаем короб…</p>
-          )}
-        </section>
+              !error && <p>Загружаем короб…</p>
+            )}
+          </section>
+        </div>
       </div>
       {zoom && card && (
         <Dialog title={card.sku} className="rv-zoom" onClose={() => setZoom(false)}>

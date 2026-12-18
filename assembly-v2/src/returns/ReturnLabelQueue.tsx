@@ -1,0 +1,102 @@
+import { useState } from "react";
+import { Download, X } from "lucide-react";
+import { moscowDay } from "../../shared/returns";
+import { downloadPdf } from "../exports/download-pdf";
+import type { ReturnLabelRow } from "../exports/return-labels";
+import { Button } from "../ui";
+
+export type QueuedReturnLabel = ReturnLabelRow & { id: string; selected: boolean };
+
+export function ReturnLabelQueue({
+  entries,
+  onChange,
+  disabled,
+}: {
+  entries: QueuedReturnLabel[];
+  onChange: (entries: QueuedReturnLabel[]) => void;
+  disabled: boolean;
+}) {
+  const [exporting, setExporting] = useState(false);
+  const [feedback, setFeedback] = useState<{ error: boolean; message: string }>();
+  const chosen = entries.filter((row) => row.selected);
+  const selectedCopies = chosen.reduce((total, row) => total + row.copies, 0);
+  const locked = exporting || disabled;
+
+  async function download() {
+    setExporting(true);
+    setFeedback(undefined);
+    try {
+      const { buildReturnLabelsPdf } = await import("../exports/return-labels");
+      const pdf = await buildReturnLabelsPdf(chosen);
+      downloadPdf(pdf, `Возвраты — Этикетки — ${moscowDay()}.pdf`);
+      setFeedback({ error: false, message: `PDF подготовлен · ${selectedCopies} шт.` });
+    } catch (e) {
+      setFeedback({ error: true, message: e instanceof Error ? e.message : "Не удалось собрать PDF этикеток." });
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function update(value: QueuedReturnLabel[]) {
+    setFeedback(undefined);
+    onChange(value);
+  }
+
+  return (
+    <section className="rv-panel rv-label-queue" aria-label="Список этикеток">
+      <h2>Список этикеток</h2>
+      <div className="rv-bar rv-label-selection">
+        <label className="rv-check">
+          <input
+            type="checkbox"
+            checked={chosen.length === entries.length}
+            disabled={locked}
+            ref={(element) => { if (element) element.indeterminate = chosen.length > 0 && chosen.length < entries.length; }}
+            onChange={(e) => update(entries.map((row) => ({ ...row, selected: e.target.checked })))}
+          />
+          Выделить все
+        </label>
+        <span>Выбрано {selectedCopies} шт.</span>
+      </div>
+      <ul className="rv-label-entries">
+        {entries.map((row) => (
+          <li key={row.id}>
+            <label className="rv-check">
+              <input
+                type="checkbox"
+                aria-label={`Выбрать ${row.product.sku}, ${row.product.market}, магазин ${row.product.store}, ${row.product.barcode}`}
+                checked={row.selected}
+                disabled={locked}
+                onChange={(e) => update(entries.map((item) => item.id === row.id ? { ...item, selected: e.target.checked } : item))}
+              />
+              <span>
+                <strong>{row.product.sku}</strong>
+                <small>{row.product.market} · Магазин {row.product.store} · {row.product.barcode}</small>
+              </span>
+            </label>
+            <b>{row.copies} шт.</b>
+            <button
+              type="button"
+              aria-label={`Убрать ${row.product.sku} из списка этикеток`}
+              title="Убрать из списка"
+              disabled={locked}
+              onClick={() => update(entries.filter((item) => item.id !== row.id))}
+            >
+              <X size={18} />
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="rv-footer">
+        <Button primary disabled={locked || !chosen.length} onClick={() => void download()}>
+          <Download size={18} />
+          {exporting ? "Собираем PDF…" : "Скачать выбранные этикетки"}
+        </Button>
+        <Button disabled={locked || !chosen.length} onClick={() => update(entries.filter((row) => !row.selected))}>
+          Убрать выбранные
+        </Button>
+      </div>
+      {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
+    </section>
+  );
+}
