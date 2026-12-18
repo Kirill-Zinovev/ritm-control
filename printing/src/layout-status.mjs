@@ -17,6 +17,37 @@ export function layoutMoscowDay(value) {
   return Number.isFinite(date.getTime()) ? layoutDayFormat.format(date) : null;
 }
 
+const layoutMilestones = [
+  ['createdAt','Поступило'],
+  ['handedOffAt','На проверку'],
+  ['approvedAt','Готово'],
+];
+const stageDateIndex = {designer:0, review:1, approved:2};
+
+function milestoneTime(value) {
+  const date = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(date) ? date : null;
+}
+
+export function layoutRegistryDates(row) {
+  return layoutMilestones.slice(0, (stageDateIndex[row.status] ?? -1) + 1)
+    .flatMap(([field,label]) => milestoneTime(row[field]) === null ? [] : [{field,label,value:row[field]}]);
+}
+
+export function sortLayoutRegistryRows(rows, tab, order) {
+  if (!order) return rows;
+  const stageField = layoutMilestones[stageDateIndex[tab]]?.[0];
+  const direction = order === 'oldest' ? 1 : -1;
+  return rows.map(row => {
+    const time = stageField ? milestoneTime(row[stageField]) : layoutRegistryDates(row)
+      .reduce((latest,{value}) => Math.max(latest, Date.parse(value)), -Infinity);
+    return {row,time:time === -Infinity ? null : time};
+  }).sort((a,b) => {
+    if (a.time === null || b.time === null) return Number(a.time === null) - Number(b.time === null);
+    return (a.time - b.time) * direction;
+  }).map(({row}) => row);
+}
+
 export const LAYOUT_BATCH_SIZE = 60;
 
 const layoutKey = row => JSON.stringify([normalize(row.article),normalize(row.extension)]);

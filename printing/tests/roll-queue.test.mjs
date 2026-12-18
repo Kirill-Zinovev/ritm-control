@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { rollQueueStage } from '../src/roll-batch-work.mjs';
+import { rollQueueCounts, rollQueueStage, rollSearchStage } from '../src/roll-batch-work.mjs';
 import { rollDraft, rollDraftDefaults } from '../src/printing-workflow.mjs';
 
 const roll = (quantity, printed, other={}) => ({quantity,printed,...other});
@@ -51,4 +51,23 @@ test('отсутствующие и некорректные факты не п�
   assert.equal(rollQueueStage(article('80')),'to-print');
   assert.equal(rollQueueStage(article(50,[roll(0,0),roll(-30,0),roll(30,30)])),'to-print');
   assert.equal(rollQueueStage(article(null,[roll(80,0)])),'printing');
+});
+
+test('поиск считает совпадения по непересекающимся этапам и находит артикул за пределами текущей вкладки', () => {
+  const rows = [
+    {...article(0),id:'unassigned'},
+    {...article(20,[roll(80,20)]),id:'assigned'},
+    {...article(80,[roll(80,80)]),id:'complete'},
+  ];
+  const stages = new Map(rows.map(row => [row.id,rollQueueStage(row)]));
+  assert.deepEqual(rollQueueCounts(stages),{'to-print':1,printing:1,completed:1});
+
+  const matchingPrinting = rollQueueCounts(stages,[rows[1]]);
+  assert.deepEqual(matchingPrinting,{'to-print':0,printing:1,completed:0});
+  assert.equal(rollSearchStage('to-print',matchingPrinting),'printing');
+  const twoStages = rollQueueCounts(stages,rows.slice(1));
+  assert.equal(rollSearchStage('completed',twoStages),'completed');
+  assert.equal(rollSearchStage('to-print',twoStages),'printing');
+  assert.equal(rollSearchStage('completed',rollQueueCounts(stages,[])),'completed');
+  assert.equal(rollSearchStage('completed',null),'completed');
 });

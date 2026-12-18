@@ -1,6 +1,45 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exactLayoutIndex, layoutBlockReason, layoutLabel, layoutMoscowDay, standaloneLayoutIndex, submitLayoutBatch, visibleBoxRow, withQueueLayout } from '../src/layout-status.mjs';
+import {
+  exactLayoutIndex, layoutBlockReason, layoutLabel, layoutMoscowDay, layoutRegistryDates, sortLayoutRegistryRows,
+  standaloneLayoutIndex, submitLayoutBatch, visibleBoxRow, withQueueLayout,
+} from '../src/layout-status.mjs';
+
+test('registry shows only recorded dates for the visible workflow stages', () => {
+  const createdAt = '2026-12-17T06:52:00.000Z';
+  const handedOffAt = '2026-12-17T10:20:00.000Z';
+  const approvedAt = '2026-12-18T07:15:00.000Z';
+  const row = {createdAt,handedOffAt,approvedAt};
+  const labels = status => layoutRegistryDates({...row,status}).map(({label,value}) => [label,value]);
+  assert.deepEqual(labels('designer'), [['Поступило',createdAt]]);
+  assert.deepEqual(labels('review'), [['Поступило',createdAt],['На проверку',handedOffAt]]);
+  assert.deepEqual(labels('approved'), [['Поступило',createdAt],['На проверку',handedOffAt],['Готово',approvedAt]]);
+  assert.deepEqual(layoutRegistryDates({status:'approved',registeredApproved:true,approvedAt}).map(({label}) => label), ['Готово']);
+  assert.deepEqual(layoutRegistryDates({status:'approved',source:'import',createdAt:null,handedOffAt:'unknown',
+    updatedAt:approvedAt}), []);
+});
+
+test('registry sorting uses the date of the current stage and leaves undated rows last', () => {
+  const first = '2026-12-17T08:00:00.000Z';
+  const second = '2026-12-17T09:00:00.000Z';
+  const third = '2026-12-17T10:00:00.000Z';
+  const fourth = '2026-12-17T11:00:00.000Z';
+  const rows = [
+    {key:'missing',status:'approved',updatedAt:fourth},
+    {key:'a',status:'approved',createdAt:first,handedOffAt:third,approvedAt:fourth},
+    {key:'b',status:'approved',createdAt:second,handedOffAt:second,approvedAt:third},
+    {key:'c',status:'approved',createdAt:second,approvedAt:third},
+    {key:'d',status:'approved',createdAt:first},
+  ];
+  const keys = (tab,order) => sortLayoutRegistryRows(rows,tab,order).map(row => row.key);
+  assert.equal(sortLayoutRegistryRows(rows,'approved',''), rows);
+  assert.deepEqual(keys('designer','oldest'), ['a','d','b','c','missing']);
+  assert.deepEqual(keys('review','newest'), ['a','b','missing','c','d']);
+  assert.deepEqual(keys('approved','oldest'), ['b','c','a','missing','d']);
+  assert.deepEqual(keys('approved','newest'), ['a','b','c','missing','d']);
+  assert.deepEqual(keys('catalog','oldest'), ['d','b','c','a','missing']);
+  assert.deepEqual(keys('catalog','newest'), ['a','b','c','d','missing']);
+});
 
 test('X in Box needs an approved layout even for an old row with no pending flag', () => {
   const article = 'WT0022.A6851';

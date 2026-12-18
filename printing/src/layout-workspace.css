@@ -111,6 +111,19 @@
 .layout-registry tr.active td { background: var(--selected); }
 .layout-registry tr.active td:first-child { border-start-start-radius: var(--radius); border-end-start-radius: var(--radius); }
 .layout-registry tr.active td:last-child { border-start-end-radius: var(--radius); border-end-end-radius: var(--radius); }
+.layout-registry-dates {
+  display: grid;
+  gap: 4px;
+  margin-block-start: 5px;
+  color: var(--muted);
+  font-size: .79em;
+  line-height: 1.35;
+}
+.layout-registry-dates > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 5px;
+}
 .layout-article-actions { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .layout-copy-article { position: relative; flex: none; }
 .layout-product {
@@ -298,6 +311,7 @@
 }
 @media (max-width: 480px) {
   .layout-registry th, .layout-registry td { padding-inline: 5px; font-size: .85rem; }
+  .layout-registry th.layout-status-cell { width: 31%; }
   .layout-product { gap: 5px; overflow-wrap: anywhere; }
   .layout-product .photo { width: 34px; height: 42px; }
   .layout-registry .layout-state { white-space: normal; }

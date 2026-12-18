@@ -1,4 +1,4 @@
-import { boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeCount, boxWorkRemaining, hasUrgentStockRows, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
+import { boxPrintCount, boxPrintPlanComplete, boxPrintUsesIntake, boxStockScope, boxTakeCount, boxWorkRemaining, hasUrgentStockRows, isXerox, newRolls, normalize, rollDraft, rollEmployee, takeRemaining, unitFactor, workRemaining } from '../src/printing-workflow.mjs';
 import { rollCutAvailable, summarizeShipment } from '../src/shipment-progress.mjs';
 import { rollBatchQuantity } from '../src/roll-batch-work.mjs';
 import { boxPrintReporting } from './fbo-supply-articles.mjs';
@@ -19,7 +19,7 @@ export function progressFacts(row, department) {
   const plan=number(row.plan), printed=number(row.printed), cut=number(row.cut);
   const cutAvailable=department==='roll'
     ? rollCutAvailable(row.rolls,printed,cut)
-    : printed!=null && cut!=null ? Math.max(0,printed-cut) : null;
+    : boxWorkRemaining({plan,printed,cut},[],'cut');
   return {plan,printed,cut,cutAvailable};
 }
 
@@ -29,7 +29,9 @@ export function groupScope(group) {
 }
 
 export function summarize(group, positions) {
-  const progress=summarizeShipment(positions);
+  const progress=summarizeShipment(group.department==='box'
+    ? positions.map(position=>({...position,cutAvailable:boxWorkRemaining(position,[],'cut')}))
+    : positions);
   if (group.kind==='stock' && group.department==='box') {
     progress.toTake=group.status==='open' ? boxTakeCount(positions,true) : 0;
     progress.toPrint=group.status==='open' ? boxPrintCount(positions,boxStockScope(group)) : 0;
@@ -63,6 +65,7 @@ export function recordBox(position, item, employee, stock = false) {
   if (!row?.fingerprint || row.fingerprint!==item.fingerprint || !employee) {
     throw workError('Обновите поставку и подтвердите сотрудника.');
   }
+  if (item.action==='cut' && !boxPrintPlanComplete(row)) throw workError('Сначала напечатайте весь тираж артикула.');
   const factor=unitFactor(row,item.unit);
   const sheets=isXerox(row) ? unitFactor(row,'sheets') : null;
   const remaining=item.action==='take' ? takeRemaining(row,[]) : boxWorkRemaining(row,[],item.action,stock);

@@ -19,6 +19,20 @@ export function rollQueueStage(row, records = []) {
   return assigned ? 'printing' : 'to-print';
 }
 
+export function rollQueueCounts(stages, rows) {
+  const counts = {'to-print': 0, printing: 0, completed: 0};
+  const visibleStages = rows ? rows.map(row => stages.get(row.id)) : stages.values();
+  for (const stage of visibleStages) {
+    if (Object.hasOwn(counts,stage)) counts[stage]++;
+  }
+  return counts;
+}
+
+export function rollSearchStage(preferred, counts) {
+  if (!counts || counts[preferred] > 0) return preferred;
+  return Object.keys(counts).find(stage => counts[stage] > 0) ?? preferred;
+}
+
 export function rollWorkChoice(row, query, working, {includeCut = true} = {}) {
   const unassigned = rollUnassigned(row);
   const needsAssignment = !query.trim() && unassigned > 0 && (!count(row.printed) || row.printed < row.plan);

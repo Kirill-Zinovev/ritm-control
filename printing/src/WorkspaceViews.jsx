@@ -271,6 +271,7 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock, sortB
             const boxScope = stock && !isRoll && boxStockScope({kind:hit.kind,id:hit.supplyId});
             const needsIntake = !isRoll && boxPrintUsesIntake(hit,boxScope) && !hit.stockArchived && hit.taken === 0 && hit.printed === 0;
             const remaining = isRoll ? workRemaining('print',hit.plan,hit.printed) : boxWorkRemaining(hit,[],'print',boxScope);
+            const needsMoreIntake = !isRoll && boxPrintUsesIntake(hit,boxScope) && !(remaining > 0) && takeRemaining(hit,[]) > 0;
             return <li key={JSON.stringify([hit.supplyId,hit.rowId])}>
               <button className="article-match" type="button" disabled={busy} onClick={() => onOpen(hit)}>
                 <span className="match-product">
@@ -282,7 +283,8 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock, sortB
                   <small className="quiet" aria-hidden="true">Печать</small>
                   <Meter label="Печать" value={hit.printed} plan={hit.plan}/>
                   {needsIntake ? <small className="quiet">Ещё не взято в работу</small> :
-                    <RemainingQuantity label="К печати" amount={remaining}/>}
+                    needsMoreIntake ? <RemainingQuantity label="Взять ещё в работу" amount={takeRemaining(hit,[])}/> :
+                      <RemainingQuantity label="К печати" amount={remaining}/>}
                 </span>
                 {!isRoll && <span>
                   <small className="quiet" aria-hidden="true">Порезка</small>

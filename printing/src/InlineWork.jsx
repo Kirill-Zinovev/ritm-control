@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { BoxEmployee, showAmount } from './BatchWork.jsx';
 import { PrintingCorrection } from './PrintingCorrection.jsx';
-import { MAX_ROLLS, boxPrintUsesIntake, boxWorkRemaining, isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { MAX_ROLLS, boxPrintPlanComplete, boxPrintUsesIntake, boxWorkRemaining, isXerox, localTotal, matchesRoll, operationNames, rollDraft, rollEmployee, rollTitle, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 export function Meter({label, value, plan, cut = false}) {
   return <span className={'meter'+(cut?' cut':'')} title={label}>
@@ -136,7 +136,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
   const printWaitingForLayout = !isRoll && operation === 'print' && Boolean(layoutIssue);
   const noWorkMessage = !isRoll && limit === 0 && (operation === 'print' ?
     (boxPrintUsesIntake(row,boxScope) && printed < row.plan ? 'Сначала возьмите остальное количество в работу.' : 'Весь тираж напечатан.') :
-    printed === 0 ? 'Порезка доступна после печати.' : 'Всё напечатанное уже порезано.');
+    boxPrintPlanComplete(row,records) ? 'Всё напечатанное уже порезано.' : 'Порезка доступна после печати всего тиража.');
   const assigned = row.rolls?.reduce((sum, roll) => sum + roll.quantity, 0);
   const unassigned = assigned == null ? null : Math.max(0, row.plan - assigned);
   const editable = Number(quantity) > 0 && Number.isSafeInteger(Number(quantity));

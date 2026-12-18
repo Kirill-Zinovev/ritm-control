@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BoxBatchDock, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
+import { BoxBatchDock, BoxEmployee, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
 import { FbsFboSheets } from './FbsFboSheets.jsx';
 import { FboSupplyPlan } from './FboSupplyPlan.jsx';
 import { InlineWork } from './InlineWork.jsx';
@@ -15,8 +15,8 @@ import { linkedPrintingPosition } from './printing-job-link.mjs';
 import { submitBoxBatch } from './submit-box-batch.mjs';
 import { BOX_GATEWAY_BATCH } from './workspace-write.mjs';
 import { printingListStatus, rollCutAvailable, summarizeShipment } from './shipment-progress.mjs';
-import { rollChoiceMatches, rollQueueStage, rollWorkChoice } from './roll-batch-work.mjs';
-import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, hasUrgentStockRows, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, printMachineLabel, prioritizeUrgentStockRows, prioritizeUrgentSupplies, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, unitFactor, workRemaining } from './printing-workflow.mjs';
+import { rollChoiceMatches, rollQueueCounts, rollQueueStage, rollSearchStage, rollWorkChoice } from './roll-batch-work.mjs';
+import { MAX_ROLLS, boxPrintCount, boxPrintUsesIntake, boxQueueStage, boxQueueWorkMatches, boxStockScope, boxTakeBlockReason, boxTakeCount, boxWorkComplete, boxWorkEntry, boxWorkRemaining, hasUrgentStockRows, isXerox, matchesArticle, matchesRoll, newRolls, normalize, operationNames, printMachineLabel, prioritizeUrgentStockRows, prioritizeUrgentSupplies, rollCanDelete, rollDraft, rollEmployee, rollGroupKey, rollSizeLabel, takeEntry, takeRemaining, unitFactor, workRemaining } from './printing-workflow.mjs';
 
 const unknown = 'Не указано';
 const readiness = row => row.printed == null ? 'Не подтверждена' : row.printed >= row.plan ? 'Готово' : row.printed ? 'В работе' : 'Не начата';
@@ -74,14 +74,15 @@ function savedBoxArticleOrder() {
   catch { return 'default'; }
 }
 
-async function api(department,id,signal,{summary = false,fresh = false,preview = false,search = '',completedOnly = false} = {}) {
+async function api(department,id,signal,{summary = false,fresh = false,preview = false,search = '',boxStage,boxOperation} = {}) {
   const params = new URLSearchParams({department});
   if (id) params.set('supply',id);
   if (summary) params.set('summary','1');
   if (fresh) params.set('fresh','1');
   if (preview) params.set('preview','1');
   if (search) params.set('search',search);
-  if (completedOnly) params.set('completed','1');
+  if (boxStage) params.set('boxStage',boxStage);
+  if (boxOperation) params.set('boxOperation',boxOperation);
   const response = await fetch('/api/printing-workspace?'+params, {signal});
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.message || 'Источник недоступен'),{status:response.status});
@@ -100,6 +101,12 @@ function rowRecords(work, id, rowId) {
 function boxQueueChoice(row, records, action, working, scope) {
   if (row.stockArchived) return {error:'Задание в архиве.'};
   return action === 'take' ? {error:boxTakeBlockReason(row,records,working)} : boxWorkEntry(row,records,action,working,scope);
+}
+
+function boxQueueVisible(row, records, action, working, scope, choice) {
+  if (action !== 'take') return boxQueueWorkMatches(row,records,action,working,scope);
+  return boxQueueStage(row,records,scope) === 'take' &&
+    visibleBoxRow(row,action,choice ?? boxQueueChoice(row,records,action,working,scope));
 }
 
 function QueueCount({count}) {
@@ -144,6 +151,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const [allocate, setAllocate] = useState(false);
   const [rollMode, setRollMode] = useState('individual');
   const [selectedRollStage, setRollStage] = useState(null);
+  const [rollSearchStageChosen, setRollSearchStageChosen] = useState(false);
   const [sharedName, setSharedName] = useState('');
   const [feedback, setFeedback] = useState(null);
   const [currentPending, setPendingWork] = useState(() => pendingOperation(pendingKey));
@@ -342,13 +350,15 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const completedBoxOnly = !isRoll && activeBoxMode === 'correct' && (canCorrect || boxMode === 'correct');
   const boxCorrections = completedBoxOnly && canCorrect;
   const browseIncompleteBox = !editable && activeBoxMode === 'take';
-  const searchKey = keyword && id ? JSON.stringify([id,keyword,reload,summaryReload,catalogReload,completedBoxOnly]) : '';
+  const boxSearchStage = !isRoll && (completedBoxOnly ? 'completed' : editable ? activeBoxMode : undefined);
+  const boxSearchOperation = boxSearchStage === 'work' ? boxOperation : undefined;
+  const searchKey = keyword && id ? JSON.stringify([id,keyword,reload,summaryReload,catalogReload,boxSearchStage,boxSearchOperation]) : '';
 
   useEffect(() => {
     if (page !== 'jobs' || !queueOpen || !searchKey) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      api(department,id,controller.signal,{search:keyword,completedOnly:completedBoxOnly}).then(result => {
+      api(department,id,controller.signal,{search:keyword,boxStage:boxSearchStage,boxOperation:boxSearchOperation}).then(result => {
         if (controller.signal.aborted) return;
         const hits = result.hits.filter(hit => supplies.some(item => item.id === hit.supplyId));
         setSearchResults({key:searchKey,...result,hits,total:hits.length === result.hits.length ? result.total : hits.length});
@@ -359,7 +369,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       });
     },220);
     return () => { clearTimeout(timer);controller.abort(); };
-  }, [department,id,keyword,onSessionExpired,page,queueOpen,searchKey,supplies,completedBoxOnly]);
+  }, [department,id,keyword,onSessionExpired,page,queueOpen,searchKey,supplies,boxSearchStage,boxSearchOperation]);
 
   const boxAction = showTake ? 'take' : boxOperation;
   const boxSubmitLabel = showTake ? 'Взять в работу' : boxOperation === 'cut' ? 'Записать порезку' : 'Записать печать';
@@ -390,7 +400,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
         if (!complete) counts.take++;
         continue;
       }
-      const appears = action => visibleBoxRow(row,action,boxQueueChoice(row,records,action,working,boxScope));
+      const appears = action => boxQueueVisible(row,records,action,working,boxScope);
       const print = appears('print');
       const cut = appears('cut');
       if (appears('take')) counts.take++;
@@ -409,16 +419,17 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const rollStages = useMemo(() => isRoll
     ? new Map(rows.map(row => [row.id,row.stockArchived ? 'completed' : rollQueueStage(row,rowRecords(draftWork,id,row.id))])) : null,
     [isRoll,rows,draftWork,id]);
+  const searchingRoll = isRoll && Boolean(keyword || rollQuery.trim());
   const rollStageCounts = useMemo(() => {
     if (!rollStages || !loadedDetails || loadedDetails.partial) return null;
-    const counts = { 'to-print': 0, printing: 0, completed: 0 };
-    for (const stage of rollStages.values()) counts[stage]++;
-    return counts;
-  }, [rollStages,loadedDetails]);
+    return rollQueueCounts(rollStages,searchingRoll ? matchingRows : undefined);
+  }, [rollStages,loadedDetails,searchingRoll,matchingRows]);
   // Follow the open article when its actual work stage changes, including hits from another supply.
   const articleRollStage = !batchView ? rollStages?.get(articleId) : undefined;
-  const rollStage = articleRollStage ?? selectedRollStage ??
+  const preferredRollStage = selectedRollStage ??
     (printingListStatus(pickerSupply) === 'completed' ? 'completed' : 'to-print');
+  const rollStage = articleRollStage ?? (searchingRoll && !rollSearchStageChosen
+    ? rollSearchStage(preferredRollStage,rollStageCounts) : preferredRollStage);
   const sortBoxArticles = !isRoll && boxArticleOrder === 'article';
   const queueRows = useMemo(() => {
     const ordered = rollStages ? matchingRows.filter(row => rollStages.get(row.id) === rollStage)
@@ -437,22 +448,31 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     })
     .map(row => row.id)),[selectable,queueRows,isRoll,rollStages,rollChoices,boxChoices,waitsForBoxLayout]);
   const queueOperation = showBoxWork ? boxOperation : '';
-  const visible = boxChoices ? queueRows.filter(row => visibleBoxRow(row,boxAction,boxChoices.get(row.id))) : queueRows;
+  const visible = boxChoices ? queueRows.filter(row =>
+    boxQueueVisible(row,rowRecords(draftWork,id,row.id),boxAction,working,boxScope,boxChoices.get(row.id))) : queueRows;
   const needsBoxIntake = showBoxWork && boxOperation === 'print' && !visible.length &&
     matchingRows.some(row => boxPrintUsesIntake(row,boxScope) && !row.stockArchived &&
       !layoutBlockReason(row) && !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
   const needsBoxLayout = showBoxWork && boxOperation === 'print' && !visible.length &&
     matchingRows.some(row => !row.stockArchived && layoutBlockReason(row));
+  const otherRollMatches = searchingRoll && !visible.length && rollStageCounts
+    ? rollQueues.filter(([stage]) => stage !== rollStage && rollStageCounts[stage] > 0).map(([stage,label]) => `«${label}» (${rollStageCounts[stage]})`)
+    : [];
+  const rollEmptyMessage = searchingRoll && rollStageCounts
+    ? (otherRollMatches.length ? `Совпадения в других вкладках: ${otherRollMatches.join(', ')}.` : 'В этом списке совпадений нет.')
+    : rollQueueEmpty[rollStage];
   const emptyQueue = showTake ? 'Нет доступных артикулов для взятия в работу.' : showBoxWork
     ? (boxOperation === 'cut' ? 'Нет доступного остатка для порезки.' :
       needsBoxIntake ? 'Сначала возьмите артикулы во вкладке «В работу».' :
       needsBoxLayout ? 'Артикулы, которые ждут макета, видны во вкладке «В работу».' : 'Нет доступного остатка для печати.')
-    : isRoll ? rollQueueEmpty[rollStage] : completedBoxOnly && !queueSourceRows.length
+    : isRoll ? rollEmptyMessage : completedBoxOnly && !queueSourceRows.length
       ? 'Пока нет полностью напечатанных и порезанных позиций.' : undefined;
   const selected = selectedJobRows(visible,checked,eligible);
   const activeRow = queueSourceRows.find(row => row.id === articleId);
   const recordsForRow = rowId => rowRecords(draftWork,id,rowId);
   const blocked = !!pendingWork || busy;
+  const canTakeArticle = activeRow && (showTake || showBoxWork) && !activeRow.stockArchived &&
+    !boxTakeBlockReason(activeRow,recordsForRow(activeRow.id),working) && !layoutBlockReason(activeRow);
   const boxBatch = !!boxChoices && selected.length > 0 && batchView;
   const rollSelection = rollChoices ? selected.map(row => rollChoices.get(row.id)) : empty;
   const rollWorkSelection = rollSelection.filter(choice => rollChoiceMatches(choice,'print'));
@@ -495,7 +515,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   }
 
   function chooseRollStage(stage) {
-    if (rollStage === stage) return;
+    setRollSearchStageChosen(true);
+    if (rollStage === stage) {
+      setRollStage(stage);
+      return;
+    }
     setJobLink(null);
     clearSelection();
     setArticleId('');
@@ -507,6 +531,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   function resetScope(keepQuery) {
     clearSelection();
     setRollStage(null);
+    setRollSearchStageChosen(false);
     setArticleId('');
     setDetailOpen(false);
     setMachine('');
@@ -588,11 +613,12 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     setQuery(row.article);
     if (!isRoll) {
       const records = rowRecords(draftWork,id,row.id);
-      if (boxWorkComplete(row,records)) setBoxMode('correct');
-      else if (editable && (row.taken > 0 || row.printed > 0 || boxTakeBlockReason(row,records,working))) {
+      const stage = boxQueueStage(row,records,boxScope);
+      if (stage === 'completed') setBoxMode('correct');
+      else if (editable && stage === 'work') {
         setBoxMode('work');
         setBoxOperation(boxWorkRemaining(row,records,'cut',boxScope) > 0 ? 'cut' : 'print');
-      }
+      } else if (stage === 'take') setBoxMode('take');
     }
     openArticle(row.id);
   },[jobLink,busy,page,linkedSupply,metadata,loadedDetails,rows,isRoll,draftWork,id,editable,working,boxScope,openArticle]);
@@ -606,6 +632,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     }
     chooseSupply(item,true);
     if (completedBoxOnly) setBoxMode('correct');
+    else if (!isRoll && boxSearchStage === 'work') {
+      setBoxMode('work');
+      const scope = boxStockScope(item);
+      setBoxOperation(boxWorkRemaining(match,[],'print',scope) > 0 || !(match.cutAvailable > 0) ? 'print' : 'cut');
+    }
     openArticle(match.rowId);
   }
 
@@ -909,12 +940,14 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     const source = sourceRows?.find(row => row.id === entry.rowId);
     if (!source || source.stockArchived || !editable || entry.supplyId !== id) throw new Error('Откройте артикул заново.');
     if (isRoll && entry.operation !== 'print') throw new Error('Порезку рулонов записывает резчик.');
-    const layoutIssue = !isRoll && entry.operation === 'print' &&
+    const layoutIssue = !isRoll && entry.operation !== 'cut' &&
       layoutBlockReason(withQueueLayout(source,queueLayouts));
     if (layoutIssue) throw new Error(layoutIssue);
     const previous = working ? empty : readLocal(workKey);
     const records = rowRecords(previous,id,entry.rowId);
     const row = mergeRolls(source,working ? empty : readLocal(rollKey),id);
+    if (!isRoll && entry.operation !== 'take' && boxQueueStage(row,records,boxScope) !== 'work')
+      throw new Error('Сначала возьмите артикул в работу.');
     const roll = row.rolls?.find(item => item.id === entry.rollId);
     if (isRoll && (!roll || rollEmployee(roll,row,entry.operation) !== entry.employee)) {
       throw new Error('Рулон или сотрудник изменился. Откройте артикул заново.');
@@ -928,7 +961,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     const printed = current('print');
     const cut = current('cut');
     const remaining = isRoll ? workRemaining(entry.operation,roll.quantity,printed,cut) :
-      boxWorkRemaining(row,records,entry.operation,boxScope);
+      entry.operation === 'take' ? takeRemaining(row,records) : boxWorkRemaining(row,records,entry.operation,boxScope);
     if (remaining == null || entry.pieces - remaining > 1e-8) throw new Error('Доступное количество изменилось. Проверьте остаток.');
     if (working) {
       const item = {rowId:entry.rowId,quantity:entry.quantity};
@@ -942,6 +975,23 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     }
     commit(workKey,[entry,...previous],setWork);
     return 'Работа записана в локальный журнал.';
+  }
+
+  async function takeActiveArticle() {
+    if (blocked || !canTakeArticle || !employee.trim()) return;
+    try {
+      const entry = takeEntry(activeRow,recordsForRow(activeRow.id),drafts[activeRow.id]);
+      if (entry.error) throw new Error(entry.error);
+      if (entry.skip) return;
+      const message = await saveWork({ ...entry,id:crypto.randomUUID(),supplyId:id,rowId:activeRow.id,article:activeRow.article,
+        operation:'take',employee:employee.trim(),rollId:'',rollName:'',at:new Date().toISOString() });
+      setDrafts({});
+      if (showTake) {
+        setBoxMode('work');
+        setBoxOperation('print');
+      }
+      setFeedback({value:message});
+    } catch (failure) { setFeedback({error:true,value:failure.message}); }
   }
 
   const openSheets = department === 'box' && metadata?.fbsFboSheets === true ? () => setPage('sheets') : undefined;
@@ -1006,10 +1056,13 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
                   refreshVersion={reload} onSessionExpired={onSessionExpired}/>}
                 {id && <div className="queue-search">
                     {isRoll && <SearchField label="Поиск по рулонам"
-                      value={rollQuery} onChange={event => { clearSelection();setRollQuery(event.target.value); }}/>}
+                      value={rollQuery} onChange={event => {
+                        clearSelection();setRollSearchStageChosen(false);setRollQuery(event.target.value);
+                      }}/>}
                     <SearchField label="Артикул или название" value={query}
                       maxLength={160} onChange={event => {
                         clearSelection();
+                        if (isRoll) setRollSearchStageChosen(false);
                         setQuery(event.target.value);
                         queuePane.current?.scrollTo(0,0);
                       }}/>
@@ -1131,10 +1184,21 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
               </> : activeRow ? <>
                 <ArticleSummary row={activeRow} records={recordsForRow(activeRow.id)} isRoll={isRoll}/>
                 <div className="article-scroller" key={JSON.stringify([id,activeRow.id,normalize(rollQuery),!isRoll && activeBoxMode,queueOperation])}>
+                  {canTakeArticle && <details open={showTake || undefined}>
+                    <summary>{showTake ? 'Взять в работу' : 'Взять ещё в работу'}</summary>
+                    <form className="work-form work-record" onSubmit={event => { event.preventDefault(); void takeActiveArticle(); }}>
+                      <TakeFields row={activeRow} records={recordsForRow(activeRow.id)} draft={drafts[activeRow.id]}
+                        checked={!blocked} onChange={patch => changeDraft(activeRow.id,patch)}/>
+                      <BoxEmployee employees={employees} value={employee} onChange={setEmployee}/>
+                      <button className="primary work-submit" type="submit" disabled={blocked || !employee.trim()}>
+                        {showTake ? 'Взять в работу' : 'Взять ещё в работу'}
+                      </button>
+                    </form>
+                  </details>}
                   <InlineWork row={activeRow} supply={supply} isRoll={isRoll} records={recordsForRow(activeRow.id)} onSave={saveWork} onCreate={handleCreate}
                     rollQuery={rollQuery} working={working} employees={employees} blocked={blocked} boxScope={boxScope}
                     layoutIssue={layoutBlockReason(activeRow)}
-                    readOnly={!editable || boxCorrections || activeRow.stockArchived || Boolean(boxScope && !showBoxWork)}
+                    readOnly={!editable || boxCorrections || activeRow.stockArchived || (!isRoll && !showBoxWork)}
                     onCorrect={canCorrect && !activeRow.stockArchived ? saveCorrection : undefined} correctionsOnly={boxCorrections}
                     getRollDeletion={showRollDeletion && !activeRow.stockArchived ? getRollDeletion : undefined} onDeleteRoll={saveRollDeletion}
                     defaultOperation={queueOperation || undefined}/>

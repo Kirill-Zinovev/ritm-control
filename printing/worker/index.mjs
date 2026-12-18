@@ -82,8 +82,13 @@ export default {
         const layoutRegistry=session.department==='roll' ? printingLayoutRegistry(env.PRINTING_LAYOUT_REGISTRY) : null;
         const search=url.searchParams.get('search');
         if (search!=null) {
-          const completedOnly=session.department==='box' && url.searchParams.get('completed')==='1';
-          const result=await searchPrintingPositions(db,session.department,id,search,completedOnly,layoutRegistry,boxRecovery);
+          const boxStage=session.department==='box' && (url.searchParams.get('boxStage') ||
+            (url.searchParams.get('completed')==='1' ? 'completed' : undefined));
+          const boxOperation=session.department==='box' && url.searchParams.get('boxOperation');
+          if (boxStage && !['take','work','completed'].includes(boxStage)) return json({message:'Неизвестный этап бокса.'},400);
+          if (boxOperation && (boxStage!=='work' || !['print','cut'].includes(boxOperation)))
+            return json({message:'Неизвестная операция бокса.'},400);
+          const result=await searchPrintingPositions(db,session.department,id,search,{boxStage,boxOperation,layoutRegistry,boxRecovery});
           return json(result.value,result.status);
         }
         const preview=url.searchParams.get('preview')==='1';

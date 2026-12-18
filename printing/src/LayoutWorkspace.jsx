@@ -3,7 +3,10 @@ import { ProductPhoto } from './BatchWork.jsx';
 import { LayoutCatalogAvailability, LayoutCatalogState, defaultLayoutDisableReason } from './LayoutCatalogAvailability.jsx';
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { LayoutEmployeeAccess } from './LayoutEmployeeAccess.jsx';
-import { LAYOUT_BATCH_SIZE, layoutMoscowDay, layoutRequest, layoutTaskLabels, submitLayoutBatch } from './layout-status.mjs';
+import {
+  LAYOUT_BATCH_SIZE, layoutMoscowDay, layoutRegistryDates, layoutRequest, layoutTaskLabels,
+  sortLayoutRegistryRows, submitLayoutBatch,
+} from './layout-status.mjs';
 import { RegisterApprovedLayout } from './RegisterApprovedLayout.jsx';
 import './layout-workspace.css';
 
@@ -120,7 +123,7 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
       </th>}
       <th scope="col" className="layout-article-cell">Артикул</th>
       <th scope="col">{catalog ? 'Рулонная печать' : 'Поставка или запасы'}</th>
-      <th scope="col">{catalog ? 'Xerox' : 'Статус'}</th>
+      <th scope="col" className={catalog ? undefined : 'layout-status-cell'}>{catalog ? 'Xerox' : 'Статус'}</th>
     </tr></thead>
     <tbody>{rows.map(row => {
       const key = keyFor(row);
@@ -140,15 +143,21 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
               {catalog && <LayoutCatalogState row={row}/>}</span>
           </button>
           <CopyLayoutArticle article={row.article}/>
-        </div></td>
+        </div>{catalog && <LayoutRegistryDates row={row}/>}</td>
         <td>{catalog ? row.rollMultiple ?? '—' : sources(row) || '—'}</td>
-        <td>{catalog ? row.xeroxMultiple ?? '—' : <LayoutState row={row}/>}</td>
+        <td>{catalog ? row.xeroxMultiple ?? '—' : <>
+          <LayoutState row={row}/>
+          <LayoutRegistryDates row={row}/>
+        </>}</td>
       </tr>;
     })}</tbody>
   </table>;
 }
 
-function LayoutFilters({showSources,sourceKind,onSourceKind,extensions,extension,onExtension,availability,onAvailability,onReset,disabled}) {
+function LayoutFilters({
+  showSources,sourceKind,onSourceKind,extensions,extension,onExtension,availability,onAvailability,
+  dateOrder,onDateOrder,onReset,disabled,
+}) {
   return <div className="layout-filters" aria-label="Фильтры макетов" role="group">
     {showSources && <label>Источник<select aria-label="Источник" value={sourceKind} onChange={event => onSourceKind(event.target.value)} disabled={disabled}>
       <option value="">Все источники</option>
@@ -163,6 +172,11 @@ function LayoutFilters({showSources,sourceKind,onSourceKind,extensions,extension
       <option value="enabled">Действующие</option>
       <option value="disabled">Отключённые</option>
     </select></label>}
+    <label>По дате<select aria-label="По дате" value={dateOrder} onChange={event => onDateOrder(event.target.value)} disabled={disabled}>
+      <option value="">{showSources ? 'По обновлению' : 'По артикулу'}</option>
+      <option value="newest">Сначала новые</option>
+      <option value="oldest">Сначала старые</option>
+    </select></label>
     {(extension || (showSources ? sourceKind : availability)) &&
       <button className="outline" type="button" disabled={disabled} onClick={onReset}>Сбросить фильтры</button>}
   </div>;
@@ -190,6 +204,15 @@ function LayoutBatchResult({outcome,onOpen}) {
 function LayoutDate({value}) {
   const date = typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isFinite(date) ? <time dateTime={value}>{layoutDate.format(date)} МСК</time> : null;
+}
+
+function LayoutRegistryDates({row}) {
+  const dates = layoutRegistryDates(row);
+  return dates.length > 0 && <div className="layout-registry-dates">
+    {dates.map(({field,label,value}) => <div key={field}>
+      <span>{label}</span> <LayoutDate value={value}/>
+    </div>)}
+  </div>;
 }
 
 function LayoutProgress({row}) {
@@ -514,6 +537,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const [sourceKind,setSourceKind] = useState('');
   const [extension,setExtension] = useState('');
   const [availability,setAvailability] = useState('');
+  const [dateOrder,setDateOrder] = useState('');
   const [approvalDay,setApprovalDay] = useState(() => layoutMoscowDay(Date.now()));
   const [batchKeys,setBatchKeys] = useState(() => new Set());
   const [fileExtensions,setFileExtensions] = useState(() => new Map());
@@ -537,7 +561,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const refresh = () => setReload(value => value + 1);
   useEffect(() => {
     if (results.current) results.current.scrollTop = 0;
-  },[search,tab,sourceFilter,sourceKind,extension,availability]);
+  },[search,tab,sourceFilter,sourceKind,extension,availability,dateOrder]);
   useEffect(() => {
     let active;
     const load = () => {
@@ -594,14 +618,15 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   },[rows,extension]);
   const matching = useMemo(() => {
     const query = searchable(search);
-    return rows.filter(row => (tab === 'catalog' || row.status === tab) &&
+    const filtered = rows.filter(row => (tab === 'catalog' || row.status === tab) &&
       (tab !== 'approved' || layoutMoscowDay(row.approvedAt) === approvalDay) &&
       (tab === 'catalog' || !sourceFilter || sourceMatches(row, sourceFilter)) &&
       (tab === 'catalog' || !sourceKind || row.sources?.some(source => source.kind === sourceKind)) &&
       (!extension || extensionChoice(row) === extension) &&
       (tab !== 'catalog' || !availability || (row.disabled === true) === (availability === 'disabled')) &&
       (!query || searchable([row.article,displayExtension(row),row.extension,sources(row)].join(' ')).includes(query)));
-  },[rows,search,tab,approvalDay,sourceFilter,sourceKind,extension,availability]);
+    return sortLayoutRegistryRows(filtered,tab,dateOrder);
+  },[rows,search,tab,approvalDay,sourceFilter,sourceKind,extension,availability,dateOrder]);
   const visible = matching.slice(0,limit);
   const moreCatalogRows = view === 'catalog' && visible.length < matching.length;
   const autoLoadCatalog = typeof IntersectionObserver === 'function';
@@ -937,6 +962,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           {data && <LayoutFilters showSources={view !== 'catalog'} sourceKind={sourceKind} extensions={extensions} extension={extension} disabled={busy}
             onSourceKind={value => { setSourceKind(value); resetList(); }} onExtension={value => { setExtension(value); resetList(); }}
             availability={availability} onAvailability={value => { setAvailability(value); resetList(); }}
+            dateOrder={dateOrder} onDateOrder={setDateOrder}
             onReset={() => { setSourceKind(''); setExtension(''); setAvailability(''); resetList(); }}/>}
         </div>
         {view === 'catalog' && data && <small className="quiet" role="status">Макетов в списке: {matching.length.toLocaleString('ru-RU')}</small>}

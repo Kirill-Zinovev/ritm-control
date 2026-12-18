@@ -130,6 +130,8 @@ export function boxPrintUsesIntake(row, stock = false) {
 export function boxWorkRemaining(row, records, operation, stock = false) {
   const printed = row.printed == null ? null : row.printed + localTotal(records,'print');
   const cut = row.cut == null ? null : row.cut + localTotal(records,'cut');
+  if (operation === 'cut' && !boxPrintPlanComplete(row,records))
+    return Number.isFinite(printed) && Number.isFinite(cut) && Number.isSafeInteger(row.plan) && row.plan > 0 ? 0 : null;
   if (operation !== 'print' || !boxPrintUsesIntake(row,stock)) {
     return workRemaining(operation,row.plan,printed,cut);
   }
@@ -142,8 +144,9 @@ export function boxWorkEntry(row, records, operation, working, stock = false) {
   if (working && !row.fingerprint) return {error:'Строка не подтверждена журналом'};
   const remaining = boxWorkRemaining(row,records,operation,stock);
   if (remaining == null) return {error:'Остаток не подтверждён'};
-  if (remaining <= EPSILON) return {error:operation === 'cut' ? 'Нет напечатанного остатка для порезки' :
-    boxPrintUsesIntake(row,stock) && !printPlanComplete(row,records) ? 'Нет взятого в работу остатка для печати' : 'Весь тираж напечатан'};
+  if (remaining <= EPSILON) return {error:operation === 'cut' ? boxPrintPlanComplete(row,records)
+    ? 'Нет напечатанного остатка для порезки' : 'Сначала напечатайте весь тираж артикула.' :
+    boxPrintUsesIntake(row,stock) && !boxPrintPlanComplete(row,records) ? 'Нет взятого в работу остатка для печати' : 'Весь тираж напечатан'};
   const sheetFactor = isXerox(row) ? unitFactor(row,'sheets') : 1;
   if (sheetFactor == null) return {error:'Количество листов не подтверждено'};
   const useSheets = isXerox(row) && (remaining + EPSILON >= sheetFactor || remaining + EPSILON < 1);
@@ -154,24 +157,42 @@ export function boxWorkEntry(row, records, operation, working, stock = false) {
   return {quantity,unit,pieces:quantity * factor};
 }
 
-function printPlanComplete(row, records) {
+export function boxPrintPlanComplete(row, records = []) {
   return Number.isSafeInteger(row.plan) && row.plan > 0 && Number.isFinite(row.printed) &&
     row.printed + localTotal(records,'print') >= row.plan - EPSILON;
 }
 
 export function boxWorkComplete(row, records = []) {
-  return printPlanComplete(row,records) && Number.isFinite(row.cut) &&
+  return boxPrintPlanComplete(row,records) && Number.isFinite(row.cut) &&
     row.cut + localTotal(records,'cut') >= row.plan - EPSILON;
 }
 
 export function takeRemaining(row, records) {
-  if (printPlanComplete(row,records)) return 0;
+  if (boxPrintPlanComplete(row,records)) return 0;
   if (row.taken == null || !row.machine || !Number.isSafeInteger(row.plan) || row.plan < 1) return null;
   return Math.max(0, row.plan - row.taken - localTotal(records, 'take'));
 }
 
+export function boxQueueStage(row, records = [], stock = false) {
+  if (row.stockArchived) return 'archived';
+  if (boxWorkComplete(row,records)) return 'completed';
+  if ((row.taken ?? 0) + localTotal(records,'take') > EPSILON ||
+      (row.printed ?? 0) + localTotal(records,'print') > EPSILON ||
+      (row.cut ?? 0) + localTotal(records,'cut') > EPSILON) return 'work';
+  // Rows imported without intake data may still support direct printing.
+  return takeRemaining(row,records) == null && boxWorkRemaining(row,records,'print',stock) > EPSILON
+    ? 'work' : 'take';
+}
+
+export function boxQueueWorkMatches(row, records, action, working, stock = false) {
+  if (boxQueueStage(row,records,stock) !== 'work') return false;
+  const canCut = !boxWorkEntry(row,records,'cut',working,stock).error;
+  // Keep the row reachable in Print while it waits for more intake or corrected data.
+  return action === 'cut' ? canCut : !canCut;
+}
+
 export function boxTakeBlockReason(row, records, working) {
-  if (printPlanComplete(row,records)) return 'План печати выполнен';
+  if (boxPrintPlanComplete(row,records)) return 'План печати выполнен';
   const remaining = takeRemaining(row,records);
   if (remaining == null) return 'Остаток для взятия не подтверждён';
   if (remaining <= 1e-8) return 'Уже взято в работу';
@@ -180,11 +201,11 @@ export function boxTakeBlockReason(row, records, working) {
 }
 
 export function boxTakeCount(rows, working) {
-  return rows.filter(row => !row.stockArchived && !boxTakeBlockReason(row,[],working)).length;
+  return rows.filter(row => boxQueueStage(row) === 'take' && !boxTakeBlockReason(row,[],working)).length;
 }
 
 export function boxPrintCount(rows, stock) {
-  return rows.filter(row => !row.stockArchived && boxWorkRemaining(row,[],'print',stock) > EPSILON).length;
+  return rows.filter(row => boxQueueStage(row,[],stock) === 'work' && boxWorkRemaining(row,[],'print',stock) > EPSILON).length;
 }
 
 const clipboardQuantity = new Intl.NumberFormat('ru-RU', {

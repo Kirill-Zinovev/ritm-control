@@ -12,7 +12,7 @@ import { correctionPlan, progressFacts } from '../worker/workflow.mjs';
 import { transferPrinting } from '../scripts/import-snapshot.mjs';
 import { createPrintingSync } from '../scripts/office-printing-sync.mjs';
 import { syncPrintingStock } from '../scripts/office-stock-inbox.mjs';
-import { boxSelectionText, boxStockScope, boxTakeBlockReason, boxWorkComplete, boxWorkEntry, boxWorkRemaining, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
+import { boxQueueStage, boxQueueWorkMatches, boxSelectionText, boxStockScope, boxTakeBlockReason, boxWorkComplete, boxWorkEntry, boxWorkRemaining, matchesRoll, rollEmployee, rollSizeLabel, takeEntry } from '../src/printing-workflow.mjs';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from '../src/job-filters.mjs';
 import { rollBatchEntries, rollChoiceMatches, rollWorkChoice } from '../src/roll-batch-work.mjs';
 import { printingListStatus } from '../src/shipment-progress.mjs';
@@ -759,7 +759,7 @@ test('printing journal pages exact facts, searches archived work, and uses Mosco
   assert.equal((await h.call(route+'&before=wrong',null,box)).status,400);
 });
 
-test('ordinary Box non-Xerox items need intake before printing, without blocking imported cutting or Xerox', async t=>{
+test('ordinary Box intake and work are exclusive and cutting starts only after the full print plan', async t=>{
   const h=host(t);
   const data=snapshot();
   await transferPrinting(data,h.admin);
@@ -790,24 +790,66 @@ test('ordinary Box non-Xerox items need intake before printing, without blocking
   assert.equal(boxTakeBlockReason(entry(initial,'uv20'),[],true),'');
   assert.equal(boxTakeBlockReason(entry(initial,'uv10'),[],true),'');
   assert.deepEqual(await selected(),['a','legacy']);
+  assert.deepEqual(['uv20','a','imported','legacy','complete'].map(id=>boxQueueStage(entry(initial,id))),
+    ['take','take','work','work','completed']);
   assert.equal(boxWorkRemaining(entry(initial,'uv20'),[],'cut'),0);
-  assert.equal(boxWorkRemaining(entry(initial,'imported'),[],'cut'),6);
+  assert.equal(boxWorkRemaining(entry(initial,'imported'),[],'cut'),0);
   assert.equal(boxTakeBlockReason(entry(initial,'complete'),[],true),'План печати выполнен');
   assert.equal((await send('uv20','print',1)).error,'Сначала возьмите нужное количество в работу.');
   assert.equal((await send('uv10','cut',1)).notSaved,true);
 
   assert.equal((await send('uv20','take',7)).ok,true);
   assert.deepEqual(await selected(),['a','legacy','uv20']);
+  assert.equal(boxQueueStage(entry(await readRows(),'uv20')),'work');
   assert.equal(boxWorkEntry(entry(await readRows(),'uv20'),[],'print',true).pieces,7);
   assert.equal(boxTakeBlockReason(entry(await readRows(),'uv20'),[],true),'');
   assert.equal((await send('uv20','print',8)).notSaved,true);
   assert.equal((await send('uv20','print',7)).ok,true);
   assert.equal((await send('uv20','print',1)).notSaved,true);
-  assert.equal((await send('uv20','cut',7)).ok,true);
-  assert.equal((await send('imported','cut',6)).ok,true);
+  assert.equal((await send('uv20','cut',7)).error,'Сначала напечатайте весь тираж артикула.');
+  assert.equal((await send('imported','cut',6)).notSaved,true);
+  assert.equal(entry(await readRows(),'imported').cut,1);
+  assert.equal((await send('imported','take',20)).ok,true);
+  assert.equal((await send('imported','print',13)).ok,true);
+  assert.equal(boxWorkRemaining(entry(await readRows(),'imported'),[],'cut'),19);
+  assert.equal((await send('imported','cut',19)).ok,true);
+  assert.equal(boxQueueStage(entry(await readRows(),'imported')),'completed');
   assert.equal((await send('legacy','print',1)).ok,true);
   assert.equal((await send('a','print',1,'sheets')).ok,true);
   assert.deepEqual(await selected(),['legacy']);
+});
+
+test('one 100-piece Box job progresses from intake to final cutting without appearing in two phases', async t=>{
+  const h=host(t);
+  const data=snapshot();
+  const [position]=data.parts.positions[0];
+  const row={...JSON.parse(position[3]),article:'NC0005.A5939',plan:100,taken:0,printed:0,cut:0,
+    machine:'XEROX',sheetsInProduct:1,multiplicity:1};
+  position.splice(3,5,JSON.stringify(row),100,0,0,0);
+  data.manifest.positions.chunks[0]=fingerprint(data.parts.positions[0]);
+  data.manifestHash=fingerprint([data.snapshotId,data.capturedAt,data.catalogAt,data.manifest]);
+  await transferPrinting(data,h.admin);
+  const cookie=use((await h.login('box')).cookie);
+  const read=async()=> (await h.call(list+'box&supply='+encodeURIComponent(boxSupply),null,cookie)).value.rows.find(r=>r.id===row.id);
+  const send=async(action,quantity)=>(await h.call(write,{department:'box',supplyId:boxSupply,command:'work',
+    items:[{rowId:row.id,requestId:randomUUID(),action,quantity,unit:'pieces',employeeId:'e1',fingerprint:hash}]},
+  cookie)).value.results[0];
+  const stage=async()=> {
+    const current=await read();
+    return [boxQueueStage(current),...['print','cut'].map(operation=>boxQueueWorkMatches(current,[],operation,true))];
+  };
+  assert.deepEqual(await stage(),['take',false,false]);
+  assert.equal((await send('take',100)).ok,true);
+  assert.deepEqual(await stage(),['work',true,false]);
+  assert.equal((await send('print',40)).ok,true);
+  assert.deepEqual(await stage(),['work',true,false]);
+  assert.equal((await send('cut',1)).error,'Сначала напечатайте весь тираж артикула.');
+  assert.equal((await send('print',60)).ok,true);
+  assert.deepEqual(await stage(),['work',false,true]);
+  assert.equal((await send('cut',65)).ok,true);
+  assert.equal(boxWorkRemaining(await read(),[],'cut'),35);
+  assert.equal((await send('cut',35)).ok,true);
+  assert.deepEqual(await stage(),['completed',false,false]);
 });
 
 test('Box stocks expose and record printing only for the quantity already taken into work', async t=>{
@@ -852,7 +894,7 @@ test('Box stocks expose and record printing only for the quantity already taken 
     .value.results.every(result=>result.notSaved));
   assert.equal(receiptCount(),before);
   assert.equal((await send(batch,[['fresh','take',1]])).value.results[0].ok,true);
-  assert.equal((await summary()).progress.toTake,2);
+  assert.equal((await summary()).progress.toTake,1);
   assert.equal((await summary()).progress.toPrint,1);
   const partial=(await detail()).rows.find(row=>row.id==='fresh');
   assert.equal(boxWorkEntry(partial,[],'print',true,scope).pieces,2);
@@ -860,8 +902,11 @@ test('Box stocks expose and record printing only for the quantity already taken 
   assert.equal((await send(batch,[['fresh','print',1]])).value.results[0].ok,true);
   assert.equal((await send(batch,[['fresh','print',1]])).value.results[0].notSaved,true);
   assert.equal((await summary()).progress.toPrint,0);
+  assert.equal((await send(batch,[['fresh','cut',1]])).value.results[0].notSaved,true);
+  assert.equal((await send(batch,[['fresh','take',2]])).value.results[0].ok,true);
+  assert.equal((await send(batch,[['fresh','print',2]])).value.results[0].ok,true);
   assert.equal((await send(batch,[['fresh','cut',1]])).value.results[0].ok,true);
-  assert.equal((await send(legacy,[['historical','cut',1]])).value.results[0].ok,true);
+  assert.equal((await send(legacy,[['historical','cut',1]])).value.results[0].notSaved,true);
   const legacyPrint=(await send(legacy,[['historical','print',1]])).value.results[0];
   assert.equal(legacyPrint.ok,true);
   assert.equal(legacyPrint.totals.taken,null);
@@ -1429,15 +1474,35 @@ test('article search shows current progress from other supplies in the signed-in
   assert.equal(initial.status,200);
   assert.deepEqual(initial.value,{
     hits:[{supplyId:otherBox,supplyName:'OZON Другая поставка',rowId:boxRow.id,article:'SKU-A',
-      name:boxRow.name,plan:12,printed:8,cut:4,cutAvailable:4,taken:12,machine:'XEROX',extension:'DTF'}],total:1,
+      name:boxRow.name,plan:12,printed:8,cut:4,cutAvailable:0,taken:12,machine:'XEROX',extension:'DTF'}],total:1,
   });
   assert.equal((await h.call(search+encodeURIComponent('БЛОКНОТА'),null,use(cookie))).value.hits[0].supplyId,otherBox);
-  const cut=await h.call(write,{department:'box',supplyId:otherBox,command:'work',
-    items:[{rowId:boxRow.id,requestId:randomUUID(),action:'cut',employeeId:'e1',unit:'sheets',quantity:1,fingerprint:hash}]},use(cookie));
-  assert.equal(cut.value.results[0].ok,true);
+  const intakeBox='fixture-workspace-box-0003:5';
+  h.sql.prepare("INSERT INTO printing_supplies(id,name,department,status,sort_order,market) VALUES(?,?,'box','open',4,'OZON')")
+    .run(intakeBox,'OZON Третья поставка');
+  h.sql.prepare("INSERT INTO printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available) VALUES(?,?,0,?,12,0,0,0)")
+    .run(intakeBox,boxRow.id,JSON.stringify({...boxRow,taken:0,printed:0,cut:0}));
+  const searchStage=async (stage,operation)=>(await h.call(search+'sku-a&'+new URLSearchParams({
+    boxStage:stage,...(operation && {boxOperation:operation}),
+  }),null,use(cookie))).value.hits.map(hit=>hit.supplyId);
+  assert.deepEqual(await searchStage('take'),[intakeBox]);
+  assert.deepEqual(await searchStage('work','print'),[otherBox]);
+  assert.deepEqual(await searchStage('work','cut'),[]);
+  const send=async (supplyId,action,quantity)=>(await h.call(write,{department:'box',supplyId,command:'work',
+    items:[{rowId:boxRow.id,requestId:randomUUID(),action,quantity,employeeId:'e1',unit:'sheets',fingerprint:hash}]},
+  use(cookie))).value.results[0];
+  assert.equal((await send(intakeBox,'take',1)).ok,true);
+  assert.deepEqual(await searchStage('take'),[]);
+  assert.deepEqual(await searchStage('work','print'),[otherBox,intakeBox]);
+  assert.deepEqual(await searchStage('work','cut'),[]);
+  assert.equal((await send(otherBox,'cut',1)).notSaved,true);
+  assert.equal((await send(otherBox,'print',2)).ok,true);
+  assert.deepEqual(await searchStage('work','print'),[intakeBox]);
+  assert.deepEqual(await searchStage('work','cut'),[otherBox]);
+  assert.equal((await send(otherBox,'cut',1)).ok,true);
   const updated=(await h.call(search+'sku-a',null,use(cookie))).value.hits[0];
   assert.equal(updated.cut,6);
-  assert.equal(updated.cutAvailable,2);
+  assert.equal(updated.cutAvailable,6);
 
   const rollLogin=await h.login('roll');
   const rollSearch=await h.call(list+'roll&supply='+encodeURIComponent(rollSupply)+'&search=sku-a',null,use(rollLogin.cookie));
@@ -1463,7 +1528,8 @@ test('Box selection copies the selected operation amounts as spreadsheet columns
   const other = {id:'b',article:'SKU-B',machine:'Laser',plan:1500,taken:230,printed:50,cut:24};
   assert.deepEqual(boxSelectionText([other,xerox],row=>takeEntry(row,[],row.id==='a'
     ? {quantity:'2',unit:'sheets'} : undefined)),{text:'SKU-B\t1270\nSKU-A\t6'});
-  assert.deepEqual(boxSelectionText([other],row=>boxWorkEntry(row,[],'cut',false)),{text:'SKU-B\t26'});
+  assert.match(boxSelectionText([other],row=>boxWorkEntry(row,[],'cut',false)).error,/SKU-B/u);
+  assert.deepEqual(boxSelectionText([{...other,printed:1500}],row=>boxWorkEntry(row,[],'cut',false)),{text:'SKU-B\t1476'});
   assert.match(boxSelectionText([xerox],row=>takeEntry(row,[],{quantity:'99'})).error,/SKU-A.*доступный остаток/u);
 });
 

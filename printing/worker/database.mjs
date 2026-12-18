@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { boxStockScope, boxWorkComplete, matchesArticle, normalize, rollCanDelete, rollGroupKey, stockRowIsUrgent } from '../src/printing-workflow.mjs';
+import { boxQueueStage, boxQueueWorkMatches, boxStockScope, boxWorkRemaining, matchesArticle, normalize, rollCanDelete, rollGroupKey, stockRowIsUrgent } from '../src/printing-workflow.mjs';
 import { BOX_GATEWAY_BATCH, prepareCloudWrite } from '../src/workspace-write.mjs';
 import { boxTotals, correctionPlan, groupScope, progressFacts, recordBox, rollPlan, summarize, workError, workPatch } from './workflow.mjs';
 import { decorateRows } from './catalog.mjs';
@@ -43,13 +43,17 @@ function positionSelection(boxRecovery) {
     : `${fields} WHERE p.supply_id=?`;
 }
 
-export async function searchPrintingPositions(db, department, excludedId, input, completedOnly = false, layoutRegistry, configuredRecovery) {
+export async function searchPrintingPositions(db, department, excludedId, input, {boxStage,boxOperation,layoutRegistry,boxRecovery:configuredRecovery}) {
   const query = normalize(input);
   if (query.length > 160) return response({message:'Введите артикул или часть названия.'},400);
   if (!query) return response({hits:[],total:0});
   const boxRecovery = department==='box' ? configuredRecovery : undefined;
   const layoutFields = layoutRegistry ? `
       json_extract(p.payload,'$.layout') AS layout, json_extract(p.payload,'$.layoutUrl') AS layoutUrl,` : '';
+  const workFields = boxOperation ? `
+      json_type(p.payload,'$.fingerprint')='text' AS fingerprint,
+      json_extract(p.payload,'$.sheetsInProduct') AS sheetsInProduct,
+      json_extract(p.payload,'$.multiplicity') AS multiplicity,` : '';
   const {results} = await db.prepare(`
     SELECT p.supply_id AS supplyId,s.name AS supplyName,s.market,p.row_id AS rowId,
       s.kind,s.stock_destination,s.stock_created_at,p.stock_archived,
@@ -57,7 +61,7 @@ export async function searchPrintingPositions(db, department, excludedId, input,
       ${storedUrgency},
       json_type(p.payload,'$.catalogMissing')='true' AS catalogMissing,
       json_extract(p.payload,'$.extension') AS extension,json_extract(p.payload,'$.catalogStore') AS catalogStore,
-      json_extract(p.payload,'$.catalogMarket') AS catalogMarket,${layoutFields}
+      json_extract(p.payload,'$.catalogMarket') AS catalogMarket,${layoutFields}${workFields}
       p.plan,p.printed,p.cut,p.cut_available AS cutAvailable,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.taken') END AS taken,
       CASE WHEN s.department='box' THEN json_extract(p.payload,'$.machine') END AS machine
@@ -68,7 +72,10 @@ export async function searchPrintingPositions(db, department, excludedId, input,
     ORDER BY s.sort_order,p.sort_order`).bind(department,...recoveryBindings(boxRecovery),excludedId,excludedId).all();
   const exact = [], similar = [];
   for (const row of results) {
-    if (completedOnly && !boxWorkComplete(row)) continue;
+    if (boxStage) {
+      const scope = boxStockScope({kind:row.kind,id:row.supplyId});
+      if (boxOperation ? !boxQueueWorkMatches(row,[],boxOperation,true,scope) : boxQueueStage(row,[],scope) !== boxStage) continue;
+    }
     if (normalize(row.article) === query) exact.push(row);
     else if (matchesArticle(row,query)) similar.push(row);
   }
@@ -87,11 +94,12 @@ export async function searchPrintingPositions(db, department, excludedId, input,
   }));
   return response({
     hits:hits.map(hit => {
-      const {market,catalogStore,catalogMarket,extension,catalogMissing,kind,stock_destination,stock_created_at,stock_archived,stockUrgency,taken,machine,layout,layoutUrl,...position} = hit;
+      const {market,catalogStore,catalogMarket,extension,catalogMissing,kind,stock_destination,stock_created_at,stock_archived,
+        stockUrgency,taken,machine,layout,layoutUrl,fingerprint,sheetsInProduct,multiplicity,...position} = hit;
       const result = {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
         ...(kind==='stock' && {urgent:stockRowIsUrgent({urgent:unpackUrgency(stockUrgency)},stock_destination)}),
         ...(catalogMissing === 1 ? {catalogMissing:true} : {}),
-        ...(department==='box' ? {taken,machine} : {}),
+        ...(department==='box' ? {taken,machine,cutAvailable:boxWorkRemaining(hit,[],'cut')} : {}),
         extension:extension || extensions.get(hit) || ''};
       return layoutRegistry
         ? withRegisteredLayout({...result,layout:layout ?? undefined,layoutUrl:layoutUrl || undefined},market,layoutRegistry) : result;
