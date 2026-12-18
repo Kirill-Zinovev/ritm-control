@@ -1,5 +1,5 @@
 import type { CatalogListItem } from "./catalog";
-import type { WarehouseCarton } from "./warehouse";
+import type { WarehouseCarton, WarehouseReceipt } from "./warehouse";
 
 export const returnEmployees = ["Даша", "Карина"] as const;
 export function isReturnEmployee(name: unknown): name is ReturnEmployee {
@@ -44,7 +44,11 @@ export interface ReturnSearchPage {
   exact?: true;
 }
 
-export type ReturnBox = WarehouseCarton & { employee: ReturnEmployee; name?: string };
+export type ReturnBox = Omit<WarehouseCarton, "items"> & {
+  employee: ReturnEmployee;
+  name?: string;
+  items: (WarehouseReceipt & { barcode?: string })[];
+};
 export interface ReturnLine {
   employee: ReturnEmployee;
   action: Outcome;
@@ -62,7 +66,7 @@ export interface ReturnCommand {
   requestId: string;
   qty?: number;
   employee: ReturnEmployee;
-  action: Outcome | "close" | "rename";
+  action: Outcome | "close" | "rename" | "remove-box" | "remove-items";
   carton: number | null;
   version: number;
   card: ReturnCard | null;
@@ -71,6 +75,8 @@ export interface ReturnCommand {
   labelled: boolean;
   boxName?: string;
   previousBoxName?: string;
+  previousClosedAt?: string | null;
+  itemIds?: string[];
 }
 
 export function returnCard(entry: ReturnCard): ReturnCard {

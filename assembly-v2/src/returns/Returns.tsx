@@ -14,6 +14,7 @@ import {
   RefreshCw,
   ScanBarcode,
   Search,
+  Trash2,
   X,
   ZoomIn,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import {
   returnEmployees,
   returnQuery,
   sheetCount,
+  type ReturnBox,
   type ReturnCommand,
   type ReturnEmployee,
   type ReturnSearchCard,
@@ -46,8 +48,9 @@ import { useReturns } from "./useReturns";
 import "./returns.css";
 
 type Card = WithCatalogThumbnail<ReturnSearchCard>;
-type ReceiptAction = Exclude<ReturnCommand["action"], "rename">;
+type ReceiptAction = Exclude<ReturnCommand["action"], "rename" | "remove-box" | "remove-items">;
 type ReceiptCommand = ReturnCommand & { action: ReceiptAction };
+type RemovalTarget = { box: ReturnBox; item?: ReturnBox["items"][number] };
 const tabs = ["Приёмка", "Мои короба", "Выработка"] as const;
 type Tab = (typeof tabs)[number];
 
@@ -96,7 +99,9 @@ async function printBarcode(card: Card, qty: number) {
   }
 }
 
-function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; onTab: (next: Tab) => void }) {
+function Intake({ employee, tab, onTab, canRemove }: {
+  employee: ReturnEmployee; tab: Tab; onTab: (next: Tab) => void; canRemove: boolean;
+}) {
   const [day, setDay] = useState(moscowDay);
   const { state, error, refresh } = useReturns(tab === "Приёмка" ? moscowDay() : day, employee);
   const box = state?.boxes.find((item) => item.current);
@@ -108,6 +113,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   const [checked, setChecked] = useState<number[]>([]);
   const [labelled, setLabelled] = useState(false);
   const [labelQueue, setLabelQueue] = useState<QueuedReturnLabel[]>([]);
+  const [removal, setRemoval] = useState<RemovalTarget>();
   const [newBoxName, setNewBoxName] = useState("");
   const [rename, setRename] = useState<{ box: NonNullable<typeof box>; name: string }>();
   const [quantity, setQuantity] = useState("1");
@@ -220,6 +226,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
     setBusy(true);
     setConfirm(undefined);
     setRename(undefined);
+    setRemoval(undefined);
     setWarning("");
     setMessage("");
     try {
@@ -241,6 +248,8 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
       setRetry(undefined);
       if (input.action === "rename") {
         setMessage("Название короба сохранено.");
+      } else if (input.action === "remove-box" || input.action === "remove-items") {
+        setMessage(input.action === "remove-box" ? "Короб удалён." : "Позиция удалена из короба.");
       } else if (input.action === "close") {
         const label = box?.id === String(input.carton) ? box.label : returnBoxLabel(input.carton!);
         setMessage("Короб «" + label + "» закрыт и доступен на складе.");
@@ -261,46 +270,89 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   const locked = busy || !!retry;
   const blocked = locked || !!error || !state;
   const target = box?.label ?? (newBoxName.trim() ? "короб «" + newBoxName.trim() + "»" : "новый короб");
+  function chooseRemoval(targetBox: ReturnBox, item?: ReturnBox["items"][number]) {
+    setRemoval({ box: targetBox, item });
+  }
+  const notices = (message || warning || error) && (
+    <div role={warning || error ? "alert" : "status"} className="rv-message">
+      {warning || error || message}
+      {retry ? (
+        <Button disabled={busy} onClick={() => void save(retry)}>
+          Повторить запрос
+        </Button>
+      ) : error ? (
+        <Button onClick={refresh}>Обновить</Button>
+      ) : null}
+    </div>
+  );
+  const removalDialog = removal && (
+    <Dialog
+      title={removal.item ? "Удалить позицию из короба?" : "Удалить короб?"}
+      onClose={() => setRemoval(undefined)}
+    >
+      <p>
+        {removal.item
+          ? [removal.item.sku, removal.item.barcode, `${removal.item.qty} шт.`, removal.item.market,
+              `Магазин ${removal.item.store}`, removal.box.label].filter(Boolean).join(" · ")
+          : `${removal.box.label} · ${removal.box.qty} шт.`}
+      </p>
+      {removal.item && removal.item.qty === removal.box.qty && <p>Это последняя позиция. Короб будет удалён.</p>}
+      <div className="rv-footer">
+        <Button onClick={() => setRemoval(undefined)}>Отмена</Button>
+        <Button
+          danger
+          disabled={blocked}
+          onClick={() => void save({
+            requestId: crypto.randomUUID(),
+            employee,
+            action: removal.item ? "remove-items" : "remove-box",
+            carton: Number(removal.box.id),
+            version: removal.box.version,
+            previousClosedAt: removal.box.closedAt,
+            ...(removal.item ? { itemIds: [removal.item.id] } : {}),
+            card: null,
+            code: "",
+            checked: [],
+            labelled: false,
+          })}
+        >
+          Удалить
+        </Button>
+      </div>
+    </Dialog>
+  );
   if (tab !== "Приёмка")
     return (
-      <section className="rv-panel">
-        <div className="rv-bar">
-          <h2>{tab}</h2>
-          <label>
-            {tab === "Мои короба" ? "Дата закрытия" : "Дата работы"}, МСК{" "}
-            <input type="date" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} />
-          </label>
-          <Button onClick={refresh}>
-            <RefreshCw size={17} />
-            Обновить
-          </Button>
-        </div>
-        {error && <p role="alert">{error}</p>}
-        {state ? (
-          tab === "Мои короба" ? (
-            <Boxes boxes={state.boxes} />
+      <>
+        {notices}
+        <section className="rv-panel">
+          <div className="rv-bar">
+            <h2>{tab}</h2>
+            <label>
+              {tab === "Мои короба" ? "Дата закрытия" : "Дата работы"}, МСК{" "}
+              <input type="date" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} />
+            </label>
+            <Button onClick={refresh}>
+              <RefreshCw size={17} />
+              Обновить
+            </Button>
+          </div>
+          {state ? (
+            tab === "Мои короба" ? (
+              <Boxes boxes={state.boxes} onRemove={canRemove ? chooseRemoval : undefined} disabled={blocked} />
+            ) : (
+              <Productivity lines={state.lines} />
+            )
           ) : (
-            <Productivity lines={state.lines} />
-          )
-        ) : (
-          !error && <p role="status">Загружаем…</p>
-        )}
-      </section>
+            !error && <p role="status">Загружаем…</p>
+          )}
+        </section>
+        {removalDialog}
+      </>
     );
   return (
     <>
-      {(message || warning || error) && (
-        <div role={warning || error ? "alert" : "status"} className="rv-message">
-          {warning || error || message}
-          {retry ? (
-            <Button disabled={busy} onClick={() => void save(retry)}>
-              Повторить запрос
-            </Button>
-          ) : error ? (
-            <Button onClick={refresh}>Обновить</Button>
-          ) : null}
-        </div>
-      )}
+      {notices}
       <div className="rv-columns">
         <section className="rv-panel rv-intake">
           <div className="rv-search">
@@ -571,7 +623,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                     <strong>{box.qty} шт.</strong>
                   </div>
                   <h3>Состав короба</h3>
-                  <BoxContents box={box} />
+                  <BoxContents box={box} onRemove={canRemove ? chooseRemoval : undefined} disabled={blocked} />
                   <div className="rv-footer">
                     <Button disabled={blocked} onClick={() => setRename({ box, name: box.name ?? "" })}>
                       <Pencil size={18} />
@@ -581,6 +633,12 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                       <PackageCheck />
                       Закрыть короб
                     </Button>
+                    {canRemove && (
+                      <Button danger disabled={blocked} onClick={() => chooseRemoval(box)}>
+                        <Trash2 size={18} />
+                        Удалить короб
+                      </Button>
+                    )}
                   </div>
                 </>
               ) : (
@@ -607,6 +665,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
           </section>
         </div>
       </div>
+      {removalDialog}
       {zoom && card && (
         <Dialog title={card.sku} className="rv-zoom" onClose={() => setZoom(false)}>
           <Photo card={card} />
@@ -619,8 +678,9 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
         >
           <p>
             {confirm.action === "close"
-              ? (box?.label ?? returnBoxLabel(confirm.carton!)) + " · " + confirm.version +
-                " шт. Короб попадёт в отчёт склада. Следующий короб откроется с первым товаром."
+              ? (box?.label ?? returnBoxLabel(confirm.carton!)) +
+                (box?.id === String(confirm.carton) ? ` · ${box.qty} шт.` : "") +
+                ". Короб попадёт в отчёт склада. Следующий короб откроется с первым товаром."
               : (confirm.card?.sku || confirm.code) +
                 " · " +
                 outcomes[confirm.action] +
@@ -687,7 +747,8 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
 export default function Returns({
   onBack,
   assigned,
-}: { onBack: () => void; assigned?: never } | { assigned: ReturnEmployee; onBack?: never }) {
+  canRemove,
+}: { onBack: () => void; assigned?: never; canRemove?: boolean } | { assigned: ReturnEmployee; onBack?: never; canRemove?: never }) {
   const [employee, setEmployee] = useState<ReturnEmployee | undefined>(assigned);
   const [tab, setTab] = useState<Tab>("Приёмка");
   const [logoutError, setLogoutError] = useState(false);
@@ -763,7 +824,7 @@ export default function Returns({
       <main>
         {logoutError && <p role="alert">Не удалось выйти. Проверьте соединение и повторите.</p>}
         {employee ? (
-          <Intake key={employee} employee={employee} tab={tab} onTab={setTab} />
+          <Intake key={employee} employee={employee} tab={tab} onTab={setTab} canRemove={Boolean(assigned || canRemove)} />
         ) : (
           <section className="rv-panel rv-staff">
             <h2>Кто принимает возвраты?</h2>

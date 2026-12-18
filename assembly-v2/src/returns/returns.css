@@ -615,6 +615,14 @@
   margin-left: auto;
   white-space: nowrap;
 }
+.rv button.rv-remove-item:not(.button) {
+  flex: 0 0 auto;
+  color: #a12716;
+  border-radius: 6px;
+}
+.rv button.rv-remove-item:not(.button):enabled:hover {
+  background: #fff2eb;
+}
 .rv-current > .rv-items {
   max-height: clamp(240px, calc(100dvh - 455px), 640px);
   overflow-y: auto;

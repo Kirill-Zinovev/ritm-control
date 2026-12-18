@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import { openDatabase } from "../server/local-db";
 import { returnsApi } from "../server/returns";
 import { catalogList, searchReturnCatalog } from "../server/catalog-store";
-import { moscowDay, returnCard, returnQuery, type ReturnCommand, type ReturnState } from "../shared/returns";
+import { moscowDay, returnCard, returnQuery, type ReturnCommand, type ReturnEmployee, type ReturnState } from "../shared/returns";
 import { warehouseWorkbook } from "../src/exports/excel";
 import worker, { type Env } from "../server/worker";
 
@@ -37,7 +37,7 @@ async function setup(t: TestContext) {
   }
   const catalog = await catalogList(db.store, new URL("https://zzz/api/catalog?q=KS0002.A7665"));
   const [wb, oz] = catalog.items.map(returnCard);
-  const api = (s: string, body?: ReturnCommand, role: "manager" | "collector" = "collector") =>
+  const api = (s: string, body?: ReturnCommand, role: "manager" | "collector" = "collector", assigned?: ReturnEmployee) =>
     returnsApi(
       new Request(
         "https://zzz/api/returns" + s,
@@ -46,8 +46,9 @@ async function setup(t: TestContext) {
       db.store,
       role,
       "workplace",
+      assigned,
     );
-  const post = (patch: Partial<ReturnCommand> = {}) =>
+  const post = (patch: Partial<ReturnCommand> = {}, assigned?: ReturnEmployee) =>
     api("", {
       requestId: crypto.randomUUID(),
       employee: "Даша",
@@ -59,7 +60,7 @@ async function setup(t: TestContext) {
       checked: [1, 2, 3],
       labelled: true,
       ...patch,
-    });
+    }, "collector", assigned);
   const read = async (name = "Даша"): Promise<ReturnState> => {
     const response = await api(name ? "?employee=" + name : "", undefined, name ? "collector" : "manager");
     assert.equal(response.status, 200);
@@ -137,6 +138,75 @@ test("Названия коробов возвратов сохраняются 
   for (const sheet of ["Складские короба", "Состав"]) {
     assert.equal(book.getWorksheet(sheet)?.getCell("A2").value, label);
   }
+});
+
+test("Убираются только выбранные позиции своего короба, повтор безопасен и версия короба растёт", async (t) => {
+  const { db, post, read, wb, oz } = await setup(t);
+  assert.equal((await post({ qty: 2 })).status, 200);
+  const [before] = (await read()).boxes;
+  assert.equal((await post({ qty: 3, carton: 1, version: 2, card: oz, code: oz.sku })).status, 200);
+  const [box] = (await read()).boxes;
+  const wbRow = box.items.find(({ market }) => market === "WB")!;
+  const ozRow = box.items.find(({ market }) => market === "OZON")!;
+  assert.equal(wbRow.id, before.items[0].id);
+  assert.equal(wbRow.barcode, wb.barcode);
+  const remove: Partial<ReturnCommand> = {
+    requestId: crypto.randomUUID(), action: "remove-items", carton: 1, version: 5, itemIds: [ozRow.id],
+    previousClosedAt: null, card: null, code: "", checked: [], labelled: false,
+  };
+  assert.equal((await post(remove)).status, 403);
+  assert.equal((await post(remove, "Карина")).status, 403);
+  assert.equal((await post({ ...remove, employee: "Карина" }, "Карина")).status, 409);
+  assert.equal((await post({ ...remove, itemIds: [ozRow.id, crypto.randomUUID()] }, "Даша")).status, 409);
+  assert.deepEqual((await read()).boxes, [box]);
+  assert.deepEqual((await Promise.all([post(remove, "Даша"), post(remove, "Даша")])).map(({ status }) => status), [200, 200]);
+  assert.equal((await post({ ...remove, itemIds: [wbRow.id] }, "Даша")).status, 409);
+  const corrected = await read();
+  assert.deepEqual([corrected.boxes[0].version, corrected.boxes[0].qty], [6, 2]);
+  assert.deepEqual(corrected.boxes[0].items, [wbRow]);
+  assert.deepEqual(corrected.lines.map(({ action, sku, qty }) => [action, sku, qty]), [["accept", wb.sku, 2]]);
+  assert.equal((await post({ qty: 3, carton: 1, version: 6 })).status, 200);
+  assert.equal((await post({ carton: 1, version: 5 })).status, 409);
+  const [newBox] = (await read()).boxes;
+  assert.deepEqual([newBox.version, newBox.qty, newBox.items[0].id], [9, 5, wbRow.id]);
+  assert.deepEqual(db.sqlite.prepare("SELECT action, count(*) count FROM av2_return_events GROUP BY action ORDER BY action").all()
+    .map(({ action, count }) => [action, count]), [["accept", 8], ["remove-items", 1]]);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM av2_return_cancellations").get()!.n, 3);
+});
+
+test("Закрытый короб меняется по актуальному состоянию и пустые короба ВОЗ уходят из Excel", async (t) => {
+  const { db, post, read, wb } = await setup(t);
+  const alternate = "123450002";
+  const wbExport = { id: "235004561", barcodes: [wb.barcode, alternate] };
+  db.sqlite.prepare("UPDATE av2_catalog_entries SET data=json_set(data,'$.wbExport',json(?)) WHERE entry_id=?")
+    .run(JSON.stringify(wbExport), wb.id);
+  const first = { ...wb, wbExport };
+  assert.equal((await post({ card: first, qty: 2 })).status, 200);
+  assert.equal((await post({ card: { ...first, barcode: alternate }, carton: 1, version: 2 })).status, 200);
+  assert.equal((await post({ action: "close", card: null, checked: [], code: "", version: 3, carton: 1 })).status, 200);
+  const [closed] = (await read()).boxes;
+  assert.deepEqual(new Set(closed.items.map(({ barcode }) => barcode)), new Set([wb.barcode, alternate]));
+  const remove: Partial<ReturnCommand> = {
+    action: "remove-items", carton: 1, version: 3, card: null, code: "", checked: [], labelled: false,
+    previousClosedAt: closed.closedAt, itemIds: [closed.items.find(({ barcode }) => barcode === alternate)!.id],
+  };
+  assert.equal((await post({ ...remove, previousClosedAt: null }, "Даша")).status, 409);
+  assert.equal((await post(remove, "Даша")).status, 200);
+  const [corrected] = (await read("")).boxes;
+  assert.deepEqual([corrected.closedAt, corrected.qty, corrected.items[0].barcode], [closed.closedAt, 2, wb.barcode]);
+  assert.equal(warehouseWorkbook([corrected], new Date().toISOString()).getWorksheet("Состав")?.getCell("F2").value, 2);
+  const removeBox: Partial<ReturnCommand> = { ...remove, action: "remove-box", itemIds: undefined, version: corrected.version };
+  assert.equal((await post(removeBox, "Даша")).status, 200);
+  assert.deepEqual((await read("")).boxes, []);
+  assert.equal(db.sqlite.prepare("SELECT closed_at FROM av2_return_boxes WHERE number=1").get()!.closed_at, closed.closedAt);
+
+  assert.equal((await post({ card: first })).status, 200);
+  const [open] = (await read()).boxes;
+  assert.equal((await post({ ...removeBox, action: "remove-items", carton: Number(open.id), version: open.version,
+    previousClosedAt: null, itemIds: [open.items[0].id] }, "Даша")).status, 200);
+  assert.deepEqual((await read()).boxes, []);
+  assert.equal((await post({ card: first })).status, 200);
+  assert.equal((await read()).boxes[0].label, "ВОЗ3");
 });
 
 test("Возвраты находят точный код WB и сохраняют товарный баркод для этикетки", async (t) => {

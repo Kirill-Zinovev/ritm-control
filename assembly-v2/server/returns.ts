@@ -39,6 +39,15 @@ const indexes = [
 ];
 const boxNamesTable = sql(`CREATE TABLE IF NOT EXISTS av2_return_box_names (
   number INTEGER PRIMARY KEY REFERENCES av2_return_boxes(number), name TEXT NOT NULL)`);
+const cancellationsTable = sql(`CREATE TABLE IF NOT EXISTS av2_return_cancellations (
+  event_id TEXT PRIMARY KEY NOT NULL REFERENCES av2_return_events(request_id),
+  removal_id TEXT NOT NULL REFERENCES av2_return_events(request_id))`);
+
+// The lifetime accepted count and recorded corrections advance the version independently of current stock.
+const boxVersion = `(b.qty + (SELECT count(*) FROM av2_return_events revision
+  WHERE revision.carton=b.number AND revision.action IN ('remove-box','remove-items')))`;
+const activeEvent = (alias: string) => `NOT EXISTS (
+  SELECT 1 FROM av2_return_cancellations canceled WHERE canceled.event_id=${alias}.request_id)`;
 
 class ReturnError extends Error {}
 function check(ok: unknown, message: string): asserts ok {
@@ -59,10 +68,12 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
   const start = Date.parse(day + "T00:00:00+03:00");
   check(Number.isFinite(start) && moscowDay(start) === day, "Укажите дату.");
   const schema = await store.all<{ name: string }>(
-    "SELECT name FROM sqlite_master WHERE name IN ('av2_return_open','av2_return_box_names')",
+    "SELECT name FROM sqlite_master WHERE name IN ('av2_return_open','av2_return_box_names','av2_return_cancellations')",
   );
   if (!schema.some(({ name }) => name === "av2_return_open")) return { boxes: [], lines: [] };
   const hasNames = schema.some(({ name }) => name === "av2_return_box_names");
+  const hasCancellations = schema.some(({ name }) => name === "av2_return_cancellations");
+  const stillActive = (alias: string) => hasCancellations ? `AND ${activeEvent(alias)}` : "";
   const from = new Date(start).toISOString(),
     until = new Date(start + 86400000).toISOString();
   const scope = employee
@@ -71,11 +82,14 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
   const args = employee ? [employee, from, until] : [from, until];
   const [rows, totals] = await store.readBatch([
     sql(
-      `SELECT b.number,b.employee,b.created_at,b.closed_at,b.qty,e.card,count(*) pieces,min(e.created_at) added,
+      `SELECT b.number,b.employee,b.created_at,b.closed_at,${boxVersion} version,e.card,count(*) pieces,min(e.created_at) added,
+        (SELECT item.request_id FROM av2_return_events item
+          WHERE item.carton=b.number AND item.action='accept' AND item.card=e.card ${stillActive("item")}
+          ORDER BY item.rowid LIMIT 1) item_id,
         ${hasNames ? "n.name" : "NULL AS name"}
       FROM av2_return_boxes b JOIN av2_return_events e ON e.carton=b.number AND e.action='accept'
       ${hasNames ? "LEFT JOIN av2_return_box_names n ON n.number=b.number" : ""}
-      WHERE ${scope} GROUP BY b.number,e.card ORDER BY b.number DESC,max(e.created_at) DESC`,
+      WHERE ${scope} ${stillActive("e")} GROUP BY b.number,e.card ORDER BY b.number DESC,max(e.created_at) DESC`,
       ...args,
     ),
     sql(
@@ -84,7 +98,7 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
       FROM av2_return_events e
       ${hasNames ? "LEFT JOIN av2_return_box_names n ON n.number=e.carton" : ""}
       WHERE created_at>=? AND created_at<? AND action IN ('accept','incomplete','defect','review')
-        ${employee ? "AND employee=?" : ""}
+        ${employee ? "AND employee=?" : ""} ${stillActive("e")}
       GROUP BY employee,action,sku,carton,missing ORDER BY max(created_at) DESC`,
       from,
       until,
@@ -98,11 +112,12 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
       employee: ReturnEmployee;
       createdAt: string;
       closedAt: string | null;
-      qty: number;
+      version: number;
       name: string | null;
       card: string;
       pieces: number;
       added: string;
+      itemId: string;
     };
     const c: ReturnCard = JSON.parse(row.card);
     let box = boxes.get(row.number);
@@ -115,9 +130,9 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
         createdAt: row.createdAt,
         closedAt: row.closedAt,
         state: row.closedAt ? "closed" : "open",
-        version: row.qty,
+        version: row.version,
         current: !row.closedAt,
-        qty: row.qty,
+        qty: 0,
         market: c.market,
         store: c.store,
         itemCount: 0,
@@ -127,9 +142,10 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
     }
     if (box.market !== c.market || box.store !== c.store) box.mixed = true;
     box.items.push({
-      id: box.id + "-" + box.itemCount,
+      id: row.itemId,
       cartonId: box.id,
       sku: c.sku,
+      barcode: c.barcode,
       name: c.name,
       employee: row.employee,
       market: c.market,
@@ -142,6 +158,7 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
       supply: "Возвраты",
       comment: "",
     });
+    box.qty += row.pieces;
     box.itemCount++;
   }
   const lines = (totals as unknown as (ReturnState["lines"][number] & { cartonName: string | null })[]).map(
@@ -165,19 +182,56 @@ async function verifiedCard(store: SqlStore, input: ReturnCard): Promise<ReturnC
   return card;
 }
 
+function removalStatements(input: ReturnCommand, itemIds: string[], actor: string, intent: string, now: string): Statement[] {
+  const { requestId, employee, action, carton, version, previousClosedAt } = input;
+  const ids = JSON.stringify(itemIds);
+  const selectedAnchors = "item.request_id IN (SELECT value FROM json_each(?))";
+  const acceptedInBox = (alias: string) => `${alias}.carton=b.number AND ${alias}.action='accept' AND ${activeEvent(alias)}`;
+  return [
+    // NOT NULL on employee makes stale, cross-employee and incomplete selections abort the entire batch.
+    sql(
+      `INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
+      VALUES (?, (SELECT b.employee FROM av2_return_boxes b
+        WHERE b.number=? AND b.employee=? AND ${boxVersion}=? AND b.closed_at IS ?
+        AND EXISTS(SELECT 1 FROM av2_return_events e WHERE ${acceptedInBox("e")})
+        AND NOT EXISTS(SELECT 1 FROM av2_return_events e WHERE ${acceptedInBox("e")} AND e.employee<>b.employee)
+        ${itemIds.length ? `AND (SELECT count(*) FROM av2_return_events item
+          WHERE ${acceptedInBox("item")} AND ${selectedAnchors})=?` : ""}), ?, ?, '', NULL, '', ?, ?, ?)`,
+      requestId, carton, employee, version, previousClosedAt ?? null,
+      ...(itemIds.length ? [ids, itemIds.length] : []), action, actor, intent, now, carton,
+    ),
+    sql(
+      `INSERT INTO av2_return_cancellations(event_id,removal_id)
+      SELECT e.request_id,removal.request_id FROM av2_return_events removal
+      JOIN av2_return_boxes b ON b.number=removal.carton
+      JOIN av2_return_events e ON ${acceptedInBox("e")}
+      WHERE removal.request_id=?
+      ${itemIds.length ? `AND e.card IN (SELECT item.card FROM av2_return_events item
+        WHERE ${acceptedInBox("item")} AND ${selectedAnchors})` : ""}`,
+      requestId, ...(itemIds.length ? [ids] : []),
+    ),
+    sql(
+      `UPDATE av2_return_boxes AS b SET closed_at=? WHERE b.number=? AND b.closed_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM av2_return_events e WHERE ${acceptedInBox("e")})`,
+      now, carton,
+    ),
+  ];
+}
+
 async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   const { requestId, employee, action, carton, version, checked, labelled } = input;
   const rename = action === "rename";
+  const removal = action === "remove-box" || action === "remove-items";
   const qty = input.qty === undefined ? 1 : input.qty;
   check(
     Number.isSafeInteger(qty) && qty >= 1 && qty <= maxReturnQty &&
-      ((action !== "close" && !rename) || qty === 1),
+      ((action !== "close" && !rename && !removal) || qty === 1),
     `Укажите целое количество от 1 до ${maxReturnQty}.`,
   );
   check(
     isReturnEmployee(employee) &&
       typeof action === "string" &&
-      (action === "close" || rename || Object.hasOwn(outcomes, action)) &&
+      (action === "close" || rename || removal || Object.hasOwn(outcomes, action)) &&
       typeof requestId === "string" &&
       /^[a-f0-9-]{36}$/i.test(requestId),
     "Проверьте сотрудника и действие.",
@@ -198,6 +252,16 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     rename ? carton && !input.card && !input.code && !checked.length : !name || (action === "accept" && !carton),
     "Выберите текущий короб или укажите название для нового.",
   );
+  const itemIds = input.itemIds;
+  if (removal) {
+    const closedAt = input.previousClosedAt;
+    check(carton && !input.card && !input.code && !checked.length && labelled === false &&
+      (closedAt === null || (typeof closedAt === "string" && closedAt.length <= 35 && Number.isFinite(Date.parse(closedAt)))) &&
+      (action === "remove-box" ? itemIds === undefined : Array.isArray(itemIds) && itemIds.length > 0 &&
+        itemIds.every((id) => typeof id === "string" && /^[a-f0-9-]{36}(?::[1-9]\d{0,2})?$/i.test(id)) &&
+        new Set(itemIds).size === itemIds.length), "Выберите короб и позиции заново.");
+  }
+  const selected = removal && itemIds ? [...itemIds].sort() : [];
   const intent = JSON.stringify([
     employee,
     action,
@@ -210,6 +274,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     labelled,
     ...(qty === 1 ? [] : [qty]),
     ...(rename ? [{ name, previousName }] : name ? [{ name }] : []),
+    ...(removal ? [{ closedAt: input.previousClosedAt, itemIds: selected }] : []),
   ]);
   const exists = await initialized(store);
   async function replay() {
@@ -221,6 +286,21 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     return !!prior;
   }
   if (exists && (await replay())) return;
+  async function commit(batch: Statement[]) {
+    try {
+      await store.batch(batch);
+    } catch (error) {
+      if ((await initialized(store)) && (await replay())) return;
+      if (/constraint/i.test(String(error)))
+        throw new ReturnError("Короб уже изменён. Обновите список перед продолжением.");
+      throw error;
+    }
+  }
+  if (removal) {
+    check(exists, "Обновите данные короба.");
+    await store.batch([cancellationsTable]);
+    return commit(removalStatements(input, selected, actor, intent, new Date().toISOString()));
+  }
   if (rename) check(exists, "Обновите данные короба.");
   const card = input.card ? await verifiedCard(store, input.card) : null;
   const sku = card?.sku || input.code.trim();
@@ -249,11 +329,11 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   const batch: Statement[] = [];
   if (action === "accept" && !carton)
     batch.push(sql("INSERT INTO av2_return_boxes(employee,created_at) VALUES(?,?)", employee, now));
-  // A stale number or quantity yields NULL and invalidates the entire batch, including a new carton.
+  // A stale box or revision yields NULL and invalidates the entire batch, including a new carton.
   const affectsBox = action === "accept" || action === "close";
   const target = affectsBox
-    ? `(SELECT number FROM av2_return_boxes
-    WHERE employee=? AND closed_at IS NULL AND qty=? AND (? IS NULL OR number=?))`
+    ? `(SELECT b.number FROM av2_return_boxes b
+    WHERE b.employee=? AND b.closed_at IS NULL AND ${boxVersion}=? AND (? IS NULL OR b.number=?))`
     : "NULL";
   // Keep the original one-event-per-unit ledger. A single atomic statement
   // gives all items the same validated carton. Only the first ID is a UUID
@@ -265,7 +345,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
         `INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
         VALUES (?, (SELECT b.employee FROM av2_return_boxes b
           LEFT JOIN av2_return_box_names n ON n.number=b.number
-          WHERE b.employee=? AND b.number=? AND b.closed_at IS NULL AND b.qty=? AND coalesce(n.name,'')=?),
+          WHERE b.employee=? AND b.number=? AND b.closed_at IS NULL AND ${boxVersion}=? AND coalesce(n.name,'')=?),
           'rename', ?, '', NULL, '', ?, ?, ?)`,
         requestId, employee, carton, version, previousName, actor, intent, now, carton,
       ),
@@ -307,14 +387,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
       ),
     );
   if (action === "close") batch.push(sql("UPDATE av2_return_boxes SET closed_at=? WHERE number=?", now, carton));
-  try {
-    await store.batch(batch);
-  } catch (error) {
-    if ((await initialized(store)) && (await replay())) return;
-    if (/constraint/i.test(String(error)))
-      throw new ReturnError("Короб уже изменён. Обновите список перед продолжением.");
-    throw error;
-  }
+  await commit(batch);
 }
 
 export async function returnsApi(
@@ -340,6 +413,8 @@ export async function returnsApi(
     const command = JSON.parse(body);
     check(command && typeof command === "object", "Проверьте запись.");
     if (assigned && command.employee !== assigned) return json({ error: "Доступны только свои возвраты." }, 403);
+    if (!assigned && role === "collector" && (command.action === "remove-box" || command.action === "remove-items"))
+      return json({ error: "Для исправления короба откройте свою личную ссылку возвратов." }, 403);
     await write(store, actor, command);
     return json({ ok: true });
   } catch (error) {

@@ -1,12 +1,15 @@
 import { useState } from "react";
-import { Download, Package, RefreshCw } from "lucide-react";
+import { Download, Package, RefreshCw, Trash2 } from "lucide-react";
 import { moscowDay, outcomes, returnBoxLabel, type ReturnBox, type ReturnLine } from "../../shared/returns";
 import { useReturns } from "./useReturns";
 import { Button } from "../ui";
 import { ProductPhoto } from "../ProductPhoto";
 import "./returns.css";
 
-export function BoxContents({ box }: { box: ReturnBox }) {
+type ReturnBoxItem = ReturnBox["items"][number];
+export type RemoveFromReturnBox = (box: ReturnBox, item?: ReturnBoxItem) => void;
+
+export function BoxContents({ box, onRemove, disabled }: { box: ReturnBox; onRemove?: RemoveFromReturnBox; disabled?: boolean }) {
   return (
     <div className="rv-items">
       {box.items.map((item) => (
@@ -22,16 +25,29 @@ export function BoxContents({ box }: { box: ReturnBox }) {
             <small>{item.name}</small>
             <small>
               {item.market} · Магазин {item.store}
+              {item.barcode && ` · ${item.barcode}`}
             </small>
           </div>
           <b>{item.qty} шт.</b>
+          {onRemove && (
+            <button
+              type="button"
+              className="rv-remove-item"
+              aria-label={`Удалить ${item.sku} из ${box.label}${item.barcode ? ` · ${item.barcode}` : ""}`}
+              title="Удалить позицию"
+              disabled={disabled}
+              onClick={() => onRemove(box, item)}
+            >
+              <Trash2 size={18} />
+            </button>
+          )}
         </div>
       ))}
     </div>
   );
 }
 
-export function Boxes({ boxes }: { boxes: ReturnBox[] }) {
+export function Boxes({ boxes, onRemove, disabled }: { boxes: ReturnBox[]; onRemove?: RemoveFromReturnBox; disabled?: boolean }) {
   return (
     <>
       {!boxes.length && <p>За эту дату коробов нет.</p>}
@@ -53,7 +69,14 @@ export function Boxes({ boxes }: { boxes: ReturnBox[] }) {
             </span>
             <b>{box.qty} шт.</b>
           </summary>
-          <BoxContents box={box} />
+          <BoxContents box={box} onRemove={onRemove} disabled={disabled} />
+          {onRemove && (
+            <div className="rv-footer">
+              <Button danger disabled={disabled} onClick={() => onRemove(box)}>
+                <Trash2 size={18} /> Удалить короб
+              </Button>
+            </div>
+          )}
         </details>
       ))}
     </>
