@@ -5,7 +5,9 @@ import {
   outcomes,
   returnCard,
   isReturnEmployee,
+  maxReturnBoxNameLength,
   maxReturnQty,
+  returnBoxLabel,
   sheetCount,
   type ReturnBox,
   type ReturnCard,
@@ -35,6 +37,8 @@ const indexes = [
   sql("CREATE INDEX IF NOT EXISTS av2_return_day ON av2_return_events(created_at)"),
   sql("CREATE INDEX IF NOT EXISTS av2_return_carton ON av2_return_events(carton)"),
 ];
+const boxNamesTable = sql(`CREATE TABLE IF NOT EXISTS av2_return_box_names (
+  number INTEGER PRIMARY KEY REFERENCES av2_return_boxes(number), name TEXT NOT NULL)`);
 
 class ReturnError extends Error {}
 function check(ok: unknown, message: string): asserts ok {
@@ -43,10 +47,22 @@ function check(ok: unknown, message: string): asserts ok {
 async function initialized(store: SqlStore) {
   return (await store.all("SELECT 1 FROM sqlite_master WHERE type='index' AND name='av2_return_open'")).length > 0;
 }
+function checkedBoxName(value: unknown): string {
+  const message = `Введите название короба в одну строку, до ${maxReturnBoxNameLength} символов.`;
+  check(typeof value === "string" && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value), message);
+  const name = value.trim().normalize("NFC");
+  check(name.length <= maxReturnBoxNameLength, message);
+  return name;
+}
+
 async function readState(store: SqlStore, employee: ReturnEmployee | null, day: string): Promise<ReturnState> {
   const start = Date.parse(day + "T00:00:00+03:00");
   check(Number.isFinite(start) && moscowDay(start) === day, "Укажите дату.");
-  if (!(await initialized(store))) return { boxes: [], lines: [] };
+  const schema = await store.all<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE name IN ('av2_return_open','av2_return_box_names')",
+  );
+  if (!schema.some(({ name }) => name === "av2_return_open")) return { boxes: [], lines: [] };
+  const hasNames = schema.some(({ name }) => name === "av2_return_box_names");
   const from = new Date(start).toISOString(),
     until = new Date(start + 86400000).toISOString();
   const scope = employee
@@ -55,14 +71,20 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
   const args = employee ? [employee, from, until] : [from, until];
   const [rows, totals] = await store.readBatch([
     sql(
-      `SELECT b.number,b.employee,b.created_at,b.closed_at,b.qty,e.card,count(*) pieces,min(e.created_at) added
+      `SELECT b.number,b.employee,b.created_at,b.closed_at,b.qty,e.card,count(*) pieces,min(e.created_at) added,
+        ${hasNames ? "n.name" : "NULL AS name"}
       FROM av2_return_boxes b JOIN av2_return_events e ON e.carton=b.number AND e.action='accept'
+      ${hasNames ? "LEFT JOIN av2_return_box_names n ON n.number=b.number" : ""}
       WHERE ${scope} GROUP BY b.number,e.card ORDER BY b.number DESC,max(e.created_at) DESC`,
       ...args,
     ),
     sql(
-      `SELECT employee,action,sku,carton,missing,count(*) qty FROM av2_return_events
-      WHERE created_at>=? AND created_at<? AND action!='close' ${employee ? "AND employee=?" : ""}
+      `SELECT employee,action,sku,carton,missing,count(*) qty,
+        ${hasNames ? "n.name AS carton_name" : "NULL AS carton_name"}
+      FROM av2_return_events e
+      ${hasNames ? "LEFT JOIN av2_return_box_names n ON n.number=e.carton" : ""}
+      WHERE created_at>=? AND created_at<? AND action IN ('accept','incomplete','defect','review')
+        ${employee ? "AND employee=?" : ""}
       GROUP BY employee,action,sku,carton,missing ORDER BY max(created_at) DESC`,
       from,
       until,
@@ -77,6 +99,7 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
       createdAt: string;
       closedAt: string | null;
       qty: number;
+      name: string | null;
       card: string;
       pieces: number;
       added: string;
@@ -86,7 +109,8 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
     if (!box) {
       box = {
         id: String(row.number),
-        label: "ВОЗ" + row.number,
+        label: returnBoxLabel(row.number, row.name),
+        ...(row.name ? { name: row.name } : {}),
         employee: row.employee,
         createdAt: row.createdAt,
         closedAt: row.closedAt,
@@ -120,7 +144,11 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
     });
     box.itemCount++;
   }
-  return { boxes: [...boxes.values()], lines: totals as unknown as ReturnState["lines"] };
+  const lines = (totals as unknown as (ReturnState["lines"][number] & { cartonName: string | null })[]).map(
+    ({ cartonName, ...line }) =>
+      cartonName && line.carton ? { ...line, cartonLabel: returnBoxLabel(line.carton, cartonName) } : line,
+  );
+  return { boxes: [...boxes.values()], lines };
 }
 
 async function verifiedCard(store: SqlStore, input: ReturnCard): Promise<ReturnCard> {
@@ -139,15 +167,17 @@ async function verifiedCard(store: SqlStore, input: ReturnCard): Promise<ReturnC
 
 async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   const { requestId, employee, action, carton, version, checked, labelled } = input;
+  const rename = action === "rename";
   const qty = input.qty === undefined ? 1 : input.qty;
   check(
-    Number.isSafeInteger(qty) && qty >= 1 && qty <= maxReturnQty && (action !== "close" || qty === 1),
+    Number.isSafeInteger(qty) && qty >= 1 && qty <= maxReturnQty &&
+      ((action !== "close" && !rename) || qty === 1),
     `Укажите целое количество от 1 до ${maxReturnQty}.`,
   );
   check(
     isReturnEmployee(employee) &&
       typeof action === "string" &&
-      (action === "close" || Object.hasOwn(outcomes, action)) &&
+      (action === "close" || rename || Object.hasOwn(outcomes, action)) &&
       typeof requestId === "string" &&
       /^[a-f0-9-]{36}$/i.test(requestId),
     "Проверьте сотрудника и действие.",
@@ -162,6 +192,12 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
       (carton === null ? version === 0 : Number.isSafeInteger(carton) && carton > 0 && version > 0),
     "Обновите данные короба.",
   );
+  const name = input.boxName === undefined && !rename ? "" : checkedBoxName(input.boxName);
+  const previousName = rename ? checkedBoxName(input.previousBoxName) : "";
+  check(
+    rename ? carton && !input.card && !input.code && !checked.length : !name || (action === "accept" && !carton),
+    "Выберите текущий короб или укажите название для нового.",
+  );
   const intent = JSON.stringify([
     employee,
     action,
@@ -173,6 +209,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     checked,
     labelled,
     ...(qty === 1 ? [] : [qty]),
+    ...(rename ? [{ name, previousName }] : name ? [{ name }] : []),
   ]);
   const exists = await initialized(store);
   async function replay() {
@@ -184,10 +221,11 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     return !!prior;
   }
   if (exists && (await replay())) return;
+  if (rename) check(exists, "Обновите данные короба.");
   const card = input.card ? await verifiedCard(store, input.card) : null;
   const sku = card?.sku || input.code.trim();
   check(
-    action === "close" ? carton && !card : sku && (card || action === "review"),
+    action === "close" || rename ? carton && !card : sku && (card || action === "review"),
     "Выберите карточку или укажите артикул для проверки.",
   );
   const count = sheetCount(card);
@@ -207,6 +245,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     await store.batch(tables);
     await store.batch(indexes);
   }
+  if (name || rename) await store.batch([boxNamesTable]);
   const batch: Statement[] = [];
   if (action === "accept" && !carton)
     batch.push(sql("INSERT INTO av2_return_boxes(employee,created_at) VALUES(?,?)", employee, now));
@@ -219,7 +258,19 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   // Keep the original one-event-per-unit ledger. A single atomic statement
   // gives all items the same validated carton. Only the first ID is a UUID
   // accepted by the API, so retrying the batch replays exactly one intent.
-  batch.push(
+  if (rename) {
+    // NOT NULL on employee makes a stale name or a closed carton fail the whole batch.
+    batch.push(
+      sql(
+        `INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
+        VALUES (?, (SELECT b.employee FROM av2_return_boxes b
+          LEFT JOIN av2_return_box_names n ON n.number=b.number
+          WHERE b.employee=? AND b.number=? AND b.closed_at IS NULL AND b.qty=? AND coalesce(n.name,'')=?),
+          'rename', ?, '', NULL, '', ?, ?, ?)`,
+        requestId, employee, carton, version, previousName, actor, intent, now, carton,
+      ),
+    );
+  } else batch.push(
     sql(
       `WITH RECURSIVE units(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM units WHERE n<?)
       INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
@@ -237,6 +288,15 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
       ...(affectsBox ? [employee, version, carton, carton] : []),
     ),
   );
+  if (name || rename)
+    batch.push(
+      sql(
+        `INSERT INTO av2_return_box_names(number,name)
+        SELECT carton,? FROM av2_return_events WHERE request_id=?
+        ON CONFLICT(number) DO UPDATE SET name=excluded.name`,
+        name, requestId,
+      ),
+    );
   if (action === "accept")
     batch.push(
       sql(

@@ -329,6 +329,28 @@
 .rv-empty p {
   max-width: 360px;
 }
+.rv-box-name {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0 0;
+  color: var(--ink);
+  font-weight: 600;
+  text-align: left;
+}
+.rv-empty > .rv-box-name {
+  width: min(100%, 340px);
+}
+.rv-box-name input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
 .rv-product {
   display: grid;
   grid-template-columns: minmax(0, 40fr) minmax(0, 51fr);
@@ -503,6 +525,8 @@
 }
 .rv-actions .primary {
   flex-grow: 4;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .rv-banner {
   background: linear-gradient(110deg, #e1ecff, #eef5ff);
@@ -523,6 +547,10 @@
 }
 .rv-banner strong {
   font-size: clamp(24px, 1.9vw, 36px);
+}
+.rv-banner .rv-box-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .rv-banner strong:last-child {
   font-size: 22px;

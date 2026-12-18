@@ -98,6 +98,47 @@ test("Количество в возвратах учитывается один
   assert.equal(book.getWorksheet("Параметры")?.getCell("B4").value, 9);
 });
 
+test("Названия коробов возвратов сохраняются в выработке и Excel вместе с номером ВОЗ", async (t) => {
+  const { db, post, read } = await setup(t);
+  assert.equal((await post({ employee: "Карина" })).status, 200);
+  assert.equal((await read("Карина")).boxes[0].label, "ВОЗ1");
+  assert.equal(db.sqlite.prepare("SELECT name FROM sqlite_master WHERE name='av2_return_box_names'").get(), undefined);
+
+  assert.equal((await post({ boxName: "Две\nстроки" })).status, 409);
+  assert.equal((await post({ boxName: "а".repeat(65) })).status, 409);
+  assert.deepEqual((await read()).boxes, []);
+  const create = { requestId: crypto.randomUUID(), boxName: "  Магниты  ", qty: 3 };
+  assert.equal((await post(create)).status, 200);
+  assert.equal((await post(create)).status, 200);
+  assert.equal((await post({ ...create, boxName: "Другой короб" })).status, 409);
+  const [box] = (await read()).boxes;
+  assert.deepEqual([box.id, box.label, box.qty], ["2", "ВОЗ2 · Магниты", 3]);
+  assert.equal((await read("Карина")).boxes[0].label, "ВОЗ1");
+
+  const rename = {
+    action: "rename", carton: 2, version: 3, card: null, checked: [], code: "",
+    requestId: crypto.randomUUID(), previousBoxName: "Магниты", boxName: "Проверено · смена 1",
+  } as const;
+  const renameCommand = { ...rename, checked: [] };
+  assert.equal((await post({ ...renameCommand, employee: "Карина" })).status, 409);
+  assert.equal((await post(renameCommand)).status, 200);
+  assert.equal((await post(renameCommand)).status, 200);
+  assert.equal((await post({ ...renameCommand, requestId: crypto.randomUUID() })).status, 409);
+
+  const label = "ВОЗ2 · Проверено · смена 1";
+  assert.deepEqual((await read()).lines.map(({ action, qty, cartonLabel }) => [action, qty, cartonLabel]), [
+    ["accept", 3, label],
+  ]);
+  assert.equal((await post({ action: "close", card: null, checked: [], version: 3, carton: 2 })).status, 200);
+  assert.equal((await post({
+    ...renameCommand, requestId: crypto.randomUUID(), previousBoxName: "Проверено · смена 1", boxName: "После закрытия",
+  })).status, 409);
+  const book = warehouseWorkbook((await read("")).boxes, new Date().toISOString());
+  for (const sheet of ["Складские короба", "Состав"]) {
+    assert.equal(book.getWorksheet(sheet)?.getCell("A2").value, label);
+  }
+});
+
 test("Личные ссылки возвратов изолируют сотрудниц и закрывают маршруты Сборки", async (t) => {
   const { db, wb } = await setup(t);
   type Value = string | number | null;
@@ -193,7 +234,15 @@ test("Личные ссылки возвратов изолируют сотру
     assert.equal((await call(path, karina, command)).status, 403, path);
   }
   assert.equal((await call("returns", dasha, command)).status, 200);
-  assert.equal((await (await call("returns?employee=Даша", dasha)).json()).boxes[0].qty, 5);
+  const rename = {
+    ...command, requestId: crypto.randomUUID(), action: "rename", carton: 1, version: 5,
+    qty: 1, code: "", card: null, checked: [], previousBoxName: "", boxName: "Магниты",
+  };
+  assert.equal((await call("returns", karina, rename)).status, 403);
+  assert.equal((await call("returns", dasha, rename)).status, 200);
+  const [box] = (await (await call("returns?employee=Даша", dasha)).json()).boxes;
+  assert.equal(box.qty, 5);
+  assert.equal(box.label, "ВОЗ1 · Магниты");
   assert.equal((await call("access/returns/revoke", manager, { employee: "Даша" })).status, 200);
   assert.equal((await call("returns?employee=Даша", dasha)).status, 401);
   assert.equal((await call("access/returns/login", "", { token })).status, 403);

@@ -8,6 +8,7 @@ import {
   CircleX,
   PackageCheck,
   Minus,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
@@ -20,9 +21,11 @@ import { catalogKey, type CatalogPage } from "../../shared/catalog";
 import { missingLabelFields } from "../../shared/product-label-fields";
 import {
   moscowDay,
+  maxReturnBoxNameLength,
   maxReturnQty,
   outcomes,
   returnCard,
+  returnBoxLabel,
   returnEmployees,
   returnQuery,
   sheetCount,
@@ -40,6 +43,8 @@ import { useReturns } from "./useReturns";
 import "./returns.css";
 
 type Card = WithCatalogThumbnail<ReturnCard>;
+type ReceiptAction = Exclude<ReturnCommand["action"], "rename">;
+type ReceiptCommand = ReturnCommand & { action: ReceiptAction };
 const tabs = ["Приёмка", "Мои короба", "Выработка"] as const;
 type Tab = (typeof tabs)[number];
 
@@ -99,6 +104,8 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   const [card, setCard] = useState<Card>();
   const [checked, setChecked] = useState<number[]>([]);
   const [labelled, setLabelled] = useState(false);
+  const [newBoxName, setNewBoxName] = useState("");
+  const [rename, setRename] = useState<{ box: NonNullable<typeof box>; name: string }>();
   const [quantity, setQuantity] = useState("1");
   const qty = Number(quantity);
   const validQty = /^\d+$/.test(quantity) && qty >= 1 && qty <= maxReturnQty;
@@ -112,7 +119,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
   const [message, setMessage] = useState("");
   const [warning, setWarning] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState<ReturnCommand>();
+  const [confirm, setConfirm] = useState<ReceiptCommand>();
   const [retry, setRetry] = useState<ReturnCommand>();
   const count = sheetCount(card || null);
   const missing = card ? missingLabelFields(card, true) : [];
@@ -158,7 +165,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
       request.abort();
     };
   }, [code, card, query]);
-  function command(action: ReturnCommand["action"]): ReturnCommand {
+  function command(action: ReceiptAction): ReceiptCommand {
     return {
       requestId: crypto.randomUUID(),
       qty: action === "close" ? 1 : qty,
@@ -170,12 +177,14 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
       card: action !== "close" && card ? returnCard(card) : null,
       checked: action === "close" ? [] : checked,
       labelled,
+      ...(action === "accept" && !box && newBoxName.trim() ? { boxName: newBoxName.trim() } : {}),
     };
   }
   async function save(input: ReturnCommand) {
     if (busy) return;
     setBusy(true);
     setConfirm(undefined);
+    setRename(undefined);
     setWarning("");
     setMessage("");
     try {
@@ -195,23 +204,28 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
         throw Error();
       }
       setRetry(undefined);
-      if (input.action !== "close") reset("");
-      setMessage(
-        input.action === "close"
-          ? "ВОЗ" + input.carton + " закрыт. Короб доступен на складе."
-          : (input.card?.sku || input.code) + " · " + outcomes[input.action] + " · " + input.qty + " шт.",
-      );
+      if (input.action === "rename") {
+        setMessage("Название короба сохранено.");
+      } else if (input.action === "close") {
+        const label = box?.id === String(input.carton) ? box.label : returnBoxLabel(input.carton!);
+        setMessage("Короб «" + label + "» закрыт и доступен на складе.");
+      } else {
+        reset("");
+        if (input.action === "accept") setNewBoxName("");
+        setMessage((input.card?.sku || input.code) + " · " + outcomes[input.action] + " · " + input.qty + " шт.");
+      }
       refresh();
       requestAnimationFrame(() => field.current?.focus());
     } catch {
       setRetry(input);
-      setWarning("Нет подтверждения записи. Повторите запрос — товар не задвоится.");
+      setWarning("Нет подтверждения записи. Повторите тот же запрос.");
     } finally {
       setBusy(false);
     }
   }
   const locked = busy || !!retry;
   const blocked = locked || !!error || !state;
+  const target = box?.label ?? (newBoxName.trim() ? "короб «" + newBoxName.trim() + "»" : "новый короб");
   if (tab !== "Приёмка")
     return (
       <section className="rv-panel">
@@ -488,7 +502,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                   onClick={() => void save(command("accept"))}
                 >
                   <Plus />
-                  Добавить в {box?.label ?? "новый короб"} · {validQty ? qty : "—"} шт.
+                  <span>Добавить в {target} · {validQty ? qty : "—"} шт.</span>
                 </Button>
               </div>
             </>
@@ -506,13 +520,17 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
               <>
                 <div className="rv-banner">
                   <Box size={46} />
-                  <strong>{box.label}</strong>
+                  <strong className="rv-box-label">{box.label}</strong>
                   <b>Открыт</b>
                   <strong>{box.qty} шт.</strong>
                 </div>
                 <h3>Состав короба</h3>
                 <BoxContents box={box} />
                 <div className="rv-footer">
+                  <Button disabled={blocked} onClick={() => setRename({ box, name: box.name ?? "" })}>
+                    <Pencil size={18} />
+                    Изменить название
+                  </Button>
                   <Button disabled={blocked} onClick={() => setConfirm(command("close"))}>
                     <PackageCheck />
                     Закрыть короб
@@ -523,7 +541,17 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
               <div className="rv-empty">
                 <Box size={60} />
                 <h3>Новый короб</h3>
-                <p>При добавлении первого товара короб получит свободный номер ВОЗ.</p>
+                <label className="rv-box-name">
+                  Название короба
+                  <input
+                    disabled={locked}
+                    maxLength={maxReturnBoxNameLength}
+                    placeholder="Например, Магниты"
+                    value={newBoxName}
+                    onChange={(e) => setNewBoxName(e.target.value)}
+                  />
+                </label>
+                <p>Название по желанию. Номер ВОЗ появится с первым товаром.</p>
                 <Button onClick={() => onTab("Мои короба")}>Мои короба</Button>
               </div>
             )
@@ -539,12 +567,13 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
       )}
       {confirm && (
         <Dialog
-          title={confirm.action === "close" ? "Закрыть ВОЗ" + confirm.carton + "?" : "Подтвердите результат"}
+          title={confirm.action === "close" ? "Закрыть короб?" : "Подтвердите результат"}
           onClose={() => setConfirm(undefined)}
         >
           <p>
             {confirm.action === "close"
-              ? confirm.version + " шт. Короб попадёт в отчёт склада. Следующий короб откроется с первым товаром."
+              ? (box?.label ?? returnBoxLabel(confirm.carton!)) + " · " + confirm.version +
+                " шт. Короб попадёт в отчёт склада. Следующий короб откроется с первым товаром."
               : (confirm.card?.sku || confirm.code) +
                 " · " +
                 outcomes[confirm.action] +
@@ -566,6 +595,42 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
               Подтвердить
             </Button>
           </div>
+        </Dialog>
+      )}
+      {rename && (
+        <Dialog
+          title={"Название короба " + returnBoxLabel(rename.box.id)}
+          initialFocusId="rv-rename-box"
+          onClose={() => setRename(undefined)}
+        >
+          <form onSubmit={(e) => {
+            e.preventDefault();
+            if (blocked || rename.name.trim() === (rename.box.name ?? "")) return;
+            void save({
+              ...command("close"),
+              action: "rename",
+              carton: Number(rename.box.id),
+              version: rename.box.version,
+              boxName: rename.name,
+              previousBoxName: rename.box.name ?? "",
+            });
+          }}>
+            <label className="rv-box-name">
+              Новое название
+              <input
+                id="rv-rename-box"
+                maxLength={maxReturnBoxNameLength}
+                value={rename.name}
+                onChange={(e) => setRename({ ...rename, name: e.target.value })}
+              />
+            </label>
+            <div className="actions">
+              <Button onClick={() => setRename(undefined)}>Отмена</Button>
+              <Button primary type="submit" disabled={blocked || rename.name.trim() === (rename.box.name ?? "")}>
+                Сохранить
+              </Button>
+            </div>
+          </form>
         </Dialog>
       )}
     </>

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Download, Package, RefreshCw } from "lucide-react";
-import { moscowDay, outcomes, type ReturnBox, type ReturnLine } from "../../shared/returns";
+import { moscowDay, outcomes, returnBoxLabel, type ReturnBox, type ReturnLine } from "../../shared/returns";
 import { useReturns } from "./useReturns";
 import { Button } from "../ui";
 import { ProductPhoto } from "../ProductPhoto";
@@ -76,7 +76,7 @@ export function Productivity({ lines }: { lines: ReturnLine[] }) {
           <strong>{row.sku}</strong>
           <span>{row.employee}</span>
           <span>
-            {row.carton ? "ВОЗ" + row.carton : outcomes[row.action]}
+            {row.carton ? row.cartonLabel ?? returnBoxLabel(row.carton) : outcomes[row.action]}
             {row.missing && " · Нет листов " + row.missing}
           </span>
           <b>{row.qty} шт.</b>
@@ -100,6 +100,10 @@ export default function ReturnWarehouse() {
     try {
       const { warehouseWorkbook, downloadWorkbook } = await import("../exports/excel");
       const book = warehouseWorkbook(chosen, new Date().toISOString());
+      const labelWidth = Math.max(18, ...chosen.map((box) => box.label.length + 4));
+      for (const sheet of ["Складские короба", "Состав"]) {
+        book.getWorksheet(sheet)!.getColumn(1).width = labelWidth;
+      }
       const info = book.getWorksheet("Параметры")!;
       info.getCell("B5").value = "Возвраты · Закрытые короба по дате закрытия, МСК";
       info.addRow(["Дата закрытия", day]);

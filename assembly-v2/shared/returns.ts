@@ -6,6 +6,13 @@ export function isReturnEmployee(name: unknown): name is ReturnEmployee {
   return returnEmployees.some((employee) => employee === name);
 }
 export const maxReturnQty = 999;
+export const maxReturnBoxNameLength = 64;
+
+export function returnBoxLabel(number: string | number, name?: string | null) {
+  const label = "ВОЗ" + number;
+  return name ? label + " · " + name : label;
+}
+
 export type ReturnEmployee = (typeof returnEmployees)[number];
 export const outcomes = {
   accept: "В коробе",
@@ -30,13 +37,14 @@ export type ReturnCard = Pick<
   | "photoUrl"
   | "wbExport"
 >;
-export type ReturnBox = WarehouseCarton & { employee: ReturnEmployee };
+export type ReturnBox = WarehouseCarton & { employee: ReturnEmployee; name?: string };
 export interface ReturnLine {
   employee: ReturnEmployee;
   action: Outcome;
   sku: string;
   qty: number;
   carton: number | null;
+  cartonLabel?: string;
   missing: string;
 }
 export interface ReturnState {
@@ -47,13 +55,15 @@ export interface ReturnCommand {
   requestId: string;
   qty?: number;
   employee: ReturnEmployee;
-  action: Outcome | "close";
+  action: Outcome | "close" | "rename";
   carton: number | null;
   version: number;
   card: ReturnCard | null;
   code: string;
   checked: number[];
   labelled: boolean;
+  boxName?: string;
+  previousBoxName?: string;
 }
 
 export function returnCard(entry: ReturnCard): ReturnCard {
