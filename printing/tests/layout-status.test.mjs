@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { exactLayoutIndex, layoutBlockReason, layoutLabel, layoutMoscowDay, standaloneLayoutIndex, submitLayoutBatch, withQueueLayout } from '../src/layout-status.mjs';
+import { exactLayoutIndex, layoutBlockReason, layoutLabel, layoutMoscowDay, standaloneLayoutIndex, submitLayoutBatch, visibleBoxRow, withQueueLayout } from '../src/layout-status.mjs';
 
 test('X in Box needs an approved layout even for an old row with no pending flag', () => {
   const article = 'WT0022.A6851';
@@ -22,6 +22,21 @@ test('X in Box needs an approved layout even for an old row with no pending flag
   const ready = show([{...task,status:'approved'}]);
   assert.equal(layoutLabel(ready),'Макет готов');
   assert.equal(layoutBlockReason(ready),'');
+});
+
+test('Box shows a row waiting for a layout in intake, without including it in printing', () => {
+  const row = { article:'WT0022.A6851', extension:'X', plan:10, taken:0, printed:0, cut:0 };
+  const requiredExtensions = new Set(['X']);
+  const waiting = withQueueLayout(row,{ index:new Map(), requiredExtensions });
+  const available = { quantity:10 };
+  assert.equal(visibleBoxRow(waiting,'take',available),true);
+  assert.equal(visibleBoxRow(waiting,'print',available),false);
+  assert.equal(visibleBoxRow(waiting,'cut',{ error:'Нет напечатанного остатка для порезки' }),false);
+  assert.equal(visibleBoxRow({...waiting,printed:3},'cut',{ quantity:3 }),true);
+  assert.equal(visibleBoxRow({...waiting,stockArchived:true},'take',available),false);
+
+  const index = exactLayoutIndex([{article:row.article, extension:'X', status:'approved'}],'box');
+  assert.equal(visibleBoxRow(withQueueLayout(row,{index,requiredExtensions}),'print',available),true);
 });
 
 test('shows an approved Xerox layout even when design review is optional', () => {

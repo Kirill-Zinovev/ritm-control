@@ -7,7 +7,7 @@ import { PrintingJournal } from './PrintingJournal.jsx';
 import { JobSourceTabs, PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { ArticleSummary, JobFilters, JobQueue, OtherShipmentMatches, RollJobFilters, ShipmentDeadline, ShipmentPicker, supplyLabel } from './WorkspaceViews.jsx';
 import { buildJobFilterIndex, filterJobRows, selectedJobRows, sortJobRowsByArticle } from './job-filters.mjs';
-import { layoutBlockReason, layoutLabel, withQueueLayout } from './layout-status.mjs';
+import { layoutBlockReason, layoutLabel, visibleBoxRow, withQueueLayout } from './layout-status.mjs';
 import { useCatalogRevision } from './useCatalogRevision.js';
 import { useLayoutQueueStatuses } from './useLayoutQueueStatuses.js';
 import { printingDepartments } from './printing-departments.mjs';
@@ -100,10 +100,6 @@ function rowRecords(work, id, rowId) {
 function boxQueueChoice(row, records, action, working, scope) {
   if (row.stockArchived) return {error:'Задание в архиве.'};
   return action === 'take' ? {error:boxTakeBlockReason(row,records,working)} : boxWorkEntry(row,records,action,working,scope);
-}
-
-function visibleBoxRow(row, action, choice) {
-  return !choice.error || (action === 'take' && Boolean(layoutBlockReason(row)));
 }
 
 function QueueCount({count}) {
@@ -444,10 +440,13 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const visible = boxChoices ? queueRows.filter(row => visibleBoxRow(row,boxAction,boxChoices.get(row.id))) : queueRows;
   const needsBoxIntake = showBoxWork && boxOperation === 'print' && !visible.length &&
     matchingRows.some(row => boxPrintUsesIntake(row,boxScope) && !row.stockArchived &&
-      !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
+      !layoutBlockReason(row) && !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
+  const needsBoxLayout = showBoxWork && boxOperation === 'print' && !visible.length &&
+    matchingRows.some(row => !row.stockArchived && layoutBlockReason(row));
   const emptyQueue = showTake ? 'Нет доступных артикулов для взятия в работу.' : showBoxWork
     ? (boxOperation === 'cut' ? 'Нет доступного остатка для порезки.' :
-      needsBoxIntake ? 'Сначала возьмите артикулы во вкладке «В работу».' : 'Нет доступного остатка для печати.')
+      needsBoxIntake ? 'Сначала возьмите артикулы во вкладке «В работу».' :
+      needsBoxLayout ? 'Артикулы, которые ждут макета, видны во вкладке «В работу».' : 'Нет доступного остатка для печати.')
     : isRoll ? rollQueueEmpty[rollStage] : completedBoxOnly && !queueSourceRows.length
       ? 'Пока нет полностью напечатанных и порезанных позиций.' : undefined;
   const selected = selectedJobRows(visible,checked,eligible);

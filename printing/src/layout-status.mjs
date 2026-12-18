@@ -96,6 +96,13 @@ export function layoutBlockReason(row) {
   return '';
 }
 
+export function visibleBoxRow(row, action, choice) {
+  if (row.stockArchived) return false;
+  if (action === 'cut') return !choice.error;
+  const waitsForLayout = Boolean(layoutBlockReason(row));
+  return action === 'take' ? !choice.error || waitsForLayout : !choice.error && !waitsForLayout;
+}
+
 export async function layoutRequest({view, body, signal} = {}) {
   const url = '/api/printing-layouts' + (view ? '?view=' + encodeURIComponent(view) : '');
   const response = await fetch(url,{
