@@ -135,6 +135,8 @@ test("Ozon plans publish base articles and use the exact approved layout for mis
       { article: xerox, extension: "X", xeroxMultiple: 8 },
     ],
   });
+  db.db.prepare(`INSERT INTO ritm_layout_deletions(article,extension,revision,command_id,deleted_at,deleted_by,snapshot)
+    VALUES (?,'CBI',1,?,'2026-12-18T10:00:00Z','Сверка поставки','{"status":"designer"}')`).run(`${exact}(OZ)`, randomUUID());
   const open = (path, input) => api(ownerRequest(path, input), layout);
   const input = {
     ...base, operationId: randomUUID(), name: "OZON Уфа · макеты",
