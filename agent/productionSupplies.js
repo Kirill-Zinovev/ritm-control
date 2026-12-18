@@ -116,7 +116,7 @@ export function requireMissingCatalogRoutes(lines) {
     fail("missing_catalog_route_required", `Укажите участок, станок и расширение для «${pending.article}» или уберите его из списка.`);
 }
 
-export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, awaitingLayout, manualRoutes} = {}) {
+export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, awaitingLayout, approvedLayout, manualRoutes} = {}) {
   const selectedShop = supplyCatalogShop(name);
   const index = new Map();
   for (const entry of entries) {
@@ -165,8 +165,8 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, 
     const multipleField = department === "roll" ? "rollMultiplicity" : machine.toUpperCase() === "XEROX" ? "xeroxMultiplicity" : null;
     if (!issue && extension && awaitingLayout?.(line.article, extension, department) === true)
       result.layoutCheckPending = true;
-    const deferredMultiple = result.layoutCheckPending && multipleField &&
-      matches.every(entry => entry[multipleField] == null || String(entry[multipleField]).trim() === "") &&
+    const missingMultiple = multipleField && matches.every(entry => entry[multipleField] == null || String(entry[multipleField]).trim() === "");
+    const deferredMultiple = result.layoutCheckPending && missingMultiple &&
       (department === "roll" || singleNumber("sheetsPerUnit"));
     if (deferredMultiple) {
       result.layoutMultiplicityPending = true;
@@ -191,8 +191,11 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, 
         }};
     }
     if (issue) return result;
+    const layout = missingMultiple && extension ? approvedLayout?.(line.article, extension) : undefined;
+    const layoutMultiple = department === "roll" ? layout?.rollMultiple : layout?.xeroxMultiple;
+    const confirmedMultiple = Number.isSafeInteger(layoutMultiple) && layoutMultiple > 0 ? layoutMultiple : null;
     if (department === "roll") {
-      const rollMultiplicity = singleNumber("rollMultiplicity");
+      const rollMultiplicity = singleNumber("rollMultiplicity") ?? confirmedMultiple;
       if (!rollMultiplicity) {
         if (deferredMultiple) return result;
         return { ...result, rollIssue: "В справочнике Assembly не подтверждена кратность рулонной печати." };
@@ -203,7 +206,7 @@ export function routeAssemblyCatalogLines(lines, entries, name, {stock = false, 
     if (machine.toUpperCase() !== "XEROX") return result;
     const factors = unique(matches, "sheetsPerUnit"), multiplicities = unique(matches, "xeroxMultiplicity");
     const factor = factors.size === 1 ? Number([...factors][0]) : 0;
-    const multiplicity = multiplicities.size === 1 ? Number([...multiplicities][0]) : 0;
+    const multiplicity = confirmedMultiple ?? (multiplicities.size === 1 ? Number([...multiplicities][0]) : 0);
     if (deferredMultiple) return { ...result, xeroxFactor: factor };
     const formats = {xeroxFactor: factor, xeroxMultiplicity: multiplicity};
     const rounding = xeroxPlanRounding(line.quantity, factor, multiplicity, { minimum: 0, maximum: MAX_SUPPLY_QUANTITY });

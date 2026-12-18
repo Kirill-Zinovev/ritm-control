@@ -219,17 +219,25 @@ export async function lookupStandaloneCandidates(bindings, articles) {
   return results;
 }
 
-export async function awaitingLayoutLookup(bindings, lines) {
+export async function layoutRoutingLookup(bindings, lines) {
   if (bindings.RITM_LOCAL_LAYOUTS !== "true" || bindings.RITM_LOCAL_D1_PRODUCTION !== "true") return undefined;
   const pairs = lines.filter(row => row.article && isDesignExtension(row.extension) && row.department);
   const key = row => JSON.stringify(layoutPair(row, true));
   try {
     const states = await lookupApprovedLayouts(bindings, pairs);
     const awaiting = new Set(states.filter(row => !row.approved).map(key));
-    return (article, extension) => awaiting.has(key({ article, extension }));
+    const approved = new Map(states.filter(row => row.approved).map(row => [key(row), row.approved]));
+    return {
+      awaiting: (article, extension) => awaiting.has(key({ article, extension })),
+      approved: (article, extension) => approved.get(key({ article, extension })),
+    };
   } catch {
     throw new CloudError("layouts_unavailable", "Не удалось сверить макеты. Повторите проверку списка.", 503);
   }
+}
+
+export async function awaitingLayoutLookup(bindings, lines) {
+  return (await layoutRoutingLookup(bindings, lines))?.awaiting;
 }
 
 export async function readLayoutEvents(bindings, { limit = 100, kind, excludeKind } = {}) {

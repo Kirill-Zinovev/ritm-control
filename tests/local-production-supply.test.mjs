@@ -33,7 +33,7 @@ const base = {
   priority: "normal",
 };
 
-function setup(t) {
+function setup(t, { expectedCatalogArticles } = {}) {
   const db = new LocalD1();
   t.after(() => db.close());
   db.db.exec(cloudSchemaStatements().join(";\n"));
@@ -55,7 +55,7 @@ function setup(t) {
     assert.equal(init.method, "POST");
     const body = JSON.parse(init.body);
     assert.ok(["OZON", "WB"].includes(body.market));
-    const articles = base.lines.map(line => line.article)
+    const articles = expectedCatalogArticles?.[body.market] ?? base.lines.map(line => line.article)
       .filter(article => body.market === "OZON" || !catalog.some(entry => entry.article === article));
     assert.deepEqual(body, { market: body.market, articles, includePhotos: true, includeProductDetails: true });
     const at = init.headers["x-assembly-v2-at"], nonce = init.headers["x-assembly-v2-nonce"];
@@ -99,6 +99,130 @@ async function saveAndStart(open, input) {
   const { plan } = await body(await open("/api/roll-supplies", input));
   return body(await open("/api/roll-supplies", launchRequest(plan)));
 }
+
+test("Ozon plans publish base articles and use the exact approved layout for missing multiples", async t => {
+  const [exact, wrongExtension] = base.lines.map(line => line.article);
+  const legacy = "TEST03.A0003";
+  const xerox = "TEST04.A0004";
+  const requested = [
+    { article: exact, quantity: 12 },
+    { article: wrongExtension, quantity: 20 },
+    { article: legacy, quantity: 30 },
+    { article: xerox, quantity: 13 },
+  ];
+  const planned = [
+    { article: exact, quantity: 20 },
+    requested[1],
+    requested[2],
+    { article: xerox, quantity: 12 },
+  ];
+  const { db, api, ownerRequest, signed, catalog, outbound } = setup(t, {
+    expectedCatalogArticles: { OZON: requested.map(line => line.article) },
+  });
+  catalog[0].rollMultiplicity = "";
+  catalog[1].printExtension = "CP";
+  catalog.push(
+    { ...catalog[0], article: legacy, name: "Изделие с прежним макетом", rollMultiplicity: "10" },
+    { ...catalog[1], article: xerox, machine: "XEROX", printExtension: "X", sheetsPerUnit: "2", xeroxMultiplicity: "" },
+  );
+  const layout = { DB: db, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  await initializeLocalLayouts(layout, {
+    capturedAt: "2026-12-04T06:24:00Z",
+    rows: [
+      { article: exact, extension: "CBI", rollMultiple: 10 },
+      { article: wrongExtension, extension: "CBI" },
+      { article: legacy, rollMultiple: 10 },
+      { article: xerox, extension: "X", xeroxMultiple: 8 },
+    ],
+  });
+  const open = (path, input) => api(ownerRequest(path, input), layout);
+  const input = {
+    ...base, operationId: randomUUID(), name: "OZON Уфа · макеты",
+    lines: [
+      { ...requested[0], article: `  ${exact}  (oZ)  ` },
+      { ...requested[1], article: `${wrongExtension}(OZ)` },
+      { ...requested[2], article: `${legacy} (oz)` },
+      { ...requested[3], article: `${xerox}(OZ)` },
+    ],
+  };
+  const route = "/api/roll-supplies";
+  const { preview } = await body(await open(route + "/preview", input));
+  assert.deepEqual(preview.lines.map(({ article, quantity }) => ({ article, quantity })), requested);
+  assert.equal(preview.layoutCheck.readyCount, 3);
+  assert.deepEqual(preview.layoutCheck.missing.map(({ article, extension }) => [article, extension]),
+    [[wrongExtension, "CP"]]);
+  const rollPreview = preview.lines.find(row => row.article === exact);
+  const xeroxPreview = preview.lines.find(row => row.article === xerox);
+  assert.equal(rollPreview.rollMultiplicity, 10);
+  assert.equal(xeroxPreview.xeroxMultiplicity, 8);
+  for (const [row, choices] of [[rollPreview, [["down", 10], ["up", 20]]], [xeroxPreview, [["down", 12], ["up", 16]]]]) {
+    assert.deepEqual(row.rounding.choices.map(({ direction, quantity }) => [direction, quantity]), choices);
+  }
+  const write = { ...input, previewId: preview.id };
+  assert.equal((await body(await open(route, write), 409)).error, "production_roll_rounding_required");
+  const { plan } = await body(await open(route, {
+    ...write, rollRounding: [{ article: `${exact} (oZ)`, direction: "up" }],
+    xeroxRounding: [{ article: `${xerox}(OZ)`, direction: "down" }],
+  }));
+  const { plan: detail } = await body(await open(route + "/operations?planId=" + plan.id));
+  assert.deepEqual(detail.input.lines, requested);
+  assert.deepEqual(detail.input.rounding, { roll: [[exact, "up"]], xerox: [[xerox, "down"]] });
+  assert.deepEqual(detail.lines.map(({ article, quantity }) => ({ article, quantity })), planned);
+  assert.deepEqual((await body(await signed("/api/assembly-v2/feed", feedSecret, layout))).supplies, []);
+  const { operation } = await body(await open(route, launchRequest(plan)));
+  assert.equal(operation.status, "verified");
+  assert.ok(outbound.length >= 2);
+  assert.ok(outbound.every(entry => entry.body.market === "OZON"));
+
+  const assemblyFeed = await body(await signed("/api/assembly-v2/feed", feedSecret, layout));
+  const shipment = assemblyFeed.supplies.find(supply => supply.shipmentId === operation.shipmentId);
+  assert.deepEqual(shipment.positions.map(({ sku, quantity }) => ({ article: sku, quantity }))
+    .sort((a, b) => a.article.localeCompare(b.article)), planned);
+  for (const [department, queue] of [
+    ["roll", [[exact, 20, "CBI", false, 10], [legacy, 30, "CBI", false, 10]]],
+    ["box", [[wrongExtension, 20, "CP", true, null], [xerox, 12, "X", false, 8]]],
+  ]) {
+    const prefix = "/api/printing-workspace-feed?department=" + department + "&since=" + importAt;
+    const list = await body(await signed(prefix, feedSecret, layout));
+    const { rows } = await body(await signed(prefix + `&supply=${list.supplies[0].id}&revision=${list.sourceRevision}`,
+      feedSecret, layout));
+    assert.deepEqual(rows.map(row => [row.article, row.plan, row.extension, row.layoutCheckPending === true, row.multiplicity]), queue);
+  }
+  const { rows: tasks } = await layoutPrintingStatuses(layout, new CloudStore(db));
+  assert.deepEqual(tasks.filter(row => row.status === "designer").map(({ article, extension }) => [article, extension]),
+    [[wrongExtension, "CP"]]);
+  const [event, ...extra] = await readLayoutEvents(layout);
+  assert.deepEqual(extra, []);
+  assert.equal(event.source.id, operation.shipmentId);
+  assert.deepEqual(event.articles, [{ article: wrongExtension, extension: "CP" }]);
+});
+
+test("an Ozon plan rejects duplicate base and suffixed articles before querying the catalog", async t => {
+  const { open, outbound } = setup(t);
+  const [line] = base.lines;
+  const rejected = await body(await open("/api/roll-supplies/preview", {
+    ...base, operationId: randomUUID(),
+    lines: [line, { article: `${line.article.toLowerCase()} (oZ)`, quantity: 7 }],
+  }), 400);
+  assert.equal(rejected.error, "duplicate_supply_article");
+  assert.deepEqual(outbound, []);
+});
+
+test("a WB plan leaves a terminal Ozon-like suffix in the exact article", async t => {
+  const article = base.lines[0].article + "(OZ)";
+  const { open, catalog, wbCatalog, signed } = setup(t, { expectedCatalogArticles: { WB: [article] } });
+  wbCatalog.push({ ...catalog[0], article, rollMultiplicity: "1" });
+  const input = {
+    ...base, operationId: randomUUID(), name: "WB Уфа · точный артикул", lines: [{ article, quantity: 12 }],
+  };
+  const { preview } = await body(await open("/api/roll-supplies/preview", input));
+  assert.equal(preview.lines[0].article, article);
+  assert.equal(preview.acceptedRows, 1);
+  const { operation } = await saveAndStart(open, { ...input, previewId: preview.id });
+  assert.equal(operation.status, "verified");
+  const { supplies } = await body(await signed("/api/assembly-v2/feed"));
+  assert.deepEqual(supplies[0].positions.map(({ sku, quantity }) => [sku, quantity]), [[article, 12]]);
+});
 
 test("a manager can cancel only a still-skipped position without changing the saved production plan", async t => {
   const { db, api, open, ownerRequest, outbound, catalog } = setup(t);
@@ -243,9 +367,14 @@ test("supply and stock previews bind a manager's machine to a confirmed missing 
   assert.equal((await body(await previewSupply({ ...base, manualRoutes: [{ ...manual, article: catalog[0].article }] }), 409)).error,
     "production_routing_changed");
 
-  const routedSupply = { ...base, manualRoutes: [manual] };
+  const routedSupply = {
+    ...base,
+    lines: base.lines.map(line => line.article === absent.article ? { ...line, article: `${line.article}(OZ)` } : line),
+    manualRoutes: [{ ...manual, article: ` ${manual.article} (oZ) ` }],
+  };
   const { preview: finalSupply } = await body(await previewSupply(routedSupply));
   const routed = finalSupply.lines[1];
+  assert.equal(routed.article, absent.article);
   assert.deepEqual([routed.machine, routed.department, routed.extension, routed.catalogMissing, routed.layoutCheckPending],
     ["XEROX", "box", "ZA", true, true]);
   assert.equal(routed.sheetsInProduct, null);

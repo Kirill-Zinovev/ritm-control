@@ -6,7 +6,7 @@ import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { importedRetirementTargets, productionShipmentId } from "./importedSupplyRetirement.js";
 import { projectLocalCatalogRoutes } from "./localCatalogRouteProjection.mjs";
 import { resolvePositionTargets } from "./localPositionTargets.js";
-import { awaitingLayoutLookup } from "./layout-workflow-store.js";
+import { layoutRoutingLookup } from "./layout-workflow-store.js";
 import { supplyLineGeometry, supplyPlanArea } from "../../shared/supplyPlanArea.js";
 
 const kind = "local-production-supply";
@@ -62,6 +62,13 @@ function assertCreate(input) {
   }
 }
 
+function normalizeOzonSupplyArticles(rows) {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map(row => typeof row?.article === "string"
+    ? { ...row, article: row.article.replace(/(?:\s*\(OZ\))+\s*$/iu, "") }
+    : row);
+}
+
 class LocalSupplyPlan extends ProductionSupplyService {
   constructor(scope, bindings, fetcher) {
     super(scope, { writers: { roll: true, box: true }, recoverInterrupted: false, now: scope.store.now });
@@ -71,10 +78,17 @@ class LocalSupplyPlan extends ProductionSupplyService {
 
   normalize(input) {
     const { manualRoutes, ...request } = input || {};
+    const ozon = request.action === "create" && typeof request.name === "string" && shipmentMarketplace(request.name) === "OZON";
+    // Validate, preview and save the same production SKU, with the same keys for row decisions.
+    if (ozon) {
+      for (const field of ["lines", "rollRounding", "xeroxRounding"]) {
+        if (Object.hasOwn(request, field)) request[field] = normalizeOzonSupplyArticles(request[field]);
+      }
+    }
     const result = super.normalize(request);
     if (this.bindings.RITM_LOCAL_LAYOUTS !== "true" && manualRoutes !== undefined)
       throw new CloudError("missing_catalog_route_unavailable", "Ручной выбор доступен при подключённом участке «Макеты».", 409);
-    const routes = normalizeMissingCatalogRoutes(manualRoutes, result.payload.lines);
+    const routes = normalizeMissingCatalogRoutes(ozon ? normalizeOzonSupplyArticles(manualRoutes) : manualRoutes, result.payload.lines);
     if (routes.length) result.payload.manualRoutes = routes;
     return result;
   }
@@ -88,8 +102,10 @@ class LocalSupplyPlan extends ProductionSupplyService {
     );
     const manualRoutes = this.bindings.RITM_LOCAL_LAYOUTS === "true" ? payload.manualRoutes || [] : undefined;
     const details = routeAssemblyCatalogLines(payload.lines, entries, payload.name, { stock: true, manualRoutes });
-    const awaitingLayout = await awaitingLayoutLookup(this.bindings, details);
-    return routeAssemblyCatalogLines(payload.lines, entries, payload.name, { awaitingLayout, manualRoutes }).map((line, index) => {
+    const layouts = await layoutRoutingLookup(this.bindings, details);
+    return routeAssemblyCatalogLines(payload.lines, entries, payload.name, {
+      awaitingLayout: layouts?.awaiting, approvedLayout: market === "OZON" ? layouts?.approved : undefined, manualRoutes,
+    }).map((line, index) => {
       const { stockDetails, sheetsPerUnit, photoUrl } = details[index];
       return {
         ...line, ...stockDetails, sheetsInProduct: sheetsPerUnit || null, photoUrl: photoUrl || "",
