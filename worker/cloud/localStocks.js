@@ -36,6 +36,7 @@ const articleKey = value => value.trim().normalize("NFC").toUpperCase().replace(
 const routeCode = value => String(value ?? "").trim().normalize("NFC").toUpperCase();
 const routeMachine = value => routeCode(value).replace(/\s+/gu, " ");
 const reviewKey = (article, shop) => JSON.stringify([article, shop]);
+const reviewedStockKey = (supplyId, rowId) => JSON.stringify([supplyId, rowId]);
 const fingerprint = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const isQty = value => Number.isSafeInteger(value) && value > 0;
 const isFact = value => Number.isFinite(value) && value >= 0;
@@ -386,22 +387,32 @@ function projectStockRoute(state, receipt, now) {
 }
 
 function catalogStockReviews(operations) {
-  const reviews = new Map(), articles = new Set();
+  const reviews = new Map(), exactReviews = new Map(), articles = new Set();
   for (const { kind, value } of operations.values()) {
     const after = value.after;
     if (kind !== routeReviewKind || after?.market !== "OZON" || !validArticle(after.article) ||
         !["1", "2"].includes(after.store) || !Array.isArray(value.choices)) continue;
     const article = articleKey(after.article);
-    reviews.set(reviewKey(article, after.store), value);
+    const key = reviewKey(article, after.store);
+    if (value.reapply) {
+      const selected = exactReviews.get(key) ?? new Map();
+      for (const choice of value.choices) selected.set(reviewedStockKey(choice.sourceSupplyId, choice.sourceRowId), value);
+      exactReviews.set(key, selected);
+    } else {
+      reviews.set(key, value);
+      exactReviews.delete(key);
+    }
     articles.add(article);
   }
-  return { reviews, articles };
+  return { reviews, exactReviews, articles };
 }
 
 function reviewedStockRoute(review, choice, { list, order, position }) {
   return choice?.kind === "stock" && choice.sourceSupplyId === list.id && choice.sourceRowId === position.rowId &&
     choice.from === list.department && choice.fromCode === routeCode(order.extension) &&
     choice.toCode === routeCode(review.after.printExtension) && choice.originalQuantity === order.quantity &&
+    (!review.reapply || (review.before && stockGeometryRouteMatches(order, review.before) &&
+      (choice.quantity !== order.quantity || !stockGeometryRouteMatches(order, review.after)))) &&
     isQty(choice.quantity) && Number.isSafeInteger(choice.sourceRevision) && choice.sourceRevision >= 0;
 }
 
@@ -520,7 +531,7 @@ export async function runLocalStockRoutes(bindings, store, {
         position.plan === order.quantity && position.printed === 0 && position.cut === 0 && !position.taken &&
         validUid(order.rawUid) && validArticle(order.article) && isQty(order.quantity) ? [{ list, order, position }] : [];
     }));
-    const { reviews, articles: reviewedArticles } = catalogStockReviews(scope.operations);
+    const { reviews, exactReviews, articles: reviewedArticles } = catalogStockReviews(scope.operations);
     const articles = [...new Set(candidates.map(({ order }) => articleKey(order.article)))];
     const catalogs = !catalogCard && await readStockCatalog(bindings, articles, fetcher, {
       readCatalog, includeSizeEdits: true,
@@ -534,7 +545,9 @@ export async function runLocalStockRoutes(bindings, store, {
       const article = articleKey(order.article), shop = String(order.shop ?? "").trim();
       const entries = catalogCard ? [catalogCard] : ((order.catalogMarket === "WB" ? catalogs.wb.get(article)
         : catalogs.ozon.get(article) ?? (order.catalogMissing === true ? catalogs.wb.get(article) : null)) ?? []);
-      const pendingReview = catalogCard || order.catalogMarket === "WB" ? null : reviews.get(reviewKey(article, shop));
+      const key = reviewKey(article, shop);
+      const pendingReview = !position || catalogCard || order.catalogMarket === "WB" ? null :
+        exactReviews.get(key)?.get(reviewedStockKey(list.id, position.rowId)) ?? reviews.get(key);
       const choice = pendingReview?.choices.find(item => item.sourceSupplyId === list.id && item.sourceRowId === position.rowId);
       const review = pendingReview && reviewedStockRoute(pendingReview, choice, candidate) ? pendingReview : null;
       const geometry = review ? null : changedStockDimensions(order, entries, stockSizeUpdatesStartedAt, now, Boolean(catalogCard), report);

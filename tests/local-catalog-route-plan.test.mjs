@@ -233,6 +233,31 @@ test("the scheduled review applies only the selected quantity and can update the
   assert.equal(unchanged.state.writes, 0);
 });
 
+test("a same-route reapplication only changes the reviewed quantity of the exact untouched supply row", async () => {
+  const choice = { id: JSON.stringify(["supply", source.printingSupplyId, source.printingPositionId]),
+    kind: "supply", sourceSupplyId: source.printingSupplyId, sourceRowId: source.printingPositionId,
+    sourceRevision: 7, targetSupplyId: source.printingSupplyId, from: "roll", to: "roll",
+    fromCode: "CBI", toCode: "CBI", originalQuantity: 320, quantity: 330 };
+  const reviewed = { ...change, after: before, reapply: true,
+    routeConfirmation: { token: "a".repeat(64), choices: [choice] } };
+  const catalogEntries = [{ ...before, name: "Календарь", sheetsPerUnit: "2", rollMultiplicity: "5", size: "21×30" }];
+  const instance = { ...fixture, change: reviewed, catalogEntries };
+  assert.equal(planLocalCatalogRoute({ ...instance, choice: { ...choice, quantity: 320 } }).reason, "reviewed_position_changed");
+  assert.equal(planLocalCatalogRoute({ ...instance, choice: { ...choice, fromCode: "D" } }).reason, "reviewed_position_changed");
+  assert.equal(planLocalCatalogRoute({ ...instance, choice: { ...choice, quantity: 331 } }).reason, "target_route_unconfirmed");
+  const { store, options, state, operations, neighbour } = tickFixture(instance);
+  state.succeedNative = true;
+  await runLocalCatalogRouteTick({}, store, options);
+  assert.equal((await runLocalCatalogRouteTick({}, store, options)).applied, 1);
+  assert.equal((await runLocalCatalogRouteTick({}, store, options)).applied, 0);
+  const [{ value: { intent } }] = operations.values();
+  assert.equal(intent.target.supplyId, intent.source.supplyId);
+  assert.deepEqual([intent.source.plan, intent.target.row.plan, intent.target.row.extension], [320, 330, "CBI"]);
+  const projected = projectLocalCatalogRoutes([source, neighbour], operations);
+  assert.equal(projected.find(row => row.article === article).quantity, 330);
+  assert.deepEqual(projected.find(row => row.article === neighbour.article), neighbour);
+});
+
 test("the exact replay keeps 80 pieces with roll multiplicity 15 and leaves the regular cursor alone", async () => {
   const oldCard = { ...before, machine: "XEROX" };
   const newCard = { ...before };

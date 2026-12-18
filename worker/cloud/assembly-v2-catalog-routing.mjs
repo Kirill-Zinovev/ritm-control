@@ -44,17 +44,19 @@ function reviewChoices(review) {
 }
 
 function routeChange(change) {
+  const reapply = change?.reapply === true;
   if (!change || typeof change.id !== "string" || !uuid.test(change.id) ||
       typeof change.createdAt !== "string" || !instant.test(change.createdAt) || !Number.isFinite(Date.parse(change.createdAt)) ||
-      !Number.isSafeInteger(change.revision) || change.revision < 1 ||
+      (change.reapply !== undefined && !reapply) ||
+      !Number.isSafeInteger(change.revision) || change.revision < (reapply ? 0 : 1) ||
       !Number.isSafeInteger(change.currentRevision) || change.currentRevision < change.revision) return null;
   const before = catalogRecord(change.before);
   const after = catalogRecord(change.after);
   if (!before || !after) return null;
   const routeConfirmation = change.routeConfirmation === undefined ? undefined : reviewChoices(change.routeConfirmation);
-  if (routeConfirmation === null) return null;
+  if (routeConfirmation === null || (reapply && !routeConfirmation?.choices.length)) return null;
   const { id, createdAt, revision, currentRevision } = change;
-  return { id, createdAt, revision, currentRevision, before, after, ...(routeConfirmation && { routeConfirmation }) };
+  return { id, createdAt, revision, currentRevision, before, after, ...(reapply && { reapply }), ...(routeConfirmation && { routeConfirmation }) };
 }
 
 function routingPage(payload, cursor) {

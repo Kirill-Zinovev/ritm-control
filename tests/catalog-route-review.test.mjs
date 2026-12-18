@@ -25,10 +25,11 @@ const input = {
   after: { machine: "XEROX", printExtension: "X", sheetsPerUnit: "2", xeroxMultiplicity: "4" },
 };
 
-function fixture({ orders = [supply], lists = [stockList], printWork = false, missingAssembly = false, stockProgress = 0 } = {}) {
+function fixture({ orders = [supply], lists = [stockList], printWork = false, missingAssembly = false, stockProgress = 0,
+  printingRoute = { machine: "2-GO", extension: "CBI" }, samples = [shipment] } = {}) {
   const calls = [];
   const options = {
-    readSupplies: async () => ({ value: { supplies: orders }, localSupplies: [shipment] }),
+    readSupplies: async () => ({ value: { supplies: orders }, localSupplies: samples }),
     readStocks: async (_store, department) => ({ lists: lists.filter(list => list.department === department) }),
     readFacts: async () => new Map([[JSON.stringify([stockId, stock.rawUid]), {
       department: "roll", rowId: "print-stock-one", article: stock.article, plan: 105, printed: stockProgress, cut: 0, taken: 0,
@@ -37,7 +38,7 @@ function fixture({ orders = [supply], lists = [stockList], printWork = false, mi
       calls.push(source);
       return {
         article: source.kind ? stock.article : sku, plan: source.kind ? 105 : orders[0].quantity,
-        expectedRevision: 7, hasWork: printWork, machine: "2-GO", extension: "CBI",
+        expectedRevision: 7, hasWork: printWork, ...printingRoute,
         ...(source.kind && { kind: "stock", rawUid: stock.rawUid, destination: stockList.destination, listName: stockList.name }),
       };
     },
@@ -77,6 +78,28 @@ test("same-department changes show the current plan when already compatible", as
   const { rows: [row] } = await preview({ ...input, after: { machine: "УФ", printExtension: "D", rollMultiplicity: "15" } });
   assert.deepEqual([row.from, row.to, row.fromCode, row.toCode, row.targetSupplyId, row.step, row.lower, row.upper],
     ["roll", "roll", "CBI", "D", rollDoc + ":31", 15, undefined, undefined]);
+});
+
+test("reapplying a saved route verifies the actual legacy route and exposes a quantity-only option", async () => {
+  const saved = { machine: "2-GO", printExtension: "CBI", rollMultiplicity: "6" };
+  const reapply = { ...input, before: saved, after: saved, reapply: true };
+  const old = { ...supply, sourceId: "box-printing", spreadsheetId: boxDoc, sheetId: 32, uid: "32::original-key",
+    quantity: 10, machine: "XEROX", extension: "X" };
+  const { preview } = fixture({ orders: [old], printingRoute: { machine: "XEROX", extension: "X" } });
+  assert.deepEqual((await preview({ ...reapply, reapply: undefined })).rows, []);
+  const { rows } = await preview(reapply);
+  assert.deepEqual(rows.map(({ kind, fromMachine, fromCode, toCode, step, lower, upper, sourceRevision, blocked }) =>
+    [kind, fromMachine, fromCode, toCode, step, lower, upper, sourceRevision, blocked]), [
+    ["supply", "XEROX", "X", "CBI", 6, 6, 12, 7, undefined],
+    ["stock", "2-GO", "CBI", "CBI", undefined, undefined, undefined, undefined, "source_route_changed"],
+  ]);
+  const unchanged = await fixture().preview(reapply);
+  assert.deepEqual(unchanged.rows.map(({ fromMachine, fromCode, toCode, sourceRevision }) =>
+    [fromMachine, fromCode, toCode, sourceRevision]), [["2-GO", "CBI", "CBI", 7], ["2-GO", "CBI", "CBI", 7]]);
+  const unconfirmed = await fixture({ orders: [old], lists: [] }).preview(reapply);
+  assert.equal(unconfirmed.rows[0].blocked, "source_route_changed");
+  const noTarget = await fixture({ orders: [old], lists: [], samples: [{ ...shipment, parts: [shipment.parts[1]] }] }).preview(reapply);
+  assert.equal(noTarget.rows[0].blocked, "target_list_unconfirmed");
 });
 
 test("blocks started, unconfirmed and duplicate rows without exposing rounding actions", async () => {

@@ -28,10 +28,10 @@ const matchesRoute = (machine, extension, route) => machineKey(machine) === mach
 const unavailable = () => new CloudError("catalog_route_review_unavailable", "Не удалось сверить поставки и запасы в Печати.", 503);
 
 function routeInput(input) {
-  const { sku, market, store, before, after } = input ?? {};
+  const { sku, market, store, before, after, reapply = false } = input ?? {};
   if (!["OZON", "WB"].includes(market) || !/^[12]$/u.test(text(store)) || !articleKey(sku, market) ||
       typeof sku !== "string" || sku.length > 160 || /[\u0000-\u001f\u007f]/u.test(sku) ||
-      !before || !after || ![before.machine, after.machine, before.printExtension, after.printExtension]
+      typeof reapply !== "boolean" || !before || !after || ![before.machine, after.machine, before.printExtension, after.printExtension]
         .every(value => typeof value === "string" && value.length <= 160)) {
     throw new CloudError("catalog_route_review_invalid", "Не подтверждены артикул, магазин или маршрут печати.", 400);
   }
@@ -41,7 +41,18 @@ function routeInput(input) {
       xeroxExtensionIssue(to, after.machine, extension)) {
     throw new CloudError("catalog_route_review_invalid", "Проверьте новый станок и расширение печати.", 400);
   }
-  return { sku, market, store: text(store), before, after, to };
+  return { sku, market, store: text(store), before, after, to, reapply };
+}
+
+function existingRoute(order, { before, reapply }) {
+  return reapply ? { machine: text(order.machine), printExtension: key(order.extension) } : before;
+}
+
+function validSourceRoute(order, from, context) {
+  const expected = existingRoute(order, context);
+  return from === machineDepartment(expected.machine) && matchesRoute(order.machine, order.extension, expected) &&
+    (!context.reapply || ((from !== "roll" || Boolean(text(expected.printExtension))) &&
+      !xeroxExtensionIssue(from, expected.machine, expected.printExtension)));
 }
 
 function expectedStore(order, shipment) {
@@ -114,7 +125,8 @@ async function probePrinting(bindings, source) {
   return value.source;
 }
 
-function supplyCandidates({ value, localSupplies }, { sku, market, store, before, after, to }) {
+function supplyCandidates({ value, localSupplies }, context) {
+  const { sku, market, store, after, to, reapply } = context;
   const shipments = new Map(localSupplies.map(shipment => [shipment.id, shipment]));
   const orders = value.supplies.filter(order => !order.archived && order.productionTabComplete !== true &&
     departments.includes(departmentOf(order)) && articleKey(order.article, market) === articleKey(sku, market));
@@ -124,7 +136,7 @@ function supplyCandidates({ value, localSupplies }, { sku, market, store, before
     const from = departmentOf(order);
     const orderStore = expectedStore(order, shipment);
     if (shipmentMarketplace(name) !== market || (orderStore && orderStore !== store) ||
-        (from === to && matchesRoute(order.machine, order.extension, after))) return [];
+        (!reapply && from === to && matchesRoute(order.machine, order.extension, after))) return [];
     const source = catalogRouteSource(order, shipment);
     const sourceSupplyId = source?.supplyId ?? order.printingSupplyId ?? `${order.spreadsheetId}:${order.sheetId}`;
     const sourceRowId = source?.rowId ?? order.printingPositionId ?? `${order.sheetId}::${order.rawUid}:${order.row}`;
@@ -133,19 +145,21 @@ function supplyCandidates({ value, localSupplies }, { sku, market, store, before
     const conflicting = source && orders.filter(candidate => candidate.assemblyShipmentId === shipment.id &&
       [from, to].includes(departmentOf(candidate))).length > 1;
     const blocked = !orderStore ? "catalog_identity_unconfirmed" : !source ? "source_position_unconfirmed"
-      : from !== machineDepartment(before.machine) || !matchesRoute(order.machine, order.extension, before) ? "source_route_changed"
+      : !validSourceRoute(order, from, context) ? "source_route_changed"
       : conflicting ? "target_position_conflict" : !targetSupplyId ? "target_list_unconfirmed" : undefined;
     return [{ row, order, source, shipment, blocked }];
   });
 }
 
-function stockCandidates(lists, { sku, market, store, before, after, to }) {
+function stockCandidates(lists, context) {
+  const { sku, market, store, after, to, reapply } = context;
   if (market !== "OZON") return [];
   return lists.flatMap(list => list.orders.flatMap(order => {
     const from = list.department;
     const orderStore = text(order.shop);
     if (articleKey(order.article, market) !== articleKey(sku, market) || (orderStore && orderStore !== store) ||
-        (from === to && matchesRoute(order.machine, order.extension, after))) return [];
+        (reapply && order.catalogMarket === "WB") ||
+        (!reapply && from === to && matchesRoute(order.machine, order.extension, after))) return [];
     const target = stockTarget(list, lists, to);
     const row = reviewRow("stock", { name: list.name, from, to, sourceSupplyId: list.id,
       sourceRowId: order.rawUid, targetSupplyId: target?.id, order, after });
@@ -155,7 +169,7 @@ function stockCandidates(lists, { sku, market, store, before, after, to }) {
         (other.rawUid === order.rawUid || articleKey(other.article, market) === articleKey(order.article, market))));
     const blocked = !orderStore ? "catalog_identity_unconfirmed" : order.closedAt ? "printing_started"
       : list.baselineConfirmed === false ? "source_position_unconfirmed"
-      : from !== machineDepartment(before.machine) || !matchesRoute(order.machine, order.extension, before) ? "source_route_changed" : !target ? "target_list_unconfirmed"
+      : !validSourceRoute(order, from, context) ? "source_route_changed" : !target ? "target_list_unconfirmed"
       : conflict ? "target_position_conflict" : undefined;
     return [{ row, order, list, blocked }];
   }));
@@ -164,7 +178,7 @@ function stockCandidates(lists, { sku, market, store, before, after, to }) {
 function reviewRow(kind, { name, from, to, sourceSupplyId, sourceRowId, targetSupplyId, order, after }) {
   return {
     id: JSON.stringify([kind, sourceSupplyId, sourceRowId]), kind, name, from, to,
-    fromCode: key(order.extension), toCode: key(after.printExtension), quantity: order.quantity,
+    fromMachine: text(order.machine), fromCode: key(order.extension), toCode: key(after.printExtension), quantity: order.quantity,
     sourceSupplyId, sourceRowId, ...(targetSupplyId && { targetSupplyId }),
     ...(kind === "stock" && { sourceRawUid: order.rawUid }),
   };
@@ -194,7 +208,7 @@ async function verifyCandidate(candidate, context, { bindings, facts, readProof,
   if (!fact || sourceProof || key(fact.article) !== key(order.article) || fact.plan !== row.quantity ||
       !revision(fact.expectedRevision)) return { ...row, blocked: "printing_unconfirmed" };
   if (fact.hasWork !== false) return { ...row, blocked: "printing_started" };
-  if (!matchesRoute(fact.machine, fact.extension, context.before)) return { ...row, blocked: "source_route_changed" };
+  if (!matchesRoute(fact.machine, fact.extension, existingRoute(order, context))) return { ...row, blocked: "source_route_changed" };
   const assemblyFact = assembly?.value;
   if (shipment && (assemblyFact?.supplyId !== shipment.id || assemblyFact.positionId !== source.assemblyPositionId ||
       articleKey(assemblyFact.sku, context.market) !== articleKey(order.article, context.market) ||
@@ -214,7 +228,8 @@ export async function previewCatalogRoute(bindings, store, input, {
   readProof = readAssemblyCatalogRouteProof, sendPrinting = probePrinting, fetcher = fetch,
 } = {}) {
   const context = routeInput(input);
-  if (matchesRoute(context.before.machine, context.before.printExtension, context.after)) return { status: "ready", rows: [] };
+  if (!context.reapply && matchesRoute(context.before.machine, context.before.printExtension, context.after))
+    return { status: "ready", rows: [] };
   const [supplies, ...stockParts] = await Promise.all([
     readSupplies(bindings, store),
     ...(context.market === "OZON" ? departments.map(department =>

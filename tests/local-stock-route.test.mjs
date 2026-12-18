@@ -129,9 +129,9 @@ async function setup(t, overrides = {}) {
     return runLocalStockRoutes(env, store, { ...options, reviewOnly: overrides.geometry === true || overrides.manual === true });
   };
   const boxId = `ritm-stock-${batchId}:2`;
-  const saveReview = async ({ choice, after } = {}) => store.withScope(async scope => {
+  const saveReview = async ({ choice, after, id = "review", before } = {}) => store.withScope(async scope => {
     scope.putOperation("local-catalog-stock-review", {
-      id: "review", after: { id: "review", article, market: "OZON", store: "1",
+      id, ...(before && { reapply: true, before }), after: { id: "review", article, market: "OZON", store: "1",
         machine: "XEROX", printExtension: "X", ...after },
       choices: choice === false ? [] : [{
         id: JSON.stringify(["stock", source.id, rowId]), kind: "stock", sourceSupplyId: source.id, sourceRowId: rowId,
@@ -207,6 +207,21 @@ test("reviewed code change updates one stock line in place and preserves its Pri
   assert.deepEqual([order.rawUid, order.quantity, order.machine, order.extension, order.multiplicity], [rawUid, 25, "2-GO", "D", 5]);
   assert.deepEqual(archivedUids, []);
   assert.equal(await readBatch("box"), undefined);
+});
+
+test("an explicit quantity-only stock review is scoped to the saved stock row", async t => {
+  const { tick, readBatch, saveReview, state, source, rawUid } = await setup(t, {
+    catalog: sourceCatalog, reviewedQuantity: 30, actualRowId: "imported-print-row",
+  });
+  const before = { machine: "2-GO", printExtension: "CBI" };
+  const choice = { to: "roll", toCode: "CBI", targetSupplyId: source.id };
+  await saveReview({ id: "exact-choice", before, after: before, choice });
+  await saveReview({ id: "another-row", before, after: before, choice: { ...choice, sourceRowId: "other-row" } });
+  await tick();
+  await tick();
+  assert.equal(state.writes, 1);
+  const { orders: [order] } = await readBatch("roll");
+  assert.deepEqual([order.rawUid, order.quantity, order.machine, order.extension], [rawUid, 30, "2-GO", "CBI"]);
 });
 
 for (const [label, choices, overrides] of [

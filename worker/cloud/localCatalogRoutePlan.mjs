@@ -131,6 +131,10 @@ export function planLocalCatalogRoute({ change, order, shipment, orders, catalog
   if (!confirmedAssembly(assemblyFact, source, shipment, market, store, allowReady)) return blocked("assembly_unconfirmed_or_started");
   if (choice && (choice.sourceRevision !== printingFact.expectedRevision || choice.originalQuantity !== source.plan ||
       choice.from !== source.department || !number(choice.quantity))) return blocked("reviewed_position_changed");
+  if (change.reapply && (!choice || choice.fromCode !== normalized(before.printExtension) ||
+      choice.toCode !== normalized(after.printExtension) ||
+      (choice.quantity === source.plan && machineKey(before.machine) === machineKey(after.machine) && choice.fromCode === choice.toCode)))
+    return blocked("reviewed_position_changed");
 
   const target = targetFields({ order, source, after, shipment, catalogEntries, preservePlan: preservePlan && !choice,
     quantity: choice?.quantity ?? source.plan });

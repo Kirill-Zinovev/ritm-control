@@ -263,6 +263,29 @@ test("the signed local Printing feed relays only routing audit metadata to the A
   assert.deepEqual(await body(result), expected);
 });
 
+test("the signed routing feed accepts revision zero only for an explicit reapplication with reviewed rows", async () => {
+  const route = { id: '["OZON","1","PT0001.A8480"]', market: "OZON", store: "1",
+    article: "PT0001.A8480", machine: "2-GO", printExtension: "CBI" };
+  const supply = "RITM_LOCAL_D1_ROLL_PRINTING:31";
+  const row = "31::original-key:5";
+  const change = { id: randomUUID(), createdAt, revision: 0, currentRevision: 0, before: route, after: route, reapply: true,
+    routeConfirmation: { token: "a".repeat(64), choices: [{
+      id: JSON.stringify(["supply", supply, row]), kind: "supply", sourceSupplyId: supply, sourceRowId: row,
+      sourceRevision: 7, targetSupplyId: supply, from: "roll", to: "roll", fromCode: "CBI", toCode: "CBI",
+      originalQuantity: 320, quantity: 330,
+    }] } };
+  const call = (entry) => cloudApi(signed(routingEndpoint), routingEnv, null, {
+    fetcher: async () => Response.json({ ok: true, changes: [entry], nextCursor: "v1.next", hasMore: false }),
+  });
+  assert.deepEqual((await body(await call(change))).changes, [change]);
+  for (const bad of [
+    { ...change, reapply: undefined }, { ...change, reapply: false }, { ...change, routeConfirmation: undefined },
+    { ...change, routeConfirmation: { ...change.routeConfirmation, choices: [] } },
+  ]) {
+    assert.equal((await call(bad)).status, 503);
+  }
+});
+
 test("routing reads require office authentication and a local-only cursor query", async () => {
   const api = (request, env = routingEnv) => cloudApi(request, env, null, { fetcher: neverFetch });
   assert.equal((await api(new Request(origin + routingEndpoint))).status, 403);

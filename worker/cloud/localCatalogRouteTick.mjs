@@ -216,7 +216,7 @@ async function runSupplyCatalogRoutes(bindings, store, {
     const page = await readPage(bindings, cursor, fetcher);
     const recent = page.changes.filter(change => Date.parse(change.createdAt) >= started &&
       (!replay || change.id === replay.auditId));
-    if (!replay && !dryRun) await followLayoutCatalogChanges(bindings, recent, fetcher, readCatalog);
+    if (!replay && !dryRun) await followLayoutCatalogChanges(bindings, recent.filter(change => !change.reapply), fetcher, readCatalog);
     const changes = recent.filter(change => change.routeConfirmation || departmentChanged(change));
     if (!changes.length) {
       for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
@@ -224,9 +224,11 @@ async function runSupplyCatalogRoutes(bindings, store, {
       if (page.nextCursor && page.nextCursor !== cursor) scope.meta(cursorKey, page.nextCursor);
       return { ok: true, applied, blocked, pending: page.hasMore };
     }
-    const stockReviews = replay ? [] : changes.filter(change => change.routeConfirmation && change.after.market === "OZON");
+    const stockReviews = replay ? [] : changes.filter(change => change.routeConfirmation && change.after.market === "OZON" &&
+      (!change.reapply || change.routeConfirmation.choices.some(choice => choice.kind === "stock")));
     for (const change of stockReviews) {
-      scope.putOperation("local-catalog-stock-review", { id: change.after.id, after: change.after, changeId: change.id,
+      scope.putOperation("local-catalog-stock-review", { id: change.reapply ? change.id : change.after.id, after: change.after, changeId: change.id,
+        ...(change.reapply && { reapply: true, before: change.before }),
         choices: change.routeConfirmation.choices.filter(choice => choice.kind === "stock") });
     }
     if (stockReviews.length) await scope.checkpoint();
