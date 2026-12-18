@@ -1,4 +1,4 @@
-import type { CatalogListItem } from "./catalog";
+import { catalogKey, type CatalogListItem } from "./catalog";
 import type { WarehouseCarton, WarehouseReceipt } from "./warehouse";
 
 export const returnEmployees = ["Даша", "Карина"] as const;
@@ -7,6 +7,8 @@ export function isReturnEmployee(name: unknown): name is ReturnEmployee {
 }
 export const maxReturnQty = 999;
 export const maxReturnBoxNameLength = 64;
+export const maxReturnBatchArticles = 50;
+export const maxReturnBatchQueryLength = 4096;
 
 export function returnBoxLabel(number: string | number, name?: string | null) {
   const label = "ВОЗ" + number;
@@ -42,6 +44,10 @@ export interface ReturnSearchPage {
   total: number;
   items: ReturnSearchCard[];
   exact?: true;
+}
+export interface ReturnBatchSearch {
+  items: ReturnSearchCard[];
+  results: { query: string; total: number; itemIds: string[] }[];
 }
 
 export type ReturnBox = Omit<WarehouseCarton, "items"> & {
@@ -94,6 +100,15 @@ export function sheetCount(card: ReturnCard | null): number {
   return Number.isSafeInteger(count) && count > 0 && count <= 500 ? count : 0;
 }
 export const moscowDay = (now = Date.now()) => new Date(now + 3 * 3600000).toISOString().slice(0, 10);
+export function returnBatchQueries(raw: string, allowSingle = false): string[] {
+  const tokens = catalogKey(raw).replace(/\s*\(\s*OZ\s*\)/gu, "(OZ)").split(/\s+/u);
+  if ((!allowSingle && tokens.length < 2) || tokens.some((token) => {
+    const sku = token.replace(/\(OZ\)$/u, "");
+    return token.length > 150 || !/^[\p{L}\d](?:[\p{L}\d._-]*[\p{L}\d])?$/u.test(sku) ||
+      !/\p{L}/u.test(sku) || !/\d/u.test(sku);
+  })) return [];
+  return [...new Set(tokens)];
+}
 export function returnQuery(value: string) {
   const code = value.trim().toUpperCase();
   // Printed sheets may include a sheet index and the packaging after the article.

@@ -1,4 +1,5 @@
 import { labelArticle, labelMime } from "../shared/labels";
+import { maxReturnBatchArticles, maxReturnBatchQueryLength, returnBatchQueries } from "../shared/returns";
 import { json, type Database } from "./api";
 import type { SqlStore, Statement } from "./database";
 import {
@@ -14,6 +15,7 @@ import {
   importManifest,
   requireCatalog as check,
   searchReturnCatalog,
+  searchReturnCatalogBatch,
   selectableCatalog,
 } from "./catalog-store";
 import {
@@ -163,6 +165,24 @@ function validPhoto(p: CatalogPhoto) {
     "Неверная запись фотографии.",
   );
 }
+export async function returnBatchCatalogApi(store: SqlStore, url: URL): Promise<Response> {
+  const [raw, ...repeated] = url.searchParams.getAll("codes");
+  if (url.searchParams.get("view") !== "returns" || url.searchParams.has("q") || repeated.length || !raw)
+    return json({ error: "Укажите артикулы для поиска в возвратах." }, 400);
+  if (raw.length > maxReturnBatchQueryLength)
+    return json({ error: "Слишком длинный список артикулов." }, 400);
+  const queries = returnBatchQueries(raw, true);
+  if (!queries.length)
+    return json({ error: "Проверьте артикулы. Разделяйте их пробелом или новой строкой." }, 400);
+  if (queries.length > maxReturnBatchArticles)
+    return json({ error: `За один раз можно найти до ${maxReturnBatchArticles} артикулов.` }, 400);
+  try {
+    return json(await searchReturnCatalogBatch(store, queries));
+  } catch {
+    return json({ error: "Не удалось загрузить список артикулов. Повторите поиск." }, 503);
+  }
+}
+
 export async function catalogApi(
   request: Request,
   store: SqlStore,
@@ -283,6 +303,7 @@ export async function catalogApi(
       return json({items:rows.map(r=>({before:JSON.parse(r.before),after:JSON.parse(r.after),createdAt:r.createdAt}))});
     }
     if (request.method === "GET" && url.pathname === "/api/catalog") {
+      if (url.searchParams.has("codes")) return returnBatchCatalogApi(store, url);
       if (url.searchParams.get("view") === "returns")
         return json(await searchReturnCatalog(store, url.searchParams.get("q") ?? ""));
       const page = await catalogList(store, url);

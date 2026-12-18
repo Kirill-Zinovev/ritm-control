@@ -23,15 +23,19 @@ import { labelBatchLimit, labelCopyLimit } from "../../shared/labels";
 import { missingLabelFields } from "../../shared/product-label-fields";
 import {
   moscowDay,
+  maxReturnBatchArticles,
+  maxReturnBatchQueryLength,
   maxReturnBoxNameLength,
   maxReturnQty,
   outcomes,
   returnCard,
   returnBoxLabel,
+  returnBatchQueries,
   returnEmployees,
   returnQuery,
   sheetCount,
   type Outcome,
+  type ReturnBatchSearch,
   type ReturnBox,
   type ReturnCommand,
   type ReturnEmployee,
@@ -44,11 +48,13 @@ import { generateProductLabel } from "../generate-product-label";
 import { ProductPhoto } from "../ProductPhoto";
 import { Button, Dialog, Field } from "../ui";
 import { ReturnLabelQueue, type QueuedReturnLabel } from "./ReturnLabelQueue";
+import { ReturnSearchResults, type ReturnSearchResultRow } from "./ReturnSearchResults";
 import { Boxes, BoxContents, Productivity } from "./ReturnWarehouse";
 import { useReturns } from "./useReturns";
 import "./returns.css";
 
 type Card = WithCatalogThumbnail<ReturnSearchCard>;
+type BatchResult = { key: string; rows: ReturnSearchResultRow[]; error?: string };
 type ReceiptAction = Outcome | "close";
 type ReceiptCommand = ReturnCommand & { action: ReceiptAction };
 type ReturnBoxItem = ReturnBox["items"][number];
@@ -67,6 +73,13 @@ function Photo({ card }: { card: Card }) {
       thumbnailUrl={card.thumbnailUrl || undefined}
     />
   );
+}
+
+function batchCard(card: Card, previous?: Card | null): Card {
+  const barcodes = new Set(card.wbExport?.barcodes.filter(Boolean));
+  if (barcodes.size <= 1) return card;
+  const selected = previous?.id === card.id && previous.importId === card.importId && barcodes.has(previous.barcode);
+  return { ...card, barcode: selected ? previous.barcode : "" };
 }
 
 async function printBarcode(card: Card, qty: number) {
@@ -157,6 +170,8 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Card[]>([]);
+  const [batchResult, setBatchResult] = useState<BatchResult>();
+  const [batchRetry, setBatchRetry] = useState(0);
   const [searching, setSearching] = useState(false);
   const [card, setCard] = useState<Card>();
   const [checked, setChecked] = useState<number[]>([]);
@@ -183,11 +198,17 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   const [retry, setRetry] = useState<ReturnCommand>();
   const count = sheetCount(card || null);
   const missing = card ? missingLabelFields(card, true) : [];
-  const code = returnQuery(query);
+  const batchQueries = returnBatchQueries(query);
+  const batchKey = batchQueries.join(" ");
+  const batchMode = Boolean(batchKey);
+  const batchOversize = batchQueries.length > maxReturnBatchArticles;
+  const activeBatch = batchResult?.key === batchKey ? batchResult : undefined;
+  const code = batchMode && card ? card.sku : returnQuery(query);
   function reset(value: string) {
     setQuery(value);
     setMatches([]);
-    setSearching(returnQuery(value).length >= 2);
+    setSearching(!returnBatchQueries(value).length && returnQuery(value).length >= 2);
+    if (!value.trim()) setBatchResult(undefined);
     setCard(undefined);
     setQuantity("1");
     setChecked([]);
@@ -195,31 +216,97 @@ function Intake({ employee, tab, onTab, canCorrect }: {
     setWarning("");
     setMessage("");
   }
-  function addToLabelQueue(item: Card, copies: number) {
+  function updateBatchRow(code: string, update: (row: ReturnSearchResultRow) => ReturnSearchResultRow) {
+    setBatchResult((previous) => previous?.key === batchKey
+      ? { ...previous, rows: previous.rows.map((row) => row.code === code ? update(row) : row) }
+      : previous);
+  }
+  function returnToBatch() {
+    setCard(undefined);
+    setQuantity("1");
+    setChecked([]);
+    setLabelled(false);
+    setZoom(false);
+  }
+  function openBatchCard(item: Card, qty: number) {
+    setMessage("");
+    setWarning("");
+    setChecked([]);
+    setLabelled(false);
+    setQuantity(String(qty));
+    setCard(item);
+  }
+  function enqueueLabels(items: { card: Card; qty: number }[]) {
     setWarning("");
     setMessage("");
-    const { market, store, sku, barcode, name, packaging } = item;
-    const id = JSON.stringify([market, store, sku, barcode.trim()]);
-    const previous = labelQueue.find((row) => row.id === id);
-    const total = copies + labelQueue.reduce((sum, row) => sum + row.copies, 0);
-    if ((!previous && labelQueue.length >= labelBatchLimit) || total > labelCopyLimit) {
+    const queue = new Map(labelQueue.map((entry) => [entry.id, entry]));
+    for (const { card: item, qty: copies } of items) {
+      const { market, store, sku, barcode, name, packaging } = item;
+      if (!Number.isSafeInteger(copies) || copies < 1 || copies > maxReturnQty || missingLabelFields(item, true).length) {
+        setWarning(`${sku} · проверьте количество и данные для этикетки.`);
+        return false;
+      }
+      const id = JSON.stringify([market, store, sku, barcode.trim()]);
+      const nextCopies = (queue.get(id)?.copies ?? 0) + copies;
+      if (nextCopies > maxReturnQty) {
+        setWarning(`Для одного товара в списке можно подготовить до ${maxReturnQty} этикеток.`);
+        return false;
+      }
+      queue.set(id, { id, product: { market, store, sku, barcode, name, packaging }, copies: nextCopies, selected: true });
+    }
+    const next = [...queue.values()];
+    if (next.length > labelBatchLimit || next.reduce((sum, entry) => sum + entry.copies, 0) > labelCopyLimit) {
       setWarning(`В один список можно добавить до ${labelBatchLimit} позиций и ${labelCopyLimit} этикеток.`);
-      return;
+      return false;
     }
-    if (previous && previous.copies + copies > maxReturnQty) {
-      setWarning(`Для одного товара в списке можно подготовить до ${maxReturnQty} этикеток.`);
-      return;
-    }
-    const row: QueuedReturnLabel = {
-      id, product: { market, store, sku, barcode, name, packaging }, copies: (previous?.copies ?? 0) + copies, selected: true,
-    };
-    setLabelQueue((current) => previous ? current.map((entry) => entry.id === id ? row : entry) : [...current, row]);
-    setMessage(`${sku} · добавлено в список этикеток ${copies} шт.`);
+    setLabelQueue(next);
+    const copies = items.reduce((sum, item) => sum + item.qty, 0);
+    setMessage(`Добавлено в список этикеток ${copies} шт.`);
+    return true;
+  }
+  function addToLabelQueue(item: Card, copies: number) {
+    if (!enqueueLabels([{ card: item, qty: copies }])) return;
     field.current?.focus();
     field.current?.select();
   }
+
   useEffect(() => {
-    if (code.length < 2 || card) return;
+    if (!batchKey || batchOversize) return;
+    const request = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ view: "returns", codes: batchKey });
+        const data = await catalogRequest<ReturnBatchSearch>(`/api/catalog?${params}`, undefined, request.signal);
+        if (request.signal.aborted) return;
+        const cards = new Map(data.items.map((item) => [item.id, item]));
+        setBatchResult((previous) => {
+          const priorRows = new Map(previous?.rows.map((entry) => [entry.code, entry]));
+          const rows = data.results.map(({ query: code, total, itemIds }) => {
+            const matches = itemIds.flatMap((id) => {
+              const item = cards.get(id);
+              return item ? [item] : [];
+            });
+            const old = priorRows.get(code);
+            const card = matches.find((item) => item.id === old?.card?.id && item.importId === old.card.importId) ??
+              (total === 1 ? matches[0] : undefined);
+            return { code, matches, card: card ? batchCard(card, old?.card) : null, quantity: old?.quantity, selected: old?.selected };
+          });
+          return { key: batchKey, rows };
+        });
+      } catch (failure) {
+        if (!request.signal.aborted) {
+          setBatchResult({ key: batchKey, rows: [], error: failure instanceof Error ? failure.message : "Не удалось открыть справочник." });
+        }
+      }
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
+  }, [batchKey, batchOversize, batchRetry]);
+
+  useEffect(() => {
+    if (batchMode || code.length < 2 || card) return;
     const request = new AbortController();
     const timer = setTimeout(async () => {
       try {
@@ -255,7 +342,7 @@ function Intake({ employee, tab, onTab, canCorrect }: {
       clearTimeout(timer);
       request.abort();
     };
-  }, [code, card, query]);
+  }, [code, card, query, batchMode]);
   function command(action: ReceiptAction): ReceiptCommand {
     return {
       requestId: crypto.randomUUID(),
@@ -309,7 +396,8 @@ function Intake({ employee, tab, onTab, canCorrect }: {
         const label = box?.id === String(input.carton) ? box.label : returnBoxLabel(input.carton!);
         setMessage("Короб «" + label + "» закрыт и доступен на складе.");
       } else {
-        reset("");
+        if (batchMode) returnToBatch();
+        else reset("");
         if (input.action === "accept") setNewBoxName("");
         setMessage((input.card?.sku || input.code) + " · " + outcomes[input.action] + " · " + input.qty + " шт.");
       }
@@ -461,12 +549,25 @@ function Intake({ employee, tab, onTab, canCorrect }: {
               autoFocus
               ref={field}
               disabled={locked}
-              maxLength={150}
+              maxLength={maxReturnBatchQueryLength}
               aria-label="Артикул, код WB или штрихкод"
               placeholder="Артикул, код WB или штрихкод"
               autoComplete="off"
               value={query}
               onChange={(e) => reset(e.target.value)}
+              onPaste={(event) => {
+                const text = event.clipboardData.getData("text");
+                if (!/[\r\n\t]/.test(text)) return;
+                event.preventDefault();
+                const { value, selectionStart, selectionEnd } = event.currentTarget;
+                const next = value.slice(0, selectionStart ?? value.length) + text.trim().replace(/\s+/gu, " ") +
+                  value.slice(selectionEnd ?? value.length);
+                if (next.length > maxReturnBatchQueryLength) {
+                  setWarning(`Вставьте до ${maxReturnBatchArticles} артикулов за раз.`);
+                  return;
+                }
+                reset(next);
+              }}
             />
             {query && (
               <button
@@ -490,6 +591,38 @@ function Intake({ employee, tab, onTab, canCorrect }: {
               <ScanBarcode />
             </button>
           </div>
+          {!card && <p className="rv-search-hint">Можно ввести несколько артикулов через пробел или вставить столбец из Excel.</p>}
+          {batchMode && !card ? (
+            batchOversize ? <p role="alert">Укажите до {maxReturnBatchArticles} артикулов за раз.</p> :
+            !activeBatch ? <p role="status">Ищем артикулы в справочнике…</p> :
+            activeBatch.error ? <div className="rv-message" role="alert">
+              {activeBatch.error}
+              <Button disabled={locked} onClick={() => { setBatchResult(undefined); setBatchRetry((value) => value + 1); }}>
+                Повторить поиск
+              </Button>
+            </div> : <ReturnSearchResults
+              rows={activeBatch.rows}
+              disabled={locked}
+              onChoose={(code, chosen) => updateBatchRow(code, (row) => ({
+                ...row,
+                card: batchCard(chosen, row.card?.id === chosen.id ? chosen : undefined),
+              }))}
+              onQuantity={(code, quantity) => updateBatchRow(code, (row) => ({ ...row, quantity }))}
+              onSelect={(code, selected) => updateBatchRow(code, (row) => ({ ...row, selected }))}
+              onOpen={openBatchCard}
+              onQueue={(entries) => {
+                if (!enqueueLabels(entries)) return;
+                const added = new Set(entries.map(({ code }) => code));
+                setBatchResult((previous) => previous?.key === batchKey ? {
+                  ...previous,
+                  rows: previous.rows.map((row) => added.has(row.code) ? { ...row, selected: false } : row),
+                } : previous);
+              }}
+            />
+          ) : <>
+          {batchMode && <Button disabled={locked} onClick={returnToBatch}>
+            <ArrowLeft size={17} /> К результатам поиска
+          </Button>}
           <div className="rv-review">
             {code && !searching && (card || !matches.length) && (
               <div className="rv-quantity">
@@ -703,6 +836,7 @@ function Intake({ employee, tab, onTab, canCorrect }: {
               </div>
             </>
           )}
+          </>}
         </section>
         <div className="rv-side">
           {labelQueue.length > 0 && <ReturnLabelQueue entries={labelQueue} onChange={setLabelQueue} disabled={locked} />}

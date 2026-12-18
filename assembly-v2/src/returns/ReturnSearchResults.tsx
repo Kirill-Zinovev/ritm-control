@@ -1,0 +1,202 @@
+import { useId } from "react";
+import { ArrowRight, Barcode, Minus, Plus } from "lucide-react";
+import { missingLabelFields } from "../../shared/product-label-fields";
+import { maxReturnQty, type ReturnSearchCard } from "../../shared/returns";
+import type { WithCatalogThumbnail } from "../catalog-client";
+import { ProductPhoto } from "../ProductPhoto";
+import { Button } from "../ui";
+
+export type ReturnSearchResultCard = WithCatalogThumbnail<ReturnSearchCard>;
+export type ReturnSearchResultRow = {
+  code: string;
+  matches: ReturnSearchResultCard[];
+  card: ReturnSearchResultCard | null;
+  quantity?: string;
+  selected?: boolean;
+};
+
+type SelectedResult = { code: string; card: ReturnSearchResultCard; qty: number };
+type ResultActions = {
+  disabled?: boolean;
+  onChoose: (code: string, card: ReturnSearchResultCard) => void;
+  onQuantity: (code: string, value: string) => void;
+  onSelect: (code: string, selected: boolean) => void;
+  onOpen: (card: ReturnSearchResultCard, qty: number) => void;
+};
+
+function resultQuantity(value = "1"): number | null {
+  const qty = Number(value);
+  return /^\d+$/.test(value) && qty >= 1 && qty <= maxReturnQty ? qty : null;
+}
+
+function ResultProduct({ card }: { card: ReturnSearchResultCard }) {
+  return (
+    <span className="rv-search-result-product">
+      <ProductPhoto
+        importId={card.importId}
+        id={card.photoId}
+        sku={card.sku}
+        sourceUrl={card.photoUrl}
+        thumbnailUrl={card.thumbnailUrl || undefined}
+      />
+      <span className="rv-search-result-copy">
+        <strong>{card.sku}</strong>
+        {card.name && <span>{card.name}</span>}
+        <small>{card.market} · Магазин {card.store || "не указан"}</small>
+      </span>
+    </span>
+  );
+}
+
+function ResolvedResult({ row, card, disabled, onChoose, onQuantity, onSelect, onOpen }: {
+  row: ReturnSearchResultRow;
+  card: ReturnSearchResultCard;
+} & Pick<ResultActions, "disabled" | "onChoose" | "onQuantity" | "onSelect" | "onOpen">) {
+  const id = useId();
+  const qty = resultQuantity(row.quantity);
+  const missing = missingLabelFields(card, true);
+  const variants = [...new Set(card.wbExport?.barcodes.filter(Boolean) ?? [])];
+  const selected = row.selected !== false && missing.length === 0;
+  const name = `${card.sku}, ${card.market}, магазин ${card.store || "не указан"}`;
+
+  return (
+    <li className="rv-search-result-row rv-search-result-row-resolved">
+      <label className="rv-search-result-select">
+        <input
+          type="checkbox"
+          aria-label={`Выбрать ${name} для этикеток`}
+          aria-describedby={missing.length ? `${id}-label` : undefined}
+          checked={selected}
+          disabled={disabled || missing.length > 0}
+          onChange={(event) => onSelect(row.code, event.target.checked)}
+        />
+      </label>
+      <div className="rv-search-result-detail">
+        <ResultProduct card={card} />
+        {variants.length > 1 && <label className="rv-search-result-variant">
+          Баркод варианта
+          <select
+            aria-label={`Баркод варианта ${name}`}
+            value={card.barcode}
+            disabled={disabled}
+            onChange={(event) => onChoose(row.code, { ...card, barcode: event.target.value })}
+          >
+            {!card.barcode && <option value="" disabled>Выберите баркод</option>}
+            {[...new Set([card.barcode, ...variants])].filter(Boolean).map((barcode) => (
+              <option key={barcode} value={barcode}>{barcode}</option>
+            ))}
+          </select>
+        </label>}
+        {missing.length > 0 && <small id={`${id}-label`} className="rv-search-result-issue">Для этикетки нужно заполнить: {missing.join(", ")}.</small>}
+      </div>
+      <div className="rv-search-result-actions">
+        <div className="rv-quantity">
+          <label htmlFor={`${id}-quantity`}>Кол-во, шт.</label>
+          <div>
+            <button
+              type="button"
+              aria-label={`Уменьшить количество ${name}`}
+              disabled={disabled || qty === null || qty <= 1}
+              onClick={() => { if (qty !== null) onQuantity(row.code, String(qty - 1)); }}
+            >
+              <Minus size={16} aria-hidden="true" />
+            </button>
+            <input
+              id={`${id}-quantity`}
+              inputMode="numeric"
+              aria-label={`Количество ${name}`}
+              aria-invalid={qty === null}
+              aria-describedby={qty === null ? `${id}-qty` : undefined}
+              value={row.quantity ?? "1"}
+              disabled={disabled}
+              onFocus={(event) => event.target.select()}
+              onChange={(event) => onQuantity(row.code, event.target.value.trim())}
+            />
+            <button
+              type="button"
+              aria-label={`Увеличить количество ${name}`}
+              disabled={disabled || qty === null || qty >= maxReturnQty}
+              onClick={() => { if (qty !== null) onQuantity(row.code, String(qty + 1)); }}
+            >
+              <Plus size={16} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <Button aria-label={`Открыть товар ${name}`} disabled={disabled || qty === null}
+          onClick={() => { if (qty !== null) onOpen(card, qty); }}>
+          Открыть <ArrowRight size={16} aria-hidden="true" />
+        </Button>
+        {qty === null && <small id={`${id}-qty`} className="rv-search-result-issue">Введите от 1 до {maxReturnQty} шт.</small>}
+      </div>
+    </li>
+  );
+}
+
+function UnresolvedResult({ row, disabled, onChoose }: {
+  row: ReturnSearchResultRow;
+} & Pick<ResultActions, "disabled" | "onChoose">) {
+  const foundMatches = row.matches.length > 0;
+  return (
+    <li className="rv-search-result-row rv-search-result-row-unresolved">
+      <div className="rv-search-result-heading">
+        <strong>{row.code}</strong>
+        <small>{foundMatches ? "Выберите товар и магазин" : "Не найден в справочнике"}</small>
+      </div>
+      {foundMatches && (
+        <ul className="rv-search-result-matches">
+          {row.matches.map((card) => (
+            <li key={card.id}>
+              <Button
+                aria-label={`Выбрать ${card.sku}, ${card.market}, магазин ${card.store || "не указан"}`}
+                disabled={disabled}
+                onClick={() => onChoose(row.code, card)}
+              >
+                <ResultProduct card={card} />
+                <ArrowRight size={16} aria-hidden="true" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+export function ReturnSearchResults({ rows, onQueue, ...actions }: ResultActions & {
+  rows: ReturnSearchResultRow[];
+  onQueue: (entries: SelectedResult[]) => void;
+}) {
+  const found = rows.filter((row) => row.card).length;
+  const clarify = rows.filter((row) => !row.card && row.matches.length > 0).length;
+  const selected = rows.filter((row) => row.selected !== false && row.card && missingLabelFields(row.card, true).length === 0);
+  const entries = selected.flatMap(({ code, card, quantity }) => {
+    const qty = resultQuantity(quantity);
+    return card && qty !== null ? [{ code, card, qty }] : [];
+  });
+  const total = entries.reduce((sum, entry) => sum + entry.qty, 0);
+  const canQueue = !actions.disabled && total > 0 && entries.length === selected.length;
+
+  return (
+    <section className="rv-search-results" aria-label="Результаты поиска">
+      <header className="rv-search-results-header">
+        <h3>Результаты поиска</h3>
+        <div className="rv-search-results-counts">
+          <span>Найдено <strong>{found}</strong></span>
+          <span>Уточнить <strong>{clarify}</strong></span>
+          <span>Не найдено <strong>{rows.length - found - clarify}</strong></span>
+        </div>
+      </header>
+      <ol className="rv-search-result-list">
+        {rows.map((row) => row.card
+          ? <ResolvedResult key={row.code} row={row} card={row.card} {...actions} />
+          : <UnresolvedResult key={row.code} row={row} {...actions} />)}
+      </ol>
+      <div className="rv-footer rv-search-result-footer">
+        <Button primary disabled={!canQueue} onClick={() => { if (canQueue) onQueue(entries); }}>
+          <Barcode size={18} aria-hidden="true" />
+          В список этикеток · {total} шт.
+        </Button>
+      </div>
+    </section>
+  );
+}

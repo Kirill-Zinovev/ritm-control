@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { openDatabase } from "../server/local-db";
 import { returnsApi } from "../server/returns";
-import { catalogList, searchReturnCatalog } from "../server/catalog-store";
-import { moscowDay, returnCard, returnQuery, type ReturnCommand, type ReturnEmployee, type ReturnState } from "../shared/returns";
+import { catalogList, searchReturnCatalog, searchReturnCatalogBatch } from "../server/catalog-store";
+import { maxReturnBatchArticles, maxReturnBatchQueryLength, moscowDay, returnBatchQueries, returnCard, returnQuery,
+  type ReturnBatchSearch, type ReturnCommand, type ReturnEmployee, type ReturnState } from "../shared/returns";
 import { warehouseWorkbook } from "../src/exports/excel";
 import worker, { type Env } from "../server/worker";
 
@@ -360,6 +361,39 @@ test("Возвраты находят точный код WB и сохраняю
   assert.deepEqual(new Set(collision.items.map((row) => row.id)), new Set([wb.id, oz.id]));
 });
 
+test("Список артикулов возвратов ищет точные карточки магазинов и отправляет каждую карточку один раз", async (t) => {
+  const { db, wb, oz } = await setup(t);
+  const insert = db.sqlite.prepare("insert into av2_catalog_entries values(?,?,?,?,?,?,?,?,?,?)");
+  function addVariant(card: typeof wb, market: typeof wb.market, store: string, sku: string, retired = false) {
+    const id = JSON.stringify([market, store, sku]);
+    insert.run(id, "test", id, market, store, sku, sku, "", 0, JSON.stringify({
+      ...card, id, sku, market, store, ...(retired && { retiredIdentity: true }),
+    }));
+    return id;
+  }
+  const anotherShop = addVariant(oz, "OZON", "2", wb.sku);
+  addVariant(wb, "WB", "2", wb.sku, true);
+  addVariant(wb, "WB", "1", wb.sku + "0");
+  const photoUrl = "https://basket-01.wbbasket.ru/vol1/part10/10001/images/big/1.webp";
+  db.sqlite.prepare("INSERT INTO av2_photo_overrides(sku,url,actor,updated_at) VALUES(?,?,'test','now')").run(wb.sku, photoUrl);
+  const queries = returnBatchQueries(`AA1-2\n${wb.sku.toLowerCase()}  ${wb.sku} ( OZ )\n${wb.sku}`);
+  assert.deepEqual(queries, ["AA1-2", wb.sku, oz.sku]);
+  const result = await searchReturnCatalogBatch(db.store, queries);
+  assert.deepEqual(result.results, [
+    { query: "AA1-2", total: 0, itemIds: [] },
+    { query: wb.sku, total: 3, itemIds: [anotherShop, wb.id, oz.id] },
+    { query: oz.sku, total: 2, itemIds: [anotherShop, oz.id] },
+  ]);
+  assert.deepEqual(result.items.map(({ id }) => id), [anotherShop, wb.id, oz.id]);
+  assert.equal(result.items.find(({ id }) => id === wb.id)?.photoUrl, photoUrl);
+  assert.deepEqual(returnBatchQueries(" 1/3-KS0002.A7665-П17x22 "), []);
+  assert.deepEqual(returnBatchQueries("KS0002.A7665 - П17x22"), []);
+  assert.deepEqual(returnBatchQueries("Открытка 2027"), []);
+  assert.deepEqual(returnBatchQueries("235004561"), []);
+  assert.deepEqual(returnBatchQueries(" X1_5 (OZ) "), []);
+  assert.deepEqual(returnBatchQueries(" X1_5 (OZ) X1_5(OZ) "), ["X1_5(OZ)"]);
+});
+
 test("Личные ссылки возвратов изолируют сотрудниц и закрывают маршруты Сборки", async (t) => {
   const { db, wb } = await setup(t);
   const wbCode = "235004561";
@@ -440,6 +474,22 @@ test("Личные ссылки возвратов изолируют сотру
   const byWbCode = await (await call("catalog?view=returns&q=" + wbCode, dasha)).json();
   assert.deepEqual(byWbCode.items.map((row: { wbCode: string; barcode: string }) => [row.wbCode, row.barcode]),
     [[wbCode, wb.barcode]]);
+  const batchPath = (codes: string) => "catalog?" + new URLSearchParams({ view: "returns", codes });
+  const batch = await call(batchPath(wb.sku + "\n" + wb.sku + "(OZ)"), dasha);
+  assert.equal(batch.status, 200);
+  const found: ReturnBatchSearch = await batch.json();
+  assert.deepEqual(found.results.map(({ total, itemIds }) => [total, itemIds.length]), [[2, 2], [1, 1]]);
+  assert.deepEqual(found.items.map(({ market }) => market), ["WB", "OZON"]);
+  const byManager = await call(batchPath(wb.sku), manager);
+  assert.equal(byManager.status, 200);
+  assert.deepEqual((await byManager.json()).results, [found.results[0]]);
+  assert.equal((await call(batchPath(wb.sku))).status, 401);
+  assert.equal((await call("catalog?codes=" + wb.sku, dasha)).status, 400);
+  for (const invalid of ["BAD ???", "1234567890", "A".repeat(maxReturnBatchQueryLength + 1),
+    Array.from({ length: maxReturnBatchArticles + 1 }, (_, index) => "SKU" + index).join(" "),
+  ]) {
+    assert.equal((await call(batchPath(invalid), dasha)).status, 400);
+  }
   const command = {
     employee: "Даша",
     card: wb,

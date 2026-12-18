@@ -6,7 +6,7 @@ import type {
   CatalogDetail,
 } from "../shared/catalog";
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
-import { returnCard, type ReturnSearchPage } from "../shared/returns";
+import { returnCard, type ReturnBatchSearch, type ReturnSearchCard, type ReturnSearchPage } from "../shared/returns";
 import type { Scope, SupplyImport } from "../shared/model";
 import type { SqlStore, Statement } from "./database";
 import { positionNeedsStoreReviewSql } from "./position-search";
@@ -420,6 +420,44 @@ type WbReturnReference = { entryId: string; barcodes: string[] };
 // The office build can include a private lookup from the two existing WB exports.
 declare const __AV2_WB_RETURN_REFERENCE__: Record<string, WbReturnReference>;
 
+function catalogReturnCard(item: Parameters<typeof returnCard>[0]): ReturnSearchCard {
+  return { ...returnCard(item), ...(item.market === "WB" && item.wbExport?.id ? { wbCode: item.wbExport.id } : {}) };
+}
+
+export async function searchReturnCatalogBatch(store: SqlStore, queries: string[]): Promise<ReturnBatchSearch> {
+  const keys = queries.flatMap((query, index) => {
+    const base = query.replace(/\(OZ\)$/u, "");
+    const ozon = [base, base + "(OZ)", base + " (OZ)"].map((sku) => [index, "OZON", sku]);
+    return base === query ? [...ozon, [index, "WB", base]] : ozon;
+  });
+  const rows = await store.all<{ queryIndex: number; importId: string; data: string }>(
+    `with requested as materialized (
+      select value->>0 query_index,value->>1 market,value->>2 sku from json_each(?)
+    ), matching as materialized (
+      select e.import_id,e.entry_id,e.market,e.store,e.sku,
+        json_remove(${effectiveCatalogData()},'$.rows','$.aliases') data
+      from ${selectableCatalog} e
+      where e.import_id=(select active_catalog_id from av2_meta where id=1)
+        and (e.market,e.sku) in (select market,sku from requested)
+    )
+    select q.query_index,e.import_id,e.data from requested q
+    join matching e on e.market=q.market and e.sku=q.sku
+    order by q.query_index,e.sku,e.market,e.store,e.entry_id`,
+    [JSON.stringify(keys)],
+  );
+  const groups = queries.map(() => new Set<string>());
+  const items = new Map<string, ReturnSearchCard>();
+  for (const { queryIndex, importId, data } of rows) {
+    const entry = JSON.parse(data) as ReturnSearchCard;
+    groups[queryIndex].add(entry.id);
+    if (!items.has(entry.id)) items.set(entry.id, catalogReturnCard({ ...entry, importId }));
+  }
+  return {
+    items: [...items.values()],
+    results: queries.map((query, index) => ({ query, total: groups[index].size, itemIds: [...groups[index]] })),
+  };
+}
+
 export async function searchReturnCatalog(
   store: SqlStore,
   rawQuery: string,
@@ -460,10 +498,7 @@ export async function searchReturnCatalog(
   const url = new URL("https://catalog.local/api/catalog");
   url.searchParams.set("q", search);
   const { total, items } = await catalogList(store, url);
-  return { total, items: items.map((item) => ({
-    ...returnCard(item),
-    ...(item.market === "WB" && item.wbExport?.id ? { wbCode: item.wbExport.id } : {}),
-  })) };
+  return { total, items: items.map(catalogReturnCard) };
 }
 
 export async function catalogDetail(

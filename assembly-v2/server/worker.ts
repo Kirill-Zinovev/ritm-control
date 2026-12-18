@@ -2,7 +2,7 @@ import { api, json } from "./api";
 import { returnsApi } from "./returns";
 import { searchReturnCatalog } from "./catalog-store";
 import { createDatabase, camelRows } from "./database";
-import { catalogApi, type FileStore } from "./catalog-api";
+import { catalogApi, returnBatchCatalogApi, type FileStore } from "./catalog-api";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
 import { syncPrintingCatalog, type PrintingCatalogSyncFetcher } from "./printing-catalog-sync";
 import { ritmApi, ritmConfigured, syncRitmStockCatalog, type RitmEnv } from "./ritm-api";
@@ -127,6 +127,7 @@ export default {
         if (url.pathname === "/api/returns")
           return returnsApi(request, store, "collector", actor, principal.employee);
         if (request.method === "GET" && url.pathname === "/api/catalog") {
+          if (url.searchParams.has("codes")) return returnBatchCatalogApi(store, url);
           const query = url.searchParams.get("q")?.trim() ?? "";
           if (query.length < 2 || query.length > 150) return json({error:"Укажите артикул, код WB или штрихкод."}, 400);
           return json(await searchReturnCatalog(store, query));
