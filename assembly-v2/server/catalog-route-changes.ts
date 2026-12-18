@@ -2,7 +2,8 @@ import { json } from "./api";
 import type { SqlStore } from "./database";
 import { ritmShipmentId } from "../shared/ritm";
 import { activeCatalogRouteHold } from "./catalog-route-hold-sql";
-import { readCatalogRouteReceipt } from "./catalog-route-review";
+import { catalogRouteReapplyKind, readCatalogRouteReceipt } from "./catalog-route-review";
+import { effectiveCatalogData, selectableCatalog } from "./catalog-store";
 
 type Route = {
   id: string;
@@ -15,6 +16,7 @@ type Route = {
 type CatalogAudit = {
   seq: number;
   id: string;
+  kind: string;
   entityId: string;
   createdAt: string;
   beforeJson: string;
@@ -76,21 +78,26 @@ function readCursor(value: string): Cursor | null {
 }
 
 function change(row: CatalogAudit) {
+  const reapply = row.kind === catalogRouteReapplyKind;
   const before = route(parseRecord(row.beforeJson));
   const saved = parseRecord(row.afterJson);
   const after = route(saved);
   const currentRecord = parseRecord(row.currentJson);
   const current = route(currentRecord);
   const revision = saved?.editRevision;
+  const currentRevision = reapply ? currentRecord?.editRevision ?? 0 : row.currentRevision;
   if (!before || !after || !current || !sameIdentity(before, after) ||
-    !sameIdentity(after, current) || sameRouting(before, after) || !sameRouting(after, current) ||
-    !positiveInt(revision) || row.entityId !== after.id + ":" + revision ||
-    !positiveInt(row.currentRevision) || row.currentRevision < revision ||
-    currentRecord?.editRevision !== row.currentRevision ||
+    !sameIdentity(after, current) || !sameRouting(after, current) ||
+    !(positiveInt(revision) || reapply && revision === 0) ||
+    row.entityId !== after.id + ":" + revision + (reapply ? ":" + row.id : "") ||
+    (reapply ? currentRevision !== revision : sameRouting(before, after) ||
+      !positiveInt(currentRevision) || currentRevision < revision || currentRecord?.editRevision !== currentRevision) ||
     !uuid.test(row.id) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(row.createdAt) ||
     !Number.isFinite(Date.parse(row.createdAt))) return null;
   const routeConfirmation = readCatalogRouteReceipt(row.evidence);
-  return { id: row.id, createdAt: row.createdAt, revision, currentRevision: row.currentRevision, before, after,
+  if (reapply && (!routeConfirmation?.choices.length || sameRouting(before, after) &&
+      routeConfirmation.choices.every(choice => choice.from === choice.to && choice.quantity === choice.originalQuantity))) return null;
+  return { id: row.id, createdAt: row.createdAt, revision, currentRevision, before, after, ...(reapply && { reapply: true }),
     ...(routeConfirmation && { routeConfirmation }) };
 }
 
@@ -115,18 +122,22 @@ export async function catalogRouteChanges(request: Request, store: SqlStore): Pr
   const rows = await store.all<CatalogAudit & { cursorValid: number }>(`
     with anchor as (
       select (? = 0 or exists(
-        select 1 from av2_quality_repairs where rowid=? and id=? and kind='catalog.edit'
+        select 1 from av2_quality_repairs where rowid=? and id=? and kind in ('catalog.edit','${catalogRouteReapplyKind}')
       )) as valid
     ), page as (
-      select rowid as seq,id,entity_id,created_at,"before","after",evidence from av2_quality_repairs
-      where kind='catalog.edit' and rowid>? order by rowid limit ?
+      select rowid as seq,id,kind,entity_id,created_at,"before","after",evidence from av2_quality_repairs
+      where kind in ('catalog.edit','${catalogRouteReapplyKind}') and rowid>? order by rowid limit ?
     )
-    select anchor.valid as cursor_valid,page.seq,page.id,page.entity_id,page.created_at,
+    select anchor.valid as cursor_valid,page.seq,page.id,page.kind,page.entity_id,page.created_at,
       page."before" as before_json,page."after" as after_json,page.evidence,
-      product.data as current_json,product.revision as current_revision
+      case when page.kind='${catalogRouteReapplyKind}' then (
+        select ${effectiveCatalogData()} from ${selectableCatalog} e
+        where e.import_id=(select active_catalog_id from av2_meta where id=1)
+          and e.import_id=json_extract(page."after",'$.importId') and e.entry_id=json_extract(page."after",'$.id')
+      ) else product.data end as current_json,product.revision as current_revision
     from anchor left join page on anchor.valid=1
     left join av2_catalog_products product on product.entry_id=case
-      when json_valid(page."after") then json_extract(page."after",'$.id') end
+      when page.kind='catalog.edit' and json_valid(page."after") then json_extract(page."after",'$.id') end
     order by page.seq`, [cursor?.seq ?? 0, cursor?.seq ?? 0, cursor?.id ?? "", cursor?.seq ?? 0, limit + 1]);
   if (rows[0]?.cursorValid !== 1) {
     return json({ error: "Курсор правок больше не соответствует локальной базе.", code: "CATALOG_ROUTE_CURSOR_STALE" }, 409);

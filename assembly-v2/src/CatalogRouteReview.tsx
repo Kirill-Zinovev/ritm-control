@@ -1,5 +1,6 @@
 import { AlertCircle, ArrowRight, Package, Truck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { catalogKey } from '../shared/catalog';
 import { Button, Field } from './ui';
 
 export type CatalogRouteRow = {
@@ -10,6 +11,7 @@ export type CatalogRouteRow = {
   to: 'roll' | 'box';
   fromCode: string;
   toCode: string;
+  fromMachine?: string;
   quantity: number;
   blocked?: string;
   step?: number;
@@ -33,6 +35,19 @@ const department = (value: CatalogRouteRow['from'], code: string) => {
   return code ? `${name} · ${code}` : name;
 };
 
+const blockedReasons: Record<string, string> = {
+  assembly_unconfirmed_or_started: 'Позиция уже в работе у сборщиков или её состояние не подтверждено.',
+  catalog_identity_unconfirmed: 'Не подтверждён магазин этого задания.',
+  printing_started: 'По заданию уже есть работа в Печати.',
+  printing_unconfirmed: 'Печать не подтвердила состояние задания. Обновите список.',
+  source_position_unconfirmed: 'Не удалось однозначно определить исходное задание.',
+  source_route_changed: 'Станок или расширение в задании изменились. Обновите список.',
+  target_list_unconfirmed: 'В этой поставке пока нет списка для нужного участка.',
+  target_multiplicity_missing: 'Заполните кратность для нового станка или подтвердите её в макете.',
+  target_position_conflict: 'На участке назначения уже есть совпадающая позиция.',
+  target_quantity_invalid: 'Количество не подходит для нового станка.',
+};
+
 function sheets(row: CatalogRouteRow, quantity: number) {
   if (!row.sheetsPerUnit || !row.multiplicity) return '';
   return `${number.format(quantity * row.sheetsPerUnit / row.multiplicity)} лист.`;
@@ -53,35 +68,47 @@ function selectedQuantity(row: CatalogRouteRow, selection?: QuantitySelection) {
   return row.quantity;
 }
 
-export function CatalogRouteReview({ rows, busy, error, onBack, onConfirm }: {
+export function CatalogRouteReview({ rows, busy, error, onBack, onConfirm, savedRoute }: {
   rows: CatalogRouteRow[];
   busy: boolean;
   error: string;
   onBack(): void;
   onConfirm(choices: CatalogRouteConfirmation['choices']): void;
+  savedRoute?: { machine: string; extension: string };
 }) {
   const [selections, setSelections] = useState<Record<string, QuantitySelection>>({});
+  const [checked, setChecked] = useState<string[]>([]);
   const intro = useRef<HTMLParagraphElement>(null);
   useEffect(() => { intro.current?.focus(); }, []);
   const movable = rows.filter(row => !row.blocked);
-  const choices = movable.flatMap(row => {
+  const targets = savedRoute ? movable.filter(row => checked.includes(row.id)) : movable;
+  function unchanged(row: CatalogRouteRow, quantity?: number) {
+    return !!savedRoute && quantity === row.quantity && row.from === row.to &&
+      catalogKey(row.fromMachine ?? '') === catalogKey(savedRoute.machine) &&
+      catalogKey(row.fromCode) === catalogKey(savedRoute.extension);
+  }
+  const choices = targets.flatMap(row => {
     const quantity = selectedQuantity(row, selections[row.id]);
-    return quantity !== undefined && validQuantity(row, quantity) ? [{ id: row.id, quantity }] : [];
+    return quantity !== undefined && validQuantity(row, quantity) && !unchanged(row, quantity) ? [{ id: row.id, quantity }] : [];
   });
+  const canSubmit = !busy && choices.length === targets.length && (!savedRoute || choices.length > 0);
 
   return <form className="catalog-route-review" onSubmit={event => {
     event.preventDefault();
-    if (!busy && choices.length === movable.length) onConfirm(choices);
+    if (canSubmit) onConfirm(choices);
   }}>
     <div className="catalog-editor-body catalog-route-review-body">
       <p className="muted catalog-route-intro" ref={intro} tabIndex={-1}>
-        Проверьте поставки и запасы, которых коснётся изменение. Количество можно изменить с учётом новой кратности.
+        {savedRoute
+          ? 'Выберите задания, к которым нужно применить станок и расширение из карточки. Количество можно изменить с учётом кратности.'
+          : 'Проверьте поставки и запасы, которых коснётся изменение. Количество можно изменить с учётом новой кратности.'}
       </p>
       {error && <p className="status-error" role="alert">{error}</p>}
       {rows.map((row, index) => {
         const selection = selections[row.id];
         const quantity = selectedQuantity(row, selection);
         const compatible = validQuantity(row, row.quantity);
+        const selected = !savedRoute || checked.includes(row.id);
         const setSelection = (value: QuantitySelection) => setSelections(current => ({ ...current, [row.id]: value }));
         const options = [
           { mode: 'lower' as const, label: 'Округлить вниз', value: row.lower },
@@ -93,21 +120,26 @@ export function CatalogRouteReview({ rows, busy, error, onBack, onConfirm }: {
         return <section className="catalog-route-row" key={row.id} aria-label={row.name}>
           <div className="catalog-route-row-head">
             <div className="catalog-route-row-name">
+              {savedRoute && !row.blocked && <input type="checkbox" checked={selected} disabled={busy}
+                aria-label={`Изменить задание «${row.name}»`} onChange={event => {
+                  const include = event.currentTarget.checked;
+                  setChecked(current => include ? [...current, row.id] : current.filter(id => id !== row.id));
+                }}/>}
               <span className="catalog-route-kind"><KindIcon size={15} aria-hidden="true"/>{row.kind === 'stock' ? 'Запасы' : 'Поставка'}</span>
               <h3>{row.name}</h3>
             </div>
             <span className="catalog-route-current">Сейчас <strong>{units(row.quantity)}</strong></span>
           </div>
           <div className="catalog-route-direction"><span>{department(row.from, row.fromCode)}</span><ArrowRight size={14} aria-label="в"/><span>{department(row.to, row.toCode)}</span></div>
-          {row.blocked ? <p className="catalog-route-message is-warning"><AlertCircle size={16} aria-hidden="true"/>{row.blocked}</p>
-            : row.step && <fieldset className="catalog-route-choices" disabled={busy}>
-                <legend>Количество после переноса</legend>
+          {row.blocked ? <p className="catalog-route-message is-warning"><AlertCircle size={16} aria-hidden="true"/>{blockedReasons[row.blocked] ?? row.blocked}</p>
+            : selected && (row.step || savedRoute) && <fieldset className="catalog-route-choices" disabled={busy}>
+                <legend>{savedRoute ? 'Новое количество' : 'Количество после переноса'}</legend>
                 {!compatible && <p className="catalog-route-reason">
                   {sheets(row, row.quantity) ? `${units(row.quantity)} — ${sheets(row, row.quantity)} ` : ''}
-                  Количество должно быть кратно {number.format(row.step)}.
+                  Количество должно быть кратно {number.format(row.step ?? 1)}.
                 </p>}
                 <div className="catalog-route-option-list">
-                  {compatible && <label className="catalog-route-option">
+                  {compatible && !unchanged(row, row.quantity) && <label className="catalog-route-option">
                     <input type="radio" name={`catalog-route-${index}`} checked={!selection} onChange={() => setSelections(current => {
                       const next = { ...current };
                       delete next[row.id];
@@ -121,11 +153,12 @@ export function CatalogRouteReview({ rows, busy, error, onBack, onConfirm }: {
                     <span>{option.label}<strong>{units(option.value)}{sheets(row, option.value) && ` · ${sheets(row, option.value)}`}</strong></span>
                   </label>)}
                 </div>
-                <Field label="Другое количество, шт." type="number" min={row.step} max={maximumQuantity(row)} step={row.step}
-                  placeholder={`Кратно ${number.format(row.step)}`} value={selection?.mode === 'custom' ? selection.custom ?? '' : ''}
+                <Field label="Другое количество, шт." type="number" min={row.step ?? 1} max={maximumQuantity(row)} step={row.step ?? 1}
+                  placeholder={row.step ? `Кратно ${number.format(row.step)}` : 'Количество'} value={selection?.mode === 'custom' ? selection.custom ?? '' : ''}
                   disabled={busy} onChange={event => setSelection({ mode: 'custom', custom: event.target.value })}
                   error={selection?.mode === 'custom' && !!selection.custom && !validQuantity(row, quantity ?? 0)
-                    ? `Введите положительное количество, кратное ${number.format(row.step)}.` : undefined}/>
+                    ? (row.step ? `Введите положительное количество, кратное ${number.format(row.step)}.` : 'Введите положительное целое количество.') : undefined}
+                  hint={unchanged(row, quantity) ? 'Станок и расширение совпадают с карточкой. Укажите новое количество.' : undefined}/>
               </fieldset>}
         </section>;
       })}
@@ -133,8 +166,8 @@ export function CatalogRouteReview({ rows, busy, error, onBack, onConfirm }: {
     <div className="catalog-editor-footer">
       <div>
         <Button onClick={onBack} disabled={busy}>Назад к карточке</Button>
-        <Button primary type="submit" disabled={busy || choices.length !== movable.length}>
-          {busy ? 'Сохраняем…' : movable.length ? 'Сохранить и перенести' : 'Сохранить карточку'}
+        <Button primary type="submit" disabled={!canSubmit}>
+          {busy ? 'Сохраняем…' : savedRoute ? 'Применить изменения' : movable.length ? 'Сохранить и перенести' : 'Сохранить карточку'}
         </Button>
       </div>
     </div>

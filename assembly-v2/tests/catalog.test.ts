@@ -328,6 +328,85 @@ test("route review is read-only and saves exact current print decisions with the
   ] });
 });
 
+test("reapply uses the saved route, validates selected quantities and publishes immutable retry-safe decisions", async t => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  const product = { ...entry(), printExtension: "CBI", rollMultiplicity: "" };
+  const catalog = await bundle([product]);
+  await c.upload(catalog);
+  const catalogRevision = await c.db.revision();
+  const moved = { id: '["supply","box:1","row-a"]', kind: "supply", name: "Поставка",
+    sourceSupplyId: "box:1", sourceRowId: "row-a", targetSupplyId: "roll:1",
+    from: "box", to: "roll", fromMachine: "XEROX", fromCode: "X", toCode: "CBI",
+    quantity: 10, step: 6, lower: 6, upper: 12, multiplicity: 6, sheetsPerUnit: 1 };
+  const adjusted = { id: '["supply","roll:2","row-b"]', kind: "supply", name: "Другая поставка",
+    sourceSupplyId: "roll:2", sourceRowId: "row-b", targetSupplyId: "roll:2",
+    from: "roll", to: "roll", fromMachine: "2-GO", fromCode: "CBI", toCode: "CBI",
+    quantity: 12, step: 6, multiplicity: 6, sheetsPerUnit: 1, sourceRevision: 7 };
+  const unselected = { ...adjusted, id: '["supply","roll:2","row-c"]', sourceRowId: "row-c" };
+  let sourceRevision = 0;
+  let calls = 0;
+  const services: CatalogRouteReviewServices = {
+    layouts: { async fetch() { return Response.json({ ok: true, rows: [{ article: product.sku, extension: "CBI", rollMultiple: 6 }] }); } },
+    fetcher: { async fetch(request) {
+      assert.deepEqual(await request.json(), { sku: product.sku, market: product.market, store: product.store,
+        before: { machine: "2-GO", printExtension: "CBI" }, after: {
+          machine: "2-GO", printExtension: "CBI", rollMultiplicity: "6",
+          xeroxMultiplicity: product.xeroxMultiplicity, sheetsPerUnit: product.sheetsPerUnit,
+        }, reapply: true });
+      calls++;
+      return Response.json({ status: "ready", rows: [{ ...moved, sourceRevision }, adjusted, unselected] });
+    } },
+  };
+  const invoke = (path: string, input?: unknown, service = services, actor = "manager") => catalogApi(
+    new Request(`https://assembly.test/api/catalog/${path}`, input === undefined ? undefined : {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+    }), c.db.store, c.db, actor, undefined, undefined, undefined, service);
+  const card = { id: product.id, expectedRevision: 0 };
+  const preview = async () => (await invoke("route-preview", { ...card, reapply: true })).json();
+  const first = await preview();
+  assert.equal(first.status, "ready");
+  assert.equal(first.rows[0].fromMachine, "XEROX");
+  assert.equal((await (await invoke("options")).json()).routeReapply, true);
+  assert.equal((await c.call("/options")).value.routeReapply, undefined);
+  const choices = [{ id: moved.id, quantity: 12 }, { id: adjusted.id, quantity: 18 }];
+  const apply = (token: string, edits = choices, actor = "manager") =>
+    invoke("route-reapply", { ...card, token, choices: edits }, services, actor);
+  assert.equal((await apply(first.token, [], "manager")).status, 409);
+  assert.equal((await apply(first.token, [{ ...choices[0], quantity: 10 }])).status, 409);
+  assert.equal((await apply(first.token, [{ ...choices[1], quantity: 12 }])).status, 409);
+  assert.equal((await apply(first.token, choices, "other-manager")).status, 409);
+  sourceRevision++;
+  assert.equal((await apply(first.token)).status, 409);
+  const refreshed = await preview();
+  const [submitted, duplicate] = await Promise.all([apply(refreshed.token), apply(refreshed.token, [...choices].reverse())]);
+  assert.deepEqual(await submitted.json(), { status: "submitted", count: 2 });
+  assert.deepEqual(await duplicate.json(), { status: "submitted", count: 2 });
+  assert.equal(await c.db.revision(), catalogRevision);
+  const saved = await catalogDetail(c.db.store, catalog.id, product.id);
+  assert.equal(saved?.printExtension, product.printExtension);
+  assert.equal(saved?.machine, product.machine);
+  assert.equal(saved?.rollMultiplicity, product.rollMultiplicity);
+  const afterSubmitCalls = calls;
+  assert.equal((await apply(refreshed.token)).status, 200);
+  assert.equal(calls, afterSubmitCalls);
+  const page = async (cursor: string | null) => (await catalogRouteChanges(new Request(
+    "https://assembly.test/api/ritm/catalog-route-changes", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cursor, limit: 1 }),
+    }), c.db.store)).json();
+  const firstPage = await page(null);
+  const secondPage = await page(firstPage.nextCursor);
+  assert.equal(firstPage.hasMore, true);
+  assert.equal(secondPage.hasMore, false);
+  assert.equal((await page(secondPage.nextCursor)).changes.length, 0);
+  const changes = [...firstPage.changes, ...secondPage.changes];
+  assert.deepEqual(changes.map(change => [change.reapply, change.revision, change.currentRevision,
+    change.before.machine, change.after.machine, change.routeConfirmation.choices[0].quantity]),
+  [[true, 0, 0, "XEROX", "2-GO", 12], [true, 0, 0, "2-GO", "2-GO", 18]]);
+  assert.equal(changes[0].routeConfirmation.choices[0].originalQuantity, 10);
+  assert.equal(changes[0].routeConfirmation.choices[0].sourceRevision, 1);
+});
+
 function intakePng() {
   const chunk = (name: string, data: Buffer = Buffer.alloc(0)) => {
     const body = Buffer.concat([Buffer.from(name, "ascii"), data]);

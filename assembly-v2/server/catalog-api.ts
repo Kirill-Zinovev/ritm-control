@@ -24,7 +24,9 @@ import {
 } from "../shared/catalog";
 import { ozonArticle } from "../shared/ozon-shipment";
 import { withLayoutMultiplicities, type LayoutCatalogFetcher } from "./layout-catalog";
-import { catalogRoutePreview, catalogRoutePreviewPath, type CatalogRouteReviewServices } from "./catalog-route-review";
+import {
+  catalogRoutePreview, catalogRoutePreviewPath, catalogRouteReapply, catalogRouteReapplyPath, type CatalogRouteReviewServices,
+} from "./catalog-route-review";
 import type {
   CatalogEntry,
   CatalogManifest,
@@ -180,13 +182,18 @@ export async function catalogApi(
   )
     return json({ error: "Недопустимый источник запроса." }, 403);
   try {
-    if (url.pathname === catalogRoutePreviewPath) {
-      if (request.method !== "POST") return json({ error: "Используйте POST для проверки маршрута." }, 405);
+    if (url.pathname === catalogRoutePreviewPath || url.pathname === catalogRouteReapplyPath) {
+      if (request.method !== "POST") return json({ error: "Ожидается запрос POST." }, 405);
       if (!request.headers.get("content-type")?.startsWith("application/json"))
         return json({ error: "Ожидается JSON." }, 415);
-      if (!routeReview) return json({ status: "unavailable" });
-      const bytes = await boundedBody(request, 24_000);
-      return await catalogRoutePreview(store, JSON.parse(new TextDecoder().decode(bytes)), actor, routeReview);
+      const reapply = url.pathname === catalogRouteReapplyPath;
+      if (!routeReview) return reapply
+        ? json({ error: "Связь с Печатью для изменения заданий недоступна." }, 503)
+        : json({ status: "unavailable" });
+      const bytes = await boundedBody(request, reapply ? 1_800_000 : 24_000);
+      const input: unknown = JSON.parse(new TextDecoder().decode(bytes));
+      return reapply ? await catalogRouteReapply(store, input, actor, routeReview)
+        : await catalogRoutePreview(store, input, actor, routeReview);
     }
     if (url.pathname === "/api/catalog/media") {
       check(files, "Хранилище файлов недоступно.");
@@ -219,6 +226,7 @@ export async function catalogApi(
         ) select field,value from card_values where value<>'' and value not like '#%' and length(value)<=150
           group by field,value order by count(*) desc,value limit 200`)]);
       return json({norms:norms.map(n=>JSON.parse(n.data)),
+        ...(routeReview && { routeReapply: true }),
         machines:[...new Set(machines.map(n=>n.machine).filter(v=>v && !v.startsWith('#')))],
         printSections:catalogPrintSections(machines),
         packaging:packing.filter(row=>row.field==="packaging").map(row=>row.value),
@@ -668,6 +676,8 @@ export async function catalogApi(
       {
         error: /[А-Яа-яЁё]/.test(message)
           ? message
+          : url.pathname === catalogRouteReapplyPath
+            ? "Не удалось изменить задания. Повторите проверку."
           : url.pathname === catalogRoutePreviewPath
             ? "Не удалось проверить поставки и запасы. Повторите проверку."
             : "Не удалось загрузить справочник. Повторите запрос; принятые пакеты сохранены.",

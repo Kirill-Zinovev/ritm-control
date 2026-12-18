@@ -74,7 +74,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const [tab,setTab]=useState(printingSave || (item && item.store && !barcodeHandoff && normFocus !== 'kind') ? 'Производство' : 'Товар'),[error,setError]=useState(''),[uploading,setUploading]=useState('');
   const [focusField,setFocusField]=useState('');
   const [changed,setChanged]=useState(!!initialDraft),[history,setHistory]=useState<HistoryItem[]|null>(null);
-  const [options,setOptions]=useState<{norms:ShiftNorm[];machines:string[];packaging:string[];boxTypes:string[];printSections?:CatalogPrintSection[]}>({norms:[],machines:[],packaging:[],boxTypes:[]});
+  const [options,setOptions]=useState<{norms:ShiftNorm[];machines:string[];packaging:string[];boxTypes:string[];printSections?:CatalogPrintSection[];routeReapply?:boolean}>({norms:[],machines:[],packaging:[],boxTypes:[]});
   const [departmentMode,setDepartmentMode] = useState<'saved'|'auto'|'manual'>('saved');
   // Keep the stored value intact until a route edit. Late option responses must respect manual input.
   const awaitingSections = departmentMode === 'auto' && !!edited.printExtension?.trim() && !options.printSections;
@@ -93,6 +93,8 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const [generating, setGenerating] = useState(false);
   const [routeCheck, setRouteCheck] = useState<RouteCheck>();
   const [routeReview, setRouteReview] = useState<RouteReview>();
+  const [savedRouteReview, setSavedRouteReview] = useState<Extract<CatalogRoutePreview, { status: 'ready' }>>();
+  const [routeReapplyNotice, setRouteReapplyNotice] = useState('');
   const [checkingRoute, setCheckingRoute] = useState(false);
   const labelFile = useRef<HTMLInputElement>(null);
   const editorBody = useRef<HTMLDivElement>(null);
@@ -128,6 +130,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const routeChanged = !!item && (catalogKey(routeMachine) !== catalogKey(item.machine) ||
     catalogKey(routeExtension) !== catalogKey(item.printExtension ?? ''));
   const canReviewRoute = routeChanged && !identityChanged;
+  const canReapplyRoute = options.routeReapply && item && !storeMissing && !!item.machine.trim() && !identityChanged;
   const routeRequest = useMemo(() => canReviewRoute ? {
     id: entryId, expectedRevision: routeRevision,
     draft: { machine: routeMachine, printExtension: routeExtension, sheetsPerUnit: routeSheets, rollMultiplicity: routeRoll, xeroxMultiplicity: routeXerox },
@@ -430,6 +433,41 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
       }
     } finally {setUploading('')}
   }
+  async function reviewSavedRoute() {
+    if (!item || busy || changed) return;
+    setCheckingRoute(true);
+    setRouteReapplyNotice('');
+    setError('');
+    try {
+      const preview = await catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', {
+        id: item.id, expectedRevision: item.editRevision ?? 0, reapply: true,
+      });
+      if (preview.status === 'unavailable') throw new Error('Проверка заданий сейчас недоступна.');
+      if (preview.rows.length) setSavedRouteReview(preview);
+      else setRouteReapplyNotice('Активных заданий по этой карточке нет.');
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setCheckingRoute(false);
+    }
+  }
+  async function applySavedRoute(choices: CatalogRouteConfirmation['choices']) {
+    if (!item || !savedRouteReview || busy) return;
+    setCheckingRoute(true);
+    setError('');
+    try {
+      const receipt = await catalogRequest<{ status: 'submitted'; count: number }>('/api/catalog/route-reapply', {
+        id: item.id, expectedRevision: item.editRevision ?? 0, token: savedRouteReview.token, choices,
+      });
+      if (receipt.status !== 'submitted') throw new Error('Печать не подтвердила приём изменений.');
+      setSavedRouteReview(undefined);
+      setRouteReapplyNotice(`Изменения отправлены. Заданий к обновлению — ${receipt.count}.`);
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setCheckingRoute(false);
+    }
+  }
   const changedFields=(h:HistoryItem)=>[{key:'sku',label:'Артикул'},{key:'market',label:'Маркетплейс'},{key:'store',label:'Магазин'},...productFields.map(([k,label])=>({key:k,label})),{key:'unitsPerBox',label:'Вместимость'},{key:'photoUrl',label:'Фото'},{key:'labelSha',label:'Этикетка'},{key:'aliases',label:'Связанные артикулы'},{key:'workNorms',label:'Нормы'}]
     .filter(({key})=>JSON.stringify(historyValue(h.before,key as keyof ManagedProduct))!==JSON.stringify(historyValue(h.after,key as keyof ManagedProduct)));
   const marketName = product.market === 'OZON' ? 'Ozon' : 'WB';
@@ -508,6 +546,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const review = routeReview?.key === routeKey ? routeReview : undefined;
   function backToProduction() {
     setRouteReview(undefined);
+    setSavedRouteReview(undefined);
     setError('');
     setTab('Производство');
     window.requestAnimationFrame(() => routeNotice.current?.focus());
@@ -520,6 +559,11 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     : routePreview?.status === 'unavailable' ? 'Проверка переноса доступна в РИТМ, подключённом к Печати.'
     : affected.length ? `Изменение затрагивает задания (${affected.length}). При сохранении откроется список поставок и запасов.`
     : 'Активных заданий, которых коснётся изменение, нет.';
+  if (savedRouteReview && item) return <Dialog title="Изменить задания Печати" kicker={kicker} className="catalog-editor" busy={busy} onClose={backToProduction}>
+    <CatalogRouteReview key={savedRouteReview.token} rows={savedRouteReview.rows} busy={busy} error={error}
+      savedRoute={{ machine: item.machine, extension: item.printExtension ?? '' }}
+      onBack={backToProduction} onConfirm={choices => void applySavedRoute(choices)}/>
+  </Dialog>;
   if (review) return <Dialog title="Перенос заданий" kicker={kicker} className="catalog-editor" busy={busy} onClose={backToProduction}>
     <CatalogRouteReview key={`${review.preview.token}:${review.version}`} rows={review.preview.rows} busy={busy} error={error}
       onBack={backToProduction} onConfirm={choices => {
@@ -597,6 +641,11 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
               {productionInput('sheetsPerUnit','Листов на изделие')}
               {xerox ? productionInput('xeroxMultiplicity','Кратность Xerox') : productionInput('rollMultiplicity','Кратность рулонной печати')}
             </div>
+            {canReapplyRoute && <div className="catalog-route-message">
+              <Button disabled={busy || changed} onClick={() => void reviewSavedRoute()}>Изменить задания Печати</Button>
+              {changed && <p>Сначала сохраните изменения в карточке.</p>}
+              {routeReapplyNotice && <p role="status">{routeReapplyNotice}</p>}
+            </div>}
           </section>
           <section className="catalog-production">
             <h3><Package size={21}/>Упаковка</h3>

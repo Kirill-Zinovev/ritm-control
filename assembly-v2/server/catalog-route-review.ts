@@ -1,10 +1,12 @@
-import { catalogKey, digest, type CatalogEntry } from "../shared/catalog";
+import { catalogKey, digest, type CatalogDetail, type CatalogEntry } from "../shared/catalog";
 import { json } from "./api";
 import type { SqlStore } from "./database";
-import { catalogDetail, requireCatalog as check } from "./catalog-store";
+import { catalogDetail, requireCatalog as check, selectableCatalog } from "./catalog-store";
 import { withLayoutMultiplicities, type LayoutCatalogFetcher } from "./layout-catalog";
 
 export const catalogRoutePreviewPath = "/api/catalog/route-preview";
+export const catalogRouteReapplyPath = "/api/catalog/route-reapply";
+export const catalogRouteReapplyKind = "catalog.route-reapply";
 const previewEndpoint = "https://ritm-catalog-route.internal/preview";
 const auditKind = "catalog.route-review.v1";
 const auditPrefix = `${auditKind}:`;
@@ -38,6 +40,7 @@ type RowIdentity = {
 type ReviewRow = RowIdentity & {
   name: string;
   quantity: number;
+  fromMachine?: string;
   sourceRevision?: number;
   blocked?: string;
   step?: number;
@@ -79,22 +82,25 @@ function readIdentity(value: Record<string, unknown>): RowIdentity | null {
     ...(targetSupplyId !== undefined && { targetSupplyId }) };
 }
 
-function readRow(value: unknown): ReviewRow | null {
+function readRow(value: unknown, reapply: boolean): ReviewRow | null {
   if (!record(value)) return null;
   const identity = readIdentity(value);
   if (!identity) return null;
   const limit = quantityLimit(identity.kind);
-  const { name, quantity, blocked, sourceRevision, step, lower, upper, multiplicity, sheetsPerUnit } = value;
+  const { name, quantity, blocked, sourceRevision, step, lower, upper, multiplicity, sheetsPerUnit, fromMachine } = value;
   if (sourceRevision !== undefined && !int(sourceRevision, 0)) return null;
   if (!safeText(name, 1, 4000) || !int(quantity, blocked === undefined ? 1 : 0) ||
       (blocked !== undefined && !safeText(blocked, 1, 128)) ||
-      (blocked === undefined && (sourceRevision === undefined || !identity.targetSupplyId)) ||
+      (blocked === undefined && (sourceRevision === undefined || !identity.targetSupplyId ||
+        (reapply && !safeText(fromMachine, 1, 4000)))) ||
+      (fromMachine !== undefined && !safeText(fromMachine, 0, 4000)) ||
       (step !== undefined && !int(step)) ||
       (lower !== undefined && (!int(lower, 1, limit) || step === undefined || lower >= quantity || lower % step !== 0)) ||
       (upper !== undefined && (!int(upper, 1, limit) || step === undefined || upper <= quantity || upper % step !== 0)) ||
       (multiplicity !== undefined && !(typeof multiplicity === "number" && Number.isFinite(multiplicity) && multiplicity > 0)) ||
       (sheetsPerUnit !== undefined && !(typeof sheetsPerUnit === "number" && Number.isFinite(sheetsPerUnit) && sheetsPerUnit > 0))) return null;
   return { ...identity, name, quantity,
+    ...(fromMachine !== undefined && { fromMachine }),
     ...(blocked !== undefined && { blocked }), ...(sourceRevision !== undefined && { sourceRevision }),
     ...(step !== undefined && { step }), ...(lower !== undefined && { lower }), ...(upper !== undefined && { upper }),
     ...(multiplicity !== undefined && { multiplicity }), ...(sheetsPerUnit !== undefined && { sheetsPerUnit }) };
@@ -128,18 +134,22 @@ function readDraft(value: unknown): RouteDraft {
     xeroxMultiplicity: quantity(xeroxMultiplicity), sheetsPerUnit: quantity(sheetsPerUnit) };
 }
 
-async function preview(services: CatalogRouteReviewServices, product: Product, draft: RouteDraft, importId: string, actor: string) {
+async function preview(
+  services: CatalogRouteReviewServices, product: Product, draft: RouteDraft, importId: string, actor: string,
+  reapply = false,
+) {
   const before = route(product);
+  let after = draft;
   let rows: ReviewRow[] = [];
-  if (routeChanged(before, draft)) {
+  if (reapply || routeChanged(before, draft)) {
     const [effective] = await withLayoutMultiplicities([{ ...draft, sku: product.sku }], services.layouts);
     const { sku, rollMultiplicity, xeroxMultiplicity, sheetsPerUnit } = effective;
-    const after = { ...route(effective), rollMultiplicity, xeroxMultiplicity, sheetsPerUnit };
+    after = { ...route(effective), rollMultiplicity, xeroxMultiplicity, sheetsPerUnit };
     let response: Response;
     try {
       response = await services.fetcher.fetch(new Request(previewEndpoint, {
         method: "POST",
-        body: JSON.stringify({ sku, market: product.market, store: product.store, before, after }),
+        body: JSON.stringify({ sku, market: product.market, store: product.store, before, after, ...(reapply && { reapply: true }) }),
         headers: { "content-type": "application/json" },
         redirect: "manual",
         signal: AbortSignal.timeout(15_000),
@@ -152,22 +162,100 @@ async function preview(services: CatalogRouteReviewServices, product: Product, d
       check(false, response.status < 500 && record(data) && safeText(data.error, 1, 500) ? data.error : unavailable);
     }
     check(record(data) && data.status === "ready" && Array.isArray(data.rows) && data.rows.length <= previewLimit, unavailable);
-    const received = data.rows.map(readRow);
+    const received = data.rows.map((value: unknown) => readRow(value, reapply));
     check(received.every(row => row !== null) && new Set(received.map(row => row.id)).size === received.length, unavailable);
     rows = received;
   }
-  const token = await digest(JSON.stringify([auditKind, actor, importId, product.id, product.editRevision ?? 0, before, draft, rows]));
+  const token = await digest(JSON.stringify([
+    reapply ? catalogRouteReapplyKind : auditKind, actor, importId, product.id, product.editRevision ?? 0, before, draft,
+    rows, ...(reapply ? [after] : []),
+  ]));
   return { status: "ready" as const, token, rows };
+}
+
+async function currentProduct(store: SqlStore, id: string, revision: number) {
+  const [{ activeCatalogId } = { activeCatalogId: null }] = await store.all<{ activeCatalogId: string | null }>(
+    "select active_catalog_id from av2_meta where id=1");
+  const product: (CatalogDetail & { editRevision?: number }) | null =
+    activeCatalogId ? await catalogDetail(store, activeCatalogId, id) : null;
+  check(activeCatalogId && product && (product.editRevision ?? 0) === revision, staleCatalogRouteCard);
+  check(isIdentifiedProduct(product), "Укажите магазин в карточке товара перед изменением маршрута.");
+  return product;
+}
+
+function savedRouteDraft(product: CatalogDetail): RouteDraft {
+  return readDraft({ ...product, printExtension: product.printExtension ?? "",
+    rollMultiplicity: product.rollMultiplicity ?? "", xeroxMultiplicity: product.xeroxMultiplicity ?? "",
+    sheetsPerUnit: product.sheetsPerUnit ?? "" });
 }
 
 export async function catalogRoutePreview(store: SqlStore, input: unknown, actor: string, services: CatalogRouteReviewServices) {
   check(record(input) && safeText(input.id, 1, 1500) && int(input.expectedRevision, 0), "Обновите карточку товара.");
-  const [{ activeCatalogId } = { activeCatalogId: null }] = await store.all<{ activeCatalogId: string | null }>(
-    "select active_catalog_id from av2_meta where id=1");
-  const product: Product | null = activeCatalogId ? await catalogDetail(store, activeCatalogId, input.id) : null;
-  check(activeCatalogId && product && (product.editRevision ?? 0) === input.expectedRevision, staleCatalogRouteCard);
-  check(isIdentifiedProduct(product), "Укажите магазин в карточке товара перед изменением маршрута.");
-  return json(await preview(services, product, readDraft(input.draft), activeCatalogId, actor));
+  check(input.reapply === undefined || input.reapply === true && input.draft === undefined, "Проверьте сохранённый маршрут.");
+  const product = await currentProduct(store, input.id, input.expectedRevision);
+  const draft = input.reapply ? savedRouteDraft(product) : readDraft(input.draft);
+  return json(await preview(services, product, draft, product.importId, actor, input.reapply === true));
+}
+
+async function reapplyAuditId(requestKey: string, rowId: string) {
+  const hash = await digest(JSON.stringify([requestKey, rowId]));
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+export async function catalogRouteReapply(store: SqlStore, input: unknown, actor: string, services: CatalogRouteReviewServices) {
+  check(record(input) && safeText(input.id, 1, 1500) && int(input.expectedRevision, 0), "Обновите карточку товара.");
+  const { id, expectedRevision, token } = input;
+  check(typeof token === "string" && tokenFormat.test(token) && Array.isArray(input.choices) &&
+    input.choices.length > 0 && input.choices.length <= previewLimit, "Выберите задания для изменения.");
+  const choices = input.choices.map((choice: unknown) => {
+    check(record(choice) && safeText(choice.id, 1, 12_500) && int(choice.quantity), "Проверьте задание и количество.");
+    return { id: choice.id, quantity: choice.quantity };
+  }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  check(new Set(choices.map(choice => choice.id)).size === choices.length, "Задание указано дважды.");
+  const requestKey = await digest(JSON.stringify([catalogRouteReapplyKind, actor, id, expectedRevision, token, choices]));
+  const ids = await Promise.all(choices.map(choice => reapplyAuditId(requestKey, choice.id)));
+  const readSavedCount = async () => {
+    const [saved] = await store.all<{ count: number }>(`
+      select count(*) count from av2_quality_repairs
+      where kind=? and id in (select value from json_each(?))`, [catalogRouteReapplyKind, JSON.stringify(ids)]);
+    return saved.count;
+  };
+  if (await readSavedCount() === choices.length) return json({ status: "submitted", count: choices.length });
+
+  const product = await currentProduct(store, id, expectedRevision);
+  const draft = savedRouteDraft(product);
+  const current = await preview(services, product, draft, product.importId, actor, true);
+  check(token === current.token, stalePlan);
+  const rows = new Map(current.rows.filter(row => row.blocked === undefined).map(row => [row.id, row]));
+  const target = { id, market: product.market, store: product.store, sku: product.sku,
+    ...route(product), editRevision: expectedRevision, importId: product.importId };
+  const events = choices.map(({ id: rowId, quantity }, index) => {
+    const row = rows.get(rowId);
+    const fromMachine = row?.fromMachine?.trim();
+    check(row && row.sourceRevision !== undefined && fromMachine, "Задание недоступно.");
+    const { sourceRevision, quantity: originalQuantity, step } = row;
+    check(quantity <= quantityLimit(row.kind) && (step === undefined || quantity % step === 0),
+      `Проверьте количество для задания «${row.name}» и его кратность.`);
+    const source = { ...target, machine: fromMachine, printExtension: row.fromCode };
+    check(originalQuantity !== quantity || row.from !== row.to || routeChanged(source, target),
+      `Укажите новое количество для задания «${row.name}».`);
+    const savedChoice = { ...readIdentity(row)!, sourceRevision, originalQuantity, quantity };
+    return { id: ids[index], before: source, evidence: auditPrefix + JSON.stringify({ token, choices: [savedChoice] }) };
+  });
+  await store.batch([{
+    sql: `insert into av2_quality_repairs(id,kind,entity_id,"before","after",evidence,actor,created_at)
+      select json_extract(event.value,'$.id'),?,?||':'||json_extract(event.value,'$.id'),
+        event.value->'$.before',?,json_extract(event.value,'$.evidence'),?,?
+      from json_each(?) event where exists(
+        select 1 from ${selectableCatalog} e
+        where e.import_id=? and e.import_id=(select active_catalog_id from av2_meta where id=1)
+          and e.entry_id=? and coalesce(json_extract(e.data,'$.editRevision'),0)=?
+      ) on conflict(id) do nothing`,
+    args: [catalogRouteReapplyKind, id + ":" + expectedRevision, JSON.stringify(target), actor, new Date().toISOString(),
+      JSON.stringify(events), product.importId, id, expectedRevision],
+  }]);
+  check(await readSavedCount() === choices.length, staleCatalogRouteCard);
+  return json({ status: "submitted", count: choices.length });
 }
 
 export async function validateCatalogRouteSave(
