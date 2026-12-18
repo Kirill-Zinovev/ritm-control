@@ -41,7 +41,7 @@ import { Barcode } from "../CatalogProductPreview";
 import { catalogRequest, type WithCatalogThumbnail } from "../catalog-client";
 import { generateProductLabel } from "../generate-product-label";
 import { ProductPhoto } from "../ProductPhoto";
-import { Button, Dialog } from "../ui";
+import { Button, Dialog, Field } from "../ui";
 import { ReturnLabelQueue, type QueuedReturnLabel } from "./ReturnLabelQueue";
 import { Boxes, BoxContents, Productivity } from "./ReturnWarehouse";
 import { useReturns } from "./useReturns";
@@ -50,7 +50,7 @@ import "./returns.css";
 type Card = WithCatalogThumbnail<ReturnSearchCard>;
 type ReceiptAction = Exclude<ReturnCommand["action"], "rename" | "remove-box" | "remove-items">;
 type ReceiptCommand = ReturnCommand & { action: ReceiptAction };
-type RemovalTarget = { box: ReturnBox; item?: ReturnBox["items"][number] };
+type RemovalTarget = { box: ReturnBox; item?: ReturnBox["items"][number]; quantity: string };
 const tabs = ["Приёмка", "Мои короба", "Выработка"] as const;
 type Tab = (typeof tabs)[number];
 
@@ -248,8 +248,10 @@ function Intake({ employee, tab, onTab, canRemove }: {
       setRetry(undefined);
       if (input.action === "rename") {
         setMessage("Название короба сохранено.");
-      } else if (input.action === "remove-box" || input.action === "remove-items") {
-        setMessage(input.action === "remove-box" ? "Короб удалён." : "Позиция удалена из короба.");
+      } else if (input.action === "remove-box") {
+        setMessage("Короб удалён.");
+      } else if (input.action === "remove-items") {
+        setMessage(`Из короба убрано ${input.removeQty} шт.`);
       } else if (input.action === "close") {
         const label = box?.id === String(input.carton) ? box.label : returnBoxLabel(input.carton!);
         setMessage("Короб «" + label + "» закрыт и доступен на складе.");
@@ -271,8 +273,13 @@ function Intake({ employee, tab, onTab, canRemove }: {
   const blocked = locked || !!error || !state;
   const target = box?.label ?? (newBoxName.trim() ? "короб «" + newBoxName.trim() + "»" : "новый короб");
   function chooseRemoval(targetBox: ReturnBox, item?: ReturnBox["items"][number]) {
-    setRemoval({ box: targetBox, item });
+    setRemoval({ box: targetBox, item, quantity: "1" });
   }
+  const removeQty = Number(removal?.quantity);
+  const removalQuantityError = removal?.item &&
+    (!/^\d+$/.test(removal.quantity) || removeQty < 1 || removeQty > removal.item.qty)
+    ? `Введите от 1 до ${removal.item.qty} шт.`
+    : undefined;
   const notices = (message || warning || error) && (
     <div role={warning || error ? "alert" : "status"} className="rv-message">
       {warning || error || message}
@@ -287,38 +294,53 @@ function Intake({ employee, tab, onTab, canRemove }: {
   );
   const removalDialog = removal && (
     <Dialog
-      title={removal.item ? "Удалить позицию из короба?" : "Удалить короб?"}
+      title={removal.item ? "Убрать товар из короба" : "Удалить короб?"}
       onClose={() => setRemoval(undefined)}
+      initialFocusId={removal.item && removal.item.qty > 1 ? "rv-remove-qty" : undefined}
     >
-      <p>
-        {removal.item
-          ? [removal.item.sku, removal.item.barcode, `${removal.item.qty} шт.`, removal.item.market,
-              `Магазин ${removal.item.store}`, removal.box.label].filter(Boolean).join(" · ")
-          : `${removal.box.label} · ${removal.box.qty} шт.`}
-      </p>
-      {removal.item && removal.item.qty === removal.box.qty && <p>Это последняя позиция. Короб будет удалён.</p>}
-      <div className="rv-footer">
-        <Button onClick={() => setRemoval(undefined)}>Отмена</Button>
-        <Button
-          danger
-          disabled={blocked}
-          onClick={() => void save({
-            requestId: crypto.randomUUID(),
-            employee,
-            action: removal.item ? "remove-items" : "remove-box",
-            carton: Number(removal.box.id),
-            version: removal.box.version,
-            previousClosedAt: removal.box.closedAt,
-            ...(removal.item ? { itemIds: [removal.item.id] } : {}),
-            card: null,
-            code: "",
-            checked: [],
-            labelled: false,
-          })}
-        >
-          Удалить
-        </Button>
-      </div>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        if (blocked || removalQuantityError) return;
+        void save({
+          requestId: crypto.randomUUID(),
+          employee,
+          action: removal.item ? "remove-items" : "remove-box",
+          carton: Number(removal.box.id),
+          version: removal.box.version,
+          previousClosedAt: removal.box.closedAt,
+          ...(removal.item ? { itemIds: [removal.item.id], removeQty } : {}),
+          card: null,
+          code: "",
+          checked: [],
+          labelled: false,
+        });
+      }}>
+        <p>
+          {removal.item
+            ? [removal.item.sku, removal.item.barcode, `${removal.item.qty} шт.`, removal.item.market,
+                `Магазин ${removal.item.store}`, removal.box.label].filter(Boolean).join(" · ")
+            : `${removal.box.label} · ${removal.box.qty} шт.`}
+        </p>
+        {removal.item && removal.item.qty > 1 && (
+          <Field
+            id="rv-remove-qty"
+            label="Сколько штук убрать"
+            inputMode="numeric"
+            value={removal.quantity}
+            onFocus={(event) => event.target.select()}
+            onChange={(event) => setRemoval({ ...removal, quantity: event.target.value.trim() })}
+            error={removalQuantityError}
+            hint={`Останется в коробе: ${removal.item.qty - removeQty} шт. этого артикула.`}
+          />
+        )}
+        {removal.item && !removalQuantityError && removeQty === removal.box.qty && (
+          <p>Короб опустеет и будет удалён.</p>
+        )}
+        <div className="rv-footer">
+          <Button onClick={() => setRemoval(undefined)}>Отмена</Button>
+          <Button type="submit" danger disabled={blocked || !!removalQuantityError}>Удалить</Button>
+        </div>
+      </form>
     </Dialog>
   );
   if (tab !== "Приёмка")

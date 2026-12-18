@@ -77,6 +77,7 @@ export interface ReturnCommand {
   previousBoxName?: string;
   previousClosedAt?: string | null;
   itemIds?: string[];
+  removeQty?: number;
 }
 
 export function returnCard(entry: ReturnCard): ReturnCard {

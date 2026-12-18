@@ -209,6 +209,61 @@ test("Закрытый короб меняется по актуальному �
   assert.equal((await read()).boxes[0].label, "ВОЗ3");
 });
 
+test("Частичное удаление снимает точное количество из нескольких приёмок, сохраняя исходные записи", async (t) => {
+  const { db, post, read, wb, oz } = await setup(t);
+  const earlier = crypto.randomUUID();
+  const later = crypto.randomUUID();
+  assert.equal((await post({ requestId: earlier, qty: 2 })).status, 200);
+  assert.equal((await post({ requestId: later, qty: 3, carton: 1, version: 2 })).status, 200);
+  assert.equal((await post({ qty: 2, carton: 1, version: 5, card: oz, code: oz.sku })).status, 200);
+  const [box] = (await read()).boxes;
+  const wbRow = box.items.find(({ market }) => market === "WB")!;
+  const ozRow = box.items.find(({ market }) => market === "OZON")!;
+  const remove: Partial<ReturnCommand> = {
+    requestId: crypto.randomUUID(), action: "remove-items", carton: 1, version: 7, itemIds: [wbRow.id], removeQty: 1,
+    previousClosedAt: null, card: null, code: "", checked: [], labelled: false,
+  };
+  assert.equal((await post(remove, "Карина")).status, 403);
+  for (const removeQty of [0, -1, 0.5, 6, "1", null]) {
+    assert.equal((await post({ ...remove, removeQty: removeQty as number }, "Даша")).status, 409);
+  }
+  assert.equal((await post({ ...remove, itemIds: [wbRow.id, ozRow.id] }, "Даша")).status, 409);
+  assert.equal((await post({ ...remove, action: "remove-box", itemIds: undefined }, "Даша")).status, 409);
+  assert.deepEqual((await read()).boxes, [box]);
+
+  assert.deepEqual((await Promise.all([post(remove, "Даша"), post(remove, "Даша")])).map(({ status }) => status), [200, 200]);
+  assert.equal((await post({ ...remove, removeQty: 2 }, "Даша")).status, 409);
+  const [partly] = (await read()).boxes;
+  const remaining = partly.items.find(({ id }) => id === wbRow.id)!;
+  assert.deepEqual([partly.version, partly.qty, remaining.qty], [8, 6, 4]);
+  assert.deepEqual(partly.items.find(({ id }) => id === ozRow.id), ozRow);
+  const fromSeveral = { ...remove, requestId: crypto.randomUUID(), removeQty: 3 };
+  assert.equal((await post(fromSeveral, "Даша")).status, 409);
+  assert.equal((await post({ ...fromSeveral, version: 8 }, "Даша")).status, 200);
+  const [reduced] = (await read()).boxes;
+  assert.deepEqual([reduced.version, reduced.qty, reduced.items.find(({ id }) => id === wbRow.id)?.qty], [9, 3, 1]);
+  const canceled = db.sqlite.prepare("SELECT event_id FROM av2_return_cancellations ORDER BY event_id").all()
+    .map(({ event_id }) => event_id);
+  assert.deepEqual(canceled, [earlier + ":2", later, later + ":2", later + ":3"].sort());
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM av2_return_events WHERE action='accept'").get()!.n, 7);
+
+  assert.equal((await post({ action: "close", card: null, checked: [], code: "", version: 9, carton: 1 })).status, 200);
+  const [closed] = (await read("")).boxes;
+  const closedRemoval = { ...remove, requestId: crypto.randomUUID(), version: closed.version, itemIds: [ozRow.id] };
+  assert.equal((await post(closedRemoval, "Даша")).status, 409);
+  assert.equal((await post({ ...closedRemoval, previousClosedAt: closed.closedAt }, "Даша")).status, 200);
+  const stock = await read("");
+  assert.equal(stock.boxes[0].qty, 2);
+  assert.deepEqual(stock.lines.map(({ sku, qty }) => [sku, qty]).sort(), [[wb.sku, 1], [oz.sku, 1]].sort());
+  assert.equal(warehouseWorkbook(stock.boxes, new Date().toISOString()).getWorksheet("Параметры")?.getCell("B4").value, 2);
+  assert.equal((await post({ ...remove, requestId: crypto.randomUUID(), removeQty: undefined, version: 10,
+    previousClosedAt: closed.closedAt }, "Даша")).status, 200);
+  assert.deepEqual((await read("")).boxes[0].items.map(({ sku, qty }) => [sku, qty]), [[oz.sku, 1]]);
+  assert.equal((await post({ ...closedRemoval, requestId: crypto.randomUUID(), removeQty: 1, version: 11,
+    previousClosedAt: closed.closedAt }, "Даша")).status, 200);
+  assert.deepEqual((await read("")).boxes, []);
+});
+
 test("Возвраты находят точный код WB и сохраняют товарный баркод для этикетки", async (t) => {
   const { db, wb, oz } = await setup(t);
   const wbCode = "235004561";

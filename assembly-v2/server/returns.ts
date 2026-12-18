@@ -183,10 +183,12 @@ async function verifiedCard(store: SqlStore, input: ReturnCard): Promise<ReturnC
 }
 
 function removalStatements(input: ReturnCommand, itemIds: string[], actor: string, intent: string, now: string): Statement[] {
-  const { requestId, employee, action, carton, version, previousClosedAt } = input;
+  const { requestId, employee, action, carton, version, previousClosedAt, removeQty } = input;
   const ids = JSON.stringify(itemIds);
   const selectedAnchors = "item.request_id IN (SELECT value FROM json_each(?))";
   const acceptedInBox = (alias: string) => `${alias}.carton=b.number AND ${alias}.action='accept' AND ${activeEvent(alias)}`;
+  const selectedCards = `e.card IN (SELECT item.card FROM av2_return_events item
+    WHERE ${acceptedInBox("item")} AND ${selectedAnchors})`;
   return [
     // NOT NULL on employee makes stale, cross-employee and incomplete selections abort the entire batch.
     sql(
@@ -196,19 +198,23 @@ function removalStatements(input: ReturnCommand, itemIds: string[], actor: strin
         AND EXISTS(SELECT 1 FROM av2_return_events e WHERE ${acceptedInBox("e")})
         AND NOT EXISTS(SELECT 1 FROM av2_return_events e WHERE ${acceptedInBox("e")} AND e.employee<>b.employee)
         ${itemIds.length ? `AND (SELECT count(*) FROM av2_return_events item
-          WHERE ${acceptedInBox("item")} AND ${selectedAnchors})=?` : ""}), ?, ?, '', NULL, '', ?, ?, ?)`,
+          WHERE ${acceptedInBox("item")} AND ${selectedAnchors})=?` : ""}
+        ${removeQty === undefined ? "" : `AND (SELECT count(*) FROM av2_return_events e
+          WHERE ${acceptedInBox("e")} AND ${selectedCards})>=?`}), ?, ?, '', NULL, '', ?, ?, ?)`,
       requestId, carton, employee, version, previousClosedAt ?? null,
-      ...(itemIds.length ? [ids, itemIds.length] : []), action, actor, intent, now, carton,
+      ...(itemIds.length ? [ids, itemIds.length] : []), ...(removeQty === undefined ? [] : [ids, removeQty]),
+      action, actor, intent, now, carton,
     ),
+    // Removing units from the newest receipts keeps the displayed group anchor until its last unit is removed.
     sql(
       `INSERT INTO av2_return_cancellations(event_id,removal_id)
       SELECT e.request_id,removal.request_id FROM av2_return_events removal
       JOIN av2_return_boxes b ON b.number=removal.carton
       JOIN av2_return_events e ON ${acceptedInBox("e")}
       WHERE removal.request_id=?
-      ${itemIds.length ? `AND e.card IN (SELECT item.card FROM av2_return_events item
-        WHERE ${acceptedInBox("item")} AND ${selectedAnchors})` : ""}`,
-      requestId, ...(itemIds.length ? [ids] : []),
+      ${itemIds.length ? `AND ${selectedCards}` : ""}
+      ${removeQty === undefined ? "" : "ORDER BY e.rowid DESC LIMIT ?"}`,
+      requestId, ...(itemIds.length ? [ids] : []), ...(removeQty === undefined ? [] : [removeQty]),
     ),
     sql(
       `UPDATE av2_return_boxes AS b SET closed_at=? WHERE b.number=? AND b.closed_at IS NULL
@@ -252,7 +258,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     rename ? carton && !input.card && !input.code && !checked.length : !name || (action === "accept" && !carton),
     "Выберите текущий короб или укажите название для нового.",
   );
-  const itemIds = input.itemIds;
+  const { itemIds, removeQty } = input;
   if (removal) {
     const closedAt = input.previousClosedAt;
     check(carton && !input.card && !input.code && !checked.length && labelled === false &&
@@ -261,6 +267,8 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
         itemIds.every((id) => typeof id === "string" && /^[a-f0-9-]{36}(?::[1-9]\d{0,2})?$/i.test(id)) &&
         new Set(itemIds).size === itemIds.length), "Выберите короб и позиции заново.");
   }
+  check(removeQty === undefined || (action === "remove-items" && itemIds?.length === 1 &&
+    Number.isSafeInteger(removeQty) && removeQty > 0), "Укажите целое количество для одного артикула.");
   const selected = removal && itemIds ? [...itemIds].sort() : [];
   const intent = JSON.stringify([
     employee,
@@ -274,7 +282,8 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     labelled,
     ...(qty === 1 ? [] : [qty]),
     ...(rename ? [{ name, previousName }] : name ? [{ name }] : []),
-    ...(removal ? [{ closedAt: input.previousClosedAt, itemIds: selected }] : []),
+    ...(removal ? [{ closedAt: input.previousClosedAt, itemIds: selected,
+      ...(removeQty === undefined ? {} : { removeQty }) }] : []),
   ]);
   const exists = await initialized(store);
   async function replay() {

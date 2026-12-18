@@ -34,7 +34,7 @@ export function BoxContents({ box, onRemove, disabled }: { box: ReturnBox; onRem
               type="button"
               className="rv-remove-item"
               aria-label={`Удалить ${item.sku} из ${box.label}${item.barcode ? ` · ${item.barcode}` : ""}`}
-              title="Удалить позицию"
+              title="Убрать товар из короба"
               disabled={disabled}
               onClick={() => onRemove(box, item)}
             >
