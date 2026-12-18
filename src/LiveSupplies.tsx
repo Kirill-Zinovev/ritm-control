@@ -1,6 +1,8 @@
 import {ProductionDeadlineFields} from './ProductionDeadlineFields';
-import {inputInstant} from './productionForecastModel';
+import {inputInstant, moscowInput} from './productionForecastModel';
 import {validateDeadlines} from '../shared/productionPlanning';
+import { supplyPlanArea } from "../shared/supplyPlanArea.js";
+import { SupplyAreaCards, SupplyPlans, type SupplyPlan, type SupplyPlanDetail } from "./SupplyPlans";
 import { SupplyDirections } from './SupplyDirections';
 import type { DirectionJob } from './supplyDirectionData';
 import {DepartmentMove} from "./DepartmentMove";
@@ -172,6 +174,7 @@ type WriterState = {
     operations: Operation[];
     supplies?: SupplyForRetirement[];
     importedSupplies?: SupplyForRetirement[];
+    plans?: SupplyPlan[];
   } | null;
 };
 type Operation = {
@@ -188,6 +191,7 @@ type Operation = {
     | "deletePart";
   status: string;
   name: string;
+  shipmentId?: string;
   sheetId: number | null;
   rows: number;
   message: string | null;
@@ -658,7 +662,11 @@ export function LiveSuppliesWorkspace({
 }: Props) {
   const auth = useCloudAuth();
   const canReviewAttention = auth.role === "owner" || auth.role === "manager";
-  const [supplyView, setSupplyView] = useState<'directions' | 'jobs'>('directions');
+  const [supplyView, setSupplyView] = useState<"directions" | "jobs" | "plan">("directions");
+  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const [editingPlan, setEditingPlan] = useState<SupplyPlanDetail | null>(null);
+  const [planNotice, setPlanNotice] = useState("");
+  const [launchReceipt, setLaunchReceipt] = useState<{ id: string; name: string; delivered: boolean } | null>(null);
   const [arkadyStart, setArkadyStart] = useState<ArkadyStart | null>(null);
   const [arkadyLaunch, setArkadyLaunch] = useState<{ start: ArkadyStart; jobId?: string } | null>(null);
   const arkadyOpen = arkadyStart !== null;
@@ -676,6 +684,7 @@ export function LiveSuppliesWorkspace({
   } | null>(null);
   const [arkadyPosition, setArkadyPosition] = useState<LiveOrder | null>(null);
   const [writer, setWriter] = useState<WriterState | null>(null);
+  const writerRequest = useRef(0);
   const isLocal = auth.localProduction || writer?.mode === "local";
   const describeSupplyOperation = useCallback((operation: Operation) => supplyOperationStatus(operation, isLocal), [isLocal]);
   const assemblyControlsAvailable = !!writer && !isLocal;
@@ -1280,11 +1289,13 @@ export function LiveSuppliesWorkspace({
   };
 
   const reloadWriter = useCallback(async () => {
+    const request = ++writerRequest.current;
     try {
       const response = await fetch("/api/roll-supplies/status", {
         cache: "no-store",
       });
       const value = await readRollSupplyResponse(response);
+      if (request !== writerRequest.current) return;
       setWriter(value);
       if (
         value.sheetSync?.status === "updated" ||
@@ -1293,6 +1304,7 @@ export function LiveSuppliesWorkspace({
       )
         void onRefresh();
     } catch (cause) {
+      if (request !== writerRequest.current) return;
       const unavailable = {
         available: false,
         reason:
@@ -1303,6 +1315,34 @@ export function LiveSuppliesWorkspace({
       setWriter(unavailable);
     }
   }, [onRefresh]);
+
+  const launchId = launchReceipt?.id;
+  const launchDelivered = launchReceipt?.delivered;
+  useEffect(() => {
+    if (!launchId || launchDelivered) return;
+    const id = launchId;
+    const request = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function checkReceipt() {
+      try {
+        const response = await fetch("/api/roll-supplies/operations?launchId=" + encodeURIComponent(id), {
+          cache: "no-store", signal: request.signal,
+        });
+        const { launch } = await readRollSupplyResponse(response);
+        if (request.signal.aborted) return;
+        if (launch.delivered === true) {
+          setLaunchReceipt(current => current?.id === id ? { ...current, delivered: true } : current);
+          void onRefresh().catch(() => {});
+          return;
+        }
+      } catch {
+        // The persisted launch receipt remains valid while the feeds retry.
+      }
+      if (!request.signal.aborted) timer = setTimeout(() => { void checkReceipt(); }, 2500);
+    }
+    void checkReceipt();
+    return () => { request.abort(); clearTimeout(timer); };
+  }, [launchId, launchDelivered, onRefresh]);
 
   function confirmSkippedCancellation(item: Operation, lines: SkippedCancellationLine[]) {
     if (!canCancelSkipped || item.status !== "verified" || item.canCancelSkipped !== true || !lines.length) return;
@@ -1459,6 +1499,8 @@ export function LiveSuppliesWorkspace({
   },[pendingProduction?.id,pendingProduction?.status,pendingProduction?.updatedAt,writer?.busy,busy,onRefresh,reloadWriter,describeSupplyOperation]);
 
   const openDialog = (mode: "create" | "append", draft?: ArkadySupplyDraftInput) => {
+    setEditingPlan(null);
+    setPlanNotice("");
     setDialog(mode);
     setAppendTarget(
       mode === "append" && selected
@@ -1484,6 +1526,46 @@ export function LiveSuppliesWorkspace({
     setRoutingPreview(null);
     operationId.current = crypto.randomUUID();
   };
+
+  const loadSupplyPlan = useCallback(async (id: string, signal: AbortSignal): Promise<SupplyPlanDetail> => {
+    const response = await fetch("/api/roll-supplies/operations?planId=" + encodeURIComponent(id), {
+      cache: "no-store", signal,
+    });
+    return (await readRollSupplyResponse(response)).plan;
+  }, []);
+
+  function editSupplyPlan(plan: SupplyPlanDetail) {
+    openDialog("create");
+    operationId.current = plan.id;
+    setEditingPlan(plan);
+    setName(plan.priority === "urgent" ? plan.name.replace(/\s*🔥$/u, "") : plan.name);
+    setSupplyPriority(plan.priority);
+    setItemsText(formatSupplyLines(plan.input.lines));
+    setProductionReadyAt(moscowInput(plan.input.planning?.readyAt));
+    setPackingAt(moscowInput(plan.input.planning?.packingAt));
+    setShippingAt(moscowInput(plan.input.planning?.shipAt));
+  }
+
+  async function launchSupplyPlan(plan: SupplyPlanDetail) {
+    if (busy) return;
+    setBusy(true);
+    setPlanNotice("");
+    try {
+      const response = await fetch("/api/roll-supplies", {
+        method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(45000),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "startPlan", operationId: plan.id, planRevision: plan.revision, explicitWriteApproval: true }),
+      });
+      const { operation } = await readRollSupplyResponse(response);
+      setLaunchReceipt({ id: plan.id, name: operation.name, delivered: false });
+      setSelectedId(operation.sheetId ? `roll-printing:${operation.sheetId}` : null);
+      setSupplyView("jobs");
+      void onRefresh().catch(() => {});
+    } finally {
+      void reloadWriter();
+      setBusy(false);
+    }
+  }
 
   const onFile = async (file: File | null) => {
     if (!file) return;
@@ -1612,6 +1694,9 @@ export function LiveSuppliesWorkspace({
     const inputKey = routingInputKey;
     if (recheck || !routingPreview || routingPreview.input !== inputKey) {
       try {
+        const remaining = new Set(lines.map(line => line.article.trim().toUpperCase()));
+        const manualRoutes = editingPlan?.input.manualRoutes?.filter(route => remaining.has(route.article.toUpperCase()))
+          .map(route => ({ ...route, catalogMissing: true })) ?? [];
         const response = await fetch("/api/roll-supplies/preview", {
           method: "POST",
           credentials: "same-origin",
@@ -1622,7 +1707,7 @@ export function LiveSuppliesWorkspace({
             operationId: operationId.current,
             name: dialog === "append" ? appendTarget!.name : name.trim(),
             lines,
-            ...(isLocal && catalogRoutes(needsPreview ? [] : previewLines, catalogRoute)),
+            ...(isLocal && catalogRoutes(needsPreview ? manualRoutes : previewLines, catalogRoute)),
             ...(dialog === "create" ? { lockAfterCreate: lockNewSupply, planning:{readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)}, priority: supplyPriority } : {}),
             ...(dialog === "append"
               ? {
@@ -1635,18 +1720,22 @@ export function LiveSuppliesWorkspace({
         const value = await readRollSupplyResponse(response);
         const next = value.preview as Omit<RoutingPreview, "input">;
         setRoutingPreview(current => {
-          if (!recheck || current?.input !== inputKey) return { ...next, input: inputKey };
-          const previous = new Map(current.lines.map(line => [line.article, line]));
+          const previous = new Map((recheck && current?.input === inputKey ? current.lines : editingPlan?.lines ?? [])
+            .map(line => [line.article, line]));
+          const savedChoices = new Map([...(editingPlan?.input.rounding.roll ?? []), ...(editingPlan?.input.rounding.xerox ?? [])]);
           const lines = next.lines.map(line => {
             const prior = previous.get(line.article);
-            const sameOptions = prior?.roundingDirection && prior.machine === line.machine && prior.department === line.department && prior.store === line.store
+            const direction = prior && "roundingDirection" in prior ? prior.roundingDirection : savedChoices.get(line.article.trim().toUpperCase());
+            const sameOptions = direction && prior && prior.machine === line.machine && prior.department === line.department && prior.store === line.store
               && JSON.stringify(prior.rounding?.choices) === JSON.stringify(line.rounding?.choices);
-            return sameOptions ? { ...line, roundingDirection: prior.roundingDirection } : line;
+            return sameOptions ? { ...line, roundingDirection: direction } : line;
           });
           return { ...next, lines, input: inputKey };
         });
       } catch (cause) {
         if (recheck && !catalogRoute) setRoutingPreview(null);
+        if ((cause as { code?: string })?.code === "production_routing_changed")
+          setEditingPlan(plan => plan && ({ ...plan, input: { ...plan.input, manualRoutes: undefined } }));
         setFormError(
           cause instanceof Error
             ? cause.message
@@ -1695,6 +1784,7 @@ export function LiveSuppliesWorkspace({
         name: dialog === "append" ? appendTarget!.name : name.trim(),
         lines,
         ...(isLocal && catalogRoutes(previewLines)),
+        ...(isLocal && dialog === "create" && editingPlan && { expectedPlanRevision: editingPlan.revision }),
         previewId: routingPreview.id,
         ...(xeroxRounding.length ? { xeroxRounding } : {}),
         ...(rollRounding.length ? { rollRounding } : {}),
@@ -1726,6 +1816,20 @@ export function LiveSuppliesWorkspace({
         response = await send();
       }
       const data = await readRollSupplyResponse(response);
+      if (isLocal && dialog === "create") {
+        const plan = data.plan as SupplyPlan;
+        setWriter(current => current?.production ? { ...current, production: {
+          ...current.production, plans: [plan, ...(current.production.plans ?? []).filter(item => item.id !== plan.id)],
+        } } : current);
+        setSelectedPlanId(plan.id);
+        setSupplyView("plan");
+        setPlanNotice(`«${plan.name}» сохранена в плане.`);
+        setOperation(null);
+        setNotice("");
+        setDialog(null);
+        void reloadWriter();
+        return;
+      }
       const result = data.operation as Operation;
       setOperation(result);
       setNotice(describeSupplyOperation(result));
@@ -1748,6 +1852,13 @@ export function LiveSuppliesWorkspace({
           : isLocal ? "Результат операции пока неизвестен. Проверьте историю поставки." : "Результат операции неизвестен. Проверьте историю и лист перед повтором.",
       );
       const code = (cause as {code?: string})?.code;
+      if (isLocal && dialog === "create") {
+        setOperation(null);
+        setNotice("");
+        if (code === "production_routing_changed" || code === "production_preview_required") setRoutingPreview(null);
+        void reloadWriter();
+        return;
+      }
       if (code === "production_routing_changed" || code === "production_preview_required" || code?.startsWith("production_xerox_") || code?.startsWith("missing_catalog_route_")) {
         setOperation(null);
         setNotice("");
@@ -2003,7 +2114,7 @@ export function LiveSuppliesWorkspace({
         <div className="supply-operation-result success" role="status">{skippedCancellationNotice}</div>
       )}
 
-      {!!(recoveryError || productionNotices.length) && (
+      {supplyView !== "plan" && !!(recoveryError || productionNotices.length) && (
         <section className="panel" aria-label="Загрузка поставок по отделам">
           {recoveryError && (
             <div className="supply-operation-error" role="alert">
@@ -2260,7 +2371,21 @@ export function LiveSuppliesWorkspace({
         >
           Производственные задания
         </Button>
+        {isLocal && canReviewAttention && (
+          <Button className={supplyView === "plan" ? "is-active" : ""} aria-pressed={supplyView === "plan"}
+            onClick={() => setSupplyView("plan")}>
+            План{writer?.production?.plans?.length ? ` · ${num(writer.production.plans.length)}` : ""}
+          </Button>
+        )}
       </div>
+      {launchReceipt && (
+        <p role="status" className="supply-operation-result success">
+          {launchReceipt.delivered
+            ? `«${launchReceipt.name}» · задания в Печати, порезке и Сборке.`
+            : `«${launchReceipt.name}» запущена. Передаём задания на участки.`}
+        </p>
+      )}
+      {supplyView === "plan" && planNotice && <p role="status" className="supply-operation-result success">{planNotice}</p>}
       {supplyView === "directions" && live && (
         <SupplyDirections
           jobs={directionJobs}
@@ -2274,7 +2399,19 @@ export function LiveSuppliesWorkspace({
           onAskArkady={(id) => launchArkady({ panel: "summary" }, id)}
         />
       )}
-      {!live && loading ? (
+      {supplyView === "plan" ? (
+        <SupplyPlans
+          plans={writer?.production?.plans ?? []}
+          ready={Boolean(writer?.production?.plans)}
+          unavailableReason={writer?.reason}
+          busy={busy || Boolean(writer?.busy)}
+          selectedId={selectedPlanId}
+          loadPlan={loadSupplyPlan}
+          onSelect={setSelectedPlanId}
+          onEdit={editSupplyPlan}
+          onLaunch={launchSupplyPlan}
+        />
+      ) : !live && loading ? (
         <section className="panel">
           <Empty title="Читаю рулонную печать">
             {isLocal ? "Загружаю поставки и журнал производства." : "Загружаю список листов и журнал производства."}
@@ -3229,7 +3366,7 @@ export function LiveSuppliesWorkspace({
         title={
           dialog === "append"
             ? "Добавить товары в поставку"
-            : "Создать поставку"
+            : editingPlan ? "Изменить план поставки" : "Создать поставку"
         }
         description={
           dialog === "append"
@@ -3323,6 +3460,11 @@ export function LiveSuppliesWorkspace({
                     <Pencil size={16} aria-hidden="true" /> Изменить состав
                   </Button>
                 </div>
+              )}
+              {createReview && isLocal && (
+                <SupplyAreaCards area={supplyPlanArea(roundedLines.map(line => ({
+                  ...line, quantity: line.plannedQuantity,
+                })))} />
               )}
               <SupplyRoutingReview
                 name={dialog === "append" ? appendTarget?.name || "" : name}
@@ -3480,7 +3622,7 @@ export function LiveSuppliesWorkspace({
                   ? "Проверить распределение"
                   : dialog === "append"
                     ? "Подтвердить и добавить товары"
-                    : "Подтвердить и создать поставку"}
+                    : isLocal ? "Сохранить в план" : "Подтвердить и создать поставку"}
             </Button>
           </div>
         </form>

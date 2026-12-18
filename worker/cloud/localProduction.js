@@ -7,8 +7,10 @@ import { importedRetirementTargets, productionShipmentId } from "./importedSuppl
 import { projectLocalCatalogRoutes } from "./localCatalogRouteProjection.mjs";
 import { resolvePositionTargets } from "./localPositionTargets.js";
 import { awaitingLayoutLookup } from "./layout-workflow-store.js";
+import { supplyLineGeometry, supplyPlanArea } from "../../shared/supplyPlanArea.js";
 
 const kind = "local-production-supply";
+const planKind = "local-production-plan";
 const retirementKind = "local-production-retirement";
 const positionRetirementKind = "local-production-position-retirement";
 const skippedCancellationKind = "local-production-skipped-cancellation";
@@ -87,12 +89,13 @@ class LocalSupplyPlan extends ProductionSupplyService {
     const manualRoutes = this.bindings.RITM_LOCAL_LAYOUTS === "true" ? payload.manualRoutes || [] : undefined;
     const details = routeAssemblyCatalogLines(payload.lines, entries, payload.name, { stock: true, manualRoutes });
     const awaitingLayout = await awaitingLayoutLookup(this.bindings, details);
-    return routeAssemblyCatalogLines(payload.lines, entries, payload.name, { awaitingLayout, manualRoutes }).map((line, index) => ({
-      ...line,
-      ...details[index].stockDetails,
-      sheetsInProduct: details[index].sheetsPerUnit || null,
-      photoUrl: details[index].photoUrl || "",
-    }));
+    return routeAssemblyCatalogLines(payload.lines, entries, payload.name, { awaitingLayout, manualRoutes }).map((line, index) => {
+      const { stockDetails, sheetsPerUnit, photoUrl } = details[index];
+      return {
+        ...line, ...stockDetails, sheetsInProduct: sheetsPerUnit || null, photoUrl: photoUrl || "",
+        areaPerItem: supplyLineGeometry(stockDetails?.size, sheetsPerUnit).areaPerItem,
+      };
+    });
   }
 }
 
@@ -129,8 +132,9 @@ async function importedTargets(store, bindings, registry) {
 }
 
 export async function localProductionStatus(store, bindings, removalId) {
-  const [scope, registry, cancellations] = await Promise.all([
+  const [scope, registry, cancellations, plans] = await Promise.all([
     store.localProductionScope(), store.readMeta("productionSupplies"), store.operationReadScope(skippedCancellationKind),
+    store.readOperationsByKind(planKind),
   ]);
   const { active, retiredIds } = supplyState(scope);
   if (removalId !== null && removalId !== undefined) {
@@ -148,7 +152,7 @@ export async function localProductionStatus(store, bindings, removalId) {
     ok: true, available: false, busy, mode: "local", reason: null, operations,
     production: {
       available: true, canDeleteSupply: true, canRemoveItem: true, busy, operations, supplies: active.reverse().map(operation => operation.supply),
-      importedSupplies,
+      importedSupplies, plans: plans.filter(plan => plan.status === "planned").reverse().map(planSummary),
     },
   };
 }
@@ -167,36 +171,118 @@ function productionParts(groups, scope) {
   return parts;
 }
 
-export async function createLocalSupply(input, bindings, store, fetcher, manager) {
+function planSummary({ id, revision, createdAt, updatedAt, payload, lines, area }) {
+  const routed = lines.filter(line => line.department);
+  return {
+    id, revision, name: payload.name, priority: payload.priority || "normal", createdAt, updatedAt,
+    rows: routed.length, quantity: routed.reduce((sum, line) => sum + line.quantity, 0),
+    skipped: lines.length - routed.length, area,
+  };
+}
+
+export async function localSupplyPlanDetail(store, id) {
+  if (!idPattern.test(id || "")) throw new CloudError("local_supply_plan_invalid", "Неверный номер плана.", 400);
+  const scope = await store.operationReadScope(planKind, id);
+  const plan = scope.operations.get(planKind + ":" + id)?.value;
+  if (plan?.status !== "planned")
+    throw new CloudError("local_supply_plan_missing", "Поставка уже запущена или план недоступен. Обновите список.", 409);
+  return {
+    ...planSummary(plan), lines: plan.lines.map(line => {
+      const { article, name, department, machine, store, quantity, areaPerItem, issue, rounding } = line;
+      const geometry = supplyLineGeometry(line.size, line.sheetsInProduct);
+      const areaIssue = quantity > 0 && department && areaPerItem === null
+        ? !geometry.widthM || !geometry.heightM ? "Нет размера" : "Нет числа листов" : null;
+      return { article, name, department, machine, store, quantity, areaPerItem, issue, rounding, areaIssue };
+    }),
+    input: { lines: plan.payload.lines, planning: plan.payload.planning, manualRoutes: plan.payload.manualRoutes,
+      rounding: plan.rounding },
+  };
+}
+
+const roundingValue = decisions => ({ roll: [...decisions.roll].sort(), xerox: [...decisions.xerox].sort() });
+const launchBasis = lines => digest(lines.map(line => [
+  line.article, line.quantity, line.department, line.machine, line.extension, line.store, line.size,
+  line.sheetsInProduct, line.rollMultiplicity, line.xeroxMultiplicity, line.layoutMultiplicityPending,
+]));
+const planChanged = () => new CloudError("local_supply_plan_changed",
+  "Состав плана или данные справочника изменились. Откройте «Изменить состав» и проверьте распределение.", 409);
+
+export async function saveLocalSupplyPlan(input, bindings, store, fetcher, manager) {
   return store.withScope(async scope => {
-    if (input?.action === "resume") {
-      const prior = (scope.operations.get(kind + ":" + input.operationId) ||
-        scope.operations.get(retirementKind + ":" + input.operationId))?.value;
-      if (!prior || input.explicitWriteApproval !== true || !idPattern.test(input.operationId || "")) {
-        throw new CloudError("production_operation_missing", "Поставка не найдена.", 404);
-      }
-      return publicOperation(prior, cancelledSkipped(scope, prior.id), !supplyState(scope).retiredIds.has(prior.supply?.id));
-    }
     assertCreate(input);
+    const { expectedPlanRevision, ...request } = input;
     const plan = new LocalSupplyPlan(scope, bindings, fetcher);
-    const { payload, previewId, decisions } = plan.normalize(input);
-    const requestHash = digest([payload, [...decisions.roll].sort(), [...decisions.xerox].sort()]);
-    if (scope.operations.has(retirementKind + ":" + payload.operationId))
-      throw new CloudError("production_operation_conflict", "Этот ID уже использован для другой операции.", 409);
-    const prior = scope.operations.get(kind + ":" + payload.operationId)?.value;
-    if (prior) {
-      if (prior.requestHash !== requestHash) throw new CloudError("production_operation_conflict", "Этот ID уже использован для другого состава.", 409);
-      return publicOperation(prior, cancelledSkipped(scope, prior.id), !supplyState(scope).retiredIds.has(prior.supply.id));
-    }
+    const { payload, previewId, decisions } = plan.normalize(request);
+    const rounding = roundingValue(decisions);
+    const requestHash = digest([payload, rounding]);
+    const id = payload.operationId;
+    const prior = scope.operations.get(planKind + ":" + id)?.value;
+    if (scope.operations.has(retirementKind + ":" + id) || scope.operations.has(kind + ":" + id) || prior?.status === "started")
+      throw new CloudError("production_operation_conflict", "Поставка уже запущена или этот ID занят.", 409);
+    if (prior?.requestHash === requestHash && expectedPlanRevision === prior.expectedRevision) return planSummary(prior);
+    if (expectedPlanRevision !== prior?.revision) throw planChanged();
     const preview = idPattern.test(previewId || "") ? plan.previewById(previewId) : null;
     if (!preview || store.now() - preview.at > previewTtl || preview.hash !== digest(payload)) {
       throw new CloudError("production_preview_required", "Проверьте распределение текущего состава перед записью.", 409);
     }
-    if (supplyState(scope).active.some(operation => operation.supply.name.toLocaleLowerCase("ru") === payload.name.toLocaleLowerCase("ru"))) {
-      throw new CloudError("local_production_name_conflict", "Поставка с таким названием уже есть.", 409);
-    }
+    checkSupplyName(scope, payload.name, id);
     const lines = await plan.confirmRouting(payload, preview, decisions);
     requireMissingCatalogRoutes(lines);
+    const updatedAt = new Date(store.now()).toISOString();
+    return planSummary(scope.putOperation(planKind, {
+      id, status: "planned", payload, lines, rounding, requestHash, expectedRevision: expectedPlanRevision,
+      revision: (prior?.revision || 0) + 1, createdAt: prior?.createdAt || updatedAt, updatedAt,
+      area: supplyPlanArea(lines), manager,
+    }));
+  }, { waitMs: 5000, reportAdmission: true });
+}
+
+function checkSupplyName(scope, name, id) {
+  const matches = saved => saved.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru");
+  if (supplyState(scope).active.some(operation => matches(operation.supply.name)) ||
+      [...scope.operations.values()].some(row => row.kind === planKind && row.value.status === "planned" &&
+        row.value.id !== id && matches(row.value.payload.name))) {
+    throw new CloudError("local_production_name_conflict", "Поставка с таким названием уже есть.", 409);
+  }
+}
+
+export async function resumeLocalSupply(input, store) {
+  const { operationId } = input;
+  if (input.explicitWriteApproval !== true || !idPattern.test(operationId || ""))
+    throw new CloudError("production_operation_missing", "Поставка не найдена.", 404);
+  const [scope, cancellations] = await Promise.all([
+    store.localProductionScope(), store.operationReadScope(skippedCancellationKind, operationId),
+  ]);
+  const prior = (scope.operations.get(kind + ":" + operationId) || scope.operations.get(retirementKind + ":" + operationId))?.value;
+  if (!prior) throw new CloudError("production_operation_missing", "Поставка не найдена.", 404);
+  return publicOperation(prior, cancelledSkipped(cancellations, prior.id), !supplyState(scope).retiredIds.has(prior.supply?.id));
+}
+
+export async function startLocalSupply(input, bindings, store, fetcher, manager) {
+  const { operationId: id, planRevision } = input;
+  if (input.explicitWriteApproval !== true || !idPattern.test(id || "") ||
+      !Number.isSafeInteger(planRevision) || planRevision < 1 ||
+      Object.keys(input).sort().join(",") !== "action,explicitWriteApproval,operationId,planRevision")
+    throw new CloudError("local_supply_plan_invalid", "Подтвердите запуск выбранной поставки.", 400);
+  return store.withScope(async scope => {
+    const draft = scope.operations.get(planKind + ":" + id)?.value;
+    if (!draft || draft.revision !== planRevision) throw planChanged();
+    const prior = scope.operations.get(kind + ":" + id)?.value;
+    if (prior) return publicOperation(prior, cancelledSkipped(scope, id), !supplyState(scope).retiredIds.has(prior.supply.id));
+    if (draft.status !== "planned") throw planChanged();
+    const { payload } = draft;
+    const plan = new LocalSupplyPlan(scope, bindings, fetcher);
+    checkSupplyName(scope, payload.name, id);
+    const routed = await plan.routedLines(payload);
+    let lines;
+    try {
+      lines = plan.applyRounding(routed, { roll: new Map(draft.rounding.roll), xerox: new Map(draft.rounding.xerox) });
+      requireMissingCatalogRoutes(lines);
+    } catch (error) {
+      if (error instanceof CloudError || error?.code) throw planChanged();
+      throw error;
+    }
+    if (launchBasis(lines) !== launchBasis(draft.lines)) throw planChanged();
     const active = departments.filter(department => lines.some(line => line.department === department));
     const parts = productionParts(active, scope);
     const revision = Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1);
@@ -219,8 +305,9 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
     };
     scope.putOperation(kind, {
       id: payload.operationId, action: "create", status: "verified", createdAt: at, updatedAt: at,
-      requestHash, supply, lines, result, manager,
+      planRevision, supply, lines, result, manager,
     });
+    scope.putOperation(planKind, { id, revision: planRevision, status: "started", createdAt: draft.createdAt, updatedAt: at });
     if (bindings.RITM_LOCAL_LAYOUTS === "true") scope.putOperation("layout-intake", {
       id: payload.operationId, sourceKind: "supply", sourceId: shipmentId, sourceName: payload.name, status: "pending",
     });
@@ -235,6 +322,43 @@ export async function createLocalSupply(input, bindings, store, fetcher, manager
     }
     return publicOperation({ result });
   }, { waitMs: 5000, reportAdmission: true });
+}
+
+export async function localSupplyDelivered(service, receipt) {
+  if (!service) return false;
+  const expected = new Map(receipt.supply.parts.map(part => {
+    const lines = receipt.lines.filter(line => line.department === part.department);
+    return [part.documentId + ":" + part.sheetId, {
+      rows: lines.length, quantity: lines.reduce((sum, line) => sum + line.quantity, 0),
+    }];
+  }));
+  try {
+    const response = await service.fetch("https://ritm-position.internal/supply-launch", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ shipmentId: receipt.supply.id, supplyIds: [...expected.keys()] }),
+    });
+    if (!response.ok) return false;
+    const { printing, assembly } = await response.json();
+    const observed = new Map(printing.map(part => [part.supplyId, part]));
+    const totals = { rows: 0, quantity: 0 };
+    for (const [id, part] of expected) {
+      const actual = observed.get(id);
+      if (actual?.rows !== part.rows || actual.quantity !== part.quantity) return false;
+      totals.rows += part.rows;
+      totals.quantity += part.quantity;
+    }
+    return assembly?.rows === totals.rows && assembly.quantity === totals.quantity;
+  } catch {
+    return false;
+  }
+}
+
+export async function localSupplyLaunchStatus(store, bindings, id) {
+  if (!idPattern.test(id || "")) throw new CloudError("local_supply_plan_invalid", "Неверный номер запуска.", 400);
+  const scope = await store.operationReadScope(kind, id);
+  const receipt = scope.operations.get(kind + ":" + id)?.value;
+  if (!receipt?.planRevision) throw new CloudError("local_supply_plan_missing", "Запуск ещё не подтверждён.", 404);
+  return { id, name: receipt.supply.name, delivered: await localSupplyDelivered(bindings.RITM_LOCAL_POSITION_TARGETS, receipt) };
 }
 
 export async function cancelLocalSkipped(input, store, manager) {
@@ -307,11 +431,8 @@ export async function retireLocalSupply(input, store, bindings, manager) {
 }
 
 function localOrder(operation, part, line, index) {
-  const dimensions = line.size
-    ? line.size.split(/[xх×]/iu).map(value => Number(value.trim().replace(",", ".")) / 100)
-    : [];
-  const [widthM, heightM] = dimensions;
-  const areaKnown = widthM > 0 && heightM > 0 && line.sheetsInProduct > 0;
+  const { widthM, heightM, areaPerItem } = supplyLineGeometry(line.size, line.sheetsInProduct);
+  const areaKnown = areaPerItem !== null;
   const rawUid = `ritm-${operation.id}-${index + 1}`;
   const sourceId = part.department + "-printing";
   return {
@@ -322,13 +443,13 @@ function localOrder(operation, part, line, index) {
     rawUid, uid: `${part.sheetId}::${rawUid}`, row: index + 5, article: line.article, quantity: line.quantity,
     machine: line.machine, machineSource: line.catalogMissing ? "manual" : "catalog", sourceMachine: line.machine, extension: line.extension,
     productName: line.name || "", photoUrl: line.photoUrl, workspaceLayout: "unknown", workspaceTaken: 0,
-    widthM: widthM || null, heightM: heightM || null, sheetsInProduct: line.sheetsInProduct,
+    widthM, heightM, sheetsInProduct: line.sheetsInProduct,
     multiplicity: line.rollMultiplicity ?? line.xeroxMultiplicity ?? null,
     ...(line.layoutCheckPending === true && { layoutCheckPending: true }),
     ...(line.catalogMissing === true && { catalogMissing: true }),
     ...(line.layoutMultiplicityPending === true && { layoutMultiplicityPending: true }),
     shop: line.store, shopCatalogStatus: line.store ? "matched" : "missing",
-    plannedArea: areaKnown ? widthM * heightM * line.sheetsInProduct * line.quantity : 0, areaKnown,
+    plannedArea: areaKnown ? areaPerItem * line.quantity : 0, areaKnown,
     areaIssue: areaKnown ? null : "В справочнике не заполнен размер или листы на изделие.",
     printProgress: 0, cutProgress: 0, remainingPrint: line.quantity,
     planningPrinted: 0, planningCut: 0, planningPhysicalUnits: false, productionTabComplete: false,

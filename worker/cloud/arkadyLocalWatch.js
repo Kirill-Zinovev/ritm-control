@@ -8,7 +8,7 @@ import { completionPraise, decryptBitrixConfig, drainBitrixNotifications, queueB
 import { readBitrixRecipient } from "./bitrixRecipients.js";
 import { cutReminderRecipients, cutReminderRecipientsKey } from "./bitrixSettings.js";
 import { readLocalPrintingState } from "./local-printing-state.mjs";
-import { localProductionSource, readLocalSupplyReceipts } from "./localProduction.js";
+import { localProductionSource, localSupplyDelivered, readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockHistory } from "./localStocks.js";
 import { runLayoutIntake, sendLayoutNotifications } from "./layoutNotifications.js";
 
@@ -150,6 +150,13 @@ export async function runLocalArkady(bindings, store, {
       row.added?.length && verifiedAfter(row.operation?.status, row.date, since, now))),
   ]);
   const production = productionReceipts.active.filter(row => row.action === "create" && verifiedAfter(row.status, row.createdAt, since, now));
+  const pendingAssignments = production.filter(({ id }) =>
+    !["shared", "roll", "box"].some(area => sentOrQueued(previous, `production:${id}:${area}`)));
+  const assignments = [];
+  for (const receipt of pendingAssignments) {
+    if (!receipt.planRevision || await localSupplyDelivered(bindings.RITM_LOCAL_POSITION_TARGETS, receipt))
+      assignments.push(receipt);
+  }
   const recipients = cutReminderRecipients(previous.meta(cutReminderRecipientsKey));
   const checkCut = production.length > 0 && Boolean(recipients.roll || recipients.box);
   const pendingSupplyReports = production.filter(receipt => receipt.supply.parts.some(part =>
@@ -170,7 +177,7 @@ export async function runLocalArkady(bindings, store, {
         scope.putOperation("bitrix-notification", { ...value, status: "superseded" });
     }
     let count = 0;
-    for (const receipt of production)
+    for (const receipt of assignments)
       count += queueBitrixNotifications(scope, supplyAssignment(receipt),
         { kind: "production", enabled: true, manager: receipt.manager });
     for (const receipt of stocks)

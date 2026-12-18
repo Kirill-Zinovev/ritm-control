@@ -28,7 +28,10 @@ import { recoverLocalPrintingArea, workNeedsLocalArea } from "./localPrintingAre
 import { printingAreaRepair, printingAreaRepairPath } from "./printingAreaRepair.js";
 import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
-import { cancelLocalSkipped, createLocalSupply, localProductionEnabled, localProductionSource, localProductionStatus, previewLocalSupply, retireLocalPosition, retireLocalSupply } from "./localProduction.js";
+import {
+  cancelLocalSkipped, localProductionEnabled, localProductionSource, localProductionStatus, localSupplyLaunchStatus, localSupplyPlanDetail,
+  previewLocalSupply, resumeLocalSupply, retireLocalPosition, retireLocalSupply, saveLocalSupplyPlan, startLocalSupply,
+} from "./localProduction.js";
 import { runLocalCatalogRouteTick, syncLocalCatalogGeometry, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
 import { previewCatalogRoute } from "./catalogRouteReview.mjs";
 import { localProductionBaseline, localProductionReport, readLocalProductionReportRevision } from "./localProductionReport.js";
@@ -1052,6 +1055,16 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       }
       if (path === "/api/roll-supplies/status" || path === "/api/roll-supplies/operations") {
         methods(request, ["GET"]);
+        if (url.searchParams.has("planId")) {
+          if (!["owner", "manager"].includes(principal?.role))
+            throw new CloudError("local_production_forbidden", "План доступен руководителям РИТМ.", 403);
+          return json({ ok: true, plan: await localSupplyPlanDetail(store, url.searchParams.get("planId")) });
+        }
+        if (url.searchParams.has("launchId")) {
+          if (!["owner", "manager"].includes(principal?.role))
+            throw new CloudError("local_production_forbidden", "План доступен руководителям РИТМ.", 403);
+          return json({ ok: true, launch: await localSupplyLaunchStatus(store, bindings, url.searchParams.get("launchId")) });
+        }
         if (url.searchParams.get("departmentMoves") === "1") return json({ ok: true, moves: [] });
         return json(await localProductionStatus(store, bindings, url.searchParams.get("removalId")));
       }
@@ -1066,18 +1079,27 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           return json({ ok: true, preview: await checkLayoutPreview(bindings, preview) });
         }
         const manager = principal.displayName || principal.username || "РИТМ";
+        if (input?.action === "create")
+          return json({ ok: true, plan: await saveLocalSupplyPlan(input, bindings, store, fetcher, manager) });
+        if (input?.action === "resume")
+          return json({ ok: true, operation: await resumeLocalSupply(input, store) });
         if (input?.action === "cancelSkipped")
           return json({ ok: true, operation: await cancelLocalSkipped(input, store, manager) });
         if (input?.action === "removeItem")
           return json({ ok: true, operation: await retireLocalPosition(input, store, bindings, manager) });
-        const operation = input?.action === "deleteSupply"
-          ? await retireLocalSupply(input, store, bindings, manager)
-          : await createLocalSupply(input, bindings, store, fetcher, manager);
+        if (input?.action === "deleteSupply")
+          return json({ ok: true, operation: await retireLocalSupply(input, store, bindings, manager) });
+        if (input?.action !== "startPlan")
+          throw new CloudError("local_production_action_unavailable", "Это действие недоступно для локальных поставок.", 409);
+        const operation = await startLocalSupply(input, bindings, store, fetcher, manager);
+        let layoutRequestPending = false;
         if (layoutWorkflowEnabled(bindings) && operation.action === "create" && operation.status === "verified") {
           try { await requestSourceLayouts(bindings, store, "supply", operation.shipmentId, { id: principal.id, name: manager }); }
-          catch { return json({ ok: true, operation, layoutRequestPending: true }); }
+          catch { layoutRequestPending = true; }
         }
-        return json({ ok: true, operation });
+        const response = json({ ok: true, operation, ...(layoutRequestPending && { layoutRequestPending }) });
+        response.headers.set("x-ritm-supply-started", "1");
+        return response;
       }
       if (path === "/api/printing/revision") {
         methods(request, ["GET"]);

@@ -11,7 +11,7 @@ import { readLayoutEvents } from "../worker/cloud/layout-workflow.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { validateApi } from "../agent/adapters.js";
 import { localPrintingStateService } from "../scripts/local-printing-state-service.mjs";
-import { readPositionTargets, readPrintingStateSnapshot } from "../deploy/zzz-staff-stage/runtime/staff-runtime.mjs";
+import { readPositionTargets, readPrintingStateSnapshot, readSupplyLaunchDelivery } from "../deploy/zzz-staff-stage/runtime/staff-runtime.mjs";
 import { bindings } from "./cloud-env.mjs";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
@@ -92,6 +92,14 @@ async function body(response, status = 200) {
   return data;
 }
 
+const launchRequest = plan => ({
+  action: "startPlan", explicitWriteApproval: true, operationId: plan.id, planRevision: plan.revision,
+});
+async function saveAndStart(open, input) {
+  const { plan } = await body(await open("/api/roll-supplies", input));
+  return body(await open("/api/roll-supplies", launchRequest(plan)));
+}
+
 test("a manager can cancel only a still-skipped position without changing the saved production plan", async t => {
   const { db, api, open, ownerRequest, outbound, catalog } = setup(t);
   catalog[0].rollMultiplicity = "1";
@@ -99,7 +107,7 @@ test("a manager can cancel only a still-skipped position without changing the sa
   const store = new CloudStore(db);
   const input = { ...base, operationId: randomUUID(), name: "OZON Казань · отмена пропуска" };
   const { preview } = await body(await open("/api/roll-supplies/preview", input));
-  const { operation: created } = await body(await open("/api/roll-supplies", { ...input, previewId: preview.id }));
+  const { operation: created } = await saveAndStart(open, { ...input, previewId: preview.id });
   const accepted = input.lines[0], skipped = input.lines[1];
   assert.equal(created.rows, 1);
   assert.deepEqual(created.skippedLines.map(({ article, quantity }) => ({ article, quantity })), [skipped]);
@@ -140,9 +148,9 @@ test("a skipped line rounded down to zero can be cancelled by its saved quantity
   const input = { ...base, operationId: randomUUID(), name: "OZON Казань · округление до нуля" };
   const { preview } = await body(await open("/api/roll-supplies/preview", input));
   const article = input.lines[0].article;
-  const { operation: created } = await body(await open("/api/roll-supplies", {
+  const { operation: created } = await saveAndStart(open, {
     ...input, previewId: preview.id, rollRounding: [{ article, direction: "down" }],
-  }));
+  });
   assert.equal(created.rows, 1);
   assert.deepEqual(created.skippedLines.map(({ article, quantity }) => ({ article, quantity })), [{ article, quantity: 0 }]);
 
@@ -166,7 +174,7 @@ test("the normal supply and stock forms save unconfirmed layouts with the exact 
   const { preview } = await body(await open("/api/roll-supplies/preview", base));
   assert.equal(preview.acceptedRows, 2);
   assert.deepEqual(preview.layoutCheck.missing.map(row => row.article), [catalog[0].article]);
-  const created = await body(await open("/api/roll-supplies", { ...base, previewId: preview.id }));
+  const created = await saveAndStart(open, { ...base, previewId: preview.id });
   assert.equal(created.operation.status, "verified");
   assert.equal(created.layoutRequestPending, undefined);
   const input = { destination: "warehouse", lines: base.lines };
@@ -255,7 +263,7 @@ test("supply and stock previews bind a manager's machine to a confirmed missing 
   assert.equal((await body(await saveStock(routedStock, finalStock))).notSaved, true);
   catalog.pop();
 
-  const savedSupply = await body(await saveSupply({ ...routedSupply, previewId: finalSupply.id }));
+  const savedSupply = await saveAndStart(open, { ...routedSupply, previewId: finalSupply.id });
   const stockId = randomUUID();
   const savedStock = await body(await saveStock(routedStock, finalStock, stockId));
   assert.equal(savedSupply.operation.status, "verified");
@@ -329,7 +337,7 @@ test("the signed feeds clear stale layout checks for an existing U3 supply and s
   catalog[0].rollMultiplicity = "2";
   const store = new CloudStore(db);
   const { preview } = await body(await open("/api/roll-supplies/preview", base));
-  const { operation: supply } = await body(await open("/api/roll-supplies", { ...base, previewId: preview.id }));
+  const { operation: supply } = await saveAndStart(open, { ...base, previewId: preview.id });
   const input = { destination: "warehouse", lines: base.lines };
   const stock = await body(await open("/api/stocks/preview", input));
   const stockId = randomUUID();
@@ -604,7 +612,7 @@ test("Main local archive exposes verified imported sheets and keeps local plans 
   assert.deepEqual(supplies.map(order => [order.rawUid, order.quantity]), [["checked-original-row", 18]]);
 });
 
-test("the current UI API creates and splits a real local supply, with no Google credentials or requests", async t => {
+test("the current UI API plans a supply with its area, then launches both print feeds and Assembly exactly once", async t => {
   const { db, api, ownerRequest, open, signed, outbound } = setup(t);
   const previewPath = "/api/roll-supplies/preview";
   const writePath = "/api/roll-supplies";
@@ -624,14 +632,37 @@ test("the current UI API creates and splits a real local supply, with no Google 
   ]);
   const input = { ...base, previewId: preview.id, rollRounding: [{ article: "TEST01.A0001", direction: "up" }] };
   await body(await open(writePath, { ...base, previewId: preview.id }), 409);
-  const { operation } = await body(await open(writePath, input));
+  const { plan } = await body(await open(writePath, input));
+  assert.equal(plan.rows, 2);
+  assert.equal(plan.quantity, 40);
+  assert.deepEqual(Object.entries(plan.area).map(([key, { area, missing }]) => [key, area.toFixed(3), missing]),
+    [["total", "2.368", 0], ["roll", "1.408", 0], ["box", "0.960", 0]]);
+  assert.deepEqual(await body(await open(writePath, input)), { ok: true, plan });
+  const planPath = writePath + "/operations?planId=" + plan.id;
+  assert.equal((await body(await open(planPath))).plan.lines.length, 2);
+  await body(await api(ownerRequest(planPath, null, false)), 401);
+  assert.deepEqual((await body(await open(writePath + "/status"))).production.plans, [plan]);
+  assert.deepEqual((await body(await open("/api/printing"))).supplies, []);
+  assert.deepEqual((await body(await signed("/api/assembly-v2/feed"))).supplies, []);
+  for (const department of ["roll", "box"])
+    assert.deepEqual((await body(await signed("/api/printing-workspace-feed?department=" + department))).supplies, []);
+  assert.equal((await new CloudStore(db).readMeta("localProductionRevision")) ?? null, null);
+  assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='layout-intake'").get().count, 0);
+  const launch = launchRequest(plan);
+  await body(await open(writePath, { ...launch, planRevision: plan.revision + 1 }), 409);
+  await body(await api(ownerRequest(writePath, launch, false)), 401);
+  const response = await open(writePath, launch);
+  assert.equal(response.headers.get("x-ritm-supply-started"), "1");
+  const { operation } = await body(response);
   assert.equal(operation.status, "verified");
-  assert.deepEqual(await body(await open(writePath, input)), { ok: true, operation });
+  assert.deepEqual(await body(await open(writePath, launch)), { ok: true, operation });
+  await body(await open(writePath, input), 409);
   assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-production-supply'").get().count, 1);
   assert.equal(db.db.prepare("SELECT COUNT(*) count FROM assembly_v2_supply_deliveries").get().count, 0);
   const status = await body(await open("/api/roll-supplies/status"));
   assert.equal(status.production.available, true);
   assert.equal(status.production.operations.length, 1);
+  assert.deepEqual(status.production.plans, []);
   const snapshot = validateApi(await body(await open("/api/printing?refresh=1")), "printing");
   assert.deepEqual(snapshot.supplies.map(row => [row.article, row.quantity, row.sourceId]), [
     ["TEST01.A0001", 20, "roll-printing"], ["TEST02.A0002", 20, "box-printing"],
@@ -685,6 +716,69 @@ test("catalog changes after preview and unsupported local actions never write a 
   assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-production-supply'").get().count, 0);
 });
 
+test("editing a plan refreshes its area and an obsolete plan cannot enter production", async t => {
+  const { db, open, signed, catalog } = setup(t);
+  const path = "/api/roll-supplies";
+  const input = {
+    ...base, operationId: randomUUID(), lines: base.lines.map(line => ({ ...line, quantity: 20 })),
+  };
+  catalog[1].size = "";
+  const { preview } = await body(await open(path + "/preview", input));
+  const { plan } = await body(await open(path, { ...input, previewId: preview.id }));
+  assert.deepEqual(plan.area.box, { area: null, missing: 1 });
+  catalog[1].size = "40×12";
+  assert.equal((await body(await open(path, launchRequest(plan)), 409)).error, "local_supply_plan_changed");
+  assert.equal((await body(await open(path + "/operations?planId=" + plan.id))).plan.revision, plan.revision);
+
+  const edited = { ...input, lines: [{ ...input.lines[0], quantity: 30 }, input.lines[1]] };
+  const { preview: next } = await body(await open(path + "/preview", edited));
+  const change = { ...edited, previewId: next.id, expectedPlanRevision: plan.revision };
+  const { plan: revised } = await body(await open(path, change));
+  assert.equal(revised.id, plan.id);
+  assert.equal(revised.revision, plan.revision + 1);
+  assert.deepEqual(await body(await open(path, change)), { ok: true, plan: revised });
+  assert.equal(revised.area.total.area.toFixed(3), "3.072");
+  assert.equal(revised.area.total.missing, 0);
+  await body(await open(path, { ...change, name: "OZON другой состав" }), 409);
+  await body(await open(path, launchRequest(plan)), 409);
+  assert.equal(db.db.prepare("SELECT COUNT(*) count FROM cloud_operations WHERE kind='local-production-supply'").get().count, 0);
+  assert.deepEqual((await body(await signed("/api/assembly-v2/feed"))).supplies, []);
+  const { operation } = await body(await open(path, launchRequest(revised)));
+  assert.equal(operation.id, revised.id);
+  assert.deepEqual((await body(await open("/api/printing"))).supplies.map(row => row.quantity), [30, 20]);
+});
+
+test("launch delivery requires the print plans and confirmed Assembly quantities for this exact shipment", async t => {
+  const { db, api, open, ownerRequest } = setup(t);
+  const [assemblyDb, printDb] = [new LocalD1(), new LocalD1()];
+  t.after(() => { assemblyDb.close(); printDb.close(); });
+  assemblyDb.db.exec(`CREATE TABLE av2_supplies(id TEXT, origin_shipment_id TEXT, is_demo INTEGER, source_active INTEGER);
+    CREATE TABLE av2_positions(supply_id TEXT, plan INTEGER, source_active INTEGER, external_id TEXT);`);
+  printDb.db.exec(`CREATE TABLE printing_supplies(id TEXT, status TEXT, kind TEXT, retired INTEGER);
+    CREATE TABLE printing_positions(supply_id TEXT, plan INTEGER, stock_archived INTEGER);`);
+  const input = { ...base, operationId: randomUUID(), lines: base.lines.map(line => ({ ...line, quantity: 20 })) };
+  const { preview } = await body(await open("/api/roll-supplies/preview", input));
+  const { operation } = await saveAndStart(open, { ...input, previewId: preview.id });
+  const snapshot = await localProductionSource(new CloudStore(db));
+  const printOrders = snapshot.snapshot.value.supplies;
+  const readLaunch = async () => (await body(await api(ownerRequest("/api/roll-supplies/operations?launchId=" + operation.id), {
+    RITM_LOCAL_POSITION_TARGETS: { fetch: (url, init) => readSupplyLaunchDelivery(new Request(url, init), assemblyDb, printDb) },
+  }))).launch;
+  for (const { printingSupplyId } of printOrders) {
+    printDb.db.prepare("INSERT INTO printing_supplies VALUES (?,'open','supply',0)").run(printingSupplyId);
+    printDb.db.prepare("INSERT INTO printing_positions VALUES (?,20,0)").run(printingSupplyId);
+  }
+  assert.equal((await readLaunch()).delivered, false);
+  assemblyDb.db.prepare("INSERT INTO av2_supplies VALUES ('work',?,0,1)").run(operation.shipmentId);
+  assemblyDb.db.prepare("INSERT INTO av2_positions VALUES ('work',20,1,?)").run(operation.shipmentId + "|one");
+  assemblyDb.db.prepare("INSERT INTO av2_positions VALUES ('work',19,1,?)").run(operation.shipmentId + "|two");
+  assert.equal((await readLaunch()).delivered, false);
+  assemblyDb.db.prepare("UPDATE av2_positions SET plan=20").run();
+  assert.equal((await readLaunch()).delivered, true);
+  printDb.db.prepare("UPDATE printing_supplies SET retired=1 WHERE id=?").run(printOrders[0].printingSupplyId);
+  assert.equal((await readLaunch()).delivered, false);
+});
+
 test("retiring a local supply removes its whole roster, retains position history and is safe to retry", async t => {
   const { db, open, api, ownerRequest, signed, outbound } = setup(t);
   const store = new CloudStore(db);
@@ -692,9 +786,9 @@ test("retiring a local supply removes its whole roster, retains position history
   async function create() {
     const input = { ...base, operationId: randomUUID() };
     const { preview } = await body(await open(path + "/preview", input));
-    const { operation } = await body(await open(path, {
+    const { operation } = await saveAndStart(open, {
       ...input, previewId: preview.id, rollRounding: [{ article: "TEST01.A0001", direction: "up" }],
-    }));
+    });
     return operation;
   }
   const { shipmentId, name } = await create();
@@ -762,7 +856,7 @@ test("a confirmed line can leave both plans without removing its original printi
   const endpoint = "/api/roll-supplies";
   const input = { ...base, operationId: randomUUID(), lines: base.lines.map(line => ({ ...line, quantity: 20 })) };
   const { preview } = await body(await open(endpoint + "/preview", input));
-  await body(await open(endpoint, { ...input, previewId: preview.id }));
+  await saveAndStart(open, { ...input, previewId: preview.id });
   const { snapshot: before } = await localProductionSource(store);
   const box = before.value.supplies.find(order => order.sourceId === "box-printing");
   const { sourceId, spreadsheetId, sheetId, uid, sheetName: name, article, quantity: expectedQuantity } = box;
@@ -812,7 +906,7 @@ test("the signed Printing deadline projection reads current and imported product
     lines: base.lines.map(line => ({ ...line, quantity: 20 })),
   };
   const { preview } = await body(await open("/api/roll-supplies/preview", input));
-  await body(await open("/api/roll-supplies", { ...input, previewId: preview.id }));
+  await saveAndStart(open, { ...input, previewId: preview.id });
   const { snapshot } = await localProductionSource(store);
   const [rollOrder, boxOrder] = ["roll-printing", "box-printing"].map(source =>
     snapshot.value.supplies.find(order => order.sourceId === source));
@@ -1036,9 +1130,9 @@ test("native Printing totals update the Main report after local create and corre
   const read = path => api(ownerRequest(path), env).then(response => body(response));
   const next = { ...base, operationId: randomUUID(), lockAfterCreate: false };
   const { preview } = await body(await open("/api/roll-supplies/preview", next));
-  await body(await open("/api/roll-supplies", {
+  await saveAndStart(open, {
     ...next, previewId: preview.id, rollRounding: [{ article: "TEST01.A0001", direction: "up" }],
-  }));
+  });
   const reportPath = "/api/printing?view=production-report";
   const initial = await read(reportPath);
   assert.deepEqual(printingRequests, ["/snapshot"]);
@@ -1082,9 +1176,9 @@ test("the report applies signed Assembly work to a new local shipment once on an
   const { api, open, signed } = setup(t);
   const next = { ...base, operationId: randomUUID(), lockAfterCreate: false };
   const { preview } = await body(await open("/api/roll-supplies/preview", next));
-  const { operation } = await body(await open("/api/roll-supplies", {
+  const { operation } = await saveAndStart(open, {
     ...next, previewId: preview.id, rollRounding: [{ article: "TEST01.A0001", direction: "up" }],
-  }));
+  });
   const feed = await body(await signed("/api/assembly-v2/feed"));
   const before = (await body(await open("/api/printing/revision"))).revision;
   const position = feed.supplies[0].positions.find(row => row.sku === "TEST01.A0001");

@@ -477,6 +477,30 @@ export async function readPositionTargets(request, assemblyDb, printingDb) {
   return Response.json({ assembly: assembly.results, printing: printing.results });
 }
 
+// Cutting uses the same active print supplies and exposes a roll for work only once it is printed.
+export async function readSupplyLaunchDelivery(request, assemblyDb, printingDb) {
+  if (request.method !== "POST" || request.url !== "https://ritm-position.internal/supply-launch")
+    return new Response(null, { status: 404 });
+  if (!assemblyDb || !printingDb) return new Response(null, { status: 503 });
+  const { shipmentId, supplyIds } = await request.json();
+  if (typeof shipmentId !== "string" || !/^RITM-SUPPLY-[a-f0-9-]{36}$/i.test(shipmentId) ||
+      !Array.isArray(supplyIds) || supplyIds.length < 1 || supplyIds.length > 2 ||
+      !supplyIds.every(id => typeof id === "string" && /^RITM_LOCAL_D1_(?:BOX|ROLL)_PRINTING:[1-9]\d{0,14}$/.test(id)))
+    return new Response(null, { status: 400 });
+  const [assembly, printing] = await Promise.all([
+    assemblyDb.prepare(`select count(*) rows,coalesce(sum(p.plan),0) quantity
+      from av2_supplies s join av2_positions p on p.supply_id=s.id
+      where s.origin_shipment_id=? and s.is_demo=0 and s.source_active=1
+        and p.source_active=1 and substr(p.external_id,1,length(?)+1)=?||'|'`)
+      .bind(shipmentId, shipmentId, shipmentId).first(),
+    printingDb.prepare(`select s.id supplyId,count(*) rows,coalesce(sum(p.plan),0) quantity
+      from printing_supplies s join printing_positions p on p.supply_id=s.id
+      where s.id in (select value from json_each(?)) and s.kind='supply' and s.retired=0 and s.status='open'
+        and p.stock_archived=0 group by s.id`).bind(JSON.stringify(supplyIds)).all(),
+  ]);
+  return Response.json({ assembly, printing: printing.results });
+}
+
 // The imported roster predates the local source. Retire only explicit IDs.
 export function stageFeed(feed, active, activatedAt, retired = new Set(),
   { currentSupply, knownShipmentIds = [] } = {}) {
@@ -1574,7 +1598,9 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       RITM_ZZZ_SUPPLY_SECRET: keys.printing, RITM_PRINTING_D1_WORK_KEY: keys.kpi,
     }, serviceBindings: {
       RITM_LOCAL_PRINTING_STATE: async request => asLocal(await printingState(request)),
-      RITM_LOCAL_POSITION_TARGETS: async request => asLocal(await readPositionTargets(request, assemblyDb, printingDb)),
+      RITM_LOCAL_POSITION_TARGETS: async request => asLocal(await (new URL(request.url).pathname === "/supply-launch"
+        ? readSupplyLaunchDelivery(request, assemblyDb, printingDb)
+        : readPositionTargets(request, assemblyDb, printingDb))),
       ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUT_FILES: async request => asLocal(await layoutFiles(request)) }),
     } });
     await Promise.all([...apps.values()].map(worker => worker.ready));
@@ -1658,6 +1684,12 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         if (localImage) return localImage;
       }
       const response = await fetchWorker(app,req,safe);
+      if (app === "main" && req.method === "POST" && url.pathname === "/api/roll-supplies" &&
+          response.ok && response.headers.get("x-ritm-supply-started") === "1") {
+        // A poll already in progress may have read the former snapshot before the launch committed.
+        void Promise.resolve(running).catch(() => undefined)
+          .then(() => !closed && sync(true)).catch(() => undefined);
+      }
       const prepared = app === "printing" ? await withPrintingSupplyDeadlines(req, response, readPrintingDeadlines) : response;
       return media.decorate(app,req,prepared);
     }

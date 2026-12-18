@@ -995,7 +995,11 @@ export class ProductionSupplyService {
         "production_routing_changed",
         "Станки или параметры кратности изменились. Проверьте распределение заново.",
       );
-    const confirmed = fresh.map(line => {
+    return this.applyRounding(fresh, decisions);
+  }
+
+  applyRounding(routed, decisions) {
+    const confirmed = routed.map(line => {
       if (!line.rounding) return line;
       const article = articleKey(line.article);
       const isRoll = line.department === "roll";
@@ -1011,7 +1015,7 @@ export class ProductionSupplyService {
       fail(decisions.roll.size ? "production_roll_rounding_required" : "production_xerox_rounding_required",
         "Список округлений изменился. Проверьте распределение заново.");
     if (!confirmed.some(line => line.department))
-      fail(fresh.some(line => line.department === "roll" && line.rounding)
+      fail(routed.some(line => line.department === "roll" && line.rounding)
         ? "production_roll_rounding_required"
         : "production_xerox_rounding_required", "Добавьте хотя бы одну позицию с количеством больше нуля.");
     return confirmed;

@@ -5,7 +5,7 @@ import { localBitrixBindings, localBitrixStore } from "../worker/cloud/arkadyLoc
 import { runLocalArkady } from "../worker/cloud/arkadyLocalWatch.js";
 import { encryptBitrixConfig } from "../worker/cloud/bitrixNotifications.js";
 import { cutReminderRecipientsKey } from "../worker/cloud/bitrixSettings.js";
-import { createLocalSupply, localPrintingDocuments, previewLocalSupply } from "../worker/cloud/localProduction.js";
+import { localPrintingDocuments, previewLocalSupply, saveLocalSupplyPlan, startLocalSupply } from "../worker/cloud/localProduction.js";
 import { closeLocalStocks, readLocalStockHistory } from "../worker/cloud/localStocks.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
@@ -168,7 +168,7 @@ test("a confirmed local supply delivers its saved priority and actual department
     ["normal", "OZON Учебная обычная 🔥"],
   ]) {
     await t.test(priority, async t => {
-      const { store, local, activate, run } = await fixture(t);
+      const { store, local, env, activate, run } = await fixture(t);
       const catalogBindings = {
         RITM_ASSEMBLY_V2_TARGET_URL: "https://assembly-v2.zinovevkirill234.chatgpt.site",
         RITM_ASSEMBLY_V2_FEED_SECRET: "b".repeat(64),
@@ -187,9 +187,9 @@ test("a confirmed local supply delivers its saved priority and actual department
       };
       const preview = await previewLocalSupply(input, catalogBindings, store, catalog);
       const request = { ...input, previewId: preview.id };
-      const operation = await createLocalSupply(request, catalogBindings, store, catalog, "Менеджер");
-      assert.equal(operation.priority, priority);
-      assert.deepEqual(await createLocalSupply(request, catalogBindings, store, catalog, "Менеджер"), operation);
+      const plan = await saveLocalSupplyPlan(request, catalogBindings, store, catalog, "Менеджер");
+      assert.equal(plan.priority, priority);
+      assert.deepEqual(await saveLocalSupplyPlan(request, catalogBindings, store, catalog, "Менеджер"), plan);
       await activate();
 
       const deliveries = [];
@@ -199,9 +199,29 @@ test("a confirmed local supply delivers its saved priority and actual department
         return Response.json({ result: 101 });
       };
       await run({ fetcher, readPrinting: async () => null });
+      const notificationKey = `bitrix-notification:production:${plan.id}:shared`;
+      assert.equal((await local.scope()).operations.get(notificationKey), undefined);
+      const start = { action: "startPlan", explicitWriteApproval: true, operationId: plan.id, planRevision: plan.revision };
+      const operation = await startLocalSupply(start, catalogBindings, store, catalog, "Менеджер");
+      assert.equal(operation.priority, priority);
+      assert.deepEqual(await startLocalSupply(start, catalogBindings, store, catalog, "Менеджер"), operation);
+      let assemblyRows = 1;
+      env.RITM_LOCAL_POSITION_TARGETS = { fetch: async (url, init) => {
+        assert.equal(url, "https://ritm-position.internal/supply-launch");
+        const { shipmentId, supplyIds } = JSON.parse(init.body);
+        assert.equal(shipmentId, operation.shipmentId);
+        return Response.json({
+          assembly: { rows: assemblyRows, quantity: assemblyRows === 1 ? 10 : 30 },
+          printing: supplyIds.map(supplyId => ({ supplyId, rows: 1, quantity: supplyId.includes("ROLL") ? 10 : 20 })),
+        });
+      } };
+      await run({ fetcher, readPrinting: async () => null });
+      assert.equal((await local.scope()).operations.get(notificationKey), undefined);
+      assemblyRows = 2;
+      await run({ fetcher, readPrinting: async () => null });
       assert.equal((await run({ fetcher, readPrinting: async () => null })).queued, 0);
 
-      const event = (await local.scope()).operations.get(`bitrix-notification:production:${operation.id}:shared`).value;
+      const event = (await local.scope()).operations.get(notificationKey).value;
       assert.equal(event.status, "sent");
       assert.equal(event.presentation.urgent, priority === "urgent");
       assert.deepEqual(event.presentation.sections.map(({ department, articles, quantity }) => [department, articles, quantity]),

@@ -1,0 +1,100 @@
+.supply-plan-table td strong {
+  overflow-wrap: anywhere;
+}
+.supply-plan-select small,
+.supply-plan-table small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+.supply-plan-body {
+  min-width: 0;
+  padding: clamp(14px, 2vw, 24px);
+}
+.supply-plan-header,
+.supply-plan-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.supply-plan-header h3 {
+  margin: 0;
+  font-size: clamp(21px, 2vw, 29px);
+}
+.supply-plan-header p {
+  margin: 5px 0 0;
+  color: var(--muted);
+}
+.supply-plan-areas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 10px;
+  margin: 18px 0;
+}
+.supply-plan-areas > div {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+.supply-plan-areas .supply-plan-area-total {
+  border-color: var(--border-strong);
+}
+.supply-plan-areas dt {
+  font-weight: 600;
+}
+.supply-plan-areas dd {
+  margin: 4px 0 0;
+  font-size: clamp(21px, 2vw, 30px);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.supply-plan-areas small {
+  display: block;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.supply-plan-composition {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 20px 0 10px;
+}
+.supply-plan-composition h4 {
+  margin: 0;
+  font-size: 17px;
+}
+.supply-plan-composition span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.supply-plan-table {
+  overflow: auto;
+  max-height: 56vh;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.supply-plan-table table {
+  min-width: 445px;
+  width: 100%;
+  border-collapse: collapse;
+}
+.supply-plan-table :is(th, td) {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+  text-align: left;
+}
+.supply-plan-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-muted);
+}
+.supply-plan-table :is(th, td):nth-last-child(-n + 2) {
+  text-align: right;
+  white-space: nowrap;
+}

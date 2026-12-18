@@ -32,6 +32,7 @@ export type RoutingLine = {
   xeroxIssue?: string;
   rollMultiplicity?: number;
   rollIssue?: string;
+  areaPerItem?: number | null;
   roundingDirection?: RoundingDirection;
 };
 
