@@ -13,6 +13,7 @@ import {
   findCatalogAliases,
   importManifest,
   requireCatalog as check,
+  searchReturnCatalog,
   selectableCatalog,
 } from "./catalog-store";
 import {
@@ -274,6 +275,8 @@ export async function catalogApi(
       return json({items:rows.map(r=>({before:JSON.parse(r.before),after:JSON.parse(r.after),createdAt:r.createdAt}))});
     }
     if (request.method === "GET" && url.pathname === "/api/catalog") {
+      if (url.searchParams.get("view") === "returns")
+        return json(await searchReturnCatalog(store, url.searchParams.get("q") ?? ""));
       const page = await catalogList(store, url);
       return json({ ...page, items: await withLayoutMultiplicities(page.items, layoutCatalog) });
     }

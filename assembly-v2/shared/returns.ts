@@ -37,6 +37,13 @@ export type ReturnCard = Pick<
   | "photoUrl"
   | "wbExport"
 >;
+export type ReturnSearchCard = ReturnCard & { wbCode?: string };
+export interface ReturnSearchPage {
+  total: number;
+  items: ReturnSearchCard[];
+  exact?: true;
+}
+
 export type ReturnBox = WarehouseCarton & { employee: ReturnEmployee; name?: string };
 export interface ReturnLine {
   employee: ReturnEmployee;

@@ -6,6 +6,7 @@ import type {
   CatalogDetail,
 } from "../shared/catalog";
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
+import { returnCard, type ReturnSearchPage } from "../shared/returns";
 import type { Scope, SupplyImport } from "../shared/model";
 import type { SqlStore, Statement } from "./database";
 import { positionNeedsStoreReviewSql } from "./position-search";
@@ -414,6 +415,57 @@ export async function catalogList(
       .sort((a, b) => a.localeCompare(b, "ru", { numeric: true })),
   };
 }
+
+type WbReturnReference = { entryId: string; barcodes: string[] };
+// The office build can include a private lookup from the two existing WB exports.
+declare const __AV2_WB_RETURN_REFERENCE__: Record<string, WbReturnReference>;
+
+export async function searchReturnCatalog(
+  store: SqlStore,
+  rawQuery: string,
+  reference = typeof __AV2_WB_RETURN_REFERENCE__ === "undefined" ? undefined : __AV2_WB_RETURN_REFERENCE__,
+): Promise<ReturnSearchPage> {
+  const search = catalogKey(rawQuery);
+  requireCatalog(search.length >= 2 && search.length <= 150, "Укажите артикул, код WB или штрихкод.");
+  if (/^\d{3,30}$/.test(search)) {
+    const legacy = reference?.[search];
+    const rows = await store.all<{ importId: string; data: string; wbMatch: number; total: number }>(
+      `with matches as (
+        select e.import_id,e.sku,e.market,e.store,e.data,
+          (e.market='WB' and coalesce(json_extract(e.data,'$.wbExport.id')=?, e.entry_id=? and exists(
+            select 1 from json_each(?) b where b.value=json_extract(e.data,'$.barcode')
+          ))) wb_match,
+          (e.sku=? or json_extract(e.data,'$.barcode')=? or exists(
+            select 1 from json_each(e.data,'$.wbExport.barcodes') b where b.value=?
+          )) item_match
+        from ${selectableCatalog} e
+        where e.import_id=(select active_catalog_id from av2_meta where id=1)
+      )
+      select e.import_id,${effectiveCatalogData()} data,e.wb_match,count(*) over () total
+      from matches e where e.wb_match or e.item_match
+      order by e.sku,e.market,e.store limit 30`,
+      [search, legacy?.entryId ?? "", JSON.stringify(legacy?.barcodes ?? []), search, search, search],
+    );
+    if (rows.length) {
+      return {
+        exact: true,
+        total: rows[0].total,
+        items: rows.map((row) => ({
+          ...returnCard({ ...JSON.parse(row.data), importId: row.importId }),
+          ...(row.wbMatch ? { wbCode: search } : {}),
+        })),
+      };
+    }
+  }
+  const url = new URL("https://catalog.local/api/catalog");
+  url.searchParams.set("q", search);
+  const { total, items } = await catalogList(store, url);
+  return { total, items: items.map((item) => ({
+    ...returnCard(item),
+    ...(item.market === "WB" && item.wbExport?.id ? { wbCode: item.wbExport.id } : {}),
+  })) };
+}
+
 export async function catalogDetail(
   store: SqlStore,
   importId: string,

@@ -1,7 +1,6 @@
 import { api, json } from "./api";
 import { returnsApi } from "./returns";
-import { returnCard } from "../shared/returns";
-import { catalogList } from "./catalog-store";
+import { searchReturnCatalog } from "./catalog-store";
 import { createDatabase, camelRows } from "./database";
 import { catalogApi, type FileStore } from "./catalog-api";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
@@ -129,11 +128,8 @@ export default {
           return returnsApi(request, store, "collector", actor, principal.employee);
         if (request.method === "GET" && url.pathname === "/api/catalog") {
           const query = url.searchParams.get("q")?.trim() ?? "";
-          if (query.length < 2 || query.length > 150) return json({error:"Укажите артикул или штрихкод."}, 400);
-          const search = new URL(url.pathname, url.origin);
-          search.searchParams.set("q", query);
-          const result = await catalogList(store, search);
-          return json({total:result.total, items:result.items.map(returnCard)});
+          if (query.length < 2 || query.length > 150) return json({error:"Укажите артикул, код WB или штрихкод."}, 400);
+          return json(await searchReturnCatalog(store, query));
         }
         if (request.method === "GET" && ["/api/catalog/photo", "/api/catalog/media"].includes(url.pathname)) {
           return catalogApi(request, store, createDatabase(store), actor, catalogFiles(env.BUCKET));

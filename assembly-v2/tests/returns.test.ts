@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { openDatabase } from "../server/local-db";
 import { returnsApi } from "../server/returns";
-import { catalogList } from "../server/catalog-store";
+import { catalogList, searchReturnCatalog } from "../server/catalog-store";
 import { moscowDay, returnCard, returnQuery, type ReturnCommand, type ReturnState } from "../shared/returns";
 import { warehouseWorkbook } from "../src/exports/excel";
 import worker, { type Env } from "../server/worker";
@@ -139,8 +139,44 @@ test("Названия коробов возвратов сохраняются 
   }
 });
 
+test("Возвраты находят точный код WB и сохраняют товарный баркод для этикетки", async (t) => {
+  const { db, wb, oz } = await setup(t);
+  const wbCode = "235004561";
+  const search = (query: string) => searchReturnCatalog(db.store, query);
+  const legacy = { [wbCode]: { entryId: wb.id, barcodes: [wb.barcode] } };
+  assert.equal((await search(wbCode)).total, 0);
+  const linked = await searchReturnCatalog(db.store, wbCode, legacy);
+  assert.equal(linked.exact, true);
+  assert.deepEqual(linked.items.map((row) => [row.id, row.wbCode, row.barcode]), [[wb.id, wbCode, wb.barcode]]);
+  assert.equal(linked.items[0].wbExport, undefined);
+  for (const reference of [
+    { entryId: oz.id, barcodes: [oz.barcode] },
+    { entryId: wb.id, barcodes: ["9988776655"] },
+  ]) {
+    assert.equal((await searchReturnCatalog(db.store, wbCode, { [wbCode]: reference })).total, 0);
+  }
+
+  const edit = db.sqlite.prepare("update av2_catalog_entries set data=json_set(data,?,json(?)) where entry_id=?");
+  edit.run("$.wbExport", JSON.stringify({ id: wbCode, barcodes: [wb.barcode, "123450002"] }), wb.id);
+  edit.run("$.name", JSON.stringify("Артикул в описании " + wbCode), oz.id);
+  db.sqlite.prepare("update av2_catalog_entries set search=? where entry_id=?").run(wbCode, oz.id);
+  assert.deepEqual((await search(wbCode)).items.map((row) => row.id), [wb.id]);
+  assert.deepEqual((await search("123450002")).items.map((row) => row.id), [wb.id]);
+  assert.equal((await search(wb.barcode)).items[0].barcode, wb.barcode);
+  assert.equal((await searchReturnCatalog(db.store, "235004562", { "235004562": legacy[wbCode] })).total, 0);
+
+  edit.run("$.barcode", JSON.stringify(wbCode), oz.id);
+  const collision = await search(wbCode);
+  assert.equal(collision.exact, true);
+  assert.deepEqual(new Set(collision.items.map((row) => row.id)), new Set([wb.id, oz.id]));
+});
+
 test("Личные ссылки возвратов изолируют сотрудниц и закрывают маршруты Сборки", async (t) => {
   const { db, wb } = await setup(t);
+  const wbCode = "235004561";
+  db.sqlite.prepare("update av2_catalog_entries set data=json_set(data,'$.wbExport',json(?)) where entry_id=?")
+    .run(JSON.stringify({ id: wbCode, barcodes: [wb.barcode] }), wb.id);
+  wb.wbExport = { id: wbCode, barcodes: [wb.barcode] };
   type Value = string | number | null;
   type Results = { results: Record<string, unknown>[] };
   type Prepared = { bind(...args: Value[]): Prepared; all(): Promise<Results>; execute(): Results };
@@ -212,6 +248,9 @@ test("Личные ссылки возвратов изолируют сотру
   const list = await (await call("catalog?q=" + wb.sku, dasha)).json();
   assert.equal(list.items.length, 2);
   assert.equal(list.items[0].rows, undefined);
+  const byWbCode = await (await call("catalog?view=returns&q=" + wbCode, dasha)).json();
+  assert.deepEqual(byWbCode.items.map((row: { wbCode: string; barcode: string }) => [row.wbCode, row.barcode]),
+    [[wbCode, wb.barcode]]);
   const command = {
     employee: "Даша",
     card: wb,

@@ -17,7 +17,7 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
-import { catalogKey, type CatalogPage } from "../../shared/catalog";
+import { catalogKey } from "../../shared/catalog";
 import { missingLabelFields } from "../../shared/product-label-fields";
 import {
   moscowDay,
@@ -29,9 +29,10 @@ import {
   returnEmployees,
   returnQuery,
   sheetCount,
-  type ReturnCard,
   type ReturnCommand,
   type ReturnEmployee,
+  type ReturnSearchCard,
+  type ReturnSearchPage,
 } from "../../shared/returns";
 import { Barcode } from "../CatalogProductPreview";
 import { catalogRequest, type WithCatalogThumbnail } from "../catalog-client";
@@ -42,7 +43,7 @@ import { Boxes, BoxContents, Productivity } from "./ReturnWarehouse";
 import { useReturns } from "./useReturns";
 import "./returns.css";
 
-type Card = WithCatalogThumbnail<ReturnCard>;
+type Card = WithCatalogThumbnail<ReturnSearchCard>;
 type ReceiptAction = Exclude<ReturnCommand["action"], "rename">;
 type ReceiptCommand = ReturnCommand & { action: ReceiptAction };
 const tabs = ["Приёмка", "Мои короба", "Выработка"] as const;
@@ -140,15 +141,23 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
     const request = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const result = await catalogRequest<CatalogPage>(
-          "/api/catalog?q=" + encodeURIComponent(code),
+        const result = await catalogRequest<ReturnSearchPage>(
+          "/api/catalog?view=returns&q=" + encodeURIComponent(code),
           undefined,
           request.signal,
         );
         if (request.signal.aborted) return;
-        const cards: Card[] = result.items.map((row) =>
-          row.wbExport?.barcodes.includes(code) ? { ...row, barcode: code } : row,
-        );
+        const cards: Card[] = result.items.map((row) => {
+          if (row.wbExport?.barcodes.includes(code)) return { ...row, barcode: code };
+          if (row.wbCode === code && row.barcode !== code && (row.wbExport?.barcodes.length ?? 0) > 1)
+            return { ...row, barcode: "" };
+          return row;
+        });
+        if (result.exact) {
+          if (result.total === 1) setCard(cards[0]);
+          else setMatches(cards);
+          return;
+        }
         const exact = cards.filter((row) => [row.sku, row.barcode].some((s) => s && catalogKey(s) === code));
         if (result.total === 1 && exact.length === 1) setCard(exact[0]);
         else if (result.total === cards.length && exact.length === 1 && catalogKey(exact[0].barcode) === code)
@@ -275,8 +284,8 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
               ref={field}
               disabled={locked}
               maxLength={150}
-              aria-label="Артикул или штрихкод"
-              placeholder="Артикул или штрихкод"
+              aria-label="Артикул, код WB или штрихкод"
+              placeholder="Артикул, код WB или штрихкод"
               autoComplete="off"
               value={query}
               onChange={(e) => reset(e.target.value)}
@@ -363,6 +372,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                     <span>
                       <b>{item.sku}</b> · {item.market} · Магазин {item.store}
                       <small>{item.name}</small>
+                      {item.wbCode && <small>Код WB {item.wbCode}</small>}
                       {item.barcode}
                     </span>
                   </button>
@@ -396,6 +406,7 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                   <h2>{card.sku}</h2>
                   <div className="rv-market">
                     <b className={card.market.toLowerCase()}>{card.market}</b>Магазин {card.store || "не указан"}
+                    {card.wbCode && <span>Код WB {card.wbCode}</span>}
                   </div>
                   <p>{card.name}</p>
                   <div className="rv-spec">
@@ -439,7 +450,8 @@ function Intake({ employee, tab, onTab }: { employee: ReturnEmployee; tab: Tab; 
                           setCard({ ...card, barcode });
                           setLabelled(false);
                         }}>
-                          {[...new Set([card.barcode, ...card.wbExport.barcodes])].map((barcode) => (
+                          {!card.barcode && <option value="" disabled>Выберите баркод</option>}
+                          {[...new Set([card.barcode, ...card.wbExport.barcodes])].filter(Boolean).map((barcode) => (
                             <option key={barcode} value={barcode}>{barcode}</option>
                           ))}
                         </select>
