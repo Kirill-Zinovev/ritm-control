@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, Package, RefreshCw, Trash2 } from "lucide-react";
+import { Download, Package, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { moscowDay, outcomes, returnBoxLabel, type ReturnBox, type ReturnLine } from "../../shared/returns";
 import { useReturns } from "./useReturns";
 import { Button } from "../ui";
@@ -7,9 +7,14 @@ import { ProductPhoto } from "../ProductPhoto";
 import "./returns.css";
 
 type ReturnBoxItem = ReturnBox["items"][number];
-export type RemoveFromReturnBox = (box: ReturnBox, item?: ReturnBoxItem) => void;
+type BoxActions = {
+  onAdd?: (box: ReturnBox, item: ReturnBoxItem) => void;
+  onRemove?: (box: ReturnBox, item?: ReturnBoxItem) => void;
+  disabled?: boolean;
+};
 
-export function BoxContents({ box, onRemove, disabled }: { box: ReturnBox; onRemove?: RemoveFromReturnBox; disabled?: boolean }) {
+export function BoxContents({ box, onAdd, onRemove, disabled }: { box: ReturnBox } & BoxActions) {
+  const addToClosedBox = box.closedAt ? onAdd : undefined;
   return (
     <div className="rv-items">
       {box.items.map((item) => (
@@ -29,17 +34,33 @@ export function BoxContents({ box, onRemove, disabled }: { box: ReturnBox; onRem
             </small>
           </div>
           <b>{item.qty} шт.</b>
-          {onRemove && (
-            <button
-              type="button"
-              className="rv-remove-item"
-              aria-label={`Удалить ${item.sku} из ${box.label}${item.barcode ? ` · ${item.barcode}` : ""}`}
-              title="Убрать товар из короба"
-              disabled={disabled}
-              onClick={() => onRemove(box, item)}
-            >
-              <Trash2 size={18} />
-            </button>
+          {(addToClosedBox || onRemove) && (
+            <div className="rv-item-actions">
+              {addToClosedBox && (
+                <button
+                  type="button"
+                  className="rv-add-item"
+                  aria-label={`Добавить штуки к ${item.sku} в ${box.label}${item.barcode ? ` · ${item.barcode}` : ""}`}
+                  title="Добавить штуки"
+                  disabled={disabled}
+                  onClick={() => addToClosedBox(box, item)}
+                >
+                  <Plus size={18} />
+                </button>
+              )}
+              {onRemove && (
+                <button
+                  type="button"
+                  className="rv-remove-item"
+                  aria-label={`Удалить ${item.sku} из ${box.label}${item.barcode ? ` · ${item.barcode}` : ""}`}
+                  title="Убрать товар из короба"
+                  disabled={disabled}
+                  onClick={() => onRemove(box, item)}
+                >
+                  <Trash2 size={18} />
+                </button>
+              )}
+            </div>
           )}
         </div>
       ))}
@@ -47,7 +68,7 @@ export function BoxContents({ box, onRemove, disabled }: { box: ReturnBox; onRem
   );
 }
 
-export function Boxes({ boxes, onRemove, disabled }: { boxes: ReturnBox[]; onRemove?: RemoveFromReturnBox; disabled?: boolean }) {
+export function Boxes({ boxes, onAdd, onRemove, disabled }: { boxes: ReturnBox[] } & BoxActions) {
   return (
     <>
       {!boxes.length && <p>За эту дату коробов нет.</p>}
@@ -69,7 +90,7 @@ export function Boxes({ boxes, onRemove, disabled }: { boxes: ReturnBox[]; onRem
             </span>
             <b>{box.qty} шт.</b>
           </summary>
-          <BoxContents box={box} onRemove={onRemove} disabled={disabled} />
+          <BoxContents box={box} onAdd={onAdd} onRemove={onRemove} disabled={disabled} />
           {onRemove && (
             <div className="rv-footer">
               <Button danger disabled={disabled} onClick={() => onRemove(box)}>

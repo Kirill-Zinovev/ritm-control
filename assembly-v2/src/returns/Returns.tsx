@@ -31,6 +31,7 @@ import {
   returnEmployees,
   returnQuery,
   sheetCount,
+  type Outcome,
   type ReturnBox,
   type ReturnCommand,
   type ReturnEmployee,
@@ -48,9 +49,11 @@ import { useReturns } from "./useReturns";
 import "./returns.css";
 
 type Card = WithCatalogThumbnail<ReturnSearchCard>;
-type ReceiptAction = Exclude<ReturnCommand["action"], "rename" | "remove-box" | "remove-items">;
+type ReceiptAction = Outcome | "close";
 type ReceiptCommand = ReturnCommand & { action: ReceiptAction };
-type RemovalTarget = { box: ReturnBox; item?: ReturnBox["items"][number]; quantity: string };
+type ReturnBoxItem = ReturnBox["items"][number];
+type RemovalTarget = { box: ReturnBox; item?: ReturnBoxItem; quantity: string };
+type AdditionTarget = { box: ReturnBox; item: ReturnBoxItem };
 const tabs = ["Приёмка", "Мои короба", "Выработка"] as const;
 type Tab = (typeof tabs)[number];
 
@@ -99,8 +102,54 @@ async function printBarcode(card: Card, qty: number) {
   }
 }
 
-function Intake({ employee, tab, onTab, canRemove }: {
-  employee: ReturnEmployee; tab: Tab; onTab: (next: Tab) => void; canRemove: boolean;
+function itemSummary(box: ReturnBox, item: ReturnBoxItem) {
+  return [item.sku, item.barcode, `${item.qty} шт.`, item.market, `Магазин ${item.store}`, box.label].filter(Boolean).join(" · ");
+}
+
+function AddToClosedBoxDialog({ box, item, disabled, onClose, onAdd }: AdditionTarget & {
+  disabled: boolean; onClose: () => void; onAdd: (qty: number) => void;
+}) {
+  const [quantity, setQuantity] = useState("1");
+  const [confirmed, setConfirmed] = useState(false);
+  const qty = Number(quantity);
+  const validQty = /^\d+$/.test(quantity) && qty >= 1 && qty <= maxReturnQty;
+  const canAdd = !disabled && validQty && confirmed;
+
+  return (
+    <Dialog title="Добавить товар в короб" onClose={onClose} initialFocusId="rv-add-qty">
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        if (canAdd) onAdd(qty);
+      }}>
+        <p>{itemSummary(box, item)}</p>
+        <Field
+          id="rv-add-qty"
+          label="Сколько штук добавить"
+          inputMode="numeric"
+          value={quantity}
+          onFocus={(event) => event.target.select()}
+          onChange={(event) => {
+            setQuantity(event.target.value.trim());
+            setConfirmed(false);
+          }}
+          error={validQty ? undefined : `Введите от 1 до ${maxReturnQty} шт.`}
+          hint={`Будет в коробе: ${item.qty + qty} шт. этого артикула.`}
+        />
+        <label className="rv-check">
+          <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+          Комплектность проверена, этикетки наклеены
+        </label>
+        <div className="rv-footer">
+          <Button onClick={onClose}>Отмена</Button>
+          <Button type="submit" primary disabled={!canAdd}>Добавить</Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function Intake({ employee, tab, onTab, canCorrect }: {
+  employee: ReturnEmployee; tab: Tab; onTab: (next: Tab) => void; canCorrect: boolean;
 }) {
   const [day, setDay] = useState(moscowDay);
   const { state, error, refresh } = useReturns(tab === "Приёмка" ? moscowDay() : day, employee);
@@ -114,6 +163,7 @@ function Intake({ employee, tab, onTab, canRemove }: {
   const [labelled, setLabelled] = useState(false);
   const [labelQueue, setLabelQueue] = useState<QueuedReturnLabel[]>([]);
   const [removal, setRemoval] = useState<RemovalTarget>();
+  const [addition, setAddition] = useState<AdditionTarget>();
   const [newBoxName, setNewBoxName] = useState("");
   const [rename, setRename] = useState<{ box: NonNullable<typeof box>; name: string }>();
   const [quantity, setQuantity] = useState("1");
@@ -227,6 +277,7 @@ function Intake({ employee, tab, onTab, canRemove }: {
     setConfirm(undefined);
     setRename(undefined);
     setRemoval(undefined);
+    setAddition(undefined);
     setWarning("");
     setMessage("");
     try {
@@ -252,6 +303,8 @@ function Intake({ employee, tab, onTab, canRemove }: {
         setMessage("Короб удалён.");
       } else if (input.action === "remove-items") {
         setMessage(`Из короба убрано ${input.removeQty} шт.`);
+      } else if (input.action === "add-items") {
+        setMessage(`В короб добавлено ${input.qty} шт.`);
       } else if (input.action === "close") {
         const label = box?.id === String(input.carton) ? box.label : returnBoxLabel(input.carton!);
         setMessage("Короб «" + label + "» закрыт и доступен на складе.");
@@ -272,7 +325,7 @@ function Intake({ employee, tab, onTab, canRemove }: {
   const locked = busy || !!retry;
   const blocked = locked || !!error || !state;
   const target = box?.label ?? (newBoxName.trim() ? "короб «" + newBoxName.trim() + "»" : "новый короб");
-  function chooseRemoval(targetBox: ReturnBox, item?: ReturnBox["items"][number]) {
+  function chooseRemoval(targetBox: ReturnBox, item?: ReturnBoxItem) {
     setRemoval({ box: targetBox, item, quantity: "1" });
   }
   const removeQty = Number(removal?.quantity);
@@ -317,8 +370,7 @@ function Intake({ employee, tab, onTab, canRemove }: {
       }}>
         <p>
           {removal.item
-            ? [removal.item.sku, removal.item.barcode, `${removal.item.qty} шт.`, removal.item.market,
-                `Магазин ${removal.item.store}`, removal.box.label].filter(Boolean).join(" · ")
+            ? itemSummary(removal.box, removal.item)
             : `${removal.box.label} · ${removal.box.qty} шт.`}
         </p>
         {removal.item && removal.item.qty > 1 && (
@@ -361,7 +413,12 @@ function Intake({ employee, tab, onTab, canRemove }: {
           </div>
           {state ? (
             tab === "Мои короба" ? (
-              <Boxes boxes={state.boxes} onRemove={canRemove ? chooseRemoval : undefined} disabled={blocked} />
+              <Boxes
+                boxes={state.boxes}
+                onAdd={canCorrect ? (box, item) => setAddition({ box, item }) : undefined}
+                onRemove={canCorrect ? chooseRemoval : undefined}
+                disabled={blocked}
+              />
             ) : (
               <Productivity lines={state.lines} />
             )
@@ -370,6 +427,27 @@ function Intake({ employee, tab, onTab, canRemove }: {
           )}
         </section>
         {removalDialog}
+        {addition && (
+          <AddToClosedBoxDialog
+            {...addition}
+            disabled={blocked}
+            onClose={() => setAddition(undefined)}
+            onAdd={(qty) => void save({
+              requestId: crypto.randomUUID(),
+              employee,
+              action: "add-items",
+              carton: Number(addition.box.id),
+              version: addition.box.version,
+              previousClosedAt: addition.box.closedAt,
+              itemIds: [addition.item.id],
+              qty,
+              card: null,
+              code: "",
+              checked: [],
+              labelled: true,
+            })}
+          />
+        )}
       </>
     );
   return (
@@ -645,7 +723,7 @@ function Intake({ employee, tab, onTab, canRemove }: {
                     <strong>{box.qty} шт.</strong>
                   </div>
                   <h3>Состав короба</h3>
-                  <BoxContents box={box} onRemove={canRemove ? chooseRemoval : undefined} disabled={blocked} />
+                  <BoxContents box={box} onRemove={canCorrect ? chooseRemoval : undefined} disabled={blocked} />
                   <div className="rv-footer">
                     <Button disabled={blocked} onClick={() => setRename({ box, name: box.name ?? "" })}>
                       <Pencil size={18} />
@@ -655,7 +733,7 @@ function Intake({ employee, tab, onTab, canRemove }: {
                       <PackageCheck />
                       Закрыть короб
                     </Button>
-                    {canRemove && (
+                    {canCorrect && (
                       <Button danger disabled={blocked} onClick={() => chooseRemoval(box)}>
                         <Trash2 size={18} />
                         Удалить короб
@@ -769,8 +847,8 @@ function Intake({ employee, tab, onTab, canRemove }: {
 export default function Returns({
   onBack,
   assigned,
-  canRemove,
-}: { onBack: () => void; assigned?: never; canRemove?: boolean } | { assigned: ReturnEmployee; onBack?: never; canRemove?: never }) {
+  canCorrect,
+}: { onBack: () => void; assigned?: never; canCorrect?: boolean } | { assigned: ReturnEmployee; onBack?: never; canCorrect?: never }) {
   const [employee, setEmployee] = useState<ReturnEmployee | undefined>(assigned);
   const [tab, setTab] = useState<Tab>("Приёмка");
   const [logoutError, setLogoutError] = useState(false);
@@ -846,7 +924,7 @@ export default function Returns({
       <main>
         {logoutError && <p role="alert">Не удалось выйти. Проверьте соединение и повторите.</p>}
         {employee ? (
-          <Intake key={employee} employee={employee} tab={tab} onTab={setTab} canRemove={Boolean(assigned || canRemove)} />
+          <Intake key={employee} employee={employee} tab={tab} onTab={setTab} canCorrect={Boolean(assigned || canCorrect)} />
         ) : (
           <section className="rv-panel rv-staff">
             <h2>Кто принимает возвраты?</h2>

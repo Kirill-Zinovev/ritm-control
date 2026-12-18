@@ -61,7 +61,7 @@ function Application() {
   }
   const availableScreens = screens.filter(([id]) => canOpenScreen(id, role));
   if (view === "returns") return <Suspense fallback={<main className="content" role="status">Загружаем возвраты…</main>}>
-    <Returns onBack={() => navigate("assembly")} canRemove={role !== "collector"} />
+    <Returns onBack={() => navigate("assembly")} canCorrect={role !== "collector"} />
   </Suspense>;
   if (view === "assembly") {
     const sidebarNavigation = (

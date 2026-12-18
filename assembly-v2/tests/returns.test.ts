@@ -264,6 +264,70 @@ test("Частичное удаление снимает точное колич
   assert.deepEqual((await read("")).boxes, []);
 });
 
+test("Дополнение закрытого короба сохраняет баркод, дату закрытия, историю и количество в Excel", async (t) => {
+  const { db, post, read, wb } = await setup(t);
+  const alternate = "123450002";
+  const wbExport = { id: "235004561", barcodes: [wb.barcode, alternate] };
+  db.sqlite.prepare("UPDATE av2_catalog_entries SET data=json_set(data,'$.wbExport',json(?)) WHERE entry_id=?")
+    .run(JSON.stringify(wbExport), wb.id);
+  const primaryCard = { ...wb, wbExport };
+  const alternateCard = { ...primaryCard, barcode: alternate };
+  assert.equal((await post({ card: primaryCard })).status, 200);
+  assert.equal((await post({ card: alternateCard, qty: 4, carton: 1, version: 1 })).status, 200);
+  const [open] = (await read()).boxes;
+  const alternateRow = open.items.find(({ barcode }) => barcode === alternate)!;
+  const primaryRow = open.items.find(({ barcode }) => barcode === wb.barcode)!;
+  const add: Partial<ReturnCommand> = {
+    requestId: crypto.randomUUID(), action: "add-items", carton: 1, version: open.version, qty: 1,
+    itemIds: [alternateRow.id], previousClosedAt: new Date().toISOString(), card: null, code: "", checked: [], labelled: true,
+  };
+  assert.equal((await post(add, "Даша")).status, 409);
+  assert.equal((await post({ action: "close", card: null, checked: [], code: "", carton: 1, version: open.version })).status, 200);
+  const [closed] = (await read()).boxes;
+  add.previousClosedAt = closed.closedAt;
+  assert.equal((await post(add)).status, 403);
+  assert.equal((await post(add, "Карина")).status, 403);
+  assert.equal((await post({ ...add, employee: "Карина" }, "Карина")).status, 409);
+  for (const patch of [
+    { carton: 99 }, { version: 4 }, { previousClosedAt: null }, { previousClosedAt: "2000-01-01T10:00:00.000Z" },
+    { itemIds: [crypto.randomUUID()] }, { itemIds: [alternateRow.id, primaryRow.id] },
+    { qty: undefined }, { qty: 1.5 }, { labelled: false },
+  ]) {
+    assert.equal((await post({ ...add, ...patch }, "Даша")).status, 409);
+  }
+  assert.deepEqual((await read()).boxes, [closed]);
+
+  db.sqlite.prepare("UPDATE av2_catalog_entries SET data=json_set(data,'$.name',?) WHERE entry_id=?")
+    .run("Новое название в справочнике", wb.id);
+  assert.deepEqual((await Promise.all([post(add, "Даша"), post(add, "Даша")])).map(({ status }) => status), [200, 200]);
+  assert.equal((await post({ ...add, qty: 2 }, "Даша")).status, 409);
+  const after = await read("");
+  const [box] = after.boxes;
+  assert.deepEqual([box.closedAt, box.version, box.qty], [closed.closedAt, 6, 6]);
+  assert.deepEqual(box.items.find(({ barcode }) => barcode === alternate), { ...alternateRow, qty: 5 });
+  assert.deepEqual(box.items.find(({ barcode }) => barcode === wb.barcode), primaryRow);
+  assert.deepEqual(after.lines.map(({ action, sku, qty }) => [action, sku, qty]), [["accept", wb.sku, 6]]);
+  const workbook = warehouseWorkbook(after.boxes, new Date().toISOString());
+  assert.equal(workbook.getWorksheet("Параметры")?.getCell("B4").value, 6);
+  assert.deepEqual([2, 3].map((row) => workbook.getWorksheet("Состав")?.getCell(`F${row}`).value).sort(), [1, 5]);
+
+  const addMore = { ...add, requestId: crypto.randomUUID(), version: box.version, qty: 2 };
+  assert.equal((await post(addMore, "Даша")).status, 200);
+  assert.equal((await post({ ...add, requestId: crypto.randomUUID(), version: box.version }, "Даша")).status, 409);
+  const edit = { ...add, action: "remove-items" as const, qty: undefined, labelled: false };
+  assert.equal((await post({ ...edit, requestId: crypto.randomUUID(), version: 8, removeQty: 3 }, "Даша")).status, 200);
+  assert.deepEqual(db.sqlite.prepare("SELECT event_id FROM av2_return_cancellations ORDER BY event_id").all().map(({ event_id }) => event_id),
+    [add.requestId, addMore.requestId, addMore.requestId + ":2"].sort());
+  const [reduced] = (await read("")).boxes;
+  assert.deepEqual([reduced.qty, reduced.closedAt, reduced.items.find(({ id }) => id === alternateRow.id)?.qty],
+    [5, closed.closedAt, 4]);
+  assert.equal((await post({ ...edit, requestId: crypto.randomUUID(), version: 9 }, "Даша")).status, 200);
+  assert.equal((await post({ ...add, requestId: crypto.randomUUID(), version: 10 }, "Даша")).status, 409);
+  assert.equal((await post({ ...edit, requestId: crypto.randomUUID(), version: 10, action: "remove-box", itemIds: undefined }, "Даша")).status, 200);
+  assert.equal((await post({ ...add, requestId: crypto.randomUUID(), version: 11, itemIds: [primaryRow.id] }, "Даша")).status, 409);
+  assert.deepEqual((await read("")).boxes, []);
+});
+
 test("Возвраты находят точный код WB и сохраняют товарный баркод для этикетки", async (t) => {
   const { db, wb, oz } = await setup(t);
   const wbCode = "235004561";

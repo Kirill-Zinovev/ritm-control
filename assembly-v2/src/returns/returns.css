@@ -615,10 +615,27 @@
   margin-left: auto;
   white-space: nowrap;
 }
-.rv button.rv-remove-item:not(.button) {
+.rv-item-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.rv-item-actions button:not(.button) {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
   flex: 0 0 auto;
-  color: #a12716;
   border-radius: 6px;
+}
+.rv button.rv-add-item:not(.button) {
+  color: var(--brand);
+}
+.rv button.rv-add-item:not(.button):enabled:hover {
+  background: #e4efff;
+}
+.rv button.rv-remove-item:not(.button) {
+  color: #a12716;
 }
 .rv button.rv-remove-item:not(.button):enabled:hover {
   background: #fff2eb;

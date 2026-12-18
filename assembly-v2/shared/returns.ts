@@ -66,7 +66,7 @@ export interface ReturnCommand {
   requestId: string;
   qty?: number;
   employee: ReturnEmployee;
-  action: Outcome | "close" | "rename" | "remove-box" | "remove-items";
+  action: Outcome | "close" | "rename" | "remove-box" | "remove-items" | "add-items";
   carton: number | null;
   version: number;
   card: ReturnCard | null;

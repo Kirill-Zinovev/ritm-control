@@ -48,6 +48,13 @@ const boxVersion = `(b.qty + (SELECT count(*) FROM av2_return_events revision
   WHERE revision.carton=b.number AND revision.action IN ('remove-box','remove-items')))`;
 const activeEvent = (alias: string) => `NOT EXISTS (
   SELECT 1 FROM av2_return_cancellations canceled WHERE canceled.event_id=${alias}.request_id)`;
+const receiptUnits = "units(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM units WHERE n<?)";
+const receiptUnitId = "? || CASE WHEN n=1 THEN '' ELSE ':'||n END";
+const addToLifetimeQty = (qty: number, requestId: string) => sql(
+  `UPDATE av2_return_boxes SET qty=qty+?
+  WHERE number=(SELECT carton FROM av2_return_events WHERE request_id=?)`,
+  qty, requestId,
+);
 
 class ReturnError extends Error {}
 function check(ok: unknown, message: string): asserts ok {
@@ -224,20 +231,45 @@ function removalStatements(input: ReturnCommand, itemIds: string[], actor: strin
   ];
 }
 
+function additionStatements(
+  input: ReturnCommand, itemId: string, qty: number, actor: string, intent: string, now: string,
+): Statement[] {
+  const { requestId, employee, carton, version, previousClosedAt } = input;
+  return [
+    // Keep the accepted snapshot, including its barcode. A missing source fails on NOT NULL.
+    sql(
+      `WITH RECURSIVE ${receiptUnits}, source AS (
+        SELECT e.employee,e.carton,e.sku,e.card FROM av2_return_boxes b
+        JOIN av2_return_events e ON e.carton=b.number AND e.employee=b.employee
+        WHERE b.number=? AND b.employee=? AND ${boxVersion}=? AND b.closed_at=?
+        AND e.request_id=? AND e.action='accept' AND e.card IS NOT NULL AND ${activeEvent("e")}
+      )
+      INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
+      SELECT ${receiptUnitId},source.employee,'accept',?,source.sku,source.card,'',?,?,source.carton
+      FROM units LEFT JOIN source ON true`,
+      qty, carton, employee, version, previousClosedAt ?? null, itemId, requestId, actor, intent, now,
+    ),
+    addToLifetimeQty(qty, requestId),
+  ];
+}
+
 async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   const { requestId, employee, action, carton, version, checked, labelled } = input;
   const rename = action === "rename";
   const removal = action === "remove-box" || action === "remove-items";
+  const addition = action === "add-items";
+  const correction = removal || addition;
   const qty = input.qty === undefined ? 1 : input.qty;
   check(
     Number.isSafeInteger(qty) && qty >= 1 && qty <= maxReturnQty &&
-      ((action !== "close" && !rename && !removal) || qty === 1),
+      ((action !== "close" && !rename && !removal) || qty === 1) &&
+      (!addition || input.qty !== undefined),
     `Укажите целое количество от 1 до ${maxReturnQty}.`,
   );
   check(
     isReturnEmployee(employee) &&
       typeof action === "string" &&
-      (action === "close" || rename || removal || Object.hasOwn(outcomes, action)) &&
+      (action === "close" || rename || correction || Object.hasOwn(outcomes, action)) &&
       typeof requestId === "string" &&
       /^[a-f0-9-]{36}$/i.test(requestId),
     "Проверьте сотрудника и действие.",
@@ -259,17 +291,20 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     "Выберите текущий короб или укажите название для нового.",
   );
   const { itemIds, removeQty } = input;
-  if (removal) {
+  if (correction) {
     const closedAt = input.previousClosedAt;
-    check(carton && !input.card && !input.code && !checked.length && labelled === false &&
-      (closedAt === null || (typeof closedAt === "string" && closedAt.length <= 35 && Number.isFinite(Date.parse(closedAt)))) &&
+    const closedDate = typeof closedAt === "string" && closedAt.length <= 35 && Number.isFinite(Date.parse(closedAt));
+    check(carton && !input.card && !input.code && !checked.length &&
+      (closedDate || (removal && closedAt === null)) &&
       (action === "remove-box" ? itemIds === undefined : Array.isArray(itemIds) && itemIds.length > 0 &&
+        (!addition || itemIds.length === 1) &&
         itemIds.every((id) => typeof id === "string" && /^[a-f0-9-]{36}(?::[1-9]\d{0,2})?$/i.test(id)) &&
         new Set(itemIds).size === itemIds.length), "Выберите короб и позиции заново.");
+    check(labelled === addition, addition ? "Подтвердите проверку комплектов и наклейку штрихкодов." : "Выберите короб и позиции заново.");
   }
   check(removeQty === undefined || (action === "remove-items" && itemIds?.length === 1 &&
     Number.isSafeInteger(removeQty) && removeQty > 0), "Укажите целое количество для одного артикула.");
-  const selected = removal && itemIds ? [...itemIds].sort() : [];
+  const selected = correction && itemIds ? [...itemIds].sort() : [];
   const intent = JSON.stringify([
     employee,
     action,
@@ -282,7 +317,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     labelled,
     ...(qty === 1 ? [] : [qty]),
     ...(rename ? [{ name, previousName }] : name ? [{ name }] : []),
-    ...(removal ? [{ closedAt: input.previousClosedAt, itemIds: selected,
+    ...(correction ? [{ closedAt: input.previousClosedAt, itemIds: selected,
       ...(removeQty === undefined ? {} : { removeQty }) }] : []),
   ]);
   const exists = await initialized(store);
@@ -305,10 +340,13 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
       throw error;
     }
   }
-  if (removal) {
+  if (correction) {
     check(exists, "Обновите данные короба.");
     await store.batch([cancellationsTable]);
-    return commit(removalStatements(input, selected, actor, intent, new Date().toISOString()));
+    const now = new Date().toISOString();
+    return commit(addition
+      ? additionStatements(input, selected[0], qty, actor, intent, now)
+      : removalStatements(input, selected, actor, intent, now));
   }
   if (rename) check(exists, "Обновите данные короба.");
   const card = input.card ? await verifiedCard(store, input.card) : null;
@@ -361,9 +399,9 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
     );
   } else batch.push(
     sql(
-      `WITH RECURSIVE units(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM units WHERE n<?)
+      `WITH RECURSIVE ${receiptUnits}
       INSERT INTO av2_return_events(request_id,employee,action,actor,sku,card,missing,intent,created_at,carton)
-      SELECT ? || CASE WHEN n=1 THEN '' ELSE ':'||n END,?,?,?,?,?,?,?,?,${target} FROM units`,
+      SELECT ${receiptUnitId},?,?,?,?,?,?,?,?,${target} FROM units`,
       qty,
       requestId,
       employee,
@@ -386,15 +424,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
         name, requestId,
       ),
     );
-  if (action === "accept")
-    batch.push(
-      sql(
-        `UPDATE av2_return_boxes SET qty=qty+?
-    WHERE number=(SELECT carton FROM av2_return_events WHERE request_id=?)`,
-        qty,
-        requestId,
-      ),
-    );
+  if (action === "accept") batch.push(addToLifetimeQty(qty, requestId));
   if (action === "close") batch.push(sql("UPDATE av2_return_boxes SET closed_at=? WHERE number=?", now, carton));
   await commit(batch);
 }
@@ -422,7 +452,8 @@ export async function returnsApi(
     const command = JSON.parse(body);
     check(command && typeof command === "object", "Проверьте запись.");
     if (assigned && command.employee !== assigned) return json({ error: "Доступны только свои возвраты." }, 403);
-    if (!assigned && role === "collector" && (command.action === "remove-box" || command.action === "remove-items"))
+    if (!assigned && role === "collector" &&
+      (command.action === "remove-box" || command.action === "remove-items" || command.action === "add-items"))
       return json({ error: "Для исправления короба откройте свою личную ссылку возвратов." }, 403);
     await write(store, actor, command);
     return json({ ok: true });
