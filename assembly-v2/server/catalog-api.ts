@@ -13,6 +13,7 @@ import {
   catalogMachineExtensionsSql,
   findCatalogAliases,
   importManifest,
+  productionCatalogFamily,
   requireCatalog as check,
   searchReturnCatalog,
   searchReturnCatalogBatch,
@@ -260,10 +261,15 @@ export async function catalogApi(
       check(sku.length <= 300 && kind.length <= 150 && box.length <= 150 &&
         (market==="WB" || market==="OZON"), "Проверьте поля для поиска.");
       if (url.searchParams.get("family") === "1") {
-        const family = catalogFamilyKey(sku);
-        if (!family) return json({cards:[],hasMore:false} satisfies CatalogFamilyMatches);
         const search = catalogKey(url.searchParams.get("q") ?? "").slice(0,150);
         const shop = (url.searchParams.get("store") ?? "").slice(0,30);
+        if (url.searchParams.get("production") === "1") {
+          const exclude = url.searchParams.get("exclude") ?? "";
+          check(exclude.length <= 1500 && !/[\x00-\x1f\x7f]/u.test(exclude), "Проверьте карточку товара.");
+          return json(await productionCatalogFamily(store, sku, market, shop, search, exclude));
+        }
+        const family = catalogFamilyKey(sku);
+        if (!family) return json({cards:[],hasMore:false} satisfies CatalogFamilyMatches);
         const cards = await store.all<CatalogFamilyCard>(`select entry_id id,sku,market,store,
           coalesce(json_extract(data,'$.name'),'') name from ${selectableCatalog}
           where import_id=(select active_catalog_id from av2_meta where id=1)

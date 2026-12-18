@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Plus, Check, ImagePlus, Printer, Package, SlidersHorizontal, ChevronDown } from 'lucide-react';
+import { Plus, Check, Copy, ImagePlus, Printer, Package, SlidersHorizontal, ChevronDown } from 'lucide-react';
 import { catalogKey, photoAllowed, spreadsheetError } from '../shared/catalog';
 import { catalogArticleForMarket, catalogFamilyKey, catalogMachineSection, catalogSectionSuggestion, emptyCatalogProduct, isCatalogMedia, productFields, type CatalogPrintSection, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
 import type { PrintableLabel } from '../shared/labels';
@@ -28,6 +28,7 @@ type RouteCheck = { key: string; preview?: CatalogRoutePreview; error?: string }
 type RouteReview = { key: string; preview: Extract<CatalogRoutePreview, { status: 'ready' }>; createPair: boolean; version: number };
 export type CatalogPrintingSave = { entryId: string; revision: number; product: ManagedProduct; feedback: CatalogPrintingFeedback };
 const reusableFields = productFields.filter(([key]) => key !== 'barcode');
+const productionTemplateFields = reusableFields.filter(([key]) => key !== 'name' && key !== 'category');
 function templateValues(source: ManagedProduct) {
   return Object.fromEntries(reusableFields.flatMap(([key]) => {
     const value = source[key]?.trim();
@@ -84,6 +85,8 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const product = autoSection ? {...edited, catalogDepartment:autoSection} : edited;
   const [help,setHelp]=useState<{key:string;value:FillHelp}>();
   const [base,setBase]=useState<ManagedDetail>();
+  const [productionReferenceOpen,setProductionReferenceOpen]=useState(false);
+  const [productionApplied,setProductionApplied]=useState('');
   const [referenceLoading,setReferenceLoading]=useState('');
   const [printing,setPrinting]=useState(false);
   const [labelLookup, setLabelLookup] = useState<LabelLookup>({ state: item ? 'loading' : 'new' });
@@ -223,13 +226,23 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     return value && !spreadsheetError(value) && !product[key]?.trim() && !(key==='catalogDepartment' && departmentMode==='manual');
   });
   const fillPhoto = !product.photoUrl && !product.photoId ? selectedBase?.photoUrl || selectedBase?.photo?.primary : null;
+  const productionBase = item ? base : undefined;
+  const productionFill = productionBase ? productionTemplateFields.flatMap(([key,label]) => {
+    const value = productionBase[key]?.trim();
+    return value && !spreadsheetError(value) && !product[key]?.trim() && !(key==='catalogDepartment' && departmentMode==='manual')
+      ? [{key,label,value}] : [];
+  }) : [];
+  const donorCapacity = productionBase?.unitsPerBox ?? 0;
+  const fillCapacity = !!productionBase && !capacity.trim() && donorCapacity > 0 && Number.isSafeInteger(donorCapacity) &&
+    (['kind','boxType','packaging'] as const).every(key => !product[key]?.trim() ||
+      catalogKey(product[key]) === catalogKey(productionBase[key] ?? ''));
   async function loadReference(card:ReferenceCard, action:'open'|'preview'|'family') {
     setReferenceLoading(card.id);setError('');
     try {
       const params = new URLSearchParams({import:importId,id:card.id});
       const detail = await catalogRequest<ManagedDetail>(`/api/catalog/entry?${params}`);
       if (action==='open') onOpenExisting?.(detail);
-      if (action==='preview') setBase(detail);
+      if (action==='preview') {setBase(detail);setProductionApplied('');}
       if (action==='family') {
         const values = templateValues(detail);
         if (departmentMode === 'manual') delete values.catalogDepartment;
@@ -249,6 +262,16 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     if (fillFields.some(([key])=>key==='machine' || key==='printExtension')) suggestDepartment();
     setProduct(current=>({...current,...Object.fromEntries(fillFields.map(([key])=>[key,selectedBase[key]])),
       ...(fillPhoto ? {photoUrl:fillPhoto} : {})}));
+    setBase(undefined);
+    setChanged(true);
+  }
+  function applyProductionReference() {
+    if (!productionBase || (!productionFill.length && !fillCapacity)) return;
+    const values = Object.fromEntries(productionFill.map(({key,value})=>[key,value]));
+    if (!product.catalogDepartment?.trim() && (values.printExtension || values.machine)) suggestDepartment();
+    setProduct(current=>({...current,...values}));
+    if (fillCapacity) setCapacity(String(donorCapacity));
+    setProductionApplied(productionBase.sku);
     setBase(undefined);
     setChanged(true);
   }
@@ -624,6 +647,26 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         </>}
         {tab==='Производство' && <>
           {printingSave && <CatalogPrintingReport key={printingSave.revision} feedback={printingSave.feedback}/>}
+          {item && <details className="catalog-norm-panel" open={productionReferenceOpen}
+            onToggle={event=>setProductionReferenceOpen(event.currentTarget.open)}>
+            <summary><Copy size={18} aria-hidden="true"/>Подтянуть данные похожих<ChevronDown size={18} aria-hidden="true"/></summary>
+            {productionReferenceOpen && <>
+              <CatalogFamilyPicker key={catalogFamilyKey(normalizedSku)} sku={normalizedSku} market={product.market} store={product.store.trim()}
+                currentEntryId={item.id} disabled={busy} onApply={card=>loadReference(card,'preview')}/>
+              {productionBase && <div className="catalog-fill-hint">
+                <strong>{productionBase.sku} · {shopLabel(productionBase)}</strong>
+                <p>{productionFill.length || fillCapacity ? [
+                  ...productionFill.map(({label,value})=>`${label} — ${value}`),
+                  ...(fillCapacity ? [`Вместимость короба — ${donorCapacity} шт.`] : []),
+                ].join(' · ') : 'Подходящие поля уже заполнены.'}</p>
+                <div className="catalog-fill-actions">
+                  <Button disabled={busy || (!productionFill.length && !fillCapacity)} onClick={applyProductionReference}>Заполнить пустые поля</Button>
+                  <Button disabled={busy} onClick={()=>setBase(undefined)}>Отмена подстановки</Button>
+                </div>
+              </div>}
+              {productionApplied && <p role="status">Подставлены данные из <b>{productionApplied}</b>.</p>}
+            </>}
+          </details>}
           {routeChanged && <div className={`catalog-route-message${currentRouteCheck?.error ? ' is-warning' : ''}`}>
             <p role="status" tabIndex={-1} ref={routeNotice}>{routeSummary}</p>
             {currentRouteCheck?.error && <Button disabled={busy} onClick={() => setRouteCheck(undefined)}>Повторить проверку</Button>}

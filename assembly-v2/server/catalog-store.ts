@@ -6,6 +6,7 @@ import type {
   CatalogDetail,
 } from "../shared/catalog";
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
+import { catalogArticleForMarket, catalogFamilyKey, type CatalogFamilyCard, type CatalogFamilyMatches } from "../shared/catalog-editor";
 import { returnCard, type ReturnBatchSearch, type ReturnSearchCard, type ReturnSearchPage } from "../shared/returns";
 import type { Scope, SupplyImport } from "../shared/model";
 import type { SqlStore, Statement } from "./database";
@@ -272,6 +273,46 @@ export function effectiveCatalogData(alias="e"):string {
   const correction=`(select o.kind from av2_catalog_kind_overrides o where o.market=${alias}.market and o.store=${alias}.store and o.sku=${alias}.sku)`;
   const photo=`coalesce((select o.url from av2_photo_overrides o where o.sku=upper(${alias}.sku)),(select case when count(distinct o.url)=1 then min(o.url) end from av2_photo_overrides o where o.sku in(select upper(value) from json_each(${alias}.data,'$.aliases'))))`;
   return `json_set(${alias}.data,'$.photoUrl',coalesce(json_extract(${alias}.data,'$.photoUrl'),${photo}),'$.kind',coalesce(nullif(trim(json_extract(${alias}.data,'$.kind')),''),${correction},''),'$.kindCorrection',case when nullif(trim(json_extract(${alias}.data,'$.kind')),'') is null then coalesce((select o.reason from av2_catalog_kind_overrides o where o.market=${alias}.market and o.store=${alias}.store and o.sku=${alias}.sku),'') else '' end,'$.printExtension',${effectiveCatalogPrintExtension(alias)})`;
+}
+
+export async function productionCatalogFamily(
+  store: SqlStore,
+  sku: string,
+  market: string,
+  shop: string,
+  search: string,
+  exclude: string,
+): Promise<CatalogFamilyMatches> {
+  const base = catalogArticleForMarket(sku, "WB");
+  if (!base) return { cards: [], hasMore: false };
+  const family = catalogFamilyKey(base);
+  const variants = [base, base + "(OZ)", base + " (OZ)", base + "(WB)", base + " (WB)"];
+  const cards = await store.all<CatalogFamilyCard>(
+    `with variants as (select value sku from json_each(?)), candidates as materialized (
+      select e.entry_id id,e.sku,e.market,e.store,
+        coalesce(json_extract(e.data,'$.name'),'') name,
+        e.sku in (select sku from variants) same_sku,${effectiveCatalogData()} data
+      from ${selectableCatalog} e
+      where e.import_id=(select active_catalog_id from av2_meta where id=1) and e.entry_id<>?
+        and (e.sku in (select sku from variants) or (e.sku>=? and e.sku<?))
+        and instr(e.search,?)>0
+    )
+    select id,sku,market,store,name from candidates c
+    where exists (
+      select 1 from json_each(c.data) f
+      where (f.key in ('kind','machine','printExtension','catalogDepartment','packaging','size','printFolder','boxType')
+        and f.type='text' and ltrim(f.value,char(9)||char(10)||char(13)||char(160)||' ') not like '#%'
+        and trim(f.value,char(9)||char(10)||char(13)||char(160)||' ')<>'')
+      or (f.key in ('sheetsPerUnit','rollMultiplicity','xeroxMultiplicity') and f.type in ('text','integer','real')
+        and trim(f.value) not glob '*[^0-9.,]*'
+        and length(trim(f.value))-length(replace(replace(trim(f.value),'.',''),',',''))<=1
+        and cast(replace(trim(f.value),',','.') as real)>0)
+      or (f.key='unitsPerBox' and f.type='integer' and f.value>0)
+    )
+    order by same_sku desc,(market=?) desc,(store=?) desc,sku,market,store,id limit 31`,
+    [JSON.stringify(variants), exclude, family ? family + "." : "", family ? family + "/" : "", search, market, shop],
+  );
+  return { cards: cards.slice(0, 30), hasMore: cards.length > 30 };
 }
 // A LEFT JOIN to the compound resolved view makes SQLite materialize the whole
 // imported catalog. Probe the exact position key instead, keeping a nullable row.

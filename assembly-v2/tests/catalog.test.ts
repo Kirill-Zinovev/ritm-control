@@ -588,6 +588,46 @@ test("suggests exact article families and finds templates beyond the first page"
   assert.deepEqual((exact.value.cards as {id:string}[]).map(row=>row.id),[target.id]);
 });
 
+test("saved-card templates keep marketplace variants and filter empty production fields before the limit", async (t) => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  const card = (sku: string, market: "WB"|"OZON" = "OZON", store = "1"): CatalogEntry => ({
+    ...entry(market,store), id:JSON.stringify([market,store,sku]), sku, aliases:[sku],
+  });
+  const blank = (sku: string): CatalogEntry => ({
+    ...card(sku), kind:"", machine:"", printExtension:"", packaging:"", size:"", sheetsPerUnit:"", printFolder:"",
+    catalogDepartment:"", boxType:"", unitsPerBox:null, capacitySource:"review", rollMultiplicity:"", xeroxMultiplicity:"",
+  });
+  const target = card("CT0001.A7431(OZ)");
+  const sameMarket = card(target.sku,"OZON","2");
+  const sameSku = card("CT0001.A7431","WB","1");
+  const packaging = { ...blank("CT0001.Z8000"), packaging:"П.17х22" };
+  const overlay = blank("CT0001.Z9000");
+  const extension = { ...blank("CT0001.Z9999"), printExtension:undefined };
+  const blanks = Array.from({length:36},(_,index) => blank(`CT0001.A${String(index).padStart(3,"0")}`));
+  const bad = { ...blank("CT0001.A301"), machine:"#REF!", kind:"#N/A", sheetsPerUnit:"0",
+    rollMultiplicity:"1,2.3", xeroxMultiplicity:"#VALUE!", packaging:"\t\n \u00a0" };
+  const data = await bundle([target,sameMarket,sameSku,packaging,overlay,extension,...blanks,bad,card("CT00010.Z9000")]);
+  await c.upload(data);
+  await c.db.command("catalog.save",{id:overlay.id,create:false,revision:0,importId:data.id,
+    product:{...overlay,packaging:"П.20х30",name:"Упаковка из правки"}},crypto.randomUUID(),"owner");
+  c.db.sqlite.prepare("insert into av2_print_extensions(sku,extension) values(?,?)").run(extension.sku,"X");
+  const before = await c.db.revision();
+  const query = "/fill?" + new URLSearchParams({ family:"1", production:"1", exclude:target.id,
+    sku:target.sku, market:target.market, store:target.store });
+  const result = await c.call(query);
+  assert.equal(result.status,200);
+  assert.equal(result.value.hasMore,false);
+  assert.deepEqual((result.value.cards as {id:string; name:string}[]).map(row=>row.id),
+    [sameMarket.id,sameSku.id,packaging.id,overlay.id,extension.id]);
+  const search = await c.call(query + "&q=" + encodeURIComponent("Упаковка из правки"));
+  assert.deepEqual(search.value.cards,[{ id:overlay.id,sku:overlay.sku,market:"OZON",store:"1",name:"Упаковка из правки" }]);
+  const old = await c.call(query.replace("&production=1",""));
+  assert.equal(old.value.hasMore,true);
+  assert.equal((old.value.cards as {id:string}[])[0].id,blanks[0].id);
+  assert.equal(await c.db.revision(),before);
+});
+
 test("вместимость: конфликт остаётся null; подтверждение 700 относится только к конкретному OZON", () => {
   const raw = {
     article: "SS0031.A7484(OZ)",
