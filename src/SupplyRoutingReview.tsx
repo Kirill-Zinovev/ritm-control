@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { ArrowDown, ArrowUp, RefreshCw, Scroll } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, RefreshCw, Scroll } from "lucide-react";
 import { ArrowSquareOut, Package, Warning } from "./icons";
 import { ASSEMBLY_URL } from "./liveAssembly";
 import { useCloudAuth } from "./CloudAuth";
 import { localAssemblyUrl } from "./localRitmLinks";
 import { supplyMarketplace } from "./liveSupplyMarketplace";
 import { num } from "./model";
+import { createSupplyWorkbook, saveSupplyWorkbook } from "./supplySpreadsheet";
 import { Button } from "./ui";
 import { LayoutPreview, type LayoutCheck } from "./LayoutWorkflow";
 import { MissingCatalogRoute, missingCatalogRouteGuide, type CatalogRouteChange } from "./MissingCatalogRoute";
@@ -231,7 +232,23 @@ export function SupplyRoutingReview({
 }) {
   const { localProduction } = useCloudAuth();
   const [expanded, setExpanded] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const skipped = lines.filter(isSkipped);
+
+  async function downloadSkipped() {
+    setExporting(true);
+    setExportError("");
+    try {
+      const rows = skipped.map(({ article, quantity }) => ({ article, quantity }));
+      const bytes = await createSupplyWorkbook(rows, "Пропущенные позиции поставки");
+      saveSupplyWorkbook(bytes, `Пропуски — ${name.trim() || "Новая поставка"}`);
+    } catch {
+      setExportError("Не удалось скачать пропуски. Попробуйте ещё раз.");
+    } finally {
+      setExporting(false);
+    }
+  }
   const pendingLines = lines.filter(needsSupplyRounding);
   const missingRoutes = lines.filter(line => line.catalogMissing && !line.department);
   const totals = DEPARTMENTS.map((department) => {
@@ -508,13 +525,20 @@ export function SupplyRoutingReview({
           ))}
         </dl>
         {skipped.length > 0 && (
-          <div className="supply-launch-skipped">
-            <Warning size={18} aria-hidden="true" />
-            <span>
-              {skipped.length === 1 ? "Будет пропущена" : "Будут пропущены"}{" "}
-              {positions(skipped.length)}
-            </span>
-          </div>
+          <>
+            <div className="supply-launch-skipped">
+              <Warning size={18} aria-hidden="true" />
+              <span>
+                {skipped.length === 1 ? "Будет пропущена" : "Будут пропущены"}{" "}
+                {positions(skipped.length)}
+              </span>
+            </div>
+            <Button type="button" disabled={checking || exporting} onClick={downloadSkipped}>
+              <Download size={15} aria-hidden="true" />
+              {exporting ? "Готовим Excel…" : "Скачать пропуски в Excel"}
+            </Button>
+            {exportError && <p role="alert">{exportError}</p>}
+          </>
         )}
       </aside>
     </section>
