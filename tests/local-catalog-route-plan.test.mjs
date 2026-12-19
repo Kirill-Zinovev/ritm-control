@@ -327,3 +327,19 @@ test("a failed hold leaves Printing untouched, and a superseded pending move is 
   assert.equal(second.state.ready, true);
   assert.equal(second.state.writes, 1);
 });
+
+test("reviewed Xerox transfer preserves plan and existing geometry while waiting for artwork", () => {
+  const choice = { sourceRevision: 7, originalQuantity: 320, from: "roll", quantity: 320, to: "box", targetSupplyId: boxDoc + ":32" };
+  const data = { ...fixture, choice, order: { ...source, widthM: 0.15, heightM: 0.21, sheetsInProduct: 4 },
+    catalogEntries: [{ ...catalogEntry, sheetsPerUnit: "", size: "", xeroxMultiplicity: "" }] };
+  const result = planLocalCatalogRoute(data);
+  assert.equal(result.status, "ready");
+  assert.equal(result.intent.target.row.plan, 320);
+  assert.equal(result.intent.target.row.multiplicity, null);
+  assert.equal(result.projection.targetOrder.layoutMultiplicityPending, true);
+  assert.equal(result.projection.targetOrder.sheetsInProduct, 4);
+  assert.equal(result.projection.targetOrder.widthM, 0.15);
+  assert.equal(planLocalCatalogRoute({ ...data, choice: { ...choice, quantity: 321 } }).status, "blocked");
+  assert.equal(planLocalCatalogRoute({ ...data, choice: undefined }).status, "blocked");
+  assert.equal(planLocalCatalogRoute({ ...data, order: source }).intent.target.row.sheetsInProduct, null);
+});

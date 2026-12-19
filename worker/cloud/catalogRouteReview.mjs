@@ -80,7 +80,7 @@ function stockTarget(list, lists, to) {
   return target && target.baselineConfirmed !== false && validSupplyId(target.id) ? target : null;
 }
 
-function printQuantity(kind, quantity, after, to) {
+function printQuantity(kind, quantity, after, to, from) {
   const maximum = kind === "supply" ? MAX_SUPPLY_QUANTITY : Number.MAX_SAFE_INTEGER;
   if (!positiveInt(quantity) || quantity > maximum) return { blocked: "source_quantity_invalid" };
   const sheetsPerUnit = numeric(after.sheetsPerUnit);
@@ -88,6 +88,9 @@ function printQuantity(kind, quantity, after, to) {
   const multiplicity = numeric(to === "roll" ? after.rollMultiplicity : after.xeroxMultiplicity);
   if (to !== "roll" && !xerox) return positiveInt(sheetsPerUnit) ? { sheetsPerUnit } : {};
   const step = xerox ? xeroxUnits(sheetsPerUnit, multiplicity)?.pieceStep : multiplicity;
+  // A move into Xerox can wait for approval. Without a step only the original plan is eligible.
+  if (!positiveInt(step) && kind === "supply" && from === "roll" && xerox && key(after.printExtension) === "X" &&
+      (!sheetsPerUnit || !multiplicity)) return {};
   if (!positiveInt(step)) return { blocked: "target_multiplicity_missing" };
   const bounds = { minimum: 1, maximum };
   const options = xerox ? xeroxPlanRounding(quantity, sheetsPerUnit, multiplicity, bounds)?.choices
@@ -187,7 +190,7 @@ function reviewRow(kind, { name, from, to, sourceSupplyId, sourceRowId, targetSu
 async function verifyCandidate(candidate, context, { bindings, facts, readProof, fetcher, sendPrinting }) {
   const { row, order, source, shipment, list, blocked } = candidate;
   if (blocked) return { ...row, blocked };
-  const qty = printQuantity(row.kind, row.quantity, context.after, row.to);
+  const qty = printQuantity(row.kind, row.quantity, context.after, row.to, row.from);
   if (qty.blocked) return { ...row, ...qty };
   let rowId = row.sourceRowId;
   if (list) {

@@ -65,15 +65,21 @@ function targetFields({ order, source, after, shipment, catalogEntries, preserve
   const lines = [{ article, quantity }];
   const entries = catalogEntries.filter(entry => exactStore(entry?.store) === after.store &&
     articleKey(entry.article, after.market) === articleKey(article, after.market)).map(entry => ({ ...entry, article }));
-  const [route] = routeAssemblyCatalogLines(lines, entries, shipment.name);
+  const [details] = routeAssemblyCatalogLines(lines, entries, shipment.name, { stock: true });
+  const xerox = details.department === "box" && machineKey(details.machine) === "XEROX" &&
+    normalized(details.extension) === "X";
+  const pending = xerox && source.department === "roll" && quantity === source.plan &&
+    (!details.sheetsPerUnit || !details.stockMultiplicity) && entries.length === 1;
+  const [route] = pending ? [details] : routeAssemblyCatalogLines(lines, entries, shipment.name);
   if (!route.department || route.issue || route.rollIssue ||
       (route.rounding && !(preservePlan && route.department === "roll" && number(route.rollMultiplicity))) ||
       route.store !== after.store ||
       machineKey(route.machine) !== machineKey(after.machine) || normalized(route.extension) !== normalized(after.printExtension)) return null;
-  const [details] = routeAssemblyCatalogLines(lines, entries, shipment.name, { stock: true });
-  const size = details.stockDetails?.size || "";
+  const sourceSize = xerox && order.widthM > 0 && order.heightM > 0
+    ? [order.widthM, order.heightM].map(n => Number((n * 100).toFixed(6))).join(" × ") : "";
+  const size = details.stockDetails?.size || sourceSize;
   const [widthM, heightM] = size ? size.split(/[xх×]/iu).map(value => Number(value.replace(",", ".")) / 100) : [];
-  const sheetsInProduct = details.sheetsPerUnit || null;
+  const sheetsInProduct = details.sheetsPerUnit || (pending && number(order.sheetsInProduct) ? order.sheetsInProduct : null);
   const areaPerPiece = widthM > 0 && heightM > 0 && sheetsInProduct ? widthM * heightM * sheetsInProduct : null;
   const name = details.stockDetails?.name || order.productName || "";
   return {
@@ -83,6 +89,7 @@ function targetFields({ order, source, after, shipment, catalogEntries, preserve
     row: { article: source.article, plan: quantity, name, machine: route.machine, extension: route.extension || "",
       catalogStore: after.store, photo: details.photoUrl || "", size, sheetsInProduct,
       multiplicity: route.rollMultiplicity ?? route.xeroxMultiplicity ?? null, areaPerPiece,
+      ...(pending && { layoutMultiplicityPending: true, layoutCheckPending: true }),
       layout: "unknown", printed: 0, cut: 0, ...(route.department === "roll" ? { rolls: [] } : { taken: 0 }),
     },
   };
@@ -100,6 +107,7 @@ function targetProjection(order, shipment, part, target, row) {
     machine, machineSource: "catalog", sourceMachine: machine, extension,
     productName: name, photoUrl: photo, workspaceLayout: "unknown", workspaceTaken: 0,
     widthM, heightM, sheetsInProduct, multiplicity, shop: catalogStore, shopCatalogStatus: "matched",
+    ...(row.layoutMultiplicityPending && { layoutMultiplicityPending: true, layoutCheckPending: true }),
     plannedArea: areaPerPiece === null ? 0 : areaPerPiece * plan, areaKnown: areaPerPiece !== null,
     areaIssue: areaPerPiece === null ? "В справочнике не заполнен размер или листы на изделие." : null,
     printProgress: 0, cutProgress: 0, remainingPrint: plan,
@@ -138,6 +146,7 @@ export function planLocalCatalogRoute({ change, order, shipment, orders, catalog
 
   const target = targetFields({ order, source, after, shipment, catalogEntries, preservePlan: preservePlan && !choice,
     quantity: choice?.quantity ?? source.plan });
+  if (target?.row.layoutMultiplicityPending && !choice) return blocked("target_route_unconfirmed");
   if (!target || (!choice && target.department === source.department)) return blocked("target_route_unconfirmed");
   const part = partIdentity(shipment, target.department);
   if (!part || (choice && (choice.to !== target.department || choice.targetSupplyId !== part.supplyId)))

@@ -130,12 +130,16 @@ const layoutRequestKeys = (pairs, states) => {
   }).sort();
 };
 
-export async function requestSourceLayouts(bindings, store, kind, id, actor, { queuedAt } = {}) {
+export async function requestSourceLayouts(bindings, store, kind, id, actor, { queuedAt, movedArticle } = {}) {
   const { source, rows } = await sourceRows(store, bindings, kind, id);
-  const candidates = rowsFor(rows);
+  const candidates = rowsFor(movedArticle
+    ? rows.filter(line => canonical(line.article) === canonical(movedArticle))
+      .map(line => ({ ...line, extension: "X", department: "box" }))
+    : rows);
   const states = await lookupApprovedLayouts(bindings, candidates);
   const disabled = new Set(states.filter(row => row.disabled).map(pairKey));
-  const needs = candidates.filter(row => !disabled.has(pairKey(row)));
+  const approved = new Set(states.filter(row => row.approved).map(pairKey));
+  const needs = candidates.filter(row => !disabled.has(pairKey(row)) && !(movedArticle && approved.has(pairKey(row))));
   if (!needs.length) return;
   await createLayoutRequests(bindings, {
     requestId: idempotencyKey(actor.id, source.kind, source.id, layoutRequestKeys(needs, states)),
@@ -146,7 +150,7 @@ export async function requestSourceLayouts(bindings, store, kind, id, actor, { q
 export async function reconcileLayoutIntake(bindings, store) {
   if (!layoutWorkflowEnabled(bindings)) return;
   return drainLayoutIntake(store, bindings.DB, (row, queuedAt) =>
-    requestSourceLayouts(bindings, store, row.sourceKind, row.sourceId, { id: "local-layout-intake", name: "РИТМ" }, { queuedAt }));
+    requestSourceLayouts(bindings, store, row.sourceKind, row.sourceId, { id: "local-layout-intake", name: "РИТМ" }, { queuedAt, movedArticle: row.movedArticle }));
 }
 
 async function queryLayoutFiles(bindings, route, input) {

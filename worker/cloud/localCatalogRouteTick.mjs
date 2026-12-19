@@ -68,6 +68,14 @@ async function confirm(scope, store, operation, result) {
   }
   const confirmed = { ...operation, status: "applied", retireHold: true, updatedAt: new Date(store.now()).toISOString() };
   scope.putOperation(localCatalogRouteKind, confirmed);
+  const target = operation.intent.target;
+  if (target.department === "box" && target.row.extension === "X" && operation.assembly) {
+    const { shipmentId } = operation.assembly;
+    scope.putOperation("layout-intake", {
+      id: "move-" + operation.id, sourceKind: "supply", sourceId: shipmentId, sourceName: operation.intent.shipmentName,
+      movedArticle: target.row.article, status: "pending",
+    });
+  }
   scope.meta("localProductionRevision", Math.max(store.now(), (scope.meta("localProductionRevision") || 0) + 1));
   await scope.checkpoint();
   return confirmed;

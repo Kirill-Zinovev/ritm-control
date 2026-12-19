@@ -120,3 +120,12 @@ test("preserves the article row when the only smaller multiple would be zero", a
   assert.equal(row.lower, undefined);
   assert.equal(row.upper, 2);
 });
+
+test("missing Xerox data permits an unchanged supply move only, with work checks", async () => {
+  const request = { ...input, after: { ...input.after, sheetsPerUnit: "", xeroxMultiplicity: "" } };
+  const { rows } = await fixture().preview(request);
+  assert.equal(rows[0].blocked, undefined);
+  assert.equal(rows[0].step, undefined);
+  assert.equal(rows[1].blocked, "target_multiplicity_missing");
+  assert.equal((await fixture({ printWork: true }).preview(request)).rows[0].blocked, "printing_started");
+});
