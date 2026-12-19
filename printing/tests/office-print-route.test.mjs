@@ -609,3 +609,17 @@ test('area repair rejects stale identity, conflicts with stored measurements, an
   assert.deepEqual(probe(),{status:'unavailable'});
   assert.deepEqual(inspectPrintingAreaRepair({ dbFile, target:{ ...job, supplyId:to } }),{status:'unavailable'});
 });
+
+test('reviewed roll to X transfer can wait without changing the piece count', t => {
+  const dbFile = fixture(t);
+  const request = { ...intent(), reviewedPlan:15, target:{ ...target, row:{...target.row,
+    layoutCheckPending:true, layoutMultiplicityPending:true, sheetsInProduct:null, multiplicity:null} } };
+  assert.throws(()=>applyPrintingRoute({dbFile,intent:{...request, reviewedPlan:16, target:{...target,
+    row:{...request.target.row,plan:16}}}}));
+  assert.equal(applyPrintingRoute({dbFile,intent:request}).status,'applied');
+  const box=open(dbFile,db=>JSON.parse(db.prepare('SELECT payload FROM printing_positions').get().payload));
+  assert.equal(box.plan,15);
+  assert.equal(box.layoutMultiplicityPending,true);
+  assert.equal(box.layoutCheckPending,true);
+  assert.equal(box.multiplicity,null);
+});

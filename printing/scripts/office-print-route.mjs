@@ -103,10 +103,14 @@ function prepare(intent) {
     throw new Error('Для обновления карточки должны совпасть артикул, станок, расширение и план.');
   }
   const xerox = !geometry && target.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim());
-  if (xerox && (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
+  const waiting = row.layoutMultiplicityPending === true && row.layoutCheckPending === true &&
+    xerox && kind === 'supply' && reviewed && source.department === 'roll' && source.plan === row.plan &&
+    row.extension === 'X' && row.multiplicity === null &&
+    (row.sheetsInProduct === null || positiveInt(row.sheetsInProduct));
+  if (xerox && !waiting && (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
     throw new Error('Для задания Xerox нужны подтверждённые листы на изделие и кратность.');
   }
-  if ((stock || reviewed) && xerox && BigInt(row.plan) * BigInt(row.sheetsInProduct) % BigInt(row.multiplicity) !== 0n) {
+  if ((stock || reviewed) && xerox && !waiting && BigInt(row.plan) * BigInt(row.sheetsInProduct) % BigInt(row.multiplicity) !== 0n) {
     throw new Error(stock ? 'План задания запасов не соответствует целому числу листов Xerox.' : 'Количество не соответствует кратности Xerox.');
   }
   if (reviewed && target.department === 'roll' && (!positiveInt(row.multiplicity) || row.plan % row.multiplicity !== 0)) {
