@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import {
   buildSupplyDirections,
-  combineDirectionJobs,
+  canEditShipment,
   orderStore,
   directionJobReady,
   directionProgress,
@@ -32,6 +32,12 @@ import { createSupplyWorkbook, saveSupplyWorkbook } from "./supplySpreadsheet";
 import { ShipmentEdit, type EditMode } from "./ShipmentEdit";
 import type { LiveOrder as Order } from "./livePrinting";
 import type { Deadlines } from "../shared/productionPlanning";
+import {
+  localPrintingDepartmentUrls,
+  localAssemblyUrl,
+} from "./localRitmLinks";
+import { ShipmentChecks } from "./ShipmentChecks";
+import type { ReactNode } from "react";
 import "./shipmentBrowser.css";
 
 // Four columns of engraved skylines. Unknown destinations get the delivery truck.
@@ -72,11 +78,22 @@ type Schedule = ReadonlyMap<string, Deadlines>;
 
 type Props = {
   jobs: DirectionJob[];
-  supplies?: { id: string; planning?: Deadlines }[];
+  supplies?: {
+    id: string;
+    planning?: Deadlines;
+    parts: { department: string; sheetId: number; documentId?: string }[];
+  }[];
+  imported?: { id: string }[];
+  selected: string;
+  setSelected: (id: string) => void;
+  overview: ReactNode;
+  journal: ReactNode;
+  tools: ReactNode;
+  deleteAction: ReactNode;
   manage: boolean;
   owner: boolean;
   refresh: () => Promise<void>;
-  onJob: (id: string) => void;
+
   ask: (id: string) => void;
   onRemove?: (o: Order) => void;
 };
@@ -149,22 +166,25 @@ export function ShipmentBrowser({
   supplies,
   manage,
   owner,
-  onJob,
+  selected,
+  setSelected,
+  overview,
+  journal,
+  tools,
+  deleteAction,
+  imported,
   ask,
   onRemove,
   refresh,
 }: Props) {
-  const groups = useMemo(
-    () => buildSupplyDirections(combineDirectionJobs(jobs)),
-    [jobs],
-  );
+  const groups = useMemo(() => buildSupplyDirections(jobs), [jobs]);
   const [city, setCity] = useState(""),
-    [selected, setSelected] = useState(""),
     [expanded, setExpanded] = useState(""),
     [shop, setShop] = useState(""),
     [market, setMarket] = useState(""),
     [stage, setStage] = useState(""),
     [part, setPart] = useState(""),
+    [areaOnly, setAreaOnly] = useState(false),
     [q, setQ] = useState(["", "", ""]),
     [mode, setMode] = useState<EditMode>(),
     [error, setError] = useState("");
@@ -176,6 +196,10 @@ export function ShipmentBrowser({
         ? groups.find((g) => g.jobs.some((j) => j.id === selected))
         : undefined) || groups.find((g) => g.id === city),
     job = group?.jobs.find((j) => j.id === selected);
+  useEffect(() => {
+    setMode(undefined);
+    setError("");
+  }, [selected]);
   const level = job ? 2 : group ? 1 : 0;
   const query = q[level];
   const search = (
@@ -361,6 +385,7 @@ export function ShipmentBrowser({
   const filtered = all
     .filter(
       (o) =>
+        (!areaOnly || o.areaKnown === false) &&
         (!part || dept(o) === part) &&
         o.article.toLowerCase().includes(query.trim().toLowerCase()),
     )
@@ -369,12 +394,16 @@ export function ShipmentBrowser({
     ...new Set(all.map((o) => o.assemblyShipmentId).filter(Boolean)),
   ];
   const id = ids.length === 1 ? ids[0] : "";
-  const editable =
-    manage &&
-    id?.startsWith("RITM-SUPPLY-") &&
-    all.every((o) => o.assemblyShipmentId === id);
+  const active = supplies?.find((s) => s.id === id);
+  const editable = manage && !!job && canEditShipment(job, active);
+  const legacy = imported?.some((s) => s.id === id);
+  const deadline = active?.planning;
+  const hasRoll = all.some((o) => dept(o) === "Рулон"),
+    hasBox = all.some((o) => dept(o) === "Бокс");
+  const missingArea = all.filter((o) => o.areaKnown === false).length;
   const open = (j: DirectionJob, d = "") => {
     setSelected(j.id);
+    setAreaOnly(false);
     setPart(d);
     setQ([q[0], query, ""]);
     setError("");
@@ -408,7 +437,27 @@ export function ShipmentBrowser({
       <div className="sb-summary">
         {job && (
           <>
-            <button onClick={() => onJob(job.id)}>Задания</button>
+            {hasRoll && (
+              <a
+                href={localPrintingDepartmentUrls.roll}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Рулон ↗
+              </a>
+            )}
+            {hasBox && (
+              <a
+                href={localPrintingDepartmentUrls.box}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Бокс ↗
+              </a>
+            )}
+            <a href={localAssemblyUrl} target="_blank" rel="noreferrer">
+              Сборка ↗
+            </a>
             <button onClick={() => ask(job.id)}>Аркадий</button>
             {editable && (
               <>
@@ -421,16 +470,71 @@ export function ShipmentBrowser({
             )}
           </>
         )}
-        <Meters
-          dates={dates}
-          orders={all}
-          missing={
-            job
-              ? !!job.missingPositions
-              : scoped.some((j) => !!j.missingPositions)
-          }
-        />
+        {job && owner && (
+          <ShipmentChecks
+            key={JSON.stringify([
+              job.id,
+              ...all.map((o) => [
+                o.uid,
+                o.sourceId,
+                o.quantity,
+                o.article,
+                o.shop,
+              ]),
+            ])}
+            orders={all}
+            missing={job.missingPositions}
+          />
+        )}
+        {!job && (
+          <Meters
+            dates={dates}
+            orders={all}
+            missing={scoped.some((j) => !!j.missingPositions)}
+          />
+        )}
       </div>
+      {job && (
+        <div className="live-supply-detail sb-production" key={job.id}>
+          {deadline && (
+            <div className="sb-deadlines">
+              {(
+                [
+                  ["Печать", deadline.readyAt],
+                  ["Порезка", deadline.readyAt],
+                  ["Упаковка", deadline.packingAt],
+                  ["Отправка", deadline.shipAt],
+                ] as const
+              ).map(([label, date]) => (
+                <div key={label}>
+                  <small>{label} · МСК</small>
+                  <b>
+                    {date && Number.isFinite(Date.parse(date))
+                      ? new Date(date).toLocaleString("ru-RU", {
+                          timeZone: "Europe/Moscow",
+                          dateStyle: "short",
+                          timeStyle: "short",
+                        })
+                      : "Срок не задан"}
+                  </b>
+                </div>
+              ))}
+            </div>
+          )}
+          {overview}
+          {journal}
+          {manage && !editable && (
+            <small role="note">
+              {legacy
+                ? "Импортированная поставка. Изменение тиражей, состава и срочности через редактор недоступно."
+                : !supplies
+                  ? "Нет подтверждения из реестра поставок. Редактирование недоступно."
+                  : "Не все позиции привязаны к одной активной поставке РИТМа. Редактирование недоступно."}{" "}
+              Доступные действия можно посмотреть по клику на артикул.
+            </small>
+          )}
+        </div>
+      )}
       {!job ? (
         <>
           <header>
@@ -530,9 +634,20 @@ export function ShipmentBrowser({
           </header>
           <header>
             {search}
+            {(missingArea > 0 || areaOnly) && (
+              <button
+                aria-pressed={areaOnly}
+                onClick={() => setAreaOnly(!areaOnly)}
+              >
+                Без площади ({missingArea})
+              </button>
+            )}
             {editable && (
               <>
-                <button onClick={() => setMode("batch")}>
+                <button
+                  disabled={!filtered.length}
+                  onClick={() => setMode("batch")}
+                >
                   Массовая правка
                 </button>
                 <button className="primary" onClick={() => setMode("add")}>
@@ -643,7 +758,12 @@ export function ShipmentBrowser({
               Скачать Excel
             </button>
           </footer>
-          {mode && (
+          <details className="live-supply-detail sb-tools" key={job.id}>
+            <summary>Операции по участкам · массовый перенос и CSV</summary>
+            {tools}
+          </details>
+          {manage && <div className="sb-remove">{deleteAction}</div>}
+          {mode && (editable || typeof mode === "object") && (
             <ShipmentEdit
               mode={mode}
               owner={owner}

@@ -830,3 +830,108 @@
   color: var(--muted);
   opacity: 1;
 }
+.sb .sb-summary > a {
+  color: var(--sb-link);
+  font-weight: 650;
+  text-decoration: none;
+  padding: 7px;
+}
+.sb .sb-summary > a:hover {
+  text-decoration: underline;
+}
+.sb .sb-production {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+.sb-deadlines,
+.sb-check-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.sb-deadlines > div {
+  flex: 1 1 152px;
+}
+.sb-check-result {
+  flex-basis: 100%;
+  background: var(--surface-muted);
+}
+.sb-check-result details {
+  flex-basis: 100%;
+  max-height: 210px;
+  overflow: auto;
+}
+.sb-check-result [data-warning="true"],
+.sb [role="alert"] {
+  color: var(--sb-alert);
+}
+.sb [role="note"] {
+  background: var(--surface);
+  padding: 10px 16px;
+  border-radius: 10px;
+}
+.sb .sb-tools {
+  display: block;
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.sb .sb-tools > summary,
+.sb-check-result summary {
+  cursor: pointer;
+  color: var(--sb-link);
+  padding: 14px;
+  font-weight: 650;
+}
+.sb .sb-remove {
+  display: flex;
+  justify-content: flex-end;
+}
+.sb .sb-remove:empty {
+  display: none;
+}
+.sb .sb-remove .button {
+  color: var(--danger);
+  border-color: currentColor;
+}
+.sb .sb-production .supply-overview-stages {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 196px), 1fr));
+}
+.sb .sb-production .sb-details {
+  background: var(--surface);
+}
+.sb .sb-production .supply-overview-stages:has(> :nth-child(6)) {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+@container (max-width:1180px) {
+  .sb .sb-production .supply-overview-stages:has(> :nth-child(6)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container (max-width:620px) {
+  .sb .sb-production .supply-overview-stages:has(> :nth-child(6)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:410px) {
+  .sb .sb-production .supply-overview-stages:has(> :nth-child(6)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.sb .sb-production .supply-overview-stage strong {
+  overflow-wrap: anywhere;
+}
+.sb .sb-production .supply-overview-stage-label {
+  min-width: 0;
+  white-space: normal;
+}
+.sb .sb-tools > section {
+  overflow: auto;
+}

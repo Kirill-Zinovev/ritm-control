@@ -5,7 +5,7 @@ import { supplyPlanArea } from "../shared/supplyPlanArea.js";
 import { SupplyAreaCards, SupplyPlans, type SupplyPlan, type SupplyPlanDetail } from "./SupplyPlans";
 import { ShipmentBrowser } from "./ShipmentBrowser";
 import { SupplyDirections } from './SupplyDirections';
-import type { DirectionJob } from './supplyDirectionData';
+import { combineDirectionJobs, resolveShipment, type DirectionJob } from './supplyDirectionData';
 import {DepartmentMove} from "./DepartmentMove";
 import {DepartmentMoveBatch} from './DepartmentMoveBatch';
 import {type DepartmentMoveOperation,type DepartmentMoveRequest} from './departmentMoveRequest';
@@ -739,6 +739,7 @@ export function LiveSuppliesWorkspace({
   const isLocal = auth.localProduction || writer?.mode === "local";
   const describeSupplyOperation = useCallback((operation: Operation) => supplyOperationStatus(operation, isLocal), [isLocal]);
   const assemblyControlsAvailable = !!writer && !isLocal;
+  const [browserKey,setBrowserKey]=useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(location.search).get("supplySheet"));
   const [search, setSearch] = useState("");
   const [onlyMissingArea, setOnlyMissingArea] = useState(false);
@@ -940,7 +941,7 @@ export function LiveSuppliesWorkspace({
           effectiveBoxLinks,
         );
         return {
-          id: `${summary.sheet.sourceId}:${summary.sheet.sheetId}`,
+          id: isLocal ? supplySheetKey(summary.sheet) : `${summary.sheet.sourceId}:${summary.sheet.sheetId}`,
           name: summary.sheet.name,
           orders: [...summary.orders, ...(box?.orders || [])],
           missingPositions: box?.missingPositions || 0,
@@ -955,7 +956,13 @@ export function LiveSuppliesWorkspace({
           ),
         };
       });
-  }, [summaries, effectiveBoxLinks, listLocks, live?.sheets]);
+  }, [summaries, effectiveBoxLinks, listLocks, live?.sheets, isLocal]);
+  const unifiedJobs = useMemo(() => isLocal ? combineDirectionJobs(directionJobs) : directionJobs,[directionJobs,isLocal]);
+  // Direct links can point to either half of a joined shipment. Never fall back to another card.
+  const selectedJob = useMemo(
+    () => isLocal ? resolveShipment(unifiedJobs, selectedId) : undefined,
+    [selectedId, unifiedJobs, isLocal],
+  );
   const visible = urgentSuppliesFirst(summaries.filter((summary) => {
     if (
       summary.sheet.sourceId === "box-printing" &&
@@ -973,16 +980,21 @@ export function LiveSuppliesWorkspace({
       .toLocaleLowerCase("ru-RU")
       .includes(search.trim().toLocaleLowerCase("ru-RU"));
   }), summary => isUrgentSupplyName(summary.sheet.name));
-  const selected =
-    visible.find(summary => supplySheetKey(summary.sheet) === selectedId) ||
+  const selected = isLocal && selectedId
+    ? summaries.find(summary=>supplySheetKey(summary.sheet)===selectedJob?.id) ?? null
+    : visible.find(summary => supplySheetKey(summary.sheet) === selectedId) ||
     visible.find(
       (summary) =>
         `${summary.sheet.sourceId}:${summary.sheet.sheetId}` === selectedId,
     ) ||
     visible[0] ||
     null;
+  const pairedOrders = selected?.sheet.sourceId === "roll-printing"
+    ? selectedJob?.orders.filter(o=>o.sourceId==="box-printing") : undefined;
   const selectedBox = selected
-    ? linkedAssemblyBoxSummary(selected, summaries, effectiveBoxLinks)
+    ? linkedAssemblyBoxSummary(selected, summaries, effectiveBoxLinks) ??
+      (pairedOrders?.length ? {orders:pairedOrders,positions:pairedOrders.length,missingPositions:0,
+        quantity:pairedOrders.reduce((sum,o)=>sum+o.quantity,0)} : null)
     : null;
   const selectedBoxPrintedProgress = selectedBox
     ? observedTotal([
@@ -1053,17 +1065,16 @@ export function LiveSuppliesWorkspace({
     order => order.article.toUpperCase().includes(articleSearch.trim().toUpperCase()),
   ), [selectedOrders, articleSearch]);
   useEffect(() => {
-    if (arkadyOpen || !arkadyPosition || supplyView !== "jobs") return;
+    if (arkadyOpen || !arkadyPosition || supplyView !== "jobs" && !isLocal) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(arkadyPositionId(arkadyPosition));
       if (!target) return;
-      const details = target.closest("details");
-      if (details) details.open = true;
+      for(let details=target.closest("details");details;details=details.parentElement?.closest("details")??null)details.open=true;
       target.scrollIntoView({ block: "center", behavior: "instant" });
       target.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [arkadyOpen, arkadyPosition, supplyView, visibleOrders.length, boxOrders.length]);
+  }, [arkadyOpen, arkadyPosition, supplyView, isLocal, visibleOrders.length, boxOrders.length]);
 
   function revealArkadyOrder(order: LiveOrder) {
     setOnlyMissingArea(false);
@@ -1187,7 +1198,7 @@ export function LiveSuppliesWorkspace({
       s.parts.some(
         (p) =>
           p.department === selectedDepartment &&
-          p.sheetId === selected.sheet.sheetId,
+          p.sheetId === selected.sheet.sheetId && (!isLocal || p.documentId === selected.sheet.spreadsheetId),
       ),
     );
   const selectedProductionPart = !!selectedManagedSupply;
@@ -1611,8 +1622,8 @@ export function LiveSuppliesWorkspace({
       });
       const { operation } = await readRollSupplyResponse(response);
       setLaunchReceipt({ id: plan.id, name: operation.name, delivered: false });
-      setSelectedId(operation.sheetId ? `roll-printing:${operation.sheetId}` : null);
-      setSupplyView("jobs");
+      setSelectedId(operation.sheetId ? `roll-printing:${operation.sheetId}` : operation.shipmentId || null);
+      setSupplyView(isLocal ? "directions" : "jobs");
       void onRefresh().catch(() => {});
     } finally {
       void reloadWriter();
@@ -2100,15 +2111,476 @@ export function LiveSuppliesWorkspace({
     if (arkadyLaunch.jobId) {
       setSearch("");
       setSelectedId(arkadyLaunch.jobId);
-      setSupplyView("jobs");
+      setSupplyView(isLocal ? "directions" : "jobs");
     }
     setArkadyStart({ ...arkadyLaunch.start, fromPortal });
-  }, [arkadyLaunch]);
+  }, [arkadyLaunch,isLocal]);
   const finishArkadyLaunch = useCallback(() => setArkadyLaunch(null), []);
 
   function launchArkady(start: ArkadyStart, jobId?: string) {
     setArkadyLaunch(current => current ?? { start, jobId });
   }
+
+  const canIdentifyWhole = !isLocal || (!!selectedRetirableSupply && selectedAssemblyOrders.every(order =>
+    selectedRetirableSupply.parts.some(part => part.department+"-printing" === order.sourceId &&
+      part.sheetId===order.sheetId && !!part.documentId && part.documentId===order.spreadsheetId)));
+  const deleteAction = selected && canIdentifyWhole && (<>
+                    {selectedRetirableSupply && (!isLocal || canReviewAttention) && <Button kind="danger" disabled={!canDeleteWholeSupply}
+                      onClick={() => {
+                        setDeleteTarget({
+                          name: selectedRetirableSupply.name,
+                          sheetId: selected.sheet.sheetId,
+                          department: selectedDepartment,
+                          linked: true,
+                          wholeShipmentId: selectedRetirableSupply.id,
+                          departments: selectedRetirableSupply.parts.map(part => part.department),
+                        });
+                        setDeleteConfirmation("");
+                        setFormError("");
+                      }}>
+                      <Trash size={16}/> Удалить поставку целиком
+                    </Button>}
+  </>);
+  const overview = selected && (!isLocal || selectedJob) ? (<>
+              {isLocal && selectedManagedSupply && <LayoutWorkflowCard key={selectedManagedSupply.id} sourceKind="supply" sourceId={selectedManagedSupply.id} />}
+
+              <section className="supply-overview-stages" aria-label="Готовность поставки">
+                {selected.sheet.sourceId !== "box-printing" && <>
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · рулон" value={selected.printed} plan={selected.planned} tone="blue" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · рулон" value={selected.cut} plan={selected.planned} partial={selected.cutMissingOrders > 0} tone="orange" />
+                </>}
+                {selectedBox && selectedBoxPrintedProgress && selectedBoxCutProgress && <>
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · бокс" value={selectedBoxPrintedProgress.total} plan={selectedBox.quantity} partial={selectedBoxPrintedProgress.missing > 0} tone="blue" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · бокс" value={selectedBoxCutProgress.total} plan={selectedBox.quantity} partial={selectedBoxCutProgress.missing > 0} tone="orange" />
+                </>}
+                {selected.sheet.sourceId === "box-printing" && <>
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · бокс" value={selected.printed} plan={selected.planned} tone="blue" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · бокс" value={selected.cut} plan={selected.planned} partial={selected.cutMissingOrders > 0} tone="orange" />
+                </>}
+                <SupplyOverviewStage due={selectedManagedSupply?.planning?.packingAt} label="Сборка · упаковка" value={packingTotal} plan={selectedAssemblyPlan} partial={packingPartial} tone="violet" />
+                <div className="supply-overview-stage"><StageRing percent={null}/><div className="supply-overview-stage-label"><Truck size={17}/>Отправка</div><small>Нет подтверждения</small></div>
+              </section>
+
+  </>) : null;
+  const journal = selected && (!isLocal || selectedJob) ? (<>
+              <details className="panel sb-details">
+                <summary>Подробности по участкам и журнал упаковки</summary>
+                <div className="panel-heading">
+                  <h2>
+                    {selectedBox
+                      ? "Готовность участков · рулон и бокс"
+                      : `Готовность участка · ${selected.sheet.sourceId === "box-printing" ? "бокс" : "рулонная печать"}`}
+                  </h2>
+                  {!isLocal && <small>
+                    {selectedBox
+                      ? "Рулон: печать T/X, резка U · Бокс: печать по выпуску и готовности, резка S · упаковка: WorkLog RITM"
+                      : selected.sheet.sourceId === "box-printing"
+                        ? "Печать по выпуску и готовности · Резка по отметкам · Упаковка из WorkLog RITM"
+                        : "Печать — T/X; резка — U; упаковка — WorkLog RITM"}
+                  </small>}
+                </div>
+                <div className="live-supply-stage-grid">
+                  <div
+                    className={`live-supply-stage-card tone-blue ${selected.printed !== null && selected.printed > selected.planned ? "is-over" : ""}`}
+                  >
+                    <div className="live-supply-stage-card-head">
+                      <span className="live-supply-stage-icon">
+                        <Printer size={23} />
+                      </span>
+                      <strong>{selectedBox ? "Печать · рулон" : "Печать"}</strong>
+                    </div>
+                    <strong className="live-supply-stage-percent">
+                      {stagePercentLabel(printPercent)}
+                    </strong>
+                    {printPercent !== null ? (
+                      <StageMeter
+                        value={selected.printed!}
+                        plan={selected.planned}
+                        label="Готовность печати"
+                        tone="blue"
+                      />
+                    ) : (
+                      <p className="live-supply-stage-empty">
+                        {selected.planned > 0
+                          ? "Нет подтверждённых данных по печати"
+                          : "Нет активных строк заказа"}
+                      </p>
+                    )}
+                    <div className="live-supply-stage-details">
+                      <span>
+                        {selected.printed === null
+                          ? `План: ${num(selected.planned)} шт.`
+                          : `${formatPrintQuantity(selected.printed)} из ${num(selected.planned)} шт.`}
+                      </span>
+                      <span>
+                        Осталось напечатать:{" "}
+                        {selected.remainingPrint === null
+                          ? "нет данных"
+                          : `${formatPrintQuantity(selected.remainingPrint)} шт.`}
+                      </span>
+                      {selected.printed !== null &&
+                        selected.printed > selected.planned && (
+                          <span className="live-supply-stage-overrun">
+                            +{num(selected.printed - selected.planned)} шт. сверх плана
+                          </span>
+                        )}
+                    </div>
+                    {selectedBox && selectedBoxPrintedProgress && (
+                      <LinkedBoxStageProgress
+                        column="R"
+                        localProduction={isLocal}
+                        metric={selectedBoxPrintedProgress}
+                        plan={selectedBox.quantity}
+                        positions={selectedBox.positions}
+                        tone="blue"
+                      />
+                    )}
+                  </div>
+                  <div
+                    className={`live-supply-stage-card tone-orange ${selected.cut !== null && selected.cut > selected.planned ? "is-over" : ""}`}
+                  >
+                    <div className="live-supply-stage-card-head">
+                      <span className="live-supply-stage-icon">
+                        <Scissors size={23} />
+                      </span>
+                      <strong>{selectedBox ? "Резка · рулон" : "Резка"}</strong>
+                    </div>
+                    <strong className="live-supply-stage-percent">
+                      {stagePercentLabel(cutPercent)}
+                    </strong>
+                    {cutPercent !== null ? (
+                      <StageMeter
+                        value={selected.cut!}
+                        plan={selected.planned}
+                        label="Готовность резки"
+                        tone="orange"
+                      />
+                    ) : (
+                      <p className="live-supply-stage-empty">
+                        {selected.planned > 0
+                          ? isLocal || selected.sheet.sourceId === "box-printing"
+                            ? "Готовность резки не указана"
+                            : "Нет показаний в U"
+                          : "Нет активных строк заказа"}
+                      </p>
+                    )}
+                    <div className="live-supply-stage-details">
+                      <span>
+                        {selected.cut === null
+                          ? `План: ${num(selected.planned)} шт.`
+                          : `${num(selected.cut)} из ${num(selected.planned)} шт.`}
+                      </span>
+                      {selected.cut !== null && selected.cutMissingOrders > 0 && (
+                        <span>
+                          Данные по {num(selected.cutObservedOrders)} из{" "}
+                          {num(selected.orders.length)} артикулов
+                        </span>
+                      )}
+                      {selected.cut !== null &&
+                        selected.cut > selected.planned && (
+                          <span className="live-supply-stage-overrun">
+                            +{num(selected.cut - selected.planned)} шт. сверх плана
+                          </span>
+                        )}
+                    </div>
+                    {selectedBox && selectedBoxCutProgress && (
+                      <LinkedBoxStageProgress
+                        column="S"
+                        localProduction={isLocal}
+                        metric={selectedBoxCutProgress}
+                        plan={selectedBox.quantity}
+                        positions={selectedBox.positions}
+                        tone="orange"
+                      />
+                    )}
+                  </div>
+                  <div
+                    className={`live-supply-stage-card live-supply-stage-packing tone-violet${live?.packing?.status === "unavailable" ? " is-unavailable" : ""}${packingPartial ? " is-partial" : ""}`}
+                  >
+                    <div className="live-supply-stage-card-head">
+                      <span className="live-supply-stage-icon">
+                        <Package size={23} />
+                      </span>
+                      <strong>Упаковка · «RITM Сборка»</strong>
+                      {(isLocal || live?.packing?.sourceUrl) && (
+                        <a
+                          className="live-supply-source-pill"
+                          href={isLocal ? localAssemblyUrl : live?.packing?.sourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {isLocal ? "RITM Сборка" : "WorkLog"} <ArrowSquareOut size={13} />
+                        </a>
+                      )}
+                    </div>
+                    <div className="live-supply-packing-main">
+                      <strong className="live-supply-stage-percent">
+                        {stagePercentLabel(packingPercent, packingPartial)}
+                      </strong>
+                      <div className="live-supply-packing-quantity">
+                        <strong>
+                          {packingTotal === null
+                            ? "Нет данных"
+                            : `${packingPartial ? "≥ " : ""}${num(packingTotal)}`}
+                          {selectedAssemblyPlan !== null && (
+                            <span> из {num(selectedAssemblyPlan)}</span>
+                          )}
+                        </strong>
+                        <small>Упаковано по плану, шт.</small>
+                      </div>
+                    </div>
+                    {packingTotal !== null && selectedAssemblyPlan !== null && packingPercent !== null ? (
+                      <StageMeter
+                        value={packingTotal}
+                        plan={selectedAssemblyPlan}
+                        label="Готовность упаковки по журналу «RITM Сборка»"
+                        tone="violet"
+                      />
+                    ) : (
+                      <p className="live-supply-stage-empty">
+                        {live?.packing?.status === "unavailable"
+                          ? live.packing.reason || "WorkLog сейчас недоступен."
+                          : selectedAssemblyPlan === null
+                            ? "План «RITM Сборка» не подтверждён"
+                            : "Нет подтверждённых данных по артикулам."}
+                      </p>
+                    )}
+                    <div className="live-supply-stage-details live-supply-packing-details">
+                      <span>
+                        {packingTotal === null
+                          ? `Нет подтверждённых количеств по ${num(selectedAssemblyPositions)} позициям.`
+                          : `Учтены данные по ${num(selectedAssemblyPacking.observed)} из ${num(selectedAssemblyPositions)} позиций.`}
+                      </span>
+                      {packingCheckedAt && (
+                        <span>{isLocal ? "Журнал проверен" : "WorkLog проверен"} · {packingCheckedAt}</span>
+                      )}
+                      {packingPartial && live?.packing?.status === "partial" &&
+                        live.packing.reason && (
+                          <span className="live-supply-stage-warning">
+                            {live.packing.reason}
+                          </span>
+                        )}
+                      {packingRecorded !== null && packedOverPlan > 0 && (
+                          <span className="live-supply-stage-overrun">
+                            В WorkLog {packingPartial ? "≥ " : ""}{num(packingRecorded)} шт., сверх плана по позициям {packingPartial ? "≥ " : ""}{num(packedOverPlan)} шт.
+                          </span>
+                        )}
+                    </div>
+                  </div>
+                  <div className="live-supply-stage-card tone-green is-unavailable">
+                    <div className="live-supply-stage-card-head">
+                      <span className="live-supply-stage-icon">
+                        <Truck size={23} />
+                      </span>
+                      <strong>Отправка</strong>
+                    </div>
+                    <strong className="live-supply-stage-percent">—</strong>
+                    <p className="live-supply-stage-empty">
+                      В источнике нет подтверждённых данных об отправке.
+                    </p>
+                  </div>
+                </div>
+              </details>
+
+  </>) : null;
+  const compositionTools = selected && (!isLocal || selectedJob) ? (<>
+              <section className="panel supply-composition">
+                <div className="panel-heading">
+                  <div>
+                    <h2>
+                      {selected.sheet.sourceId === "box-printing"
+                        ? "Состав бокса"
+                        : "Состав рулонной печати"}
+                    </h2>
+                    <small>
+                      {num(selectedOrders.length)} поз. · План и выполнение по артикулам
+                    </small>
+                  </div>
+                  <div className="live-supply-table-actions">
+                    <DepartmentMoveBatch sourceDepartment={selectedDepartment} positions={selectedOrders.map(order => ({shipmentId:selectedMoveShipmentId,uid:order.uid,article:order.article,quantity:order.quantity,printed:rollPrinted(order),cut:rollCut(order)}))} disabled={!canMove || !selectedMoveShipmentId} disabledReason={moveBlockedReason} onDone={confirmMoves}/>
+                    {selected.areaMissingOrders > 0 && (
+                      <Button
+                        kind={onlyMissingArea ? "primary" : "secondary"}
+                        aria-pressed={onlyMissingArea}
+                        onClick={() => setOnlyMissingArea((value) => !value)}
+                      >
+                        <Warning size={17} />
+                        Без площади ({num(selected.areaMissingOrders)})
+                      </Button>
+                    )}
+                    <Button
+                      onClick={() => {
+                        const text =
+                          "Артикул;План, шт.;Напечатано, шт.;Порезано, шт.;Упаковано, шт. · WorkLog;Осталось напечатать, шт.;План, м²\n" +
+                          selectedOrders
+                            .map((order) =>
+                              [
+                                order.article,
+                                order.quantity,
+                                supplyPrinted(order),
+                                rollCut(order),
+                                order.packed ?? "",
+                                supplyPrintRemaining(order),
+                                order.areaKnown === false
+                                  ? ""
+                                  : order.plannedArea,
+                              ].join(";"),
+                            )
+                            .join("\n");
+                        const blob = new Blob(["\ufeff" + text], {
+                          type: "text/csv;charset=utf-8",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const anchor = document.createElement("a");
+                        anchor.href = url;
+                        anchor.download = `${selected.sheet.name}${onlyMissingArea ? "-без-площади" : ""}.csv`;
+                        anchor.click();
+                        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+                      }}
+                    >
+                      <DownloadSimple size={17} />
+                      Скачать CSV
+                    </Button>
+                  </div>
+                </div>
+                <div className="supply-composition-toolbar">
+                  <Search value={articleSearch} onChange={value => { setArticleSearch(value); setArkadyPosition(null); }} label="Найти артикул в составе" />
+                  {articleSearch.trim() && <span role="status">Найдено {num(visibleOrders.length)} из {num(selectedOrders.length)}</span>}
+                </div>
+                {visibleOrders.length === 0 ? <p className="supply-composition-empty">Артикулы не найдены</p> : <DataTable
+                  rows={visibleOrders}
+                  rowKey={(order) => order.uid}
+                  label={`Состав поставки ${selected.sheet.name}`}
+                  selected={arkadyPosition ? visibleOrders.find(order => arkadyPositionId(order) === arkadyPositionId(arkadyPosition))?.uid : undefined}
+                  pageSize={20}
+                  columns={[
+                    {
+                      id: "article",
+                      label: "Артикул",
+                      sort: (order) => order.article,
+                      render: (order) => <strong id={arkadyPositionId(order)} tabIndex={-1}>{order.article}</strong>,
+                    },
+                    {
+                      id: "plan",
+                      label: "План, шт.",
+                      sort: (order) => order.quantity,
+                      render: (order) => num(order.quantity),
+                    },
+                    {
+                      id: "area",
+                      label: "План, м²",
+                      render: (order) =>
+                        order.areaKnown === false ? (
+                          <span
+                            title={
+                              order.areaIssue ||
+                              `Нет подтверждённой площади в J${order.row}`
+                            }
+                          >
+                            —
+                          </span>
+                        ) : (
+                          num(order.plannedArea, 2)
+                        ),
+                    },
+                    {
+                      id: "printed",
+                      label: "Напечатано",
+                      render: (order) => {
+                        const printed = supplyPrinted(order);
+                        return printed === null ? "—" : formatPrintQuantity(printed);
+                      },
+                    },
+                    {
+                      id: "cut",
+                      label: "Порезано",
+                      render: (order) =>
+                        rollCut(order) === null ? "—" : num(rollCut(order)!),
+                    },
+                    {
+                      id: "packed",
+                      label: "Упаковано",
+                      render: (order) =>
+                        order.packed === null || order.packed === undefined
+                          ? "—"
+                          : num(order.packed),
+                    },
+                    {
+                      id: "rest",
+                      label: "Осталось напечатать",
+                      render: (order) => {
+                        const remaining = supplyPrintRemaining(order);
+                        return remaining === null ? "—" : formatPrintQuantity(remaining);
+                      },
+                    },
+                    {
+                      id: "actions",
+                      label: "Действия",
+                      render: (order) => (
+                        <div className="live-supply-row-actions">
+                          {<DepartmentMove sourceDepartment={selectedDepartment} shipmentId={selectedMoveShipmentId} uid={order.uid} article={order.article} quantity={order.quantity} printed={rollPrinted(order)} cut={rollCut(order)} disabledReason={moveBlockedReason} disabled={!canMove || !selectedMoveShipmentId} onDone={confirmMoves} />}
+                          {selectedDepartment === "roll" && <button
+                            type="button"
+                            aria-label={`Изменить количество ${order.article}`}
+                            title={
+                              selected.sheet.sourceId === "box-printing"
+                                ? "Количество в боксе можно изменить в исходном листе"
+                                : !canWriteItem ? writeBlockedReason || "Дождитесь обновления состава" : "Изменить количество"
+                            }
+                            disabled={
+                              !canWriteItem ||
+                              selected.sheet.sourceId === "box-printing"
+                            }
+                            onClick={() => {
+                              setItemTarget({ action: "updateItem", order });
+                              setItemQuantity(String(order.quantity));
+                              setItemFormError("");
+                              setOperation(null);
+                            }}
+                          >
+                            <Pencil size={16} />
+                          </button>}
+                          {isLocal ? removeLocalAction(order) : selectedDepartment === "box" ? removeBoxAction(order) : removalAction(
+                            order,
+                            !canWriteItem ? writeBlockedReason || "Дождитесь обновления состава" :
+                              canRemoveOrder(order) ? undefined : (order.packed ?? 0) > 0 ? `Учтена упаковка ${num(order.packed!)} шт. Удаление требует сверки с «RITM Сборка».` : "По артикулу уже есть работа",
+                            () => openItemRemoval(order),
+                          )}
+                        </div>
+                      ),
+                    },
+                  ]}
+                />}
+              </section>
+              {selectedBox && <section className="panel supply-composition">
+                <details className="supply-box-transfer">
+                  <summary><span><strong>Товары бокса</strong><small>{num(activeBoxOrders.length)} поз.</small></span><span className="supply-box-transfer-toggle"><span className="when-closed">Раскрыть список</span><span className="when-open">Свернуть список</span><ChevronDown size={18}/></span></summary>
+                  <div className="supply-composition-toolbar">
+                    <Search value={boxSearch} onChange={value => { setBoxSearch(value); setArkadyPosition(null); }} label="Найти артикул в боксе" />
+                    {boxSearch.trim() && <span role="status">Найдено {num(boxOrders.length)} из {num(activeBoxOrders.length)}</span>}
+                    <div className="supply-composition-toolbar-end">
+                      <DepartmentMoveBatch sourceDepartment="box" positions={activeBoxOrders.map(order => ({shipmentId:moveShipmentIdForBox(order.sheetId),uid:order.uid,article:order.article,quantity:order.quantity,printed:rollPrinted(order),cut:rollCut(order)}))} disabled={!canMove} disabledReason={moveBlockedReason} onDone={confirmMoves}/>
+                    </div>
+                  </div>
+                  {boxOrders.length === 0 ? <p className="supply-composition-empty">{boxSearch ? "Артикулы не найдены" : "В боксе нет позиций"}</p> :
+                    <DataTable rows={boxOrders} rowKey={boxPositionKey} label="Состав бокса" pageSize={10}
+                      selected={arkadyPosition ? boxOrders.find(order => arkadyPositionId(order) === arkadyPositionId(arkadyPosition)) && boxPositionKey(arkadyPosition) : undefined} columns={[
+                      {id:'article',label:'Артикул',sort:order=>order.article,render:order=><strong id={arkadyPositionId(order)} tabIndex={-1}>{order.article}</strong>},
+                      {id:'quantity',label:'План, шт.',sort:order=>order.quantity,render:order=>num(order.quantity)},
+                      {id:'printed',label:'Напечатано',render:order=>{
+                        const printed = supplyPrinted(order);
+                        return printed === null ? "—" : formatPrintQuantity(printed);
+                      }},
+                      {id:'cut',label:'Порезано',render:order=>rollCut(order) === null ? "—" : num(rollCut(order)!)},
+                      {id:'move',label:'Действия',render:order=><div className="live-supply-row-actions">
+                        <DepartmentMove shipmentId={moveShipmentIdForBox(order.sheetId)} uid={order.uid} article={order.article} quantity={order.quantity} printed={rollPrinted(order)} cut={rollCut(order)} disabledReason={moveBlockedReason} disabled={!canMove || !moveShipmentIdForBox(order.sheetId)} onDone={confirmMoves}/>
+                        {removeBoxAction(order)}
+                      </div>},
+                    ]}/>
+                  }
+                </details>
+              </section>}
+  </>) : null;
 
   return (
     <div className="live-supplies">
@@ -2413,17 +2885,24 @@ export function LiveSuppliesWorkspace({
         <Button
           className={supplyView === "directions" ? "is-active" : ""}
           aria-pressed={supplyView === "directions"}
-          onClick={() => setSupplyView("directions")}
+          onClick={() => {
+            if (isLocal) {
+              setSelectedId(null);
+              setSearch("");
+              setBrowserKey(n => n + 1);
+            }
+            setSupplyView("directions");
+          }}
         >
           Направления
         </Button>
-        <Button
+        {!isLocal && <Button
           className={supplyView === "jobs" ? "is-active" : ""}
           aria-pressed={supplyView === "jobs"}
           onClick={() => setSupplyView("jobs")}
         >
           Производственные задания
-        </Button>
+        </Button>}
         {isLocal && canReviewAttention && (
           <Button className={supplyView === "plan" ? "is-active" : ""} aria-pressed={supplyView === "plan"}
             onClick={() => setSupplyView("plan")}>
@@ -2439,10 +2918,13 @@ export function LiveSuppliesWorkspace({
         </p>
       )}
       {supplyView === "plan" && planNotice && <p role="status" className="supply-operation-result success">{planNotice}</p>}
-      {supplyView === "directions" && live && isLocal && (
-        <ShipmentBrowser supplies={writer?.production?.supplies} jobs={directionJobs} manage={canReviewAttention} owner={auth.role==="owner"}
+      {supplyView !== "plan" && live && isLocal && (
+        <ShipmentBrowser key={browserKey} supplies={writer?.production?.supplies} imported={writer?.production?.importedSupplies} jobs={unifiedJobs}
+          selected={selectedJob?.id || ""} setSelected={id=>{setSearch("");setSelectedId(id||null)}}
+          overview={overview} journal={journal} tools={compositionTools}
+          deleteAction={deleteAction} manage={canReviewAttention} owner={auth.role==="owner"}
           refresh={async()=>{await Promise.all([refreshSupplyData(),reloadWriter()])}} onRemove={canRemoveLocalItem?openItemRemoval:undefined}
-          onJob={id=>{setSearch("");setSelectedId(id);setSupplyView("jobs")}}
+
           ask={id=>launchArkady({panel:"summary"},id)} />
       )}
       {supplyView === "directions" && live && !isLocal && (
@@ -2453,7 +2935,7 @@ export function LiveSuppliesWorkspace({
           onOpenJob={(id) => {
             setSearch("");
             setSelectedId(id);
-            setSupplyView("jobs");
+            setSupplyView(isLocal ? "directions" : "jobs");
           }}
           onAskArkady={(id) => launchArkady({ panel: "summary" }, id)}
         />
@@ -2489,7 +2971,7 @@ export function LiveSuppliesWorkspace({
             {isLocal ? "Создайте поставку или обновите данные." : "Источник доступен, но зарегистрированных вкладок поставок нет."}
           </Empty>
         </section>
-      ) : supplyView === 'jobs' ? (
+      ) : !isLocal && supplyView === 'jobs' ? (
         <div className="live-supplies-layout">
           <section className="panel live-supply-list">
             <div className="live-supply-list-heading">
@@ -2650,21 +3132,7 @@ export function LiveSuppliesWorkspace({
                           : "Удалить поставку"}
                       </Button>
                     ))}
-                    {selectedRetirableSupply && (!isLocal || canReviewAttention) && <Button kind="danger" disabled={!canDeleteWholeSupply}
-                      onClick={() => {
-                        setDeleteTarget({
-                          name: selectedRetirableSupply.name,
-                          sheetId: selected.sheet.sheetId,
-                          department: selectedDepartment,
-                          linked: true,
-                          wholeShipmentId: selectedRetirableSupply.id,
-                          departments: selectedRetirableSupply.parts.map(part => part.department),
-                        });
-                        setDeleteConfirmation("");
-                        setFormError("");
-                      }}>
-                      <Trash size={16}/> Удалить поставку целиком
-                    </Button>}
+                    {deleteAction}
                     <Button
                       kind="primary"
                       onClick={() => openDialog("append")}
@@ -2795,25 +3263,7 @@ export function LiveSuppliesWorkspace({
                 </div>
               </ShipmentHero>
 
-              {isLocal && selectedManagedSupply && <LayoutWorkflowCard key={selectedManagedSupply.id} sourceKind="supply" sourceId={selectedManagedSupply.id} />}
-
-              <section className="supply-overview-stages" aria-label="Готовность поставки">
-                {selected.sheet.sourceId !== "box-printing" && <>
-                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · рулон" value={selected.printed} plan={selected.planned} tone="blue" />
-                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · рулон" value={selected.cut} plan={selected.planned} partial={selected.cutMissingOrders > 0} tone="orange" />
-                </>}
-                {selectedBox && selectedBoxPrintedProgress && selectedBoxCutProgress && <>
-                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · бокс" value={selectedBoxPrintedProgress.total} plan={selectedBox.quantity} partial={selectedBoxPrintedProgress.missing > 0} tone="blue" />
-                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · бокс" value={selectedBoxCutProgress.total} plan={selectedBox.quantity} partial={selectedBoxCutProgress.missing > 0} tone="orange" />
-                </>}
-                {selected.sheet.sourceId === "box-printing" && <>
-                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · бокс" value={selected.printed} plan={selected.planned} tone="blue" />
-                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · бокс" value={selected.cut} plan={selected.planned} partial={selected.cutMissingOrders > 0} tone="orange" />
-                </>}
-                <SupplyOverviewStage due={selectedManagedSupply?.planning?.packingAt} label="Сборка · упаковка" value={packingTotal} plan={selectedAssemblyPlan} partial={packingPartial} tone="violet" />
-                <div className="supply-overview-stage"><StageRing percent={null}/><div className="supply-overview-stage-label"><Truck size={17}/>Отправка</div><small>Нет подтверждения</small></div>
-              </section>
-
+              {overview}
               {assemblyControlsAvailable && <>
                 <AssemblyOnlyItems shipmentId={selectedControlShipmentIds[0] || ""} />
 
@@ -2827,421 +3277,8 @@ export function LiveSuppliesWorkspace({
                 />
               </>}
 
-              <details className="panel sb-details">
-                <summary>Подробности по участкам и журнал упаковки</summary>
-                <div className="panel-heading">
-                  <h2>
-                    {selectedBox
-                      ? "Готовность участков · рулон и бокс"
-                      : `Готовность участка · ${selected.sheet.sourceId === "box-printing" ? "бокс" : "рулонная печать"}`}
-                  </h2>
-                  {!isLocal && <small>
-                    {selectedBox
-                      ? "Рулон: печать T/X, резка U · Бокс: печать по выпуску и готовности, резка S · упаковка: WorkLog RITM"
-                      : selected.sheet.sourceId === "box-printing"
-                        ? "Печать по выпуску и готовности · Резка по отметкам · Упаковка из WorkLog RITM"
-                        : "Печать — T/X; резка — U; упаковка — WorkLog RITM"}
-                  </small>}
-                </div>
-                <div className="live-supply-stage-grid">
-                  <div
-                    className={`live-supply-stage-card tone-blue ${selected.printed !== null && selected.printed > selected.planned ? "is-over" : ""}`}
-                  >
-                    <div className="live-supply-stage-card-head">
-                      <span className="live-supply-stage-icon">
-                        <Printer size={23} />
-                      </span>
-                      <strong>{selectedBox ? "Печать · рулон" : "Печать"}</strong>
-                    </div>
-                    <strong className="live-supply-stage-percent">
-                      {stagePercentLabel(printPercent)}
-                    </strong>
-                    {printPercent !== null ? (
-                      <StageMeter
-                        value={selected.printed!}
-                        plan={selected.planned}
-                        label="Готовность печати"
-                        tone="blue"
-                      />
-                    ) : (
-                      <p className="live-supply-stage-empty">
-                        {selected.planned > 0
-                          ? "Нет подтверждённых данных по печати"
-                          : "Нет активных строк заказа"}
-                      </p>
-                    )}
-                    <div className="live-supply-stage-details">
-                      <span>
-                        {selected.printed === null
-                          ? `План: ${num(selected.planned)} шт.`
-                          : `${formatPrintQuantity(selected.printed)} из ${num(selected.planned)} шт.`}
-                      </span>
-                      <span>
-                        Осталось напечатать:{" "}
-                        {selected.remainingPrint === null
-                          ? "нет данных"
-                          : `${formatPrintQuantity(selected.remainingPrint)} шт.`}
-                      </span>
-                      {selected.printed !== null &&
-                        selected.printed > selected.planned && (
-                          <span className="live-supply-stage-overrun">
-                            +{num(selected.printed - selected.planned)} шт. сверх плана
-                          </span>
-                        )}
-                    </div>
-                    {selectedBox && selectedBoxPrintedProgress && (
-                      <LinkedBoxStageProgress
-                        column="R"
-                        localProduction={isLocal}
-                        metric={selectedBoxPrintedProgress}
-                        plan={selectedBox.quantity}
-                        positions={selectedBox.positions}
-                        tone="blue"
-                      />
-                    )}
-                  </div>
-                  <div
-                    className={`live-supply-stage-card tone-orange ${selected.cut !== null && selected.cut > selected.planned ? "is-over" : ""}`}
-                  >
-                    <div className="live-supply-stage-card-head">
-                      <span className="live-supply-stage-icon">
-                        <Scissors size={23} />
-                      </span>
-                      <strong>{selectedBox ? "Резка · рулон" : "Резка"}</strong>
-                    </div>
-                    <strong className="live-supply-stage-percent">
-                      {stagePercentLabel(cutPercent)}
-                    </strong>
-                    {cutPercent !== null ? (
-                      <StageMeter
-                        value={selected.cut!}
-                        plan={selected.planned}
-                        label="Готовность резки"
-                        tone="orange"
-                      />
-                    ) : (
-                      <p className="live-supply-stage-empty">
-                        {selected.planned > 0
-                          ? isLocal || selected.sheet.sourceId === "box-printing"
-                            ? "Готовность резки не указана"
-                            : "Нет показаний в U"
-                          : "Нет активных строк заказа"}
-                      </p>
-                    )}
-                    <div className="live-supply-stage-details">
-                      <span>
-                        {selected.cut === null
-                          ? `План: ${num(selected.planned)} шт.`
-                          : `${num(selected.cut)} из ${num(selected.planned)} шт.`}
-                      </span>
-                      {selected.cut !== null && selected.cutMissingOrders > 0 && (
-                        <span>
-                          Данные по {num(selected.cutObservedOrders)} из{" "}
-                          {num(selected.orders.length)} артикулов
-                        </span>
-                      )}
-                      {selected.cut !== null &&
-                        selected.cut > selected.planned && (
-                          <span className="live-supply-stage-overrun">
-                            +{num(selected.cut - selected.planned)} шт. сверх плана
-                          </span>
-                        )}
-                    </div>
-                    {selectedBox && selectedBoxCutProgress && (
-                      <LinkedBoxStageProgress
-                        column="S"
-                        localProduction={isLocal}
-                        metric={selectedBoxCutProgress}
-                        plan={selectedBox.quantity}
-                        positions={selectedBox.positions}
-                        tone="orange"
-                      />
-                    )}
-                  </div>
-                  <div
-                    className={`live-supply-stage-card live-supply-stage-packing tone-violet${live?.packing?.status === "unavailable" ? " is-unavailable" : ""}${packingPartial ? " is-partial" : ""}`}
-                  >
-                    <div className="live-supply-stage-card-head">
-                      <span className="live-supply-stage-icon">
-                        <Package size={23} />
-                      </span>
-                      <strong>Упаковка · «RITM Сборка»</strong>
-                      {(isLocal || live?.packing?.sourceUrl) && (
-                        <a
-                          className="live-supply-source-pill"
-                          href={isLocal ? localAssemblyUrl : live?.packing?.sourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          {isLocal ? "RITM Сборка" : "WorkLog"} <ArrowSquareOut size={13} />
-                        </a>
-                      )}
-                    </div>
-                    <div className="live-supply-packing-main">
-                      <strong className="live-supply-stage-percent">
-                        {stagePercentLabel(packingPercent, packingPartial)}
-                      </strong>
-                      <div className="live-supply-packing-quantity">
-                        <strong>
-                          {packingTotal === null
-                            ? "Нет данных"
-                            : `${packingPartial ? "≥ " : ""}${num(packingTotal)}`}
-                          {selectedAssemblyPlan !== null && (
-                            <span> из {num(selectedAssemblyPlan)}</span>
-                          )}
-                        </strong>
-                        <small>Упаковано по плану, шт.</small>
-                      </div>
-                    </div>
-                    {packingTotal !== null && selectedAssemblyPlan !== null && packingPercent !== null ? (
-                      <StageMeter
-                        value={packingTotal}
-                        plan={selectedAssemblyPlan}
-                        label="Готовность упаковки по журналу «RITM Сборка»"
-                        tone="violet"
-                      />
-                    ) : (
-                      <p className="live-supply-stage-empty">
-                        {live?.packing?.status === "unavailable"
-                          ? live.packing.reason || "WorkLog сейчас недоступен."
-                          : selectedAssemblyPlan === null
-                            ? "План «RITM Сборка» не подтверждён"
-                            : "Нет подтверждённых данных по артикулам."}
-                      </p>
-                    )}
-                    <div className="live-supply-stage-details live-supply-packing-details">
-                      <span>
-                        {packingTotal === null
-                          ? `Нет подтверждённых количеств по ${num(selectedAssemblyPositions)} позициям.`
-                          : `Учтены данные по ${num(selectedAssemblyPacking.observed)} из ${num(selectedAssemblyPositions)} позиций.`}
-                      </span>
-                      {packingCheckedAt && (
-                        <span>{isLocal ? "Журнал проверен" : "WorkLog проверен"} · {packingCheckedAt}</span>
-                      )}
-                      {packingPartial && live?.packing?.status === "partial" &&
-                        live.packing.reason && (
-                          <span className="live-supply-stage-warning">
-                            {live.packing.reason}
-                          </span>
-                        )}
-                      {packingRecorded !== null && packedOverPlan > 0 && (
-                          <span className="live-supply-stage-overrun">
-                            В WorkLog {packingPartial ? "≥ " : ""}{num(packingRecorded)} шт., сверх плана по позициям {packingPartial ? "≥ " : ""}{num(packedOverPlan)} шт.
-                          </span>
-                        )}
-                    </div>
-                  </div>
-                  <div className="live-supply-stage-card tone-green is-unavailable">
-                    <div className="live-supply-stage-card-head">
-                      <span className="live-supply-stage-icon">
-                        <Truck size={23} />
-                      </span>
-                      <strong>Отправка</strong>
-                    </div>
-                    <strong className="live-supply-stage-percent">—</strong>
-                    <p className="live-supply-stage-empty">
-                      В источнике нет подтверждённых данных об отправке.
-                    </p>
-                  </div>
-                </div>
-              </details>
-
-              <section className="panel supply-composition">
-                <div className="panel-heading">
-                  <div>
-                    <h2>
-                      {selected.sheet.sourceId === "box-printing"
-                        ? "Состав бокса"
-                        : "Состав рулонной печати"}
-                    </h2>
-                    <small>
-                      {num(selectedOrders.length)} поз. · План и выполнение по артикулам
-                    </small>
-                  </div>
-                  <div className="live-supply-table-actions">
-                    <DepartmentMoveBatch sourceDepartment={selectedDepartment} positions={selectedOrders.map(order => ({shipmentId:selectedMoveShipmentId,uid:order.uid,article:order.article,quantity:order.quantity,printed:rollPrinted(order),cut:rollCut(order)}))} disabled={!canMove || !selectedMoveShipmentId} disabledReason={moveBlockedReason} onDone={confirmMoves}/>
-                    {selected.areaMissingOrders > 0 && (
-                      <Button
-                        kind={onlyMissingArea ? "primary" : "secondary"}
-                        aria-pressed={onlyMissingArea}
-                        onClick={() => setOnlyMissingArea((value) => !value)}
-                      >
-                        <Warning size={17} />
-                        Без площади ({num(selected.areaMissingOrders)})
-                      </Button>
-                    )}
-                    <Button
-                      onClick={() => {
-                        const text =
-                          "Артикул;План, шт.;Напечатано, шт.;Порезано, шт.;Упаковано, шт. · WorkLog;Осталось напечатать, шт.;План, м²\n" +
-                          selectedOrders
-                            .map((order) =>
-                              [
-                                order.article,
-                                order.quantity,
-                                supplyPrinted(order),
-                                rollCut(order),
-                                order.packed ?? "",
-                                supplyPrintRemaining(order),
-                                order.areaKnown === false
-                                  ? ""
-                                  : order.plannedArea,
-                              ].join(";"),
-                            )
-                            .join("\n");
-                        const blob = new Blob(["\ufeff" + text], {
-                          type: "text/csv;charset=utf-8",
-                        });
-                        const url = URL.createObjectURL(blob);
-                        const anchor = document.createElement("a");
-                        anchor.href = url;
-                        anchor.download = `${selected.sheet.name}${onlyMissingArea ? "-без-площади" : ""}.csv`;
-                        anchor.click();
-                        window.setTimeout(() => URL.revokeObjectURL(url), 0);
-                      }}
-                    >
-                      <DownloadSimple size={17} />
-                      Скачать CSV
-                    </Button>
-                  </div>
-                </div>
-                <div className="supply-composition-toolbar">
-                  <Search value={articleSearch} onChange={value => { setArticleSearch(value); setArkadyPosition(null); }} label="Найти артикул в составе" />
-                  {articleSearch.trim() && <span role="status">Найдено {num(visibleOrders.length)} из {num(selectedOrders.length)}</span>}
-                </div>
-                {visibleOrders.length === 0 ? <p className="supply-composition-empty">Артикулы не найдены</p> : <DataTable
-                  rows={visibleOrders}
-                  rowKey={(order) => order.uid}
-                  label={`Состав поставки ${selected.sheet.name}`}
-                  selected={arkadyPosition ? visibleOrders.find(order => arkadyPositionId(order) === arkadyPositionId(arkadyPosition))?.uid : undefined}
-                  pageSize={20}
-                  columns={[
-                    {
-                      id: "article",
-                      label: "Артикул",
-                      sort: (order) => order.article,
-                      render: (order) => <strong id={arkadyPositionId(order)} tabIndex={-1}>{order.article}</strong>,
-                    },
-                    {
-                      id: "plan",
-                      label: "План, шт.",
-                      sort: (order) => order.quantity,
-                      render: (order) => num(order.quantity),
-                    },
-                    {
-                      id: "area",
-                      label: "План, м²",
-                      render: (order) =>
-                        order.areaKnown === false ? (
-                          <span
-                            title={
-                              order.areaIssue ||
-                              `Нет подтверждённой площади в J${order.row}`
-                            }
-                          >
-                            —
-                          </span>
-                        ) : (
-                          num(order.plannedArea, 2)
-                        ),
-                    },
-                    {
-                      id: "printed",
-                      label: "Напечатано",
-                      render: (order) => {
-                        const printed = supplyPrinted(order);
-                        return printed === null ? "—" : formatPrintQuantity(printed);
-                      },
-                    },
-                    {
-                      id: "cut",
-                      label: "Порезано",
-                      render: (order) =>
-                        rollCut(order) === null ? "—" : num(rollCut(order)!),
-                    },
-                    {
-                      id: "packed",
-                      label: "Упаковано",
-                      render: (order) =>
-                        order.packed === null || order.packed === undefined
-                          ? "—"
-                          : num(order.packed),
-                    },
-                    {
-                      id: "rest",
-                      label: "Осталось напечатать",
-                      render: (order) => {
-                        const remaining = supplyPrintRemaining(order);
-                        return remaining === null ? "—" : formatPrintQuantity(remaining);
-                      },
-                    },
-                    {
-                      id: "actions",
-                      label: "Действия",
-                      render: (order) => (
-                        <div className="live-supply-row-actions">
-                          {<DepartmentMove sourceDepartment={selectedDepartment} shipmentId={selectedMoveShipmentId} uid={order.uid} article={order.article} quantity={order.quantity} printed={rollPrinted(order)} cut={rollCut(order)} disabledReason={moveBlockedReason} disabled={!canMove || !selectedMoveShipmentId} onDone={confirmMoves} />}
-                          {selectedDepartment === "roll" && <button
-                            type="button"
-                            aria-label={`Изменить количество ${order.article}`}
-                            title={
-                              selected.sheet.sourceId === "box-printing"
-                                ? "Количество в боксе можно изменить в исходном листе"
-                                : !canWriteItem ? writeBlockedReason || "Дождитесь обновления состава" : "Изменить количество"
-                            }
-                            disabled={
-                              !canWriteItem ||
-                              selected.sheet.sourceId === "box-printing"
-                            }
-                            onClick={() => {
-                              setItemTarget({ action: "updateItem", order });
-                              setItemQuantity(String(order.quantity));
-                              setItemFormError("");
-                              setOperation(null);
-                            }}
-                          >
-                            <Pencil size={16} />
-                          </button>}
-                          {isLocal ? removeLocalAction(order) : selectedDepartment === "box" ? removeBoxAction(order) : removalAction(
-                            order,
-                            !canWriteItem ? writeBlockedReason || "Дождитесь обновления состава" :
-                              canRemoveOrder(order) ? undefined : (order.packed ?? 0) > 0 ? `Учтена упаковка ${num(order.packed!)} шт. Удаление требует сверки с «RITM Сборка».` : "По артикулу уже есть работа",
-                            () => openItemRemoval(order),
-                          )}
-                        </div>
-                      ),
-                    },
-                  ]}
-                />}
-              </section>
-              {selectedBox && <section className="panel supply-composition">
-                <details className="supply-box-transfer">
-                  <summary><span><strong>Товары бокса</strong><small>{num(activeBoxOrders.length)} поз.</small></span><span className="supply-box-transfer-toggle"><span className="when-closed">Раскрыть список</span><span className="when-open">Свернуть список</span><ChevronDown size={18}/></span></summary>
-                  <div className="supply-composition-toolbar">
-                    <Search value={boxSearch} onChange={value => { setBoxSearch(value); setArkadyPosition(null); }} label="Найти артикул в боксе" />
-                    {boxSearch.trim() && <span role="status">Найдено {num(boxOrders.length)} из {num(activeBoxOrders.length)}</span>}
-                    <div className="supply-composition-toolbar-end">
-                      <DepartmentMoveBatch sourceDepartment="box" positions={activeBoxOrders.map(order => ({shipmentId:moveShipmentIdForBox(order.sheetId),uid:order.uid,article:order.article,quantity:order.quantity,printed:rollPrinted(order),cut:rollCut(order)}))} disabled={!canMove} disabledReason={moveBlockedReason} onDone={confirmMoves}/>
-                    </div>
-                  </div>
-                  {boxOrders.length === 0 ? <p className="supply-composition-empty">{boxSearch ? "Артикулы не найдены" : "В боксе нет позиций"}</p> :
-                    <DataTable rows={boxOrders} rowKey={boxPositionKey} label="Состав бокса" pageSize={10}
-                      selected={arkadyPosition ? boxOrders.find(order => arkadyPositionId(order) === arkadyPositionId(arkadyPosition)) && boxPositionKey(arkadyPosition) : undefined} columns={[
-                      {id:'article',label:'Артикул',sort:order=>order.article,render:order=><strong id={arkadyPositionId(order)} tabIndex={-1}>{order.article}</strong>},
-                      {id:'quantity',label:'План, шт.',sort:order=>order.quantity,render:order=>num(order.quantity)},
-                      {id:'printed',label:'Напечатано',render:order=>{
-                        const printed = supplyPrinted(order);
-                        return printed === null ? "—" : formatPrintQuantity(printed);
-                      }},
-                      {id:'cut',label:'Порезано',render:order=>rollCut(order) === null ? "—" : num(rollCut(order)!)},
-                      {id:'move',label:'Действия',render:order=><div className="live-supply-row-actions">
-                        <DepartmentMove shipmentId={moveShipmentIdForBox(order.sheetId)} uid={order.uid} article={order.article} quantity={order.quantity} printed={rollPrinted(order)} cut={rollCut(order)} disabledReason={moveBlockedReason} disabled={!canMove || !moveShipmentIdForBox(order.sheetId)} onDone={confirmMoves}/>
-                        {removeBoxAction(order)}
-                      </div>},
-                    ]}/>
-                  }
-                </details>
-              </section>}
+              {journal}
+              {compositionTools}
             </div>
           ) : null}
         </div>
@@ -3283,7 +3320,7 @@ export function LiveSuppliesWorkspace({
           const navigate = (start: ArkadyStart | null) => {
             setSearch("");
             setSelectedId(sheetKey);
-            setSupplyView("jobs");
+            setSupplyView(isLocal ? "directions" : "jobs");
             setArkadyStart(start);
           };
           const article = item.article;
@@ -3347,7 +3384,7 @@ export function LiveSuppliesWorkspace({
               if (!reminderSupplies.some(item => item.id === id)) return;
               setSearch("");
               setSelectedId(id);
-              setSupplyView("jobs");
+              setSupplyView(isLocal ? "directions" : "jobs");
               setArkadyStart(null);
               setArkadyTaskDraft({ sheetKey: id, note: "", startReminder: true });
             },
@@ -3355,7 +3392,7 @@ export function LiveSuppliesWorkspace({
           createCatalogDraft={canReviewAttention && auth.mode === "cloud"}
           onCatalogIntakeSaved={() => { void onRefresh().catch(() => {}); }}
           onPrepareCatalogTask={canReviewAttention && assemblyControlsAvailable && selected && selectedControlShipmentIds.length ? article => {
-            setSupplyView("jobs");
+            setSupplyView(isLocal ? "directions" : "jobs");
             setArkadyStart(null);
             setArkadyTaskDraft({
               sheetKey: `${selected.sheet.sourceId}:${selected.sheet.sheetId}`,

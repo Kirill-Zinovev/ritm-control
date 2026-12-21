@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildSupplyDirections, combineDirectionJobs,
+  buildSupplyDirections, combineDirectionJobs, canEditShipment, resolveShipment,
   directionProgress,
   directionJobReady,
   orderStore,
@@ -133,3 +133,31 @@ test("display combines both departments without merging different RITM shipments
  assert.equal(combineDirectionJobs([roll,make("3","box-printing","RITM-SUPPLY-two")]).length,2)
  assert.equal(combineDirectionJobs([make("4","roll-printing","RITM-ROLL-1"),make("5","box-printing","RITM-BOX-2")]).length,1)
 })
+
+test("an imported RITM-SUPPLY number is not sufficient for batch edits", () => {
+  const id = "RITM-SUPPLY-moscow";
+  const roll = order({sourceId:"roll-printing", assemblyShipmentId:id, spreadsheetId:"a"});
+  const box = order({...roll,sourceId:"box-printing",spreadsheetId:"b"});
+  const joined = job("roll-printing:a:1", "OZON Москва", [roll,box]);
+  const active = {id, parts:[
+    {department:"roll",sheetId:1,documentId:"a"},
+    {department:"box",sheetId:1,documentId:"b"},
+  ]};
+  assert.equal(canEditShipment(joined),false);
+  assert.equal(canEditShipment(joined,active),true);
+  assert.equal(canEditShipment({...joined,missingPositions:1},active),false);
+  assert.equal(canEditShipment({...joined,orders:[roll,{...box,spreadsheetId:"other"}]},active),false);
+  assert.equal(canEditShipment({...joined,orders:[roll,{...box,assemblyShipmentId:"other"}]},active),false);
+});
+
+test("both physical links resolve to the joined card and ambiguous links never select a neighbour", () => {
+  const joined = job("roll-printing:a:1", "WB Москва", [
+    order({sourceId:"roll-printing",spreadsheetId:"a"}),
+    order({sourceId:"box-printing",spreadsheetId:"b"}),
+  ]);
+  const other = job("box-printing:c:1", "WB Москва", [order({sourceId:"box-printing",spreadsheetId:"c"})]);
+  assert.equal(resolveShipment([joined,other],"box-printing:b:1"),joined);
+  assert.equal(resolveShipment([joined,other],"roll-printing:1"),joined);
+  assert.equal(resolveShipment([joined,other],"box-printing:1"),undefined);
+  assert.equal(resolveShipment([joined,other],"gone"),undefined);
+});

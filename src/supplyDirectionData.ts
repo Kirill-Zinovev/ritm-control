@@ -137,3 +137,36 @@ export function combineDirectionJobs(jobs:DirectionJob[]):DirectionJob[]{
  }
  return jobs.flatMap(j=>replacements.has(j.id)?replacements.get(j.id)||[]:[j])
 }
+
+// Imported sheets can also carry RITM-SUPPLY IDs. The writer only edits
+// active local operations, and each row must belong to that operation.
+export function canEditShipment(
+  job: DirectionJob,
+  supply?: {
+    id: string;
+    parts: { department: string; sheetId: number; documentId?: string }[];
+  },
+) {
+  return !!supply && supply.id.startsWith("RITM-SUPPLY-") &&
+    job.orders.length > 0 && !job.missingPositions &&
+    job.orders.every(order =>
+      order.assemblyShipmentId === supply.id &&
+      supply.parts.some(part =>
+        part.department + "-printing" === order.sourceId &&
+        part.sheetId === order.sheetId &&
+        !!part.documentId && part.documentId === order.spreadsheetId,
+      ),
+    );
+}
+
+export function resolveShipment(jobs: DirectionJob[], id: string | null) {
+  if (!id) return;
+  const matches = jobs.filter(job =>
+    job.id === id || job.orders.some(order =>
+      order.assemblyShipmentId === id ||
+      order.sourceId + ":" + order.sheetId === id ||
+      order.sourceId + ":" + order.spreadsheetId + ":" + order.sheetId === id,
+    ),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
