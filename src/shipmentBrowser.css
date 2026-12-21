@@ -1,5 +1,5 @@
 .sb {
-  --paper: color-mix(in srgb, var(--surface, #fff) 90%, transparent);
+  --paper: var(--surface);
   display: grid;
   gap: 16px;
   min-width: 0;
@@ -79,7 +79,7 @@
 }
 .sb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(312px, 100%), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
 .sb .sb-card,
@@ -288,4 +288,545 @@
   .sb .sb-card {
     padding: 12px;
   }
+}
+
+/* Destination browser and the production workbench share the active palette. */
+.sb,
+.live-supply-detail {
+  --sb-tint: color-mix(in srgb, var(--primary) 55%, #071725);
+  --sb-link: var(--palette-link, var(--primary));
+  --sb-alert: color-mix(in srgb, var(--text) 36%, #e05b19);
+  --sb-blue: #3285ed;
+  --sb-green: #22a671;
+  --sb-purple: #9063df;
+}
+.sb {
+  container-type: inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  font-variant-numeric: tabular-nums;
+  gap: 14px;
+}
+.sb-banner,
+.live-supply-detail
+  .shipment-hero.panel[data-marketplace]
+  .shipment-hero-banner {
+  background:
+    linear-gradient(
+      95deg,
+      var(--sb-tint) 5%,
+      color-mix(in srgb, var(--sb-tint) 93%, transparent) 34%,
+      transparent 72%
+    ),
+    url("./shipmentPanorama.png") right 53% / min(110%, 1040px) auto no-repeat,
+    var(--sb-tint) !important;
+  color: white;
+  position: relative;
+  isolation: isolate;
+}
+.sb-banner {
+  display: grid;
+  align-content: center;
+  gap: 9px;
+  min-height: 145px;
+  border-radius: 20px;
+  padding: 20px clamp(18px, 3vw, 44px);
+  text-shadow: 0 2px 6px #0006;
+}
+.sb-banner h2 {
+  font-size: clamp(23px, 2.4vw, 36px);
+  line-height: 1.13;
+  color: white;
+  overflow-wrap: anywhere;
+}
+.sb-banner > * {
+  max-width: 65%;
+}
+.sb-banner nav button {
+  padding: 3px 0;
+  background: none;
+  border: none;
+  color: white;
+  font-size: 13px;
+}
+.sb footer b,
+.sb-edit a {
+  color: var(--sb-link);
+}
+.sb > header:not(.sb-parts) .sb-search {
+  margin-right: auto;
+  max-width: 640px;
+}
+.sb-tabs {
+  padding: 3px;
+  gap: 3px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+}
+.sb-tabs button {
+  border: none;
+  background: none;
+  padding: 9px 14px;
+}
+
+.sb-grid .sb-card {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 20px;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.sb .sb-card,
+.sb-scroll,
+.sb-ledger,
+.sb-summary {
+  box-shadow: 0 6px 20px #101f3210;
+}
+.sb .sb-card {
+  transition:
+    box-shadow 0.22s,
+    transform 0.22s,
+    border-color 0.22s;
+}
+.sb .sb-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 9px 22px #09172520;
+}
+.sb-sky {
+  position: absolute;
+  z-index: -1;
+  right: 3%;
+  top: 5px;
+  width: min(42%, 190px);
+  aspect-ratio: 1.5;
+  background: url("./shipmentCities.png") no-repeat;
+  background-size: 400% 500%;
+  mix-blend-mode: multiply;
+  mask-image:
+    linear-gradient(90deg, transparent, #000 22%, #000 97%, transparent),
+    linear-gradient(transparent, #000 11%, #000 92%, transparent);
+  mask-composite: intersect;
+}
+:root[data-ritm-theme^="dark"] .sb-sky {
+  filter: invert(1) grayscale(1);
+  mix-blend-mode: screen;
+  opacity: 0.82;
+}
+.sb-grid .sb-title {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 40%;
+  min-height: 87px;
+}
+.sb-grid .sb-title strong {
+  font-size: clamp(18px, 1.5vw, 25px);
+}
+.sb-grid .sb-card > div:nth-of-type(2) {
+  font-size: 13px;
+  background: var(--paper);
+  padding: 3px 0 10px;
+  border-bottom: 1px solid var(--border);
+}
+.sb-grid footer {
+  min-height: 19px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.sb-grid footer b {
+  margin-left: auto;
+}
+.sb-grid .sb-meters {
+  margin-top: auto;
+}
+.sb-meters em {
+  transition: width 0.5s ease;
+  transform-origin: left;
+  animation: sb-grow 0.55s ease-out;
+}
+.sb-meters > div[data-late="true"] span,
+.sb-meters > div[data-late="true"] small,
+.sb-delay {
+  color: var(--sb-alert);
+  font-weight: 750;
+}
+.sb-meters > div[data-late="true"] small {
+  font-size: 10px;
+  white-space: nowrap;
+}
+.sb-meters > div[data-late="true"] i {
+  outline: 1px dashed var(--sb-alert);
+  outline-offset: 2px;
+}
+.sb-summary {
+  padding: 10px 16px;
+  gap: 10px;
+}
+.sb-summary .sb-meters {
+  max-width: none;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 18px;
+}
+.sb-ledger {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--paper);
+  overflow: hidden;
+}
+.sb-ledger article {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 14px;
+}
+.sb-ledger article:last-child {
+  border: 0;
+}
+.sb-ledger article:has([aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--primary) 9%, var(--surface));
+}
+.sb-line button:first-child {
+  flex-wrap: nowrap;
+  overflow-wrap: anywhere;
+}
+.sb-line svg {
+  flex-shrink: 0;
+}
+.sb-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.3s ease;
+}
+.sb-expand > div {
+  overflow: hidden;
+}
+.sb-expand:not([inert]) {
+  grid-template-rows: 1fr;
+}
+.sb-line.child {
+  margin: 10px 0 0;
+  padding: 10px 0 0;
+}
+.sb-line.child button {
+  padding-left: 28px;
+  color: var(--sb-link);
+}
+.sb-line.child svg {
+  width: 20px;
+}
+.sb-parts button {
+  font-size: 13px;
+}
+.sb th {
+  z-index: 1;
+  background: var(--surface-muted);
+}
+.sb tr:hover td {
+  background: var(--surface-hover);
+}
+.sb td:first-child button {
+  flex-wrap: nowrap;
+  font-weight: 750;
+}
+.sb td small {
+  max-width: 195px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+}
+.sb progress {
+  height: 8px;
+  animation: sb-grow 0.45s;
+  transform-origin: left;
+  accent-color: var(--sb-blue);
+}
+.sb td:nth-child(7) progress {
+  accent-color: var(--sb-green);
+}
+.sb td:nth-child(8) progress {
+  accent-color: var(--sb-purple);
+}
+@container (max-width:1080px) {
+  .sb-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:850px) {
+  .sb-line,
+  .sb-list .sb-card {
+    grid-template-columns: 1fr 1fr;
+  }
+  .sb-line .sb-meters,
+  .sb-list .sb-meters {
+    grid-column: 1/-1;
+  }
+  .sb-banner > * {
+    max-width: 100%;
+  }
+  .sb .sb-banner {
+    background-size:
+      cover,
+      auto 100%,
+      auto !important;
+    background-position:
+      center,
+      40% center,
+      center !important;
+  }
+}
+@container (max-width:670px) {
+  .sb-grid,
+  .sb-line,
+  .sb-list .sb-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sb-parts h3 {
+    width: 100%;
+  }
+  .sb .sb-banner {
+    background: linear-gradient(
+      105deg,
+      var(--sb-tint),
+      var(--primary)
+    ) !important;
+  }
+}
+.live-supply-detail .shipment-hero.panel .shipment-hero-banner {
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+}
+.live-supply-detail .shipment-hero-banner::after,
+.live-supply-detail .shipment-hero-art,
+.live-supply-detail .shipment-hero-tag {
+  display: none;
+}
+.live-supply-detail .shipment-hero-banner .shipment-hero-actions {
+  position: static;
+  width: auto;
+  max-width: none;
+  justify-content: flex-start;
+}
+.live-supply-detail .shipment-hero-banner .shipment-hero-heading {
+  width: 70%;
+  text-shadow: 0 1px 5px #0009;
+}
+.live-supply-detail
+  .shipment-hero-banner
+  .shipment-hero-copy
+  :is(h2, a, .shipment-hero-kicker) {
+  color: white !important;
+  overflow-wrap: anywhere;
+}
+.live-supply-detail .supply-overview-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 12px;
+  border-radius: 17px;
+  gap: 10px;
+}
+.live-supply-detail .supply-overview-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  position: relative;
+  border: none;
+  box-shadow: none;
+  background: none;
+  padding: 8px 0 8px 70px;
+  min-height: 80px;
+  gap: 4px;
+  --ring: var(--muted);
+}
+.live-supply-detail .supply-overview-stage.tone-blue {
+  --ring: var(--sb-blue);
+}
+.live-supply-detail .supply-overview-stage.tone-orange {
+  --ring: var(--sb-green);
+}
+.live-supply-detail .supply-overview-stage.tone-violet {
+  --ring: var(--sb-purple);
+}
+.live-supply-detail .supply-overview-stage .supply-overview-stage-label,
+.live-supply-detail .supply-overview-stage > strong,
+.live-supply-detail .supply-overview-stage > small {
+  color: var(--text);
+  margin: 0;
+  font-size: 12px;
+  white-space: normal;
+  line-height: 1.4;
+}
+.live-supply-detail .supply-overview-stage-label svg {
+  color: var(--ring);
+  flex-shrink: 0;
+}
+.sb-delay {
+  font-size: 12px;
+}
+.sb-ring {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 60px;
+  height: 60px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+}
+.sb-ring svg {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  fill: none;
+  stroke-width: 5;
+  stroke: color-mix(in srgb, var(--text) 11%, transparent);
+}
+.sb-ring circle + circle {
+  stroke: var(--ring);
+  transition: stroke-dashoffset 0.6s;
+  animation: sb-ring-fill 0.6s ease-out;
+}
+.sb-details summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--sb-link);
+  padding: 6px;
+}
+.sb-details[open] summary {
+  margin-bottom: 14px;
+}
+@keyframes sb-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes sb-ring-fill {
+  from {
+    stroke-dashoffset: 100;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb *,
+  .sb-ring circle + circle {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
+.live-supplies .supplies-view-switch,
+.live-supplies .live-supply-list.panel,
+.live-supplies .live-supply-list-item,
+.live-supplies .shipment-hero-metrics,
+.live-supplies .shipment-hero.panel .live-supply-summary,
+.live-supplies .supply-write-confirmation {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+.live-supplies .supplies-view-switch .button:not(.is-active),
+.live-supplies .live-supply-list-heading,
+.live-supplies .live-supply-list-item .supply-list-content > strong,
+.live-supplies .shipment-hero.panel .live-supply-summary strong {
+  color: var(--text);
+}
+.live-supplies .supplies-view-switch .button.is-active {
+  background: var(--primary);
+  color: white;
+}
+.live-supplies .live-supply-list-item.selected[data-marketplace] {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+.live-supplies .live-supply-list-item:hover {
+  background: var(--surface-hover);
+}
+.live-supplies .live-supply-search input,
+.live-supplies .live-supply-list-heading span {
+  background: var(--surface-muted);
+  color: var(--text);
+  border-color: var(--border);
+}
+.live-supplies
+  :is(
+    .supply-list-total,
+    .supply-list-departments,
+    .supply-list-area,
+    .shipment-hero .live-supply-summary small
+  ) {
+  color: var(--muted);
+  border-color: var(--border);
+}
+.live-supplies .shipment-hero.panel,
+.live-supplies .shipment-hero .live-supply-summary > div {
+  border-color: var(--border);
+}
+.live-supplies .supply-list-area svg {
+  color: var(--palette-link, var(--primary));
+}
+.sb-expand[inert] em {
+  animation: none;
+}
+@container (min-width:960px) {
+  .sb-ledger .sb-line {
+    grid-template-columns: 1.55fr 0.85fr 2fr 112px;
+  }
+  .sb-ledger .sb-meters {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+    grid-column: auto;
+  }
+  .sb-ledger .sb-meters > div {
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+    align-content: center;
+  }
+  .sb-ledger .sb-meters i {
+    grid-column: 1/-1;
+    grid-row: 2;
+  }
+  .sb-ledger .sb-meters b {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .sb-ledger .sb-line button:last-child {
+    grid-column: auto;
+  }
+  .sb-ledger .sb-line.child button {
+    border-left: 2px solid var(--border-strong);
+    border-radius: 0;
+    margin-left: 12px;
+    padding-left: 16px;
+  }
+}
+@media (max-width: 750px) {
+  .live-supply-detail .shipment-hero-banner .shipment-hero-heading {
+    width: 100%;
+  }
+  .live-supply-detail
+    .shipment-hero.panel[data-marketplace]
+    .shipment-hero-banner {
+    background: linear-gradient(
+      105deg,
+      var(--sb-tint),
+      var(--primary)
+    ) !important;
+  }
+}
+.live-supplies .live-supplies-actions a.button.secondary,
+.live-supplies .live-supply-row-actions button:not(:disabled):not(:last-child) {
+  color: var(--palette-link, var(--primary));
+}
+.live-supplies .live-supply-search input::placeholder,
+.live-supplies .sb input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }

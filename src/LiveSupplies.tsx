@@ -147,6 +147,7 @@ type SheetSummary = {
   remainingPrint: number | null;
 };
 type SupplyForRetirement = {
+  planning?: import("../shared/productionPlanning").Deadlines;
   id: string;
   name: string;
   parts: { department: string; sheetId: number; documentId?: string }[];
@@ -421,7 +422,40 @@ function LinkedBoxStageProgress({
   );
 }
 
-function SupplyOverviewStage({ label, value, plan, partial = false, tone }: {
+function StageRing({
+  percent,
+  partial = false,
+}: {
+  percent: number | null;
+  partial?: boolean;
+}) {
+  return (
+    <span className="sb-ring">
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <circle cx="32" cy="32" r="29" />
+        <circle
+          cx="32"
+          cy="32"
+          r="29"
+          pathLength="100"
+          strokeDasharray="100"
+          strokeDashoffset={100 - Math.min(100, percent ?? 0)}
+        />
+      </svg>
+      {stagePercentLabel(percent, partial)}
+    </span>
+  );
+}
+
+function SupplyOverviewStage({
+  due,
+  label,
+  value,
+  plan,
+  partial = false,
+  tone,
+}: {
+  due?: string | null;
   label: string;
   value: number | null;
   plan: number | null;
@@ -432,17 +466,32 @@ function SupplyOverviewStage({ label, value, plan, partial = false, tone }: {
   const formatValue = tone === "blue" ? formatPrintQuantity : num;
   return (
     <div className={`supply-overview-stage tone-${tone}`}>
+      <StageRing percent={percent} partial={partial} />
+      {due &&
+        Date.parse(due) < Date.now() &&
+        !partial &&
+        percent !== null &&
+        percent < 100 && <span className="sb-delay">Срок прошёл</span>}
       <div className="supply-overview-stage-label">
-        {tone === "blue" ? <Printer size={17} /> : tone === "orange" ? <Scissors size={17} /> : <Package size={17} />}
+        {tone === "blue" ? (
+          <Printer size={17} />
+        ) : tone === "orange" ? (
+          <Scissors size={17} />
+        ) : (
+          <Package size={17} />
+        )}
         <span>{label}</span>
       </div>
-      <strong>{value === null ? "Нет данных" : `${partial ? "≥ " : ""}${formatValue(value)}${plan === null ? "" : ` / ${num(plan)}`} шт.`}</strong>
-      {value !== null && plan !== null && percent !== null ? (
-        <>
-          <StageMeter value={value} plan={plan} label={label} tone={tone} />
-          <small>{stagePercentLabel(percent, partial)}{partial ? " · данные неполные" : ""}</small>
-        </>
-      ) : <small>Нет подтверждённых данных</small>}
+      <strong>
+        {value === null
+          ? "Нет данных"
+          : `${partial ? "≥ " : ""}${formatValue(value)}${plan === null ? "" : ` / ${num(plan)}`} шт.`}
+      </strong>
+      {percent === null ? (
+        <small>Нет подтверждённых данных</small>
+      ) : (
+        partial && <small>Данные неполные</small>
+      )}
     </div>
   );
 }
@@ -2391,7 +2440,7 @@ export function LiveSuppliesWorkspace({
       )}
       {supplyView === "plan" && planNotice && <p role="status" className="supply-operation-result success">{planNotice}</p>}
       {supplyView === "directions" && live && isLocal && (
-        <ShipmentBrowser jobs={directionJobs} manage={canReviewAttention} owner={auth.role==="owner"}
+        <ShipmentBrowser supplies={writer?.production?.supplies} jobs={directionJobs} manage={canReviewAttention} owner={auth.role==="owner"}
           refresh={async()=>{await Promise.all([refreshSupplyData(),reloadWriter()])}} onRemove={canRemoveLocalItem?openItemRemoval:undefined}
           onJob={id=>{setSearch("");setSelectedId(id);setSupplyView("jobs")}}
           ask={id=>launchArkady({panel:"summary"},id)} />
@@ -2750,18 +2799,19 @@ export function LiveSuppliesWorkspace({
 
               <section className="supply-overview-stages" aria-label="Готовность поставки">
                 {selected.sheet.sourceId !== "box-printing" && <>
-                  <SupplyOverviewStage label="Печать · рулон" value={selected.printed} plan={selected.planned} tone="blue" />
-                  <SupplyOverviewStage label="Порезка · рулон" value={selected.cut} plan={selected.planned} partial={selected.cutMissingOrders > 0} tone="orange" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · рулон" value={selected.printed} plan={selected.planned} tone="blue" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · рулон" value={selected.cut} plan={selected.planned} partial={selected.cutMissingOrders > 0} tone="orange" />
                 </>}
                 {selectedBox && selectedBoxPrintedProgress && selectedBoxCutProgress && <>
-                  <SupplyOverviewStage label="Печать · бокс" value={selectedBoxPrintedProgress.total} plan={selectedBox.quantity} partial={selectedBoxPrintedProgress.missing > 0} tone="blue" />
-                  <SupplyOverviewStage label="Порезка · бокс" value={selectedBoxCutProgress.total} plan={selectedBox.quantity} partial={selectedBoxCutProgress.missing > 0} tone="orange" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · бокс" value={selectedBoxPrintedProgress.total} plan={selectedBox.quantity} partial={selectedBoxPrintedProgress.missing > 0} tone="blue" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · бокс" value={selectedBoxCutProgress.total} plan={selectedBox.quantity} partial={selectedBoxCutProgress.missing > 0} tone="orange" />
                 </>}
                 {selected.sheet.sourceId === "box-printing" && <>
-                  <SupplyOverviewStage label="Печать · бокс" value={selected.printed} plan={selected.planned} tone="blue" />
-                  <SupplyOverviewStage label="Порезка · бокс" value={selected.cut} plan={selected.planned} partial={selected.cutMissingOrders > 0} tone="orange" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Печать · бокс" value={selected.printed} plan={selected.planned} tone="blue" />
+                  <SupplyOverviewStage due={selectedManagedSupply?.planning?.readyAt} label="Порезка · бокс" value={selected.cut} plan={selected.planned} partial={selected.cutMissingOrders > 0} tone="orange" />
                 </>}
-                <SupplyOverviewStage label="Сборка · упаковка" value={packingTotal} plan={selectedAssemblyPlan} partial={packingPartial} tone="violet" />
+                <SupplyOverviewStage due={selectedManagedSupply?.planning?.packingAt} label="Сборка · упаковка" value={packingTotal} plan={selectedAssemblyPlan} partial={packingPartial} tone="violet" />
+                <div className="supply-overview-stage"><StageRing percent={null}/><div className="supply-overview-stage-label"><Truck size={17}/>Отправка</div><small>Нет подтверждения</small></div>
               </section>
 
               {assemblyControlsAvailable && <>
@@ -2777,7 +2827,8 @@ export function LiveSuppliesWorkspace({
                 />
               </>}
 
-              <section className="panel">
+              <details className="panel sb-details">
+                <summary>Подробности по участкам и журнал упаковки</summary>
                 <div className="panel-heading">
                   <h2>
                     {selectedBox
@@ -2993,7 +3044,7 @@ export function LiveSuppliesWorkspace({
                     </p>
                   </div>
                 </div>
-              </section>
+              </details>
 
               <section className="panel supply-composition">
                 <div className="panel-heading">

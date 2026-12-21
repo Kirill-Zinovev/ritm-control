@@ -31,10 +31,48 @@ import {
 import { createSupplyWorkbook, saveSupplyWorkbook } from "./supplySpreadsheet";
 import { ShipmentEdit, type EditMode } from "./ShipmentEdit";
 import type { LiveOrder as Order } from "./livePrinting";
+import type { Deadlines } from "../shared/productionPlanning";
 import "./shipmentBrowser.css";
+
+// Four columns of engraved skylines. Unknown destinations get the delivery truck.
+const skylines = [
+  "Москва",
+  "Санкт-Петербург",
+  "Казань",
+  "Новосибирск",
+  "Красноярск",
+  "Ростов",
+  "Екатеринбург",
+  "Уфа",
+  "Коледино",
+  "Краснодар",
+  "Тула",
+  "Самара",
+  "Рязань",
+  "Воронеж",
+  "Пермь",
+  "Волгоград",
+  "Омск",
+  "Челябинск",
+  "Кострома",
+];
+function Skyline({ city }: { city: string }) {
+  const index = skylines.indexOf(city);
+  const cell = index < 0 ? 19 : index;
+  const y = [0, 26, 51, 76, 100][Math.floor(cell / 4)];
+  return (
+    <span
+      aria-hidden="true"
+      className="sb-sky"
+      style={{ backgroundPosition: ((cell % 4) * 100) / 3 + "% " + y + "%" }}
+    />
+  );
+}
+type Schedule = ReadonlyMap<string, Deadlines>;
 
 type Props = {
   jobs: DirectionJob[];
+  supplies?: { id: string; planning?: Deadlines }[];
   manage: boolean;
   owner: boolean;
   refresh: () => Promise<void>;
@@ -65,9 +103,11 @@ function brand(m: string | null) {
 }
 function Meters({
   orders,
+  dates,
   missing = false,
 }: {
   orders: Order[];
+  dates: Schedule;
   missing?: boolean;
 }) {
   return (
@@ -75,11 +115,25 @@ function Meters({
       {(["printed", "cutProgress", "packed"] as const).map((field, i) => {
         const p = directionProgress(orders, field),
           n = p.percent ?? p.lowerPercent;
+        const late = orders.some((o) => {
+          const plan = dates.get(o.assemblyShipmentId || "");
+          const due = field === "packed" ? plan?.packingAt : plan?.readyAt;
+          if (!due || !(Date.parse(due) < Date.now())) return false;
+          const item = directionProgress([o], field);
+          return item.complete && item.done < item.plan;
+        });
         return (
-          <div key={field} title={fmt(p.done) + " из " + fmt(p.plan) + " шт."}>
-            <span>{["Печать", "Порезка", "Упаковка"][i]}</span>
+          <div
+            data-late={late}
+            key={field}
+            title={fmt(p.done) + " из " + fmt(p.plan) + " шт."}
+          >
+            <span>
+              {["Печать", "Порезка", "Упаковка"][i]}
+              {late && <small>Срок прошёл</small>}
+            </span>
             <i>
-              <em style={{ width: (n || 0) + "%" }} />
+              <em style={{ width: (missing ? 0 : n || 0) + "%" }} />
             </i>
             <b>
               {missing || n === null ? "—" : (p.complete ? "" : "≥ ") + n + "%"}
@@ -92,6 +146,7 @@ function Meters({
 }
 export function ShipmentBrowser({
   jobs,
+  supplies,
   manage,
   owner,
   onJob,
@@ -142,32 +197,16 @@ export function ShipmentBrowser({
       />
     </label>
   );
-  const [dates, setDates] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (!manage) return;
-    const ctrl = new AbortController();
-    fetch("/api/roll-supplies/status", { signal: ctrl.signal })
-      .then((r) => r.json())
-      .then((data) => {
-        if (!ctrl.signal.aborted)
-          setDates(
-            Object.fromEntries(
-              (data.production?.supplies || []).map(
-                (s: { id: string; planning?: { shipAt?: string } }) => [
-                  s.id,
-                  s.planning?.shipAt,
-                ],
-              ),
-            ),
-          );
-      })
-      .catch(() => {});
-    return () => ctrl.abort();
-  }, [manage, jobs]);
+  const dates = useMemo(() => {
+    const map = new Map<string, Deadlines>();
+    for (const supply of supplies || [])
+      if (supply.planning) map.set(supply.id, supply.planning);
+    return map;
+  }, [supplies]);
   const date = (orders: Order[]) => {
     const first = orders
-      .map((o) => dates[o.assemblyShipmentId || ""])
-      .filter(Boolean)
+      .map((o) => dates.get(o.assemblyShipmentId || "")?.shipAt)
+      .filter((d): d is string => !!d && Number.isFinite(Date.parse(d)))
       .sort()[0];
     return first
       ? new Date(first).toLocaleDateString("ru-RU", {
@@ -205,8 +244,14 @@ export function ShipmentBrowser({
     );
     return (
       <section className="sb">
+        <div className="sb-banner">
+          <h2>Направления</h2>
+          <span>
+            Направлений · {visible.length}　 Маркетплейсов ·{" "}
+            {new Set(visible.map((g) => g.marketplace).filter(Boolean)).size}
+          </span>
+        </div>
         <header>
-          <h2>Направления · {visible.length}</h2>
           {search}
           <select
             aria-label="Маркетплейс"
@@ -252,6 +297,7 @@ export function ShipmentBrowser({
                   setQ([query, "", ""]);
                 }}
               >
+                {tiles && <Skyline city={g.city} />}
                 <div className="sb-title">
                   {brand(g.marketplace)}
                   <div>
@@ -282,6 +328,7 @@ export function ShipmentBrowser({
                   </small>
                 </div>
                 <Meters
+                  dates={dates}
                   orders={orders}
                   missing={g.jobs.some((j) => !!j.missingPositions)}
                 />
@@ -334,22 +381,31 @@ export function ShipmentBrowser({
   };
   return (
     <section className="sb">
-      <nav>
-        {top}
-        {job && (
-          <button
-            onClick={() => {
-              setCity(group.id);
-              setSelected("");
-            }}
-          >
-            / {group.marketplace} {group.city}
-          </button>
-        )}
-      </nav>
-      <header>
-        {brand(group.marketplace)}
-        <h2>{job?.name || group.city}</h2>
+      <div className="sb-banner">
+        <nav>
+          {top}
+          {job && (
+            <button
+              onClick={() => {
+                setCity(group.id);
+                setSelected("");
+              }}
+            >
+              / {group.marketplace} {group.city}
+            </button>
+          )}
+        </nav>
+        <header>
+          {brand(group.marketplace)}
+          <h2>{job?.name || group.city}</h2>
+        </header>
+        <span>
+          {job ? "Позиций · " + all.length : "Поставок · " + scoped.length}　{" "}
+          {fmt(sum(all))} шт.　 {area(all)}{" "}
+          {date(all) && " · Отправка " + date(all)}
+        </span>
+      </div>
+      <div className="sb-summary">
         {job && (
           <>
             <button onClick={() => onJob(job.id)}>Задания</button>
@@ -365,14 +421,8 @@ export function ShipmentBrowser({
             )}
           </>
         )}
-      </header>
-      <div className="sb-summary">
-        <div>
-          <small>План {date(all) && " · отправка " + date(all)}</small>
-          <strong>{fmt(sum(all))} шт.</strong>
-          {area(all)}
-        </div>
         <Meters
+          dates={dates}
           orders={all}
           missing={
             job
@@ -409,46 +459,60 @@ export function ShipmentBrowser({
             {search}
           </header>
           <h3>Поставки по внутренним названиям · {scoped.length}</h3>
-          {scoped.map((j) => (
-            <article key={j.id}>
-              <div className="sb-line">
-                <button
-                  aria-expanded={expanded === j.id}
-                  onClick={() => setExpanded(j.id === expanded ? "" : j.id)}
-                >
-                  {expanded === j.id ? <ChevronDown /> : <ChevronRight />}
-                  <b>{j.name}</b>
-                </button>
-                <div>
-                  <b>{fmt(sum(j.orders))} шт.</b>
-                  <small>{area(j.orders)}</small>
+          {!scoped.length && <p>Нет поставок по этим условиям.</p>}
+          <div className="sb-ledger">
+            {scoped.map((j) => (
+              <article key={j.id}>
+                <div className="sb-line">
+                  <button
+                    aria-expanded={expanded === j.id}
+                    onClick={() => setExpanded(j.id === expanded ? "" : j.id)}
+                  >
+                    {expanded === j.id ? <ChevronDown /> : <ChevronRight />}
+                    <b>{j.name}</b>
+                  </button>
+                  <div>
+                    <b>{fmt(sum(j.orders))} шт.</b>
+                    <small>{area(j.orders)}</small>
+                  </div>
+                  <Meters
+                    dates={dates}
+                    orders={j.orders}
+                    missing={!!j.missingPositions}
+                  />
+                  <button onClick={() => open(j)}>Открыть →</button>
                 </div>
-                <Meters orders={j.orders} missing={!!j.missingPositions} />
-                <button onClick={() => open(j)}>Открыть →</button>
-              </div>
-              {expanded === j.id &&
-                ["Рулон", "Бокс"].map((d) => {
-                  const rows = j.orders.filter((o) => dept(o) === d);
-                  return rows.length ? (
-                    <div key={d} className="sb-line child">
-                      <button onClick={() => open(j, d)}>
-                        {d === "Бокс" ? <Package /> : <ScrollText />}
-                        {d === "Бокс" ? d : "Рулонная печать"} · {rows.length}{" "}
-                        поз.
-                      </button>
-                      <div>
-                        {fmt(sum(rows))} шт.<small>{area(rows)}</small>
-                      </div>
-                      <Meters orders={rows} />
-                    </div>
-                  ) : null;
-                })}
-            </article>
-          ))}
+                <div className="sb-expand" inert={expanded !== j.id}>
+                  <div>
+                    {["Рулон", "Бокс"].map((d) => {
+                      const rows = j.orders.filter((o) => dept(o) === d);
+                      return rows.length ? (
+                        <div key={d} className="sb-line child">
+                          <button onClick={() => open(j, d)}>
+                            {d === "Бокс" ? <Package /> : <ScrollText />}
+                            {d === "Бокс" ? d : "Рулонная печать"} ·{" "}
+                            {rows.length} поз.
+                          </button>
+                          <div>
+                            {fmt(sum(rows))} шт.<small>{area(rows)}</small>
+                          </div>
+                          <Meters dates={dates} orders={rows} />
+                        </div>
+                      ) : null;
+                    })}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
         </>
       ) : (
         <>
           <header className="sb-parts">
+            <h3>Состав поставки</h3>
+            <button aria-pressed={!part} onClick={() => setPart("")}>
+              Все {all.length}
+            </button>
             {["Рулон", "Бокс"].map((d) => {
               const lines = all.filter((o) => dept(o) === d);
               return (
@@ -465,10 +529,6 @@ export function ShipmentBrowser({
             })}
           </header>
           <header>
-            <h3>Состав поставки</h3>
-            <button aria-pressed={!part} onClick={() => setPart("")}>
-              Все {all.length}
-            </button>
             {search}
             {editable && (
               <>
@@ -515,8 +575,15 @@ export function ShipmentBrowser({
                           {o.photoUrl && (
                             <img src={o.photoUrl} loading="lazy" alt="" />
                           )}
-                          {o.article}
-                          {o.urgent && " 🔥"}
+                          <span>
+                            {o.article}
+                            {o.urgent && " 🔥"}
+                            {o.productName && (
+                              <small title={o.productName}>
+                                {o.productName}
+                              </small>
+                            )}
+                          </span>
                         </button>
                       </td>
                       <td>
@@ -539,7 +606,7 @@ export function ShipmentBrowser({
                         pack.known ? pack.total : null,
                       ].map((n, i) => (
                         <td key={i}>
-                          {n == null ? "—" : fmt(n)}
+                          {n == null ? "—" : fmt(n) + " / " + fmt(o.quantity)}
                           <progress value={n ?? 0} max={o.quantity} />
                         </td>
                       ))}
