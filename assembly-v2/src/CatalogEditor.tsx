@@ -1,3 +1,4 @@
+import { CatalogDelivery } from './CatalogDelivery';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Plus, Check, Copy, ImagePlus, Printer, Package, SlidersHorizontal, ChevronDown } from 'lucide-react';
 import { catalogKey, photoAllowed, spreadsheetError } from '../shared/catalog';
@@ -408,10 +409,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         saved = true;
         const status = result.printingCatalogSync;
         const changes = printingCatalogDifferences(item, draft);
-        if (!createPair && savedEntryId && changes.length && (status === 'applied' || status === 'pending' || status === 'incomplete')) {
+        if (!createPair && savedEntryId && draft.store && !barcodeHandoff && !normRequest) {
           savedPrinting = {
             entryId: savedEntryId, revision: savedRevision, product: draft,
-            feedback: { status, changes, article: draft.sku, report: readPrintingCatalogReport(result.printingCatalogReport) },
+            feedback: { status: status === 'applied' || status === 'incomplete' ? status : 'pending', changes, article: draft.sku, report: readPrintingCatalogReport(result.printingCatalogReport) },
           };
           setTab('Производство');
           if (editorBody.current) editorBody.current.scrollTop = 0;
@@ -666,7 +667,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         </>}
         {tab==='Производство' && <>
           {printingSave?.feedback.routeWarning && <p role="alert" className="catalog-route-message is-warning">Оставлены без изменения: {printingSave.feedback.routeWarning}</p>}
-          {printingSave && <CatalogPrintingReport key={printingSave.revision} feedback={printingSave.feedback}/>}
+          {item && item.store && !barcodeHandoff && <CatalogDelivery key={JSON.stringify([item.id,routeRevision,routeReapplyNotice,printingSave?.revision])}
+            id={item.id} importId={importId} revision={routeRevision} disabled={busy||changed}
+            expanded={!!printingSave||!!routeReapplyNotice} onRoute={()=>void reviewSavedRoute()}/>}
+          {!!printingSave?.feedback.changes.length && <CatalogPrintingReport key={printingSave.revision} feedback={printingSave.feedback}/>}
           {item && <details className="catalog-norm-panel" open={productionReferenceOpen}
             onToggle={event=>setProductionReferenceOpen(event.currentTarget.open)}>
             <summary><Copy size={18} aria-hidden="true"/>Подтянуть данные похожих<ChevronDown size={18} aria-hidden="true"/></summary>

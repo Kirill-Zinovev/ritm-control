@@ -1,3 +1,4 @@
+import { catalogDeliveryApi } from "./catalog-delivery";
 import { api, json } from "./api";
 import { returnsApi } from "./returns";
 import { searchReturnCatalog } from "./catalog-store";
@@ -222,6 +223,8 @@ export default {
           ["/api/catalog", "/api/catalog/entry", "/api/catalog/photo", "/api/catalog/media"].includes(url.pathname);
         if (!isLabels && !["owner", "manager"].includes(principal.role) && !collectorRead)
           return json({ error: "Управление справочником доступно владельцу и менеджеру." }, 403);
+        if (url.pathname === "/api/catalog/delivery")
+          return catalogDeliveryApi(request, store, env.RITM_LOCAL_PRINTING_CATALOG_SYNC);
         const files = catalogFiles(env.BUCKET);
         return isLabels
           ? labelsApi(request, store, files, principal.role, actor)

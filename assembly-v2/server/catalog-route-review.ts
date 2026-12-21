@@ -173,7 +173,7 @@ async function preview(
   return { status: "ready" as const, token, rows };
 }
 
-async function currentProduct(store: SqlStore, id: string, revision: number) {
+export async function currentProduct(store: SqlStore, id: string, revision: number) {
   const [{ activeCatalogId } = { activeCatalogId: null }] = await store.all<{ activeCatalogId: string | null }>(
     "select active_catalog_id from av2_meta where id=1");
   const product: (CatalogDetail & { editRevision?: number }) | null =

@@ -1443,3 +1443,21 @@ test('менеджер назначает пустой магазин без д�
   });
   assert.equal(found.get('SKU-A')?.entry.id, assignedId);
 });
+
+test("delivery checks use the saved card, reject stale revisions and report unavailable sections", async t=>{
+  const c=await context();
+  t.after(()=>c.db.sqlite.close());
+  const product=entry("WB","2");
+  const b=await bundle([product]);
+  await c.upload(b);
+  const {catalogDeliveryApi}=await import("../server/catalog-delivery");
+  const check=(revision:number)=>catalogDeliveryApi(new Request("https://assembly.test/api/catalog/delivery",{method:"POST",
+    body:JSON.stringify({id:product.id,importId:b.id,revision,retry:false})}),c.db.store);
+  assert.equal((await check(1)).status,409);
+  const response=await check(0);
+  assert.equal(response.status,200);
+  const data=await response.json();
+  assert.equal(data.checks.length,8);
+  assert.equal(data.checks.find((r:{section:string})=>r.section==="returns").reason,"");
+  assert.match(data.checks[0].reason,/Нет ответа/);
+});
