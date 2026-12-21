@@ -232,7 +232,7 @@ async function runSupplyCatalogRoutes(bindings, store, {
       if (page.nextCursor && page.nextCursor !== cursor) scope.meta(cursorKey, page.nextCursor);
       return { ok: true, applied, blocked, pending: page.hasMore };
     }
-    const stockReviews = replay ? [] : changes.filter(change => change.routeConfirmation && change.after.market === "OZON" &&
+    const stockReviews = replay ? [] : changes.filter(change => change.routeConfirmation && ["OZON", "WB"].includes(change.after.market) &&
       (!change.reapply || change.routeConfirmation.choices.some(choice => choice.kind === "stock")));
     for (const change of stockReviews) {
       scope.putOperation("local-catalog-stock-review", { id: change.reapply ? change.id : change.after.id, after: change.after, changeId: change.id,

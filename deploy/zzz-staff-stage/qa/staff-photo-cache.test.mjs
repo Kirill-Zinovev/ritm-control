@@ -461,3 +461,24 @@ test("the stock draft preview uses local photos without changing its fingerprint
   const saved = Response.json({ok:true,operation:{status:"verified"}});
   assert.equal(await media.decorate("main",post("/api/stocks"),saved),saved);
 });
+
+test("catalog save updates both print departments immediately within the exact WB store", async t => {
+  const { media, filenames } = await fixture(t);
+  const print = new DatabaseSync(filenames.printing);
+  const db = new DatabaseSync(filenames.assembly);
+  try {
+    const insert = db.prepare("INSERT INTO av2_resolved_catalog_entries VALUES(?,?,?,'current',?)");
+    for (const [market, store] of [["WB","1"],["WB","2"],["OZON","1"]])
+      insert.run(market,store,"SK01",JSON.stringify({name:market + store,aliases:[]}));
+    for (const department of ["roll","box"]) {
+      print.prepare("INSERT INTO printing_supplies VALUES(?,?,'WB',?,'supply')").run("test-"+department,"WB",department);
+      const request = new Request(origin + "/api/printing-workspace?supply=test-"+department,{headers:{cookie}});
+      const rows = [{article:"SK01",catalogStore:"1",name:"old",plan:10}, {article:"SK01",catalogStore:"2",name:"old"}];
+      const read = async () => (await (await media.decorate("printing",request,Response.json({rows}))).json()).rows;
+      assert.equal((await read())[0].name,department === "roll" ? "WB1" : "roll");
+      db.prepare("UPDATE av2_resolved_catalog_entries SET data=json_set(data,'$.name',?) WHERE market='WB' AND store='1' AND sku='SK01'").run(department);
+      media.invalidateCatalog();
+      assert.deepEqual(await read(), [{...rows[0],name:department},{...rows[1],name:"WB2"}]);
+    }
+  } finally { print.close(); db.close(); }
+});

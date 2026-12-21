@@ -63,6 +63,11 @@ export default function StockWorkspace(){
   const [recovery,setRecovery]=useState<RecoveryOperation|null>(null);
   const recoveryStarted=useRef(false);
   const [historyRevision,setHistoryRevision]=useState(0);
+  useEffect(() => {
+    const changed = () => setHistoryRevision(value => value + 1);
+    window.addEventListener("ritm:catalog-changed", changed);
+    return () => window.removeEventListener("ritm:catalog-changed", changed);
+  }, []);
   const [savedLayoutSource,setSavedLayoutSource]=useState<string | null>(null);
   const [checkedInput,setCheckedInput]=useState<StockInput|null>(null);
   const [priorityOverrides, setPriorityOverrides] = useState(() => new Map<string, boolean>());

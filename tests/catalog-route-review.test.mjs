@@ -26,18 +26,18 @@ const input = {
 };
 
 function fixture({ orders = [supply], lists = [stockList], printWork = false, missingAssembly = false, stockProgress = 0,
-  printingRoute = { machine: "2-GO", extension: "CBI" }, samples = [shipment] } = {}) {
+  stockArticle = stock.article, printingRoute = { machine: "2-GO", extension: "CBI" }, samples = [shipment] } = {}) {
   const calls = [];
   const options = {
     readSupplies: async () => ({ value: { supplies: orders }, localSupplies: samples }),
     readStocks: async (_store, department) => ({ lists: lists.filter(list => list.department === department) }),
     readFacts: async () => new Map([[JSON.stringify([stockId, stock.rawUid]), {
-      department: "roll", rowId: "print-stock-one", article: stock.article, plan: 105, printed: stockProgress, cut: 0, taken: 0,
+      department: "roll", rowId: "print-stock-one", article: stockArticle, plan: 105, printed: stockProgress, cut: 0, taken: 0,
     }]]),
     sendPrinting: async (_bindings, source) => {
       calls.push(source);
       return {
-        article: source.kind ? stock.article : sku, plan: source.kind ? 105 : orders[0].quantity,
+        article: source.kind ? stockArticle : sku, plan: source.kind ? 105 : orders[0].quantity,
         expectedRevision: 7, hasWork: printWork, ...printingRoute,
         ...(source.kind && { kind: "stock", rawUid: stock.rawUid, destination: stockList.destination, listName: stockList.name }),
       };
@@ -128,4 +128,13 @@ test("missing Xerox data permits an unchanged supply move only, with work checks
   assert.equal(rows[0].step, undefined);
   assert.equal(rows[1].blocked, "target_multiplicity_missing");
   assert.equal((await fixture({ printWork: true }).preview(request)).rows[0].blocked, "printing_started");
+});
+
+test("WB stock is reviewed only for its own marketplace and store", async () => {
+  const { preview } = fixture({orders:[], stockArticle:sku, lists:[{...stockList,orders:[{...stock,article:sku,catalogMarket:"WB"}]}]});
+  assert.equal((await preview()).rows.length,0);
+  assert.equal((await preview({...input,market:"WB",store:"2"})).rows.length,0);
+  const {rows} = await preview({...input,market:"WB"});
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].blocked,undefined);
 });

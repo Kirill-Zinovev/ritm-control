@@ -341,6 +341,41 @@ function AppShell() {
     [],
   );
   const dirty = create && JSON.stringify(draft) !== draftInitial.current;
+  const catalogVersion = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!cloudAuth.localProduction || mode !== "imported" || dirty || busy) return;
+    const controller = new AbortController();
+    let pending = false;
+    async function checkCatalog() {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const response = await fetch("/api/catalog-revision", { cache: "no-store", signal: controller.signal });
+        if (!response.ok) return;
+        const { revision } = await response.json();
+        if (controller.signal.aborted || typeof revision !== "string" || revision === catalogVersion.current) return;
+        const changed = catalogVersion.current !== undefined;
+        catalogVersion.current = revision;
+        if (changed) {
+          window.dispatchEvent(new Event("ritm:catalog-changed"));
+          if (page === "overview" || page === "assembly") void assemblyLive.reload(true);
+          if (page === "stock" && stockView !== "stock") void warehouse.reload(true);
+          if (page === "printing") setFbsFboRefresh(value => value + 1);
+          setOverviewRefresh(value => value + 1);
+          await live.reload(true);
+        }
+      } catch { /* Retry without discarding the current page. */ }
+      finally { pending = false; }
+    }
+    void checkCatalog();
+    const timer = window.setInterval(checkCatalog, 3000);
+    document.addEventListener("visibilitychange", checkCatalog);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", checkCatalog);
+    };
+  }, [cloudAuth.localProduction, mode, dirty, busy, live.reload, page, stockView, assemblyLive.reload, warehouse.reload]);
   useEffect(() => {
     if (!dirty) return;
     const guard = (e: BeforeUnloadEvent) => {

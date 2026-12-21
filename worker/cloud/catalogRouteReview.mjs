@@ -156,12 +156,11 @@ function supplyCandidates({ value, localSupplies }, context) {
 
 function stockCandidates(lists, context) {
   const { sku, market, store, after, to, reapply } = context;
-  if (market !== "OZON") return [];
   return lists.flatMap(list => list.orders.flatMap(order => {
     const from = list.department;
     const orderStore = text(order.shop);
     if (articleKey(order.article, market) !== articleKey(sku, market) || (orderStore && orderStore !== store) ||
-        (reapply && order.catalogMarket === "WB") ||
+        (order.catalogMarket || "OZON") !== market ||
         (!reapply && from === to && matchesRoute(order.machine, order.extension, after))) return [];
     const target = stockTarget(list, lists, to);
     const row = reviewRow("stock", { name: list.name, from, to, sourceSupplyId: list.id,
@@ -235,8 +234,8 @@ export async function previewCatalogRoute(bindings, store, input, {
     return { status: "ready", rows: [] };
   const [supplies, ...stockParts] = await Promise.all([
     readSupplies(bindings, store),
-    ...(context.market === "OZON" ? departments.map(department =>
-      readStocks(store, department, bindings.RITM_LOCAL_STOCK_SEED, { includeRouteFacts: true })) : []),
+    ...departments.map(department =>
+      readStocks(store, department, bindings.RITM_LOCAL_STOCK_SEED, { includeRouteFacts: true })),
   ]);
   const candidates = [
     ...supplyCandidates(supplies, context),

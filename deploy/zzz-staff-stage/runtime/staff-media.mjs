@@ -136,13 +136,16 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   const normalizeSku = sku => sku.trim().normalize("NFC").toUpperCase();
   const catalogKey = (market,store,sku) => JSON.stringify([market,store,normalizeSku(sku)]);
   function catalogPhoto(market, store, article) {
+    return catalogValue(indexed,market,store,article);
+  }
+  function catalogValue(index,market, store, article) {
     const sku = normalizeSku(article);
-    if (market !== "OZON") return indexed.get(catalogKey(market,store,sku));
+    if (market !== "OZON") return index.get(catalogKey(market,store,sku));
     const suffixed = sku.endsWith("(OZ)");
     const baseSku = sku.replace(/\s*\(OZ\)$/u, "");
     const taggedSku = baseSku + "(OZ)";
-    const exact = indexed.get(catalogKey(market,store,suffixed ? taggedSku : baseSku));
-    return exact === undefined ? indexed.get(catalogKey(market,store,suffixed ? baseSku : taggedSku)) : exact;
+    const exact = index.get(catalogKey(market,store,suffixed ? taggedSku : baseSku));
+    return exact === undefined ? index.get(catalogKey(market,store,suffixed ? baseSku : taggedSku)) : exact;
   }
   function indexLayoutPhoto({ sku, skus }, image) {
     if (!image) return;
@@ -151,6 +154,10 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       const prior = index.get(article);
       index.set(article, prior === false || prior && prior.sha !== image.sha ? false : image);
     }
+  }
+  function currentTitle(market,store,article) {
+    if (!["OZON","WB"].includes(market) || !/^(?:[12])?$/.test(store) || typeof article !== "string" || !article.trim()) return;
+    return catalogValue(primaryTitles,market,store,article) ?? catalogValue(aliasTitles,market,store,article);
   }
   function refresh() {
     if (Date.now() - updated < 5000) return;
@@ -435,6 +442,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
             indexed.has(catalogKey("OZON","",ozonSku));
           const market = row.catalogMarket || (hasOzonCard ? "OZON" : "WB");
           const item = catalogPhoto(market,store,sku);
+          const title = currentTitle(market,store,sku);
+          if (title && "productName" in row) row.productName = title;
           row.photoUrl = item && session ? signedPhotoUrl(app,session,item) : "";
         }
       }
@@ -447,12 +456,11 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       ? printDb.prepare("SELECT market,name,kind,department FROM printing_supplies WHERE id=?").get(identifier) : null;
     const initial = scopeFromName(supply?.name);
     if (supply?.market) initial.market = supply.market;
-    if (supply?.kind === "stock" && supply.department === "roll" && ["OZON","WB"].includes(supply.market)) {
+    if (supply && ["OZON","WB"].includes(supply.market)) {
       for (const row of printingRows) {
-        const store = String(row.catalogStore || initial.store);
+        const store = String(row.catalogStore || row.shop || row.store || initial.store);
         if (typeof row.article !== "string" || !row.article.trim() || !/^(?:[12])?$/.test(store)) continue;
-        const key = catalogKey(row.catalogMarket === "WB" ? "WB" : supply.market,store,row.article);
-        const title = primaryTitles.has(key) ? primaryTitles.get(key) : aliasTitles.get(key);
+        const title = currentTitle(supply.kind === "stock" && row.catalogMarket === "WB" ? "WB" : supply.market,store,row.article);
         if (title) row.name = title;
       }
     }
@@ -499,6 +507,11 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       const market = stockWb ? "WB" : String(row.market || base?.market || named.market || ctx.market || "").toUpperCase();
       const store = String(row.catalogStore || row.shop || row.store || base?.store || named.store || ctx.store || "");
       const sku = row.article || row.sku;
+      if (app === "main" || (app === "printing" && url.pathname === "/api/printing-cutter")) {
+        const title = currentTitle(market,store,sku);
+        if (title && typeof row.productName === "string") row.productName = title;
+        if (title && typeof row.name === "string" && row.article) row.name = title;
+      }
       for (const field of ["photoUrl","photo"]) {
         if (!(field in row) || (row[field] != null && typeof row[field] !== "string")) continue;
         const item = (typeof sku === "string" && ["WB","OZON"].includes(market) && /^(?:[12])?$/.test(store) && catalogPhoto(market,store,sku)) ||
@@ -517,6 +530,6 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     walk(value,initial);
     return Response.json(value,{status:response.status,headers});
   }
-  return { image, decorate, catalogTitleRevision, layoutPhoto, hasCatalogPhoto: article => Boolean(indexedCatalogPhoto(article)),
+  return { image, decorate, catalogTitleRevision, invalidateCatalog() { updated = -Infinity; revision = null; }, layoutPhoto, hasCatalogPhoto: article => Boolean(indexedCatalogPhoto(article)),
     cacheInfo, close() { printDb.close(); db.close(); } };
 }

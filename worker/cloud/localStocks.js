@@ -35,7 +35,7 @@ const stockLists = departments.flatMap(department => Object.entries(listsByDesti
 const articleKey = value => value.trim().normalize("NFC").toUpperCase().replace(/\(OZ\)$/u, "").trim();
 const routeCode = value => String(value ?? "").trim().normalize("NFC").toUpperCase();
 const routeMachine = value => routeCode(value).replace(/\s+/gu, " ");
-const reviewKey = (article, shop) => JSON.stringify([article, shop]);
+const reviewKey = (article, shop, market = "OZON") => JSON.stringify([market, article, shop]);
 const reviewedStockKey = (supplyId, rowId) => JSON.stringify([supplyId, rowId]);
 const fingerprint = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const isQty = value => Number.isSafeInteger(value) && value > 0;
@@ -390,10 +390,10 @@ function catalogStockReviews(operations) {
   const reviews = new Map(), exactReviews = new Map(), articles = new Set();
   for (const { kind, value } of operations.values()) {
     const after = value.after;
-    if (kind !== routeReviewKind || after?.market !== "OZON" || !validArticle(after.article) ||
+    if (kind !== routeReviewKind || !["OZON", "WB"].includes(after?.market) || !validArticle(after.article) ||
         !["1", "2"].includes(after.store) || !Array.isArray(value.choices)) continue;
     const article = articleKey(after.article);
-    const key = reviewKey(article, after.store);
+    const key = reviewKey(article, after.store, after.market);
     if (value.reapply) {
       const selected = exactReviews.get(key) ?? new Map();
       for (const choice of value.choices) selected.set(reviewedStockKey(choice.sourceSupplyId, choice.sourceRowId), value);
@@ -545,8 +545,8 @@ export async function runLocalStockRoutes(bindings, store, {
       const article = articleKey(order.article), shop = String(order.shop ?? "").trim();
       const entries = catalogCard ? [catalogCard] : ((order.catalogMarket === "WB" ? catalogs.wb.get(article)
         : catalogs.ozon.get(article) ?? (order.catalogMissing === true ? catalogs.wb.get(article) : null)) ?? []);
-      const key = reviewKey(article, shop);
-      const pendingReview = !position || catalogCard || order.catalogMarket === "WB" ? null :
+      const key = reviewKey(article, shop, order.catalogMarket);
+      const pendingReview = !position || catalogCard ? null :
         exactReviews.get(key)?.get(reviewedStockKey(list.id, position.rowId)) ?? reviews.get(key);
       const choice = pendingReview?.choices.find(item => item.sourceSupplyId === list.id && item.sourceRowId === position.rowId);
       const review = pendingReview && reviewedStockRoute(pendingReview, choice, candidate) ? pendingReview : null;
@@ -629,7 +629,7 @@ export async function runLocalStockRoutes(bindings, store, {
       }
       const createdAt = target.createdAt ?? list.createdAt ?? fact.createdAt;
       const next = geometry ? { ...order, ...geometry } : catalogBackfill ||
-        newOrder(target, { ...change, article: order.article, urgent: order.urgent }, row, order.rawUid);
+        newOrder(target, { ...change, ...(order.catalogMarket === "WB" && { catalogMarket: "WB" }), article: order.article, urgent: order.urgent }, row, order.rawUid);
       const intent = { kind: "stock", shipmentName: list.name, market: "OZON", destination: list.destination,
         ...(review && { reviewedPlan: quantity }),
         ...(geometry && { geometryOnly: true }),

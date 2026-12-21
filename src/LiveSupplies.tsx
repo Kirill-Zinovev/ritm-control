@@ -88,7 +88,8 @@ function PendingMoveRecovery({onDone}:{onDone:(moves:DepartmentMoveRequest[])=>P
     load();
     window.addEventListener('focus',load);
     window.addEventListener('ritm:move-changed',load);
-    return ()=>{controller.abort();window.removeEventListener('focus',load);window.removeEventListener('ritm:move-changed',load);};
+    window.addEventListener('ritm:catalog-changed',load);
+    return ()=>{controller.abort();window.removeEventListener('focus',load);window.removeEventListener('ritm:move-changed',load);window.removeEventListener('ritm:catalog-changed',load);};
   },[refresh]);
   async function recover(move:RecoverableMove,action:'resume'|'cancel'){
     setBusy(move.id);setMessage('');
@@ -1445,8 +1446,10 @@ export function LiveSuppliesWorkspace({
 
   useEffect(() => {
     void reloadWriter();
-    const timer = window.setInterval(() => { if(document.visibilityState === "visible") void reloadWriter(); }, 10000);
-    return () => window.clearInterval(timer);
+    const update = () => { if(document.visibilityState === "visible") void reloadWriter(); };
+    const timer = window.setInterval(update, 10000);
+    window.addEventListener("ritm:catalog-changed", update);
+    return () => { window.clearInterval(timer); window.removeEventListener("ritm:catalog-changed", update); };
   }, [reloadWriter]);
 
   useEffect(() => {

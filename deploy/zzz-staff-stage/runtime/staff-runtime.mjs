@@ -558,7 +558,7 @@ async function printingSession(fetchWorker, url, cookie) {
 }
 
 export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie, {
-  fetchWorker, layoutService, media, reconcilePrintingLayoutFormats,
+  fetchWorker, layoutService, media, reconcilePrintingLayoutFormats, catalogRevision,
 }) {
   const url = new URL(req.url);
   const view = url.searchParams.get("view");
@@ -587,6 +587,18 @@ export async function forwardPrintingLayouts(req, headers, layoutPrintingCookie,
   if (!["GET", "POST"].includes(req.method)) return Response.json({ ok: false }, { status: 405 });
   const target = new URL("https://zzz:8671/api/layout-workflow");
   target.search = url.search;
+  if (view === "catalog-revision") {
+    if (req.method !== "GET") return new Response(null, {status:405});
+    const access = layoutPrintingCookie && await printingSession(fetchWorker, url, layoutPrintingCookie);
+    const designer = !access && designCookie && (await (await layoutService("GET", "?action=employee-session",
+      undefined, designCookie)).json().catch(() => null))?.role === "designer";
+    if (!access?.department && !designer) {
+      const session = await fetchWorker("main", new Request(new URL("/api/runtime",target), {headers}));
+      const state = session.ok && await session.json();
+      if (!state?.authorized || state.mustChangePin) return new Response(null, {status:401});
+    }
+    return Response.json({catalogRevision: String(catalogRevision)}, {headers:{"cache-control":"no-store"}});
+  }
   if (view === "photo") {
     if (req.method !== "GET") return new Response(null, { status: 405 });
     const printingRequest = layoutPrintingCookie
@@ -1079,6 +1091,17 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     if (from === "printing" && url.origin === assemblyOrigin &&
       ((req.method === "GET" && catalogReads.has(url.pathname)) || route === "POST /api/access/collector"))
       return asLocal(await fetchWorker("assembly", req));
+    // Assembly already emits this signed signal after committing a card. Keep it
+    // inside ZZZ, where the normal Sheets handler is deliberately disabled.
+    if (from === "assembly" && url.origin === mainOrigin && route === "POST /api/assembly-v2/stock-catalog-sync") {
+      const at = req.headers.get("x-assembly-v2-at"), nonce = req.headers.get("x-assembly-v2-nonce");
+      const signature = hmac(keys.assembly, JSON.stringify([1, "POST", url.pathname, at, nonce, sha("{}")]));
+      if (!at || !nonce || !(Math.abs(Date.now() - Number(at)) < 300000) ||
+          req.headers.get("x-assembly-v2-signature") !== signature || await req.text() !== "{}")
+        return new LocalResponse(null, {status:403});
+      notifyCatalogSave();
+      return new LocalResponse('{"ok":true}', {headers:{"content-type":"application/json"}});
+    }
     if (from === "assembly" && url.origin === mainOrigin && route === "POST /api/assembly-v2/events")
       return asLocal(await fetchWorker("main", req));
     if (from === "assembly" && url.href === mainOrigin + assemblyFeed && req.method === "GET")
@@ -1345,14 +1368,47 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     }));
   }
 
+  // A save can arrive while a scheduled sweep still holds an older snapshot.
+  // Keep the notification until the next sweep can actually start.
+  let catalogDirty = false, catalogTimer;
+  function notifyCatalogSave() {
+    if (closed) return;
+    media.invalidateCatalog();
+    catalogRevision = Math.max(Date.now(), catalogRevision + 1);
+    catalogDirty = true;
+    // Allow the immediate geometry check to finish first. Coalesce both the
+    // post-commit signal and the browser command receipt into one sweep.
+    clearTimeout(catalogTimer);
+    catalogTimer = setTimeout(scheduleCatalogRouting, 500);
+    catalogTimer.unref();
+  }
   function scheduleCatalogRouting() {
     if (closed || catalogRouteRunning || !printingRoute) return;
     const work = catalogFeedGate.schedule(async () => {
+      const afterSave = catalogDirty;
+      catalogDirty = false;
       try {
         const response = await requestCatalogRouting();
-        await response.arrayBuffer();
-        if (response.status === 409) return;
+        if (response.status === 409) {
+          await response.body?.cancel();
+          if (afterSave && !closed) {
+            clearTimeout(catalogTimer);
+            catalogTimer = setTimeout(notifyCatalogSave, 1500);
+            catalogTimer.unref();
+          }
+          return;
+        }
         if (!response.ok) throw new Error("HTTP " + response.status);
+        const result = await response.json();
+        if (afterSave || result.applied || result.stockApplied || result.supplySizeApplied) {
+          catalogRevision = Math.max(Date.now(), catalogRevision + 1);
+          // Deliver the final projection after the feed gate has released readers.
+          if (afterSave || result.applied || result.stockApplied) {
+            void Promise.resolve(running).catch(() => undefined).then(() => {
+              if (!closed) return assemblyService("/api/ritm/sync", JSON.stringify({ force: true }));
+            }).catch(() => undefined);
+          }
+        }
         catalogRouteFailure = undefined;
       } catch (error) {
         const failure = /^HTTP \d{3}$/.test(error?.message) ? error.message : "нет ответа";
@@ -1364,7 +1420,10 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     }, scheduleCatalogRouting);
     if (!work) return;
     catalogRouteRunning = work;
-    void work.finally(() => { if (catalogRouteRunning === work) catalogRouteRunning = undefined; });
+    void work.finally(() => {
+      if (catalogRouteRunning === work) catalogRouteRunning = undefined;
+      if (catalogDirty) scheduleCatalogRouting();
+    });
   }
 
   async function replayCatalogRoute(replay) {
@@ -1437,6 +1496,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     if (closing) return closing;
     closed = true;
     clearInterval(timer);
+    clearTimeout(catalogTimer);
     closing = (async () => {
       await Promise.allSettled([running, arkadyRunning, catalogRouteRunning]);
       await Promise.allSettled([...apps.values()].map(worker => worker.dispose()));
@@ -1572,7 +1632,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
           return Response.json({ ok: true, result });
         }
         const result = await printingDatabase.run(() => printingRoute.applyPrintingRoute({ dbFile, intent: value.intent }));
-        if ((value.intent?.geometryOnly === true || value.intent?.catalogBackfill === true) && result.status === "applied")
+        if (result.status === "applied")
           catalogRevision = Math.max(Date.now(), catalogRevision + 1);
         return Response.json({ ok: true, result });
       } catch {
@@ -1666,12 +1726,12 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         const current = await printingSession(fetchWorker, url, safe.get("cookie"));
         if (!["box", "roll", "cutter"].includes(department) || current?.department !== department)
           return new Response(null, { status: 401 });
-        const titleRevision = department === "roll" ? media.catalogTitleRevision() : 0;
+        const titleRevision = media.catalogTitleRevision();
         return Response.json({ catalogRevision: `${catalogRevision}:${titleRevision}` });
       }
       if (app === "printing" && url.pathname === "/api/printing-layouts") {
         return layoutWorkflowSeed ? forwardPrintingLayouts(req, safe, layoutPrintingCookie, {
-          fetchWorker, layoutService, media, reconcilePrintingLayoutFormats,
+          fetchWorker, layoutService, media, reconcilePrintingLayoutFormats, catalogRevision,
         }) : Response.json({ message: "Реестр макетов пока недоступен." }, { status: 503 });
       }
       if (app === "printing" && url.pathname === "/api/printing-write" && req.method === "POST") {
@@ -1683,7 +1743,20 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         const localImage = await media.image(app,browser);
         if (localImage) return localImage;
       }
+      if ((app === "main" || app === "assembly") && req.method === "GET" && url.pathname === "/api/catalog-revision") {
+        const session = await fetchWorker(app, new Request(new URL(app === "main" ? "/api/runtime" : "/api/access", url), { headers: safe }));
+        const state = session.ok && await session.json();
+        if (!state || (app === "main" ? !state.authorized || state.mustChangePin || !["owner","manager"].includes(state.role)
+          : !["owner","manager","collector","returns"].includes(state.role)))
+          return new Response(null, {status:401});
+        return Response.json({ revision: String(catalogRevision) }, {headers:{"cache-control":"no-store"}});
+      }
+      const command = app === "assembly" && req.method === "POST" && url.pathname === "/api/command"
+        ? await req.clone().json().catch(() => null) : null;
       const response = await fetchWorker(app,req,safe);
+      if (app === "assembly" && req.method === "POST" && response.ok &&
+          (["catalog.save", "catalog.activate", "catalog.importWbPhotos", "catalog.attachLabels", "photo.assign"].includes(command?.action) ||
+           ["/api/catalog/route-reapply", "/api/catalog/import/activate"].includes(url.pathname))) notifyCatalogSave();
       if (app === "main" && req.method === "POST" && url.pathname === "/api/roll-supplies" &&
           response.ok && response.headers.get("x-ritm-supply-started") === "1") {
         // A poll already in progress may have read the former snapshot before the launch committed.
