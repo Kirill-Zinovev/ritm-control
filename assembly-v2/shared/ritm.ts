@@ -8,6 +8,7 @@ export interface RitmSchedule {
   cut: boolean;
 }
 export interface RitmPosition {
+  urgent?:boolean;
   photoUrl?: string;
   unitsPerBox?: number | null;
   positionId: string;
@@ -22,6 +23,8 @@ export interface RitmPosition {
   storeStatus: string;
 }
 export interface RitmSupply {
+  titleRevision?:number;
+  identityRevision?:number;
   shipmentId: string;
   title: string;
   market: Market;

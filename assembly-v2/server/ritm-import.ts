@@ -15,6 +15,7 @@ type Previous = Position & {
   isStoreDuplicate: number;
 };
 type PreviousGroup = {
+  market:string;
   externalId: string;
   store: string;
   destination: string;
@@ -55,10 +56,19 @@ export async function prepareRitmImport(
     [source.shipmentId],
   );
   const previousGroups = await store.all<PreviousGroup>(
-    `select external_id,store,destination,source_version,source_active from av2_supplies
+    `select external_id,store,market,destination,source_version,source_active from av2_supplies
       where origin_shipment_id=? order by source_active desc,external_id`,
     [source.shipmentId],
   );
+  const newShop=source.positions[0]?.store;
+  const rebind=Number.isSafeInteger(source.identityRevision)&&Number(source.identityRevision)>0&&previousGroups.length===1&&
+    (previousGroups[0].market!==source.market||previousGroups[0].store!==newShop);
+  if(rebind){
+    check(/^[12]$/.test(newShop)&&source.positions.every(p=>p.storeStatus==="matched"&&p.store===newShop)&&
+      previous.every(old=>source.positions.some(p=>p.positionId===old.externalId&&p.sku===old.sku)),"Для смены магазина нужна полная сверка состава.");
+    for(const old of previous)old.store=newShop;
+    previousGroups[0].store=newShop;
+  }
   const incomingIds = new Set(source.positions.map(p => p.positionId));
   const ambiguousIds = new Set<string>();
   const byPosition = new Map<string, Previous>();
@@ -115,10 +125,12 @@ export async function prepareRitmImport(
       group = {
         externalId,
         originShipmentId: source.shipmentId,
+        ...(rebind&&{rebindRevision:source.identityRevision}),
         title: source.title,
         market: source.market,
         store: shop,
-        destination: old?.destination || destination,
+        destination: source.titleRevision && old?.destination.replace(/🔥/gu,"").trim()!==source.title.replace(/🔥/gu,"").trim() ? source.title : old?.destination || destination,
+        ...(source.titleRevision && {titleRevision:source.titleRevision}),
         sourceVersion: 1,
         sourceActive: true,
         positions: [],
@@ -190,15 +202,17 @@ export async function prepareRitmImport(
     }
     const inStore = choices.filter((e) => e.store === shop);
     const entry = inStore.length === 1 ? inStore[0] : null;
+    if(rebind)check(entry&&entry.store===shop,"Для смены магазина требуется точная карточка "+p.sku);
     const group = groupFor(shop, old);
     group.positions.push({
       externalId: p.positionId,
+      ...(p.urgent===true&&{urgent:true}),
       sku: p.sku,
       name: (cleanCatalogText(p.name || "") || entry?.name || p.sku).slice(
         0,
         300,
       ),
-      barcode: old?.barcode ?? entry?.barcode ?? "",
+      barcode: (rebind?undefined:old?.barcode) ?? entry?.barcode ?? "",
       department:
         old?.department ||
         (p.sourceId === "roll-printing"
@@ -208,7 +222,7 @@ export async function prepareRitmImport(
             : "Дополнительные товары"),
       plan: p.quantity,
       unitsPerBox:
-        old?.unitsPerBox ??
+        (rebind?undefined:old?.unitsPerBox) ??
         (shop === "Не подтверждён" ? null : (entry?.unitsPerBox ?? (explicit && Number.isSafeInteger(p.unitsPerBox) && p.unitsPerBox! > 0 ? p.unitsPerBox! : null))),
       ready: !source.locked && !scopeConflict,
       cutOperation:

@@ -32,6 +32,7 @@ export interface TeamRow {
   packing: number;
 }
 export interface Position {
+  urgent?:boolean;
   photoUrl?: string | null;
   photoCatalogImportId?: string;
   workNorms?:import('./work-norm').WorkNorms;
@@ -151,12 +152,15 @@ export interface Snapshot {
   exports: Omit<ExportSnapshot, "payload">[];
 }
 export interface SupplyImport extends Scope {
+  titleRevision?:number;
+  rebindRevision?:number;
   originShipmentId?: string;
   sourceActive?: boolean;
   externalId: string;
   title: string;
   sourceVersion: number;
   positions: {
+    urgent?:boolean;
     sourceActive?: boolean;
     externalId: string;
     sku: string;

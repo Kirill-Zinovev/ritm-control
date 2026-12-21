@@ -1461,3 +1461,16 @@ test("delivery checks use the saved card, reject stale revisions and report unav
   assert.equal(data.checks.find((r:{section:string})=>r.section==="returns").reason,"");
   assert.match(data.checks[0].reason,/Нет ответа/);
 });
+
+test('amendment preserves position ID and changes catalog binding on signed store correction',async t=>{
+ const c=await context();t.after(()=>c.db.sqlite.close());
+ const card={...entry("WB","2"),barcode:"1234567890987"};
+ await c.upload(await bundle([entry(),card]));
+ const shipmentId="RITM-SUPPLY-00000000-0000-4000-8000-000000000001";
+ for(const n of [1,2,3]){
+ const source={shipmentId,market:n===1?"OZON":"WB",title:n===1?"OZON Москва":"WB Москва",locked:false,...(n>1&&{identityRevision:2,titleRevision:2}),positions:[{positionId:shipmentId+"|uid:test|SKU-A",sourceId:"roll-printing",sku:"SKU-A",sheetId:10,row:5,rawUid:"test",store:n===1?"1":"2",storeStatus:"matched",quantity:n*10,urgent:n>1}]};
+ await c.db.command("ritm.import",{source,sourceRevision:n,fingerprint:await digest(JSON.stringify(source))},"ritm:amendment-test-"+n,"ritm-source");
+ }
+ const rows=c.db.sqlite.prepare("select p.barcode,p.plan,p.catalog_entry_id,s.market,s.store from av2_positions p join av2_supplies s on p.supply_id=s.id").all();
+ assert.deepEqual(rows.map(r=>({...r})),[{barcode:card.barcode,plan:30,catalog_entry_id:card.id,market:"WB",store:"2"}]);
+});

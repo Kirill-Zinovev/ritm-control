@@ -59,7 +59,7 @@ export function AssemblyProduct({
           />
           <div className="product-copy">
             <div className="sku-line">
-              <span className="sku">{p.sku}</span>
+              <span className="sku">{p.sku}{p.urgent?" 🔥":""}</span>
               <span className="store-badge">{supply.store}</span>
             </div>
             <div className="product-name">{p.name}</div>

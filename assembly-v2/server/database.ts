@@ -514,6 +514,19 @@ export function createDatabase(
         ])
       )[0];
       const supplyId = existing?.id ?? id();
+      const rename=!!existing&&actor==="ritm-source"&&!!existing.originShipmentId&&
+        Number.isSafeInteger(data.titleRevision)&&Number(data.titleRevision)>0&&existing.destination!==data.destination&&data.destination===data.title;
+      if(rename){
+        const assigned=await all("select 1 from av2_all_allocations where position_id in(select id from av2_positions where supply_id=?) and removed_at is null limit 1",[supplyId]);
+        assert(!assigned.length,"Проверьте назначение заполненных коробов.");
+      }
+      const rebind=!!existing&&actor==="ritm-source"&&!!existing.originShipmentId&&
+        Number.isSafeInteger(data.rebindRevision)&&Number(data.rebindRevision)>0&&
+        (rename||existing.destination===data.destination)&&(data.market!==existing.market||data.store!==existing.store);
+      if(rebind){
+        const busy=await all("select 1 from av2_work where supply_id=? union all select 1 from av2_all_allocations where position_id in(select id from av2_positions where supply_id=?) union all select 1 from av2_warehouse_receipts where position_id in(select id from av2_positions where supply_id=?) limit 1",[supplyId,supplyId,supplyId]);
+        assert(!busy.length,"Смена магазина заблокирована выполненной работой.");
+      }
       const canonical = stable(data);
       if (existing) {
         const confirmUnknownStore = actor === 'ritm-source' && existing.originShipmentId && existing.store === 'Не подтверждён' && /^[1-9]\d*$/.test(data.store) && sameScope({...existing,store:data.store},data);
@@ -527,7 +540,7 @@ export function createDatabase(
           "Получена устаревшая версия поставки.",
         );
         assert(
-          sameScope(existing, data) || confirmUnknownStore,
+          sameScope(existing, data) || confirmUnknownStore || rebind || (rename&&sameScope({...existing,destination:data.destination},data)),
           "Назначение существующей поставки менять нельзя. Создайте отдельную поставку.",
         );
         assert(
@@ -543,7 +556,9 @@ export function createDatabase(
           return { statements: [], result: { supplyId } };
         }
         add(
-          "update av2_supplies set store=?,title=?,source_version=?,source_payload=?,source_active=? where id=?",
+          "update av2_supplies set destination=?,market=?,store=?,title=?,source_version=?,source_payload=?,source_active=? where id=?",
+          data.destination,
+          data.market,
           data.store,
           data.title,
           data.sourceVersion,
@@ -608,25 +623,26 @@ export function createDatabase(
         if (old)
           assert(
             old.sku === p.sku &&
-              old.barcode === p.barcode &&
+              (rebind || old.barcode === p.barcode) &&
               old.department === p.department &&
               old.cutOperation === p.cutOperation,
             "У существующей позиции изменился артикул или происхождение. Нужен новый исходный ID.",
           );
+        if(rebind)assert(catalog.get(catalogKey(p.sku))?.entry.store===data.store,"Не подтверждена привязка товара.");
         imported.push({
           ...p,
-          unitsPerBox: old
+          unitsPerBox: old && !rebind
             ? actor === 'ritm-source' && old.unitsPerBox === null && p.unitsPerBox !== null ? p.unitsPerBox : old.catalogImportId
               ? old.unitsPerBox
               : p.unitsPerBox
             : (catalog.get(catalogKey(p.sku))?.entry.unitsPerBox ??
               (catalog.has(catalogKey(p.sku)) ? null : p.unitsPerBox)),
           catalogImportId:
-            old?.catalogImportId ??
+            (rebind?undefined:old?.catalogImportId) ??
             catalog.get(catalogKey(p.sku))?.importId ??
             null,
           catalogEntryId:
-            old?.catalogEntryId ??
+            (rebind?undefined:old?.catalogEntryId) ??
             catalog.get(catalogKey(p.sku))?.entry.id ??
             null,
           id: old?.id ?? id(),
@@ -638,7 +654,7 @@ export function createDatabase(
       add(
         `insert into av2_positions(id,supply_id,external_id,sku,name,barcode,department,plan,units_per_box,ready,cut_operation,catalog_import_id,catalog_entry_id,source_active)
         select json_extract(value,'$.id'),json_extract(value,'$.supplyId'),json_extract(value,'$.externalId'),json_extract(value,'$.sku'),json_extract(value,'$.name'),json_extract(value,'$.barcode'),json_extract(value,'$.department'),json_extract(value,'$.plan'),json_extract(value,'$.unitsPerBox'),json_extract(value,'$.ready'),json_extract(value,'$.cutOperation'),json_extract(value,'$.catalogImportId'),json_extract(value,'$.catalogEntryId'),json_extract(value,'$.sourceActive') from json_each(?) where 1
-        on conflict(id) do update set name=excluded.name,plan=excluded.plan,units_per_box=excluded.units_per_box,
+        on conflict(id) do update set ${rebind?"barcode=excluded.barcode,catalog_import_id=excluded.catalog_import_id,catalog_entry_id=excluded.catalog_entry_id,":""} name=excluded.name,plan=excluded.plan,units_per_box=excluded.units_per_box,
           ready=case when ${catalogRouteUnavailable("av2_positions.id")} then 0 else excluded.ready end,
           source_active=case when ${retiredCatalogRoute("av2_positions.id")} or
             (av2_positions.source_active=0 and exists(${activeCatalogRouteHold("av2_positions.id")}))

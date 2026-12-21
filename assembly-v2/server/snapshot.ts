@@ -177,10 +177,11 @@ export async function readWorkspaceSnapshot(
       ,coalesce(json_extract(pc.value,'$.photoUrl'),(select o.url from av2_photo_overrides o where o.sku=upper(p.sku)),(select sp.url from av2_source_photos sp where sp.position_id=p.external_id and sp.sku=p.sku)) photo_url
       ,case when ${positionNeedsStoreReviewSql} then 1 else 0 end store_needs_review,
       s.store position_store,s.market position_market,
+      exists(select 1 from json_each(case when json_valid(s.source_payload) then s.source_payload else '{}' end,'$.positions') j where json_extract(j.value,'$.externalId')=p.external_id and json_extract(j.value,'$.urgent')=1) urgent,
       ${positionWorkCatalogSql(false, true)} work_catalog
       from av2_positions p join av2_supplies s on s.id=p.supply_id left join av2_position_totals t on t.position_id=p.id
       ${positionCatalogJoin("p", "pc", true)} where p.supply_id ${positionSelection} and not ${positionRetiredFromPlanSql}
-      order by p.sku,p.id ${directions ? "" : "limit 500"}`,
+      order by urgent desc,p.sku,p.id ${directions ? "" : "limit 500"}`,
       positionArg,
     ),
     query(
