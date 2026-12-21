@@ -47,7 +47,10 @@ export function missingPrintingSupplies({ dbFile, supplies, department }) {
       if (existing && existing.department !== department) {
         throw new Error(`Участок поставки ${supply.id} расходится с локальной базой Печати.`);
       }
-      return !existing;
+      if(!existing)return true;
+      if(!Number.isSafeInteger(supply.shipmentEdit))return false;
+      const current=db.prepare("select min(json_extract(payload,'$.shipmentEdit')) v, count(*) n, count(json_extract(payload,'$.shipmentEdit')) k from printing_positions where supply_id=? and stock_archived=0").get(supply.id);
+      return current.k!==current.n||current.v!==supply.shipmentEdit;
     });
   } finally {
     db.close();
@@ -159,6 +162,7 @@ export function normalizedRow(source, supply, department) {
     extension: boundedText(source.extension, 100),
     ...(source.catalogMissing === true && { catalogMissing: true }),
     ...(supply.kind === 'stock' && source.urgent !== undefined && { urgent: source.urgent }),
+    ...(Number.isSafeInteger(supply.shipmentEdit)&&{shipmentEdit:supply.shipmentEdit,urgent:source.urgent===true}),
     ...(supply.kind === 'stock' && source.catalogMarket === 'WB' && { catalogMarket: 'WB' }),
     size: boundedText(source.size, 160),
     layout: layouts.has(source.layout) ? source.layout : 'unknown',
@@ -205,6 +209,11 @@ export function insertPrintingSupply({ dbFile, supply, rows, department }) {
       const existing = db.prepare('SELECT department FROM printing_supplies WHERE id = ?').get(supply.id);
       if (existing) {
         if (existing.department !== department) throw new Error(`Участок поставки ${supply.id} расходится с локальной базой Печати.`);
+        if(Number.isSafeInteger(supply.shipmentEdit)&&supply.shipmentEdit>0){
+          const changed=applyShipmentEdit(db,supply,rows,department);
+          db.exec('COMMIT');
+          return {inserted:false,positions:changed,withoutArea:[]};
+        }
         db.exec('COMMIT');
         return { inserted: false, positions: 0, withoutArea: [] };
       }
@@ -231,4 +240,41 @@ export function insertPrintingSupply({ dbFile, supply, rows, department }) {
   } finally {
     db.close();
   }
+}
+
+// Only the signed office feed carries an explicit version for an amended shipment.
+function applyShipmentEdit(db,supply,rows,department){
+  const current=db.prepare("select * from printing_supplies where id=? and kind='supply' and retired=0").get(supply.id);
+  if(!current||!['WB','OZON'].includes(supply.market)||!boundedText(supply.name,300))throw Error('Не подтверждена поставка.');
+  const saved=db.prepare('select * from printing_positions where supply_id=?').all(supply.id);
+  const byId=new Map(saved.map(r=>[r.row_id,r]));
+  const incoming=new Set(rows.map(r=>r.id));
+  if(incoming.size!==rows.length||saved.some(r=>!r.stock_archived&&!incoming.has(r.row_id)))throw Error('Изменился состав поставки.');
+  let sort=saved.reduce((n,r)=>Math.max(n,r.sort_order),0),changed=0;
+  for(const item of rows){
+    const row=normalizedRow(item,supply,department), prior=byId.get(row.id);
+    if(!prior){
+      if(!Number.isSafeInteger(item.addedAt)||item.addedAt>supply.shipmentEdit||item.addedAt<1||row.printed||row.cut||row.taken||row.rolls?.length)
+        throw Error('Не подтверждена новая позиция.');
+      db.prepare('insert into printing_positions(supply_id,row_id,sort_order,payload,plan,printed,cut,cut_available) values(?,?,?,?,?,?,?,?)')
+        .run(supply.id,row.id,++sort,JSON.stringify(row),row.plan,row.printed,row.cut,availableToCut(row,department));
+      changed++;continue;
+    }
+    const before=JSON.parse(prior.payload);
+    if(prior.stock_archived||before.article!==row.article||(before.rawUid||"")!==row.rawUid||before.plan!==prior.plan||before.shipmentEdit>supply.shipmentEdit)
+      throw Error('Не совпадает версия строки Печати.');
+    if(before.shipmentEdit===supply.shipmentEdit)continue;
+    if(row.plan<prior.plan&&(before.taken||before.rolls?.length||Math.max(prior.printed,prior.cut,before.printed,before.cut)>row.plan))
+      throw Error('В Печати уже есть работа.');
+    const next={...before,plan:row.plan,urgent:row.urgent,shipmentEdit:supply.shipmentEdit};
+    if(supply.identityRevision&&(!before.shipmentEdit||before.shipmentEdit<supply.identityRevision)){
+      if(!row.catalogStore||before.machine!==row.machine||before.extension!==row.extension)throw Error('Маршрут поставки изменился.');
+      Object.assign(next,{catalogStore:row.catalogStore,name:row.name,photo:row.photo});
+    }
+    if(department==='box'&&prior.plan!==row.plan)next.fingerprint=createHash('sha256').update(JSON.stringify([before.fingerprint,row.plan,supply.shipmentEdit])).digest('hex');
+    db.prepare('update printing_positions set payload=?,plan=?,revision=revision+1 where supply_id=? and row_id=?').run(JSON.stringify(next),next.plan,supply.id,row.id);
+    changed++;
+  }
+  db.prepare("update printing_supplies set name=?,market=?,status=case when exists(select 1 from printing_positions p where p.supply_id=printing_supplies.id and p.stock_archived=0 and (p.printed<p.plan or p.cut<p.plan)) then 'open' else status end where id=?").run(supply.name,supply.market,supply.id);
+  return changed;
 }

@@ -267,7 +267,7 @@ export function OtherShipmentMatches({result, busy, onOpen, isRoll, stock, sortB
       <p className="error" role="alert">{result.error}</p> : !result.total ?
       <p className="quiet" role="status">Совпадений нет.</p> : <>
         <ul className="article-matches">
-          {(stock ? prioritizeUrgentStockRows(ordered) : ordered).map(hit => {
+          {prioritizeUrgentStockRows(ordered).map(hit => {
             const boxScope = stock && !isRoll && boxStockScope({kind:hit.kind,id:hit.supplyId});
             const needsIntake = !isRoll && boxPrintUsesIntake(hit,boxScope) && !hit.stockArchived && hit.taken === 0 && hit.printed === 0;
             const remaining = isRoll ? workRemaining('print',hit.plan,hit.printed) : boxWorkRemaining(hit,[],'print',boxScope);

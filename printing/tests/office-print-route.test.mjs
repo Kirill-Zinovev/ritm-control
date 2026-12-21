@@ -623,3 +623,19 @@ test('reviewed roll to X transfer can wait without changing the piece count', t 
   assert.equal(box.layoutCheckPending,true);
   assert.equal(box.multiplicity,null);
 });
+
+import {insertPrintingSupply,missingPrintingSupplies} from '../scripts/office-print-inbox.mjs';
+test('amendment appends once, preserves work and rejects stale versions',t=>{
+ const dbFile=fixture(t),department='roll';
+ open(dbFile,db=>db.exec("update printing_positions set printed=7,payload=json_set(payload,'$.rawUid','roll-source','$.printed',7)"));
+ const supply={department,id:from,status:'open',market:'OZON',name:shipment,count:2,shipmentEdit:20};
+ const rows=[{...source,id:source.rowId,rawUid:'roll-source',plan:17,urgent:true},{...source,id:'501::new:6',rawUid:'new',article:'EXTRA',addedAt:20,printed:0,cut:0}];
+ const apply=()=>insertPrintingSupply({dbFile,department,supply,rows});
+ assert.equal(apply().positions,2);
+ assert.equal(apply().positions,0);
+ assert.equal(missingPrintingSupplies({dbFile,supplies:[supply],department}).length,0);
+ supply.shipmentEdit=19;assert.throws(apply);
+ supply.shipmentEdit=21;rows[0].plan=3;assert.throws(apply);
+ const result=open(dbFile,db=>db.prepare("select plan,printed,payload from printing_positions where row_id=?").get(source.rowId));
+ assert.deepEqual([result.plan,result.printed,JSON.parse(result.payload).urgent],[17,7,true]);
+});

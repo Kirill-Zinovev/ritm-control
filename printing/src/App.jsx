@@ -434,7 +434,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const queueRows = useMemo(() => {
     const ordered = rollStages ? matchingRows.filter(row => rollStages.get(row.id) === rollStage)
       : sortBoxArticles ? sortJobRowsByArticle(matchingRows) : matchingRows;
-    return stock ? prioritizeUrgentStockRows(ordered) : ordered;
+    return prioritizeUrgentStockRows(ordered);
   },[rollStages,rollStage,matchingRows,sortBoxArticles,stock]);
   const selectable = !!(boxChoices || (rollChoices && rollStage !== 'completed'));
   const eligible = useMemo(() => new Set((selectable ? queueRows : [])

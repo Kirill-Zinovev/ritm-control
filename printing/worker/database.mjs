@@ -13,7 +13,7 @@ const one = value => value.results[0];
 const response = (value,status=200) => ({value,status});
 const reject = message => response({rejected:true,message},409);
 const knownSupply = group => group && ['open','completed'].includes(group.status);
-const storedUrgency = `CASE WHEN s.kind='stock' THEN
+const storedUrgency = `CASE WHEN s.kind IN ('stock','supply') THEN
   CASE json_type(p.payload,'$.urgent') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END
   END AS stockUrgency`;
 const unpackUrgency = value => value == null ? undefined : value === 1;
@@ -97,7 +97,7 @@ export async function searchPrintingPositions(db, department, excludedId, input,
       const {market,catalogStore,catalogMarket,extension,catalogMissing,kind,stock_destination,stock_created_at,stock_archived,
         stockUrgency,taken,machine,layout,layoutUrl,fingerprint,sheetsInProduct,multiplicity,...position} = hit;
       const result = {...position,...groupScope({kind,stock_destination,stock_created_at}),...(stock_archived ? {stockArchived:true} : {}),
-        ...(kind==='stock' && {urgent:stockRowIsUrgent({urgent:unpackUrgency(stockUrgency)},stock_destination)}),
+        ...((kind==='stock'||stockUrgency===1) && {urgent:stockRowIsUrgent({urgent:unpackUrgency(stockUrgency)},stock_destination)}),
         ...(catalogMissing === 1 ? {catalogMissing:true} : {}),
         ...(department==='box' ? {taken,machine,cutAvailable:boxWorkRemaining(hit,[],'cut')} : {}),
         extension:extension || extensions.get(hit) || ''};
