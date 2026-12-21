@@ -516,16 +516,23 @@ export function createDatabase(
       const supplyId = existing?.id ?? id();
       const rename=!!existing&&actor==="ritm-source"&&!!existing.originShipmentId&&
         Number.isSafeInteger(data.titleRevision)&&Number(data.titleRevision)>0&&existing.destination!==data.destination&&data.destination===data.title;
-      if(rename){
-        const assigned=await all("select 1 from av2_all_allocations where position_id in(select id from av2_positions where supply_id=?) and removed_at is null limit 1",[supplyId]);
-        assert(!assigned.length,"Проверьте назначение заполненных коробов.");
-      }
       const rebind=!!existing&&actor==="ritm-source"&&!!existing.originShipmentId&&
         Number.isSafeInteger(data.rebindRevision)&&Number(data.rebindRevision)>0&&
         (rename||existing.destination===data.destination)&&(data.market!==existing.market||data.store!==existing.store);
-      if(rebind){
-        const busy=await all("select 1 from av2_work where supply_id=? union all select 1 from av2_all_allocations where position_id in(select id from av2_positions where supply_id=?) union all select 1 from av2_warehouse_receipts where position_id in(select id from av2_positions where supply_id=?) limit 1",[supplyId,supplyId,supplyId]);
-        assert(!busy.length,"Смена магазина заблокирована выполненной работой.");
+      if (rename || rebind) {
+        // Keep the existing carton, allocations, quantities and work IDs together.
+        const cartons = await all<{id:string; conflict:number}>(`
+          select distinct c.id, (c.dispatch_id is not null or exists(
+            select 1 from av2_all_allocations other join av2_positions q on q.id=other.position_id
+            where other.carton_id=c.id and other.removed_at is null and q.supply_id<>?
+          )) conflict from av2_cartons c join av2_all_allocations x on x.carton_id=c.id
+          join av2_positions p on p.id=x.position_id
+          where p.supply_id=? and x.removed_at is null`, [supplyId,supplyId]);
+        assert(!cartons.some(c => c.conflict), "Проверьте общие короба и отгрузки.");
+        if (cartons.length) add(
+          "update av2_cartons set market=?,store=?,destination=? where id in (select value from json_each(?))",
+          data.market, data.store, data.destination, JSON.stringify(cartons.map(c=>c.id)),
+        );
       }
       const canonical = stable(data);
       if (existing) {
@@ -628,21 +635,21 @@ export function createDatabase(
               old.cutOperation === p.cutOperation,
             "У существующей позиции изменился артикул или происхождение. Нужен новый исходный ID.",
           );
-        if(rebind)assert(catalog.get(catalogKey(p.sku))?.entry.store===data.store,"Не подтверждена привязка товара.");
+        if(rebind && p.sourceActive!==false)assert(catalog.get(catalogKey(p.sku))?.entry.store===data.store,"Не подтверждена привязка товара.");
         imported.push({
           ...p,
-          unitsPerBox: old && !rebind
+          unitsPerBox: old && (!rebind || p.sourceActive===false)
             ? actor === 'ritm-source' && old.unitsPerBox === null && p.unitsPerBox !== null ? p.unitsPerBox : old.catalogImportId
               ? old.unitsPerBox
               : p.unitsPerBox
             : (catalog.get(catalogKey(p.sku))?.entry.unitsPerBox ??
               (catalog.has(catalogKey(p.sku)) ? null : p.unitsPerBox)),
           catalogImportId:
-            (rebind?undefined:old?.catalogImportId) ??
+            (rebind && p.sourceActive!==false?undefined:old?.catalogImportId) ??
             catalog.get(catalogKey(p.sku))?.importId ??
             null,
           catalogEntryId:
-            (rebind?undefined:old?.catalogEntryId) ??
+            (rebind && p.sourceActive!==false?undefined:old?.catalogEntryId) ??
             catalog.get(catalogKey(p.sku))?.entry.id ??
             null,
           id: old?.id ?? id(),

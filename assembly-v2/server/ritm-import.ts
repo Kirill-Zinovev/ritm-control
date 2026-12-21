@@ -65,7 +65,7 @@ export async function prepareRitmImport(
     (previousGroups[0].market!==source.market||previousGroups[0].store!==newShop);
   if(rebind){
     check(/^[12]$/.test(newShop)&&source.positions.every(p=>p.storeStatus==="matched"&&p.store===newShop)&&
-      previous.every(old=>source.positions.some(p=>p.positionId===old.externalId&&p.sku===old.sku)),"Для смены магазина нужна полная сверка состава.");
+      previous.every(old=>!old.sourceActive||source.positions.some(p=>p.positionId===old.externalId&&p.sku===old.sku)),"Для смены магазина нужна полная сверка состава.");
     for(const old of previous)old.store=newShop;
     previousGroups[0].store=newShop;
   }

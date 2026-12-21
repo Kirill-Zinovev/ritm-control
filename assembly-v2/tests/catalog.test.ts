@@ -1467,10 +1467,25 @@ test('amendment preserves position ID and changes catalog binding on signed stor
  const card={...entry("WB","2"),barcode:"1234567890987"};
  await c.upload(await bundle([entry(),card]));
  const shipmentId="RITM-SUPPLY-00000000-0000-4000-8000-000000000001";
+ const cmd = (action:string,payload:Record<string,unknown>)=>c.db.command(action,payload,crypto.randomUUID(),"owner");
+ let beforeWork, beforeAllocations;
  for(const n of [1,2,3]){
  const source={shipmentId,market:n===1?"OZON":"WB",title:n===1?"OZON Москва":"WB Москва",locked:false,...(n>1&&{identityRevision:2,titleRevision:2}),positions:[{positionId:shipmentId+"|uid:test|SKU-A",sourceId:"roll-printing",sku:"SKU-A",sheetId:10,row:5,rawUid:"test",store:n===1?"1":"2",storeStatus:"matched",quantity:n*10,urgent:n>1}]};
  await c.db.command("ritm.import",{source,sourceRevision:n,fingerprint:await digest(JSON.stringify(source))},"ritm:amendment-test-"+n,"ritm-source");
+ if(n===1){
+   await cmd("employee.create",{name:"Тестовый сборщик"});
+   const state=await c.db.snapshot(null) as Snapshot;
+   const {cartonId}=await cmd("carton.create",{supplyId:state.selectedSupplyId});
+   await cmd("work.save",{positionId:state.positions[0].id,employeeId:state.employees[0].id,operation:"packing",qty:3,cartonId});
+   const box=(await c.db.snapshot(null) as Snapshot).cartons[0];
+   await cmd("carton.close",{cartonId,items:box.items.map(i=>({id:i.id,qty:i.qty}))});
+   beforeWork=c.db.sqlite.prepare("select * from av2_work").all();
+   beforeAllocations=c.db.sqlite.prepare("select * from av2_all_allocations").all();
  }
+ }
+ assert.deepEqual(c.db.sqlite.prepare("select * from av2_work").all(),beforeWork);
+ assert.deepEqual(c.db.sqlite.prepare("select * from av2_all_allocations").all(),beforeAllocations);
+ assert.deepEqual(c.db.sqlite.prepare("select market,store,destination,state from av2_cartons").all().map(row=>({...row})),[{market:"WB",store:"2",destination:"WB Москва",state:"closed"}]);
  const rows=c.db.sqlite.prepare("select p.barcode,p.plan,p.catalog_entry_id,s.market,s.store from av2_positions p join av2_supplies s on p.supply_id=s.id").all();
  assert.deepEqual(rows.map(r=>({...r})),[{barcode:card.barcode,plan:30,catalog_entry_id:card.id,market:"WB",store:"2"}]);
 });
