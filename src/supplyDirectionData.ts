@@ -138,8 +138,7 @@ export function combineDirectionJobs(jobs:DirectionJob[]):DirectionJob[]{
  return jobs.flatMap(j=>replacements.has(j.id)?replacements.get(j.id)||[]:[j])
 }
 
-// Imported sheets can also carry RITM-SUPPLY IDs. The writer only edits
-// active local operations, and each row must belong to that operation.
+// Require the exact registered document and tab for every local or imported row.
 export function canEditShipment(
   job: DirectionJob,
   supply?: {

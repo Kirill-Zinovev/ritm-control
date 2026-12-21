@@ -60,9 +60,13 @@ export async function localProductionBaseline(bindings, store) {
   const retiredParts = new Set(retirements.flatMap(({ parts }) => parts.map(({ department, documentId, sheetId }) =>
     partKey(`${department}-printing`, documentId, sheetId))));
   const isRetired = item => retiredParts.has(partKey(item.sourceId, item.spreadsheetId, item.sheetId));
-  const historicalSupplies = excludeLocalRetiredPositions((saved.supplies || []).filter(order => !isRetired(order)), removals);
+  // An edited import keeps its original physical keys. Only the current projection
+  // is live. Keep retired rows for matching the historical packing journal.
+  const replaced = new Set(current.sheets.map(s => partKey(s.sourceId,s.spreadsheetId,s.sheetId)));
+  const archived = item => !replaced.has(partKey(item.sourceId,item.spreadsheetId,item.sheetId));
+  const historicalSupplies = excludeLocalRetiredPositions((saved.supplies || []).filter(order => archived(order) && !isRetired(order)), removals);
   const activeHistory = new Set(historicalSupplies);
-  const retiredHistory = (saved.supplies || []).filter(order => !activeHistory.has(order));
+  const retiredHistory = (saved.supplies || []).filter(order => archived(order) && !activeHistory.has(order));
   return {
     localSupplies: scope.meta("productionSupplies"),
     savedRevision,
@@ -74,7 +78,7 @@ export async function localProductionBaseline(bindings, store) {
       ...saved,
       ...current,
       supplies: [...historicalSupplies, ...current.supplies],
-      sheets: [...(saved.sheets || []).filter(sheet => !isRetired(sheet)), ...current.sheets],
+      sheets: [...(saved.sheets || []).filter(sheet => archived(sheet) && !isRetired(sheet)), ...current.sheets],
       events: saved.events || [],
       cutEvents: saved.cutEvents || [],
       ...(previous && { archivedSnapshotAt: new Date(previous.at).toISOString(),

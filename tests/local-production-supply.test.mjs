@@ -1409,3 +1409,33 @@ test("shipment editor changes marketplace and store only against confirmed catal
  assert.deepEqual(next.positions.map(p=>p.store),["2","2"]);
  assert.deepEqual(next.positions.map(p=>p.positionId),original.positions.map(p=>p.positionId));
 });
+
+test("an edited archive keeps physical keys, both live feeds and one copy in the report",async t=>{
+ const {db,open,api,signed,ownerRequest}=setup(t);
+ const store=new CloudStore(db), path="/api/roll-supplies",shipmentId="RITM-SUPPLY-"+randomUUID();
+ const name="OZON Красноярск (1 магазин)";
+ const sheet={name,sourceId:"roll-printing",sheetId:12345,spreadsheetId:"legacy-production-document",assemblyShipmentId:shipmentId};
+ const row={...sheet,sheetName:name,uid:"12345::original",rawUid:"original",row:9,article:"TEST01.A0001",quantity:12,
+   shop:"1",shopCatalogStatus:"matched",machine:"2-GO",extension:"CBI",plannedArea:12,areaKnown:true,printProgress:12,cutProgress:12,productionTabComplete:true};
+ await store.withScope(async scope=>store.saveSnapshot("printing",{sheets:[sheet],supplies:[row]},scope.lease));
+ const info=()=>open(path,{action:"shipmentInfo",shipmentId}).then(r=>body(r));
+ const {stamp}=await info();
+ const fact={shipment:shipmentId,position:shipmentId+"|uid:original|TEST01.A0001",sku:row.article,market:"OZON",store:"1",plan:12,boxed:6,packed:6,worked:1,allocated:1,sent:0,cartonConflict:1};
+ const facts={RITM_CONTROL_FACTS:{fetch:async()=>Response.json({printing:[{supply:sheet.spreadsheetId+":12345",rowId:row.uid+":9",plan:12,printed:12,cut:12,article:row.article}],assembly:[fact]})}};
+ const submit=payload=>api(ownerRequest(path,{action:"amendShipment",shipmentId,operationId:randomUUID(),explicitWriteApproval:true,...payload}),facts);
+ const meta={name:"OZON Красноярск новый (1 магазин)",market:"OZON",shop:"1",urgent:false,planning:base.planning};
+ assert.equal((await submit({stamp,meta})).status,409);
+ fact.cartonConflict=0;
+ await body(await submit({stamp,meta}));
+ const next=await info();
+ assert.equal(next.imported,false);
+ assert.equal(next.name,meta.name);
+ await body(await submit({stamp:next.stamp,changes:[{sourceId:row.sourceId,article:row.article,uid:row.uid,before:12,quantity:18,urgent:true}]}));
+ const list=await body(await signed("/api/printing-workspace-feed?department=roll&since="+importAt));
+ assert.deepEqual(list.supplies.map(s=>[s.id,s.name]),[[sheet.spreadsheetId+":12345",meta.name]]);
+ const feed=await body(await signed("/api/assembly-v2/feed"));
+ assert.deepEqual(feed.supplies.flatMap(s=>s.positions.map(p=>[p.positionId,p.quantity])),[[fact.position,18]]);
+ const report=await body(await open("/api/printing?view=production-report"));
+ assert.deepEqual(report.supplies.map(o=>[o.uid,o.quantity,o.sheetName]),[[row.uid,18,meta.name]]);
+ assert.equal((await store.snapshot("printing")).value.supplies[0].quantity,12);
+});

@@ -80,6 +80,7 @@ export function buildAssemblyV2Feed({
   now,
   maxAgeMs = 300000,
   documents,
+  localImports = false,
   withCreationTime = false,
 }) {
   if (scope.meta("migrationReady") !== true)
@@ -267,7 +268,9 @@ export function buildAssemblyV2Feed({
     if (
       !s ||
       s.spreadsheetId !== o.spreadsheetId ||
-      o.spreadsheetId !== documents[o.sourceId] ||
+      (o.spreadsheetId !== documents[o.sourceId] &&
+       !(localImports && registry.get(id)?.adopted && registry.get(id).parts.some(part =>
+         part.department + "-printing" === o.sourceId && part.sheetId === o.sheetId && part.documentId === o.spreadsheetId))) ||
       String(s.assemblyShipmentId || id) !== id
     ) {
       issue(
@@ -500,6 +503,7 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
     now,
     maxAgeMs: local ? Infinity : cloudConfig(bindings).snapshotMaxAgeMs,
     withCreationTime,
+    localImports: local,
     documents: local ? localPrintingDocuments : {
       "roll-printing": sourceId(bindings, "rollPrintingId"),
       "box-printing": sourceId(bindings, "boxPrintingId"),

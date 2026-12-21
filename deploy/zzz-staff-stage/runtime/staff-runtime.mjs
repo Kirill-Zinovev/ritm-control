@@ -456,6 +456,14 @@ export async function controlFacts(request, assemblyDb, printingDb) {
     target ? null : assemblyDb.prepare("SELECT status,checked_at AS checkedAt,report FROM av2_ritm_sync WHERE id=1").first(),
     assemblyDb.prepare(`SELECT s.origin_shipment_id shipment,p.external_id position,s.market,s.store,p.plan,
       p.sku,coalesce(t.packing,0) packed,coalesce(t.boxed,0) boxed,
+      ${target?.checkCartons ? `exists(
+        select 1 from av2_all_allocations x join av2_cartons c on c.id=x.carton_id
+        where x.position_id=p.id and x.removed_at is null and
+          (c.dispatch_id is not null or exists(
+            select 1 from av2_all_allocations other join av2_positions q on q.id=other.position_id
+            where other.carton_id=c.id and other.removed_at is null and q.supply_id<>s.id
+          ))) cartonConflict,` : ""}
+
       exists(select 1 from av2_work w where w.position_id=p.id) worked,
       exists(select 1 from av2_all_allocations x where x.position_id=p.id and x.removed_at is null) allocated,
       (select coalesce(sum(x.qty),0) from av2_all_allocations x join av2_cartons c on c.id=x.carton_id
@@ -463,6 +471,7 @@ export async function controlFacts(request, assemblyDb, printingDb) {
       FROM av2_positions p JOIN av2_supplies s ON s.id=p.supply_id LEFT JOIN av2_position_totals t ON t.position_id=p.id
       WHERE s.is_demo=0 AND s.origin_shipment_id is not null AND s.source_active=1 AND p.source_active=1 AND (? IS NULL OR s.origin_shipment_id=?)`).bind(target?.shipment??null,target?.shipment??null).all(),
     printingDb.prepare(`SELECT s.id supply,p.row_id rowId,p.plan,p.printed,p.cut,p.revision,
+      ${target?.checkCartons ? `json_extract(p.payload,'$.machine') machine,json_extract(p.payload,'$.extension') extension,` : ""}
       json_extract(p.payload,'$.article') article,(coalesce(json_extract(p.payload,'$.taken'),0)>0 or coalesce(json_array_length(p.payload,'$.rolls'),0)>0) taken
       FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
       WHERE s.kind='supply' AND s.retired=0 AND p.stock_archived=0 AND (? IS NULL OR s.id=?)`).bind(target?.supply??null,target?.supply??null).all(),

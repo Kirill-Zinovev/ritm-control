@@ -452,9 +452,11 @@ export async function retireLocalSupply(input, store, bindings, manager) {
 }
 
 function localOrder(operation, part, line, index) {
+  if (operation.supply.adopted && line.original) return line.original;
   const { widthM, heightM, areaPerItem } = supplyLineGeometry(line.size, line.sheetsInProduct);
   const areaKnown = areaPerItem !== null;
-  const rawUid = `ritm-${operation.id}-${index + 1}`;
+  const rawUid = line.addedAt && operation.supply.adopted
+    ? `ritm-${operation.id}-added-${index + 1}` : `ritm-${operation.id}-${index + 1}`;
   const sourceId = part.department + "-printing";
   return {
     sourceId, sourceName: DEPARTMENTS[part.department].name, localD1: true, sheetId: part.sheetId,
@@ -611,45 +613,84 @@ const amendmentKind = "local-shipment-amendment";
 const invalidEdit = message => {throw new CloudError("shipment_amendment",message,409)};
 const canonicalArticle = s=>s.trim().normalize("NFC").toUpperCase();
 const validCount = n=>Number.isSafeInteger(n)&&n>0&&n<=1000000;
-function editState(scope,shipmentId) {
-  const operation=supplyState(scope).active.find(o=>o.supply.id===shipmentId);
-  if(!operation)invalidEdit("Откройте активную поставку, созданную в РИТМе.");
+// Materialize the archive only on first save, in the same transaction as the
+// amendment. Reading the editor never registers a supply or sends a new job.
+async function archiveOperation(scope, shipmentId, store, bindings) {
+  const { active, retiredIds } = supplyState(scope);
+  if (retiredIds.has(shipmentId)) invalidEdit("Поставка снята с плана.");
+  const saved = await store.snapshot("printing");
+  const archive = withImportedProduction(saved?.value || {}, bindings.RITM_LOCAL_STOCK_SEED);
+  const group = importedRetirementTargets(archive, await store.readMeta("productionSupplies"))
+    .find(g => g.id === shipmentId);
+  if (!group || !group.parts.length || group.shipmentIds.some(id => retiredIds.has(id)) ||
+      new Set(group.parts.map(p => p.department)).size !== group.parts.length ||
+      group.parts.some(p => active.some(op => op.supply.parts.some(other =>
+        other.department === p.department && other.sheetId === p.sheetId))))
+    invalidEdit("Нет однозначной связи с исходными листами поставки.");
+  const id = shipmentId.slice("RITM-SUPPLY-".length);
+  const at = saved?.at ? new Date(saved.at).toISOString() : null;
+  const supply = { id: shipmentId, name: group.name, parts: group.parts, adopted: true, createdAt: at };
+  const lines = [], keys = new Set();
+  for (const part of group.parts) {
+    const orders = archive.supplies.filter(o => o.sourceId === part.department + "-printing" &&
+      o.spreadsheetId === part.documentId && o.sheetId === part.sheetId);
+    for (const row of orders) {
+      const o = {...row, localD1:true, productionTabComplete:false, assemblyShipmentId:shipmentId,
+        printingSupplyId:part.documentId + ":" + part.sheetId, printingPositionId:row.uid + ":" + row.row};
+      const source = catalogRouteSource(o, supply);
+      const key = positionKey(o);
+      if (!source || keys.has(key) || row.assemblyShipmentId !== shipmentId ||
+          (row.printingPositionId && row.printingPositionId !== o.printingPositionId))
+        invalidEdit(row.article + " · проверьте исходную привязку позиции.");
+      keys.add(key);
+      lines.push({department:part.department,article:o.article,quantity:o.quantity,store:o.shop,
+        machine:o.machine,extension:o.extension,original:o});
+    }
+  }
+  if (!lines.length) invalidEdit("В поставке нет позиций.");
+  return {id, action:"create", status:"verified", createdAt:at, updatedAt:at, supply, lines,
+    result:{id,action:"create",status:"verified",shipmentId,skippedLines:[],message:null}};
+}
+
+async function editState(scope,shipmentId,store,bindings) {
+  const operation=supplyState(scope).active.find(o=>o.supply.id===shipmentId)
+    ?? await archiveOperation(scope,shipmentId,store,bindings);
   const rows=excludeLocalRetiredPositions(localOrders([operation],scope.operations),localPositionRetirements(scope));
   const {supply}=operation;
   const planning=readPlanning(scope,[supply]).deadlines["shipment:"+shipmentId]||{};
-  const shops=[...new Set(rows.map(o=>o.shop))];
-  const stamp=digest([supply,planning,rows.map(o=>[o.uid,o.sourceId,o.article,o.quantity,o.machine,o.extension,o.urgent])]);
-  return {operation,rows,view:{stamp,name:supply.name,market:shipmentMarketplace(supply.name),shop:shops.length===1?shops[0]:"",planning,
+  const shops=[...new Set(rows.map(o=>String(o.shop||"")))];
+  const stamp=digest([supply,planning,rows.map(o=>[o.uid,o.row,o.sourceId,o.article,o.quantity,o.machine,o.extension,o.urgent,o.shop])]);
+  return {operation,rows,view:{stamp,imported:!!supply.adopted&&!supply.editRevision,name:supply.name,market:shipmentMarketplace(supply.name),shop:shops.length===1?shops[0]:"",planning,
     history:[...scope.operations.values()].filter(r=>r.kind===amendmentKind&&r.value.shipmentId===shipmentId).map(r=>({at:r.value.at,actor:r.value.actor,summary:r.value.summary})).reverse()}};
 }
 export async function amendShipment(input,bindings,store,fetcher,actor) {
   const {shipmentId,stamp,operationId,changes=[],add=[],meta}=input;
-  if(typeof shipmentId!=="string"||!shipmentId.startsWith("RITM-SUPPLY-"))invalidEdit("Не выбрана поставка.");
-  if(input.action==="shipmentInfo")return editState(await store.localProductionScope(),shipmentId).view;
+  if(typeof shipmentId!=="string"||!productionShipmentId.test(shipmentId)||!shipmentId.startsWith("RITM-SUPPLY-"))invalidEdit("Не выбрана поставка.");
+  if(input.action==="shipmentInfo")return (await editState(await store.localProductionScope(),shipmentId,store,bindings)).view;
   if(input.explicitWriteApproval!==true||!idPattern.test(operationId||"")||!Array.isArray(changes)||!Array.isArray(add)||changes.length+add.length>500||
-   (!changes.length&&!add.length&&!meta)||meta&&(changes.length||add.length))invalidEdit("Проверьте состав изменений.");
+   (!changes.length&&!add.length&&!meta&&input.adopt!==true)||meta&&(changes.length||add.length))invalidEdit("Проверьте состав изменений.");
   return store.withScope(async scope=>{
     const prior=scope.operations.get(amendmentKind+":"+operationId)?.value;
     if(prior){if(prior.request!==digest(input))invalidEdit("Повторный запрос отличается.");return {summary:prior.summary}}
-    const {operation,rows,view}=editState(scope,shipmentId);
+    const {operation,rows,view}=await editState(scope,shipmentId,store,bindings);
     if(view.stamp!==stamp)invalidEdit("Поставка изменилась. Откройте её заново.");
     const supply=structuredClone(operation.supply), summary=[], edits=[],lines=structuredClone(operation.lines);
     const revision=Math.max(store.now(),(scope.meta("localProductionRevision")||0)+1);
     const at=new Date(revision).toISOString();
-    let rebind=false;
+    let rebind=false, pendingPlanning;
     if(meta){
       if(typeof meta.name!=="string"||meta.name.length>150||/[\x00-\x1f]/.test(meta.name)||typeof meta.urgent!=="boolean")invalidEdit("Проверьте название поставки.");
       const name=meta.name.trim().replace(/🔥/gu,"").trim()+(meta.urgent?" 🔥":"");
       if(!["WB","OZON"].includes(meta.market)||shipmentMarketplace(name)!==meta.market||!["1","2"].includes(meta.shop)||supplyCatalogShop(name)!==meta.shop)invalidEdit("Укажите в названии один маркетплейс и магазин, например WB Москва (2 магазин).");
       if(name!==supply.name){checkSupplyName(scope,name,operation.id);summary.push(supply.name+" → "+name);if(supply.name.replace(/🔥/gu,"").trim()!==name.replace(/🔥/gu,"").trim())supply.titleRevision=revision;supply.name=name}
       rebind=meta.market!==view.market||meta.shop!==view.shop;
-      if(rebind&&(!view.shop||rows.length!==lines.filter(l=>l.department).length))invalidEdit("Для смены магазина нужна одна подтверждённая привязка без снятых позиций.");
+      if(rebind&&!view.shop)invalidEdit("Для смены магазина нужна одна подтверждённая привязка.");
       let dates;
       try{dates=validateDeadlines(meta.planning)}catch(e){invalidEdit(e.message)}
       if(JSON.stringify(dates)!==JSON.stringify(view.planning)){
         const planning=readPlanning(scope,[supply]);
         planning.deadlines["shipment:"+shipmentId]=dates;
-        scope.meta("productionPlanning",[{...planning,revision:planning.revision+1,updatedAt:at,updatedBy:actor}]);
+        pendingPlanning=[{...planning,revision:planning.revision+1,updatedAt:at,updatedBy:actor}];
         supply.planning=dates;summary.push("Изменены сроки")
       }
     }
@@ -661,11 +702,22 @@ export async function amendShipment(input,bindings,store,fetcher,actor) {
       if(c.quantity!==o.quantity||c.urgent!==!!o.urgent)updates.set(o,c)
     }
     const rename=supply.titleRevision===revision;
-    const affected=rebind||rename?rows:[...updates.keys()].filter(o=>updates.get(o).quantity!==o.quantity);
+    const adopting=supply.adopted&&!supply.editRevision;
+    if(input.adopt===true){
+      if(!adopting||changes.length||add.length||meta)invalidEdit("Проверьте выбранную поставку.");
+      summary.push("Подключена к управлению без изменения состава");
+    }
+    const affected=adopting||rebind||rename?rows:[...updates.keys()].filter(o=>updates.get(o).quantity!==o.quantity);
     if(affected.length){
-      const res=await bindings.RITM_CONTROL_FACTS.fetch("https://ritm-position.internal/control",{method:"POST",body:JSON.stringify({shipment:shipmentId})});
+      const res=await bindings.RITM_CONTROL_FACTS.fetch("https://ritm-position.internal/control",{method:"POST",body:JSON.stringify({shipment:shipmentId,checkCartons:rebind||rename})});
       if(!res.ok)invalidEdit("Участки не подтвердили выполненную работу.");
       const facts=await res.json();
+      if(adopting||rebind||rename){
+        if(facts.assembly.filter(a=>a.shipment===shipmentId).length!==rows.length ||
+            facts.printing.filter(p=>supply.parts.some(part=>part.documentId+":"+part.sheetId===p.supply)).length!==rows.length)
+          invalidEdit("Состав активных позиций в Печати и Сборке отличается от поставки. Проверьте синхронизацию.");
+        if(adopting)operation.createdAt=supply.createdAt=at;
+      }
       for(const o of affected){
         const src=catalogRouteSource(o,supply);
         const ps=facts.printing.filter(p=>p.supply===src?.supplyId&&p.rowId===src?.rowId);
@@ -673,10 +725,12 @@ export async function amendShipment(input,bindings,store,fetcher,actor) {
         const p=ps[0],a=as[0];
         if(!src||ps.length!==1||as.length!==1||p.article!==o.article||a.sku!==o.article||p.plan!==o.quantity||a.plan!==o.quantity||a.market!==view.market||a.store!==o.shop)
           invalidEdit(o.article+" · дождитесь сверки Печати и Сборки.");
+        if(rebind && p.machine!==undefined && (p.machine!==o.machine || p.extension!==o.extension))
+          invalidEdit(o.article+" · станок или расширение в Печати отличаются. Сверьте маршрут.");
         const next=updates.get(o)?.quantity||o.quantity;
-        if(rename&&(a.allocated||a.sent||a.boxed))invalidEdit(o.article+" · проверьте назначение уже заполненных коробов.");
-        if(rebind&&(a.worked||a.allocated||a.sent||a.boxed||a.packed))invalidEdit(o.article+" · уже есть работа Сборки. Сначала проверьте короба и маркировку.");
-        if(next<o.quantity&&(p.taken||a.worked||a.allocated||[p.printed,p.cut,a.packed,a.boxed,a.sent].some(n=>!Number.isFinite(n)||n>next)))
+        if((rename||rebind)&&(a.sent||a.cartonConflict||((a.allocated||a.boxed||a.worked||a.packed)&&a.cartonConflict!==0)))
+          invalidEdit(o.article+" · проверьте общие короба и отгрузки. Изменения не внесены.");
+        if(next<o.quantity&&(p.taken||[p.printed,p.cut,a.packed,a.boxed,a.sent].some(n=>!Number.isFinite(n)||n>next)))
           invalidEdit(o.article+" · есть работа или резерв. Уменьшение требует сверки остатка.");
         if(next!==o.quantity){
           const multiple=o.multiplicity;
@@ -704,7 +758,7 @@ export async function amendShipment(input,bindings,store,fetcher,actor) {
       const routed=await new LocalSupplyPlan(scope,bindings,fetcher).routedLines({name:supply.name,lines:request});
       for(const [i,l] of routed.entries()){
         if(!rebind&&l.rounding)invalidEdit(l.article+" · выберите допустимый тираж: "+l.rounding.choices.map(c=>c.quantity).join(", "));
-        if(!l.department||l.store!==shop||l.issue||!l.extension)invalidEdit(l.article+" · "+(l.issue||"проверьте магазин и расширение в справочнике."));
+        if(!l.department||l.store!==shop||l.issue||!l.extension||canonicalArticle(l.article)!==request[i].article)invalidEdit(l.article+" · "+(l.issue||"проверьте магазин и расширение в справочнике."));
         if(rebind){
           const o=rows[i];
           if(l.department+"-printing"!==o.sourceId||l.machine!==o.machine||l.extension!==o.extension)invalidEdit(l.article+" · новый маршрут отличается. Сначала сверьте справочник.");
@@ -724,6 +778,7 @@ export async function amendShipment(input,bindings,store,fetcher,actor) {
     const steps=supply.parts.map(part=>({department:part.department,name:DEPARTMENTS[part.department].name,spreadsheetUrl:"",
       rows:finalRows.filter(o=>o.sourceId===part.department+"-printing").length,status:"verified",message:null}));
     const result={...operation.result,name:supply.name,steps,rows:finalRows.length,updatedAt:at};
+    if(pendingPlanning)scope.meta("productionPlanning",pendingPlanning);
     scope.putOperation(kind,{...operation,updatedAt:at,supply,lines,result});
     scope.putOperation(amendmentKind,{id:operationId,shipmentId,request:digest(input),edits,actor,at,summary});
     scope.meta("localProductionRevision",revision);

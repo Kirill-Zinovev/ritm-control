@@ -21,6 +21,7 @@ type Props = {
   saved: (msg: string) => Promise<void>;
 };
 type Info = {
+  imported?: boolean;
   stamp: string;
   name: string;
   market: string;
@@ -350,6 +351,9 @@ export function ShipmentEdit({
                   />{" "}
                   Срочная поставка
                 </label>
+                {info && (mp !== info.market || shop !== info.shop) && (
+                  <p role="alert">Изменятся привязки товаров и коробов. Проверьте и замените этикетки перед отправкой. Работа и количество в коробах сохранятся.</p>
+                )}
                 <b>Сроки по Москве</b>
                 {Object.entries(dateLabels).map(([k, label]) => (
                   <label key={k}>
@@ -467,7 +471,18 @@ export function ShipmentEdit({
           </fieldset>
         )}
         {error && <p role="alert">{error}</p>}
-        {row && owner && (
+        {row && owner && info?.imported && (
+          <div>
+            <p>Перед первым переносом нужно сверить старую поставку с Печатью и Сборкой. Состав и тиражи сохранятся.</p>
+            <button disabled={busy || qty !== String(row.quantity) || priority !== String(!!row.urgent)}
+              onClick={() => perform(async () => {
+                await request(api, {action:"amendShipment",shipmentId:id,stamp:info.stamp,
+                  operationId:crypto.randomUUID(),explicitWriteApproval:true,adopt:true});
+                await saved("Поставка подключена. Откройте артикул для проверки переноса.");
+              })}>Подключить поставку для переноса</button>
+          </div>
+        )}
+        {row && owner && info && !info.imported && (
           <div>
             {token && (
               <p>

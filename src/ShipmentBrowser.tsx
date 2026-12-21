@@ -83,7 +83,7 @@ type Props = {
     planning?: Deadlines;
     parts: { department: string; sheetId: number; documentId?: string }[];
   }[];
-  imported?: { id: string }[];
+  imported?: Props["supplies"];
   selected: string;
   setSelected: (id: string) => void;
   overview: ReactNode;
@@ -395,8 +395,8 @@ export function ShipmentBrowser({
   ];
   const id = ids.length === 1 ? ids[0] : "";
   const active = supplies?.find((s) => s.id === id);
-  const editable = manage && !!job && canEditShipment(job, active);
-  const legacy = imported?.some((s) => s.id === id);
+  const legacy = imported?.find((s) => s.id === id);
+  const editable = manage && !!job && canEditShipment(job, active ?? legacy);
   const deadline = active?.planning;
   const hasRoll = all.some((o) => dept(o) === "Рулон"),
     hasBox = all.some((o) => dept(o) === "Бокс");
@@ -526,7 +526,7 @@ export function ShipmentBrowser({
           {manage && !editable && (
             <small role="note">
               {legacy
-                ? "Импортированная поставка. Изменение тиражей, состава и срочности через редактор недоступно."
+                ? "Нужно сверить состав и привязки импортированной поставки."
                 : !supplies
                   ? "Нет подтверждения из реестра поставок. Редактирование недоступно."
                   : "Не все позиции привязаны к одной активной поставке РИТМа. Редактирование недоступно."}{" "}
