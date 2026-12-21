@@ -153,7 +153,7 @@ function fixture() {
   };
   const run = (input) =>
     controlCenter(bindings, store, fetcher, input, input ? "POST" : "GET");
-  return { position, card, print, calls, run, facts };
+  return { position, card, print, calls, run, facts, bindings, store, fetcher };
 }
 test("owner center checks both systems and applies only the reviewed plan", async () => {
   const { calls, run } = fixture();
@@ -211,4 +211,26 @@ test("no automatic transfer for mismatched quantity step or store", async () => 
     (await run()).sections.find((x) => x.type === "roll").received,
     0,
   );
+});
+
+test("catalog delivery checks each saved route and never writes when checking", async () => {
+  const {catalogDelivery}=await import("../worker/cloud/catalogDelivery.mjs");
+  const {card,bindings,store,fetcher,print}=fixture();
+  Object.assign(card,{market:"WB",machine:"2-GO",printExtension:"CBI"});
+  const job={...print,department:"roll",market:"WB",catalogStore:"2",machine:"2-GO",extension:"CBI",
+    size:"21x30",sheetsInProduct:2,supplyId:print.supply};
+  const check=async()=> (await catalogDelivery(bindings,store,card,fetcher)).checks;
+  bindings.RITM_LOCAL_PRINTING_STATE.fetch=async (url,init)=>{
+    assert.ok(url.endsWith("route-geometry-candidates"));
+    assert.equal(JSON.parse(init.body).filter.store,"2");
+    return Response.json({ok:true,rows:[job]});
+  };
+  const rows=await check();
+  for(const section of ["main","roll","cut","assembly"])assert.equal(rows.find(r=>r.section===section)?.reason,"",JSON.stringify(rows));
+  job.catalogStore="1";
+  assert.match((await check()).find(r=>r.section==="roll").reason,/магазин/);
+  job.catalogStore="2";job.started=true;job.sheetsInProduct=5;
+  assert.match((await check()).find(r=>r.section==="roll").reason,/Работа начата/);
+  bindings.RITM_LOCAL_PRINTING_STATE.fetch=async()=>new Response(null,{status:503});
+  assert.match((await check()).find(r=>r.section==="roll").reason,/Нет ответа/);
 });

@@ -1,3 +1,4 @@
+import { catalogDelivery } from "./catalogDelivery.mjs";
 import { controlCenter } from "./controlCenter.mjs";
 import {readPlanning, savePlanning} from './productionPlanning.js';
 import { assemblyV2Feed } from './assemblyV2Feed.js';
@@ -714,6 +715,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       methods(request, ["POST"]);
       requireMaintenance(request, bindings, "RITM_LOCAL_PRINTING_ROUTE_KEY");
       const input = await readJson(request, 3000);
+      if (input?.verifyCard) return json(await catalogDelivery(bindings, new CloudStore(bindings.DB), input.verifyCard, fetcher));
       return json(await syncLocalCatalogGeometry(bindings, new CloudStore(bindings.DB), input, { fetcher }));
     }
     if (path === "/api/catalog-route-review-internal") {

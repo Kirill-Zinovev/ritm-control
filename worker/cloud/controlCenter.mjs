@@ -342,7 +342,7 @@ function auditHistory(facts, operations) {
     .filter((e) => e.article)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
-export async function controlCenter(bindings, store, fetcher, input, method) {
+export async function controlCenter(bindings, store, fetcher, input, method, filter) {
   const write = method === "POST";
   if (
     write &&
@@ -360,6 +360,9 @@ export async function controlCenter(bindings, store, fetcher, input, method) {
   for (const order of value.supplies) {
     if (order.archived || order.productionTabComplete) continue;
     const shipment = shipments.get(order.assemblyShipmentId);
+    if (filter && (shipmentMarketplace(shipment?.name || "") !== filter.market ||
+        expectedStore(order,shipment) !== filter.store ||
+        sku(filter.market,order.article)!==sku(filter.market,filter.article))) continue;
     const source = catalogRouteSource(order, shipment);
     if (!source)
       throw conflict(
