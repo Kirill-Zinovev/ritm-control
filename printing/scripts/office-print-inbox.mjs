@@ -26,7 +26,7 @@ export function printDatabase(dbFile, readOnly) {
 }
 
 function isOpenSupply(supply, department) {
-  return supply?.department === department && supply.status === 'open' &&
+  return supply?.department === department && (supply.status === 'open' || (Number.isSafeInteger(supply.shipmentEdit) && supply.shipmentEdit > 0)) &&
     typeof supply.id === 'string' && supplyIdPattern.test(supply.id) &&
     boundedText(supply.name, 300).length > 0 && positiveInteger(supply.count);
 }
@@ -47,7 +47,7 @@ export function missingPrintingSupplies({ dbFile, supplies, department }) {
       if (existing && existing.department !== department) {
         throw new Error(`Участок поставки ${supply.id} расходится с локальной базой Печати.`);
       }
-      if(!existing)return true;
+      if(!existing)return supply.status === 'open';
       if(!Number.isSafeInteger(supply.shipmentEdit))return false;
       const current=db.prepare("select min(json_extract(payload,'$.shipmentEdit')) v, count(*) n, count(json_extract(payload,'$.shipmentEdit')) k from printing_positions where supply_id=? and stock_archived=0").get(supply.id);
       return current.k!==current.n||current.v!==supply.shipmentEdit;
@@ -224,6 +224,7 @@ export function insertPrintingSupply({ dbFile, supply, rows, department }) {
       }
       const name = boundedText(supply.name, 300);
       const market = boundedText(supply.market, 20).toUpperCase() || /^(ozon|wb)(?=$|\s)/i.exec(name)?.[1]?.toUpperCase() || '';
+      if(supply.status !== 'open')throw Error('Для исправления нужна существующая поставка Печати.');
       db.prepare(`INSERT INTO printing_supplies(id, name, department, status, sort_order, market)
         VALUES (?, ?, ?, 'open', (SELECT COALESCE(MIN(sort_order), 0) - 1 FROM printing_supplies WHERE department = ?), ?)`)
         .run(supply.id, name, department, department, market);

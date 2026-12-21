@@ -628,7 +628,7 @@ import {insertPrintingSupply,missingPrintingSupplies} from '../scripts/office-pr
 test('amendment appends once, preserves work and rejects stale versions',t=>{
  const dbFile=fixture(t),department='roll';
  open(dbFile,db=>db.exec("update printing_positions set printed=7,payload=json_set(payload,'$.rawUid','roll-source','$.printed',7)"));
- const supply={department,id:from,status:'open',market:'OZON',name:shipment,count:2,shipmentEdit:20};
+ const supply={department,id:from,status:'completed',market:'OZON',name:shipment,count:2,shipmentEdit:20};
  const rows=[{...source,id:source.rowId,rawUid:'roll-source',plan:17,urgent:true},{...source,id:'501::new:6',rawUid:'new',article:'EXTRA',addedAt:20,printed:0,cut:0}];
  const apply=()=>insertPrintingSupply({dbFile,department,supply,rows});
  assert.equal(apply().positions,2);
