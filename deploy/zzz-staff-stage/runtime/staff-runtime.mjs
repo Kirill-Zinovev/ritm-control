@@ -447,6 +447,39 @@ export async function withPrintingSupplyDeadlines(request, response, readDeadlin
   }
 }
 
+// The control center reads the two office databases without exposing SQL to the browser.
+export async function controlFacts(request, assemblyDb, printingDb) {
+  if (request.url !== "https://ritm-position.internal/control" || !["GET","POST"].includes(request.method))
+    return new Response(null, {status:404});
+  const target=request.method==="POST"?await request.json():null;
+  const [sync, assembly, printing, history] = await Promise.all([
+    target ? null : assemblyDb.prepare("SELECT status,checked_at AS checkedAt,report FROM av2_ritm_sync WHERE id=1").first(),
+    assemblyDb.prepare(`SELECT s.origin_shipment_id shipment,p.external_id position,s.market,s.store,p.plan,
+      p.sku,coalesce(t.packing,0) packed,coalesce(t.boxed,0) boxed,
+      exists(select 1 from av2_work w where w.position_id=p.id) worked,
+      exists(select 1 from av2_all_allocations x where x.position_id=p.id and x.removed_at is null) allocated,
+      (select coalesce(sum(x.qty),0) from av2_all_allocations x join av2_cartons c on c.id=x.carton_id
+        join av2_dispatches d on d.id=c.dispatch_id where x.position_id=p.id and x.removed_at is null and d.sent_at is not null and d.state='sent' and c.state='closed') sent
+      FROM av2_positions p JOIN av2_supplies s ON s.id=p.supply_id LEFT JOIN av2_position_totals t ON t.position_id=p.id
+      WHERE s.is_demo=0 AND s.origin_shipment_id is not null AND s.source_active=1 AND p.source_active=1 AND (? IS NULL OR s.origin_shipment_id=?)`).bind(target?.shipment??null,target?.shipment??null).all(),
+    printingDb.prepare(`SELECT s.id supply,p.row_id rowId,p.plan,p.printed,p.cut,p.revision,
+      json_extract(p.payload,'$.article') article,(coalesce(json_extract(p.payload,'$.taken'),0)>0 or coalesce(json_array_length(p.payload,'$.rolls'),0)>0) taken
+      FROM printing_positions p JOIN printing_supplies s ON s.id=p.supply_id
+      WHERE s.kind='supply' AND s.retired=0 AND p.stock_archived=0 AND (? IS NULL OR s.id=?)`).bind(target?.supply??null,target?.supply??null).all(),
+    target ? {results:[]} : assemblyDb.prepare(`SELECT created_at atTime,kind,
+      json_extract("after",'$.sku') article,json_extract("after",'$.market') market,json_extract("after",'$.store') store,
+      json_extract("before",'$.machine') oldMachine,json_extract("before",'$.printExtension') oldCode,
+      json_extract("after",'$.machine') machine,json_extract("after",'$.printExtension') code,
+      json_extract("before",'$.size') oldSize,json_extract("after",'$.size') size,
+      json_extract("before",'$.sheetsPerUnit') oldSheets,json_extract("after",'$.sheetsPerUnit') sheets
+      FROM av2_quality_repairs WHERE kind IN ('catalog.edit','catalog.assignStore') AND json_valid("after")
+      AND json_valid("before") ORDER BY rowid DESC LIMIT 3000`).all(),
+  ]);
+  const report=JSON.parse(sync?.report || "{}");
+  return Response.json({status:sync?.status,checkedAt:sync?.checkedAt,issues:report.issues?.length,
+    assembly:assembly.results,printing:printing.results,history:history.results});
+}
+
 // Read the actual downstream IDs while Main holds its production lease. The
 // client cannot call this binding or supply its own list of retirement IDs.
 export async function readPositionTargets(request, assemblyDb, printingDb) {
@@ -1658,6 +1691,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       RITM_ZZZ_SUPPLY_SECRET: keys.printing, RITM_PRINTING_D1_WORK_KEY: keys.kpi,
     }, serviceBindings: {
       RITM_LOCAL_PRINTING_STATE: async request => asLocal(await printingState(request)),
+      RITM_CONTROL_FACTS: async request => asLocal(await controlFacts(request, assemblyDb, printingDb)),
       RITM_LOCAL_POSITION_TARGETS: async request => asLocal(await (new URL(request.url).pathname === "/supply-launch"
         ? readSupplyLaunchDelivery(request, assemblyDb, printingDb)
         : readPositionTargets(request, assemblyDb, printingDb))),

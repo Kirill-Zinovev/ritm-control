@@ -55,14 +55,14 @@ function validSourceRoute(order, from, context) {
       !xeroxExtensionIssue(from, expected.machine, expected.printExtension)));
 }
 
-function expectedStore(order, shipment) {
+export function expectedStore(order, shipment) {
   const shipmentStore = shipment?.catalogStores?.[key(order.article)];
   const namedStore = supplyCatalogShop(shipment?.name ?? order.sheetName ?? "");
   const stores = [...new Set([shipmentStore, order.shop, namedStore].map(text).filter(Boolean))];
   return stores.length === 1 && /^[12]$/u.test(stores[0]) ? stores[0] : "";
 }
 
-function supplyTarget(shipment, department) {
+export function supplyTarget(shipment, department) {
   const parts = shipment?.parts?.filter(part => part.department === department) ?? [];
   if (parts.length !== 1) return null;
   const { documentId, sheetId } = parts[0];
@@ -80,7 +80,7 @@ function stockTarget(list, lists, to) {
   return target && target.baselineConfirmed !== false && validSupplyId(target.id) ? target : null;
 }
 
-function printQuantity(kind, quantity, after, to, from) {
+export function printQuantity(kind, quantity, after, to, from) {
   const maximum = kind === "supply" ? MAX_SUPPLY_QUANTITY : Number.MAX_SAFE_INTEGER;
   if (!positiveInt(quantity) || quantity > maximum) return { blocked: "source_quantity_invalid" };
   const sheetsPerUnit = numeric(after.sheetsPerUnit);

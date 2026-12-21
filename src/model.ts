@@ -1,4 +1,5 @@
 export type Page =
+  | "control"
   | "help"
   | "intelligence"
   | "overview"

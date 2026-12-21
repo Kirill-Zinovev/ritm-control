@@ -1,3 +1,4 @@
+import { controlCenter } from "./controlCenter.mjs";
 import {readPlanning, savePlanning} from './productionPlanning.js';
 import { assemblyV2Feed } from './assemblyV2Feed.js';
 import { refreshAssemblyV2Source, verifyAssemblyV2EmptyCommand } from './assemblyV2Refresh.js';
@@ -933,6 +934,13 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (!principal || !["owner", "manager"].includes(principal.role))
         throw new CloudError("production_dispatch_forbidden", "Войдите в РИТМ, чтобы увидеть отгрузки.", 403);
       return json(await readAssemblyDispatchReport(await readJson(request, 8192), bindings, { fetcher }));
+    }
+    if (path === "/api/production/control") {
+      methods(request, ["GET", "POST"]);
+      if (!localProduction || principal?.role !== "owner" || !bindings.RITM_CONTROL_FACTS)
+        throw new CloudError("control_forbidden","Центр доступен руководителю на сервере РИТМ.",403);
+      return json(await controlCenter(bindings, new CloudStore(bindings.DB), fetcher,
+        request.method === "GET" ? null : await readJson(request,4096), request.method));
     }
     if (path === printingAreaRepairPath) {
       methods(request, ["GET", "POST"]);

@@ -1,7 +1,7 @@
 import { BoxPrintingStats } from "./BoxPrintingStats";
 import { BoxFbsFboStats } from "./BoxFbsFboStats";
 import { TelegramMiniApp } from "./TelegramMiniApp";
-import { Undo2 } from "lucide-react";
+import { Undo2, PanelsTopLeft } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
@@ -108,6 +108,7 @@ import {
   Progress,
   Search,
 } from "./ui";
+const ControlCenter=lazy(()=>import("./ControlCenter"));
 const NAV = [
   { id: "overview", label: "Обзор", icon: House },
   { id: "assembly", label: "Сборщики", icon: Users },
@@ -116,6 +117,7 @@ const NAV = [
   { id: "machines", label: "Загрузка станков", icon: Factory },
   { id: "reserves", label: "Запасы", icon: Package },
   { id: "supplies", label: "Поставки", icon: Truck },
+  { id: "control", label: "Центр управления", icon: PanelsTopLeft },
   { id: "arkady", label: "Аркадий", icon: Bot },
   { id: "intelligence", label: "AI Center", icon: Bot },
   { id: "sources", label: "Источники данных", icon: Database },
@@ -133,6 +135,7 @@ const TITLES: Record<Page, string> = {
   stock: "Склад",
   reserves: "Запасы",
   supplies: "Поставки",
+  control: "Центр управления",
   arkady: "Аркадий",
   sources: "Источники данных",
 };
@@ -148,6 +151,7 @@ const SUBTITLES: Record<Page, string> = {
   stock: "Готовый товар, ячейки хранения и свободный остаток",
   reserves: "Запасы для склада и срочные задания производства",
   supplies: "Состав, сроки и готовность к отгрузке",
+  control: "Проверка активных поставок по участкам",
   arkady: "Уведомления производственных участков в Битрикс24",
   sources: "Подготовка подключения и проверка исходных данных",
 };
@@ -173,6 +177,7 @@ function initialPage(): Page {
   return NAV.some((n) => n.id === value) ? (value as Page) : "overview";
 }
 function accessiblePage(page: Page, role: string | null, localProduction: boolean): Page {
+  if (page === "control") return localProduction && role === "owner" ? page : "overview";
   if (page === "printing-parameters") return localProduction && (role === "owner" || role === "manager") ? page : "printing";
   if (page !== "intelligence") return page;
   if (localProduction) return "sources";
@@ -245,7 +250,7 @@ function AppShell() {
   const [real, setReal] = useState<Dataset>(() =>
     readStorage("ritm-real-v1", emptyDataset()),
   );
-  const live = useLivePrinting(page !== "intelligence" && page !== "help" && page !== "printing-parameters", {
+  const live = useLivePrinting(page !== "intelligence" && page !== "help" && page !== "control" && page !== "printing-parameters", {
     refreshOnOpen: page === "overview" && mode === "imported",
     localReportPage: cloudAuth.localProduction && (page === "overview" || page === "machines" || page === "production") ? page : undefined,
   });
@@ -1064,7 +1069,7 @@ function AppShell() {
                 <span>Меню</span>
               </button>
               <h1>{TITLES[page]}</h1>
-              {page !== "intelligence" && page !== "arkady" && page !== "help" && page !== "printing-parameters" && (
+              {page !== "intelligence" && page !== "arkady" && page !== "help" && page !== "control" && page !== "printing-parameters" && (
                 <Badge
                   tone={
                     page === "assembly"
@@ -1109,7 +1114,7 @@ function AppShell() {
           <div className="header-controls">
             {page !== "help" && page !== "intelligence" &&
               page !== "assembly" && page !== "production" && page !== "machines" &&
-              page !== "stock" && page !== "arkady" && page !== "printing-parameters" && (
+              page !== "stock" && page !== "arkady" && page !== "control" && page !== "printing-parameters" && (
               <>
                 <div
                   className="segments"
@@ -1143,7 +1148,7 @@ function AppShell() {
             {!(page === "printing" && printerProfileId && activePrinterProfile) && <MainTheme />}
           </div>
         </header>
-        {page !== "help" && page !== "intelligence" && page !== "assembly" && page !== "machines" && page !== "arkady" && page !== "printing-parameters" && (
+        {page !== "help" && page !== "intelligence" && page !== "assembly" && page !== "machines" && page !== "arkady" && page !== "control" && page !== "printing-parameters" && (
           <div className="context-bar">
             {page !== "sources" && (
               <span>
@@ -1184,14 +1189,14 @@ function AppShell() {
             </div>
           </div>
         )}
-        {page !== "printing-parameters" && arkadyNewsOpen && (
+        {page !== "control" && page !== "printing-parameters" && arkadyNewsOpen && (
           <PageErrorBoundary quiet>
             <Suspense fallback={null}>
               <ArkadyWhatsNew open={arkadyNewsOpen} onClose={dismissArkadyNews} onOpenArkady={openArkadyFromNews} />
             </Suspense>
           </PageErrorBoundary>
         )}
-        {page !== "printing-parameters" && canSeeArkadyNews && !arkadyNewsOpen && dismissedArkadyNews !== arkadyNewsKey && (
+        {page !== "control" && page !== "printing-parameters" && canSeeArkadyNews && !arkadyNewsOpen && dismissedArkadyNews !== arkadyNewsKey && (
           <PageErrorBoundary quiet>
             <Suspense fallback={null}>
               <FirstVisitWelcome key={firstVisitIdentity} identity={firstVisitIdentity} onOpen={() => go("help")} />
@@ -1211,6 +1216,7 @@ function AppShell() {
         </Suspense>}
         {page === "arkady" && <Suspense fallback={<section className="panel"><Busy label="Открываю настройки…" /></section>}><ArkadySettings /></Suspense>}
         {page === "reserves" && <Suspense fallback={<section className="panel"><Busy label="Загружаю запасы…" /></section>}><StockWorkspace /></Suspense>}
+        {page === "control" && cloudAuth.role === "owner" && cloudAuth.localProduction && <Suspense fallback={<Busy label="Открываю центр управления…" />}><ControlCenter /></Suspense>}
         {page === "printing-parameters" && <Suspense fallback={<section className="panel"><Busy label="Загружаю параметры задания…" /></section>}><PrintingAreaRepair /></Suspense>}
         {page === "overview" && mode === "imported" && (
           <OverviewDashboard live={live.value} liveError={live.error}
