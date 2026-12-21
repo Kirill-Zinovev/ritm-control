@@ -1335,3 +1335,77 @@ test("the report applies signed Assembly work to a new local shipment once on an
   assert.deepEqual(report.supplies.map(row => [row.article, row.packed]), [["TEST01.A0001", 3], ["TEST02.A0002", 0]]);
   assert.equal(report.assemblyV2.events, 1);
 });
+
+test("shipment editor preserves ids, updates both signed feeds and rejects stale changes",async t=>{
+ const expected={OZON:base.lines.map(l=>l.article)};
+ const {open,api,ownerRequest,signed,catalog}=setup(t,{expectedCatalogArticles:expected});
+ const path="/api/roll-supplies", input={...base,name:"OZON Москва (1 магазин)",operationId:randomUUID()};
+ catalog[0].rollMultiplicity="";
+ const {preview}=await body(await open(path+"/preview",input));
+ await saveAndStart(open,{...input,previewId:preview.id});
+ const shipmentId="RITM-SUPPLY-"+input.operationId;
+ const info=()=>open(path,{action:"shipmentInfo",shipmentId}).then(r=>body(r));
+ const {stamp}=await info();
+ const prefix="/api/printing-workspace-feed?department=roll&since="+importAt;
+ const feed=async()=>{const list=await body(await signed(prefix));const supply=list.supplies[0];return {supply,...await body(await signed(prefix+"&supply="+supply.id+"&revision="+list.sourceRevision))}};
+ const first=await feed(), row=first.rows[0],article=row.article;
+ const assembly=async()=>(await body(await signed("/api/assembly-v2/feed"))).supplies[0];
+ const pos=(await assembly()).positions.find(p=>p.sku===article);
+ const facts={RITM_CONTROL_FACTS:{fetch:async()=>Response.json({printing:[{supply:first.supply.id,rowId:row.id,plan:12,printed:6,cut:0,article}],assembly:[{shipment:shipmentId,position:pos.positionId,sku:article,market:"OZON",store:"1",plan:12,boxed:0,packed:0,sent:0}]})}};
+ const patch={action:"amendShipment",shipmentId,stamp,operationId:randomUUID(),explicitWriteApproval:true};
+ const changes=[{article,uid:row.id.slice(0,row.id.lastIndexOf(":")),sourceId:"roll-printing",before:12,quantity:18,urgent:true}];
+ const submit=data=>api(ownerRequest(path,data),facts);
+ assert.ok(!(await submit({...patch,changes:[{...changes[0],quantity:2}]})).ok);
+ await body(await submit({...patch,changes}));
+ await body(await submit({...patch,changes}));
+ assert.ok(!(await submit({...patch,operationId:randomUUID(),changes})).ok);
+ const changed=await feed();
+ assert.ok(changed.supply.shipmentEdit);
+ assert.deepEqual(changed.rows.map(r=>[r.id,r.plan,r.urgent]),[[row.id,18,true]]);
+ assert.equal((await assembly()).positions.find(p=>p.sku===article).quantity,18);
+ const state=await info();
+ assert.equal(state.history.length,1);
+ await body(await submit({...patch,stamp:state.stamp,operationId:randomUUID(),meta:{name:"OZON Москва (1 магазин)",market:"OZON",shop:"1",urgent:true,planning:base.planning}}));
+ assert.match((await feed()).supply.name,/🔥/);
+ expected.OZON=["EXTRA.A0123"];
+ catalog.splice(0,2,{...catalog[0],article:expected.OZON[0]});
+ await body(await submit({...patch,stamp:(await info()).stamp,operationId:randomUUID(),add:[{article:expected.OZON[0],quantity:5}]}));
+ const final=await feed();
+ assert.equal(final.rows.length,2);
+ assert.ok(final.rows[1].addedAt);
+ assert.equal((await assembly()).positions.length,3);
+});
+
+test("shipment editor changes marketplace and store only against confirmed catalog cards",async t=>{
+ const expected={OZON:base.lines.map(l=>l.article),WB:base.lines.map(l=>l.article)};
+ const {open,api,ownerRequest,signed,catalog,wbCatalog}=setup(t,{expectedCatalogArticles:expected});
+ const path="/api/roll-supplies",input={...base,name:"OZON Москва (1 магазин)",operationId:randomUUID()};
+ catalog[0].rollMultiplicity="";
+ wbCatalog.push(...catalog.map(c=>({...c,store:"2",name:"WB "+c.name})));
+ const {preview}=await body(await open(path+"/preview",input));
+ await saveAndStart(open,{...input,previewId:preview.id});
+ const shipmentId="RITM-SUPPLY-"+input.operationId;
+ const {stamp}=await body(await open(path,{action:"shipmentInfo",shipmentId}));
+ const assembly=async()=>(await body(await signed("/api/assembly-v2/feed"))).supplies[0];
+ const original=await assembly();
+ const facts={printing:[],assembly:[]};
+ for(const dept of ["roll","box"]){
+ const prefix="/api/printing-workspace-feed?department="+dept+"&since="+importAt;
+ const list=await body(await signed(prefix));const supply=list.supplies[0];
+ const {rows}=await body(await signed(prefix+"&supply="+supply.id+"&revision="+list.sourceRevision));
+ const r=rows[0],p=original.positions.find(o=>o.sku===r.article);
+ facts.printing.push({supply:supply.id,rowId:r.id,plan:r.plan,printed:0,cut:0,article:r.article});
+ facts.assembly.push({shipment:shipmentId,position:p.positionId,sku:p.sku,market:"OZON",store:"1",plan:r.plan,boxed:0,packed:0,sent:0});
+ }
+ const meta={name:"WB Москва (2 магазин)",market:"WB",shop:"2",urgent:false,planning:base.planning};
+ const submit=()=>api(ownerRequest(path,{action:"amendShipment",shipmentId,stamp,operationId:randomUUID(),explicitWriteApproval:true,meta}),{RITM_CONTROL_FACTS:{fetch:async()=>Response.json(facts)}});
+ facts.assembly[0].worked=1;
+ assert.ok(!(await submit()).ok);
+ facts.assembly[0].worked=0;
+ await body(await submit());
+ const next=await assembly();
+ assert.ok(next.identityRevision);
+ assert.equal(next.market,"WB");
+ assert.deepEqual(next.positions.map(p=>p.store),["2","2"]);
+ assert.deepEqual(next.positions.map(p=>p.positionId),original.positions.map(p=>p.positionId));
+});

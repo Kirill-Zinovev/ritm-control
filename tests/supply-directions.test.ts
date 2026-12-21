@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildSupplyDirections,
+  buildSupplyDirections, combineDirectionJobs,
   directionProgress,
   directionJobReady,
   orderStore,
@@ -125,3 +125,11 @@ test("missing print facts stay unknown and a print run below plan cannot show 10
   assert.equal(printed.lowerPercent, 98);
   assert.equal(directionProgress([orders[0]], "printed").percent, 99);
 });
+
+test("display combines both departments without merging different RITM shipments",()=>{
+ const make=(id:string,sourceId:string,assemblyShipmentId:string)=>job(id,"OZON Москва (1 магазин)",[order({sourceId,assemblyShipmentId,shop:"1",shopCatalogStatus:"matched"})])
+ const roll=make("1","roll-printing","RITM-SUPPLY-one"),box=make("2","box-printing","RITM-SUPPLY-one")
+ assert.equal(combineDirectionJobs([box,roll])[0].orders.length,2)
+ assert.equal(combineDirectionJobs([roll,make("3","box-printing","RITM-SUPPLY-two")]).length,2)
+ assert.equal(combineDirectionJobs([make("4","roll-printing","RITM-ROLL-1"),make("5","box-printing","RITM-BOX-2")]).length,1)
+})

@@ -32,7 +32,7 @@ import { readLiveBoxSheetReport } from "./boxSheetReport.js";
 import { CloudStore } from "./store.js";
 import {
   cancelLocalSkipped, localProductionEnabled, localProductionSource, localProductionStatus, localSupplyLaunchStatus, localSupplyPlanDetail,
-  previewLocalSupply, resumeLocalSupply, retireLocalPosition, retireLocalSupply, saveLocalSupplyPlan, startLocalSupply,
+  amendShipment, previewLocalSupply, resumeLocalSupply, retireLocalPosition, retireLocalSupply, saveLocalSupplyPlan, startLocalSupply,
 } from "./localProduction.js";
 import { runLocalCatalogRouteTick, syncLocalCatalogGeometry, validLocalCatalogRouteReplay } from "./localCatalogRouteTick.mjs";
 import { previewCatalogRoute } from "./catalogRouteReview.mjs";
@@ -1089,6 +1089,16 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
           return json({ ok: true, preview: await checkLayoutPreview(bindings, preview) });
         }
         const manager = principal.displayName || principal.username || "РИТМ";
+        if(["shipmentInfo","amendShipment"].includes(input?.action)){
+          const result=await amendShipment(input,bindings,store,fetcher,manager);
+          if(input.action==="amendShipment"&&input.add?.length&&layoutWorkflowEnabled(bindings)){
+            try{await requestSourceLayouts(bindings,store,"supply",input.shipmentId,{id:principal.id,name:manager})}
+            catch{result.layoutPending=true}
+          }
+          const response=json({ok:true,...result});
+          if(input.action==="amendShipment")response.headers.set("x-ritm-supply-started","1");
+          return response;
+        }
         if (input?.action === "create")
           return json({ ok: true, plan: await saveLocalSupplyPlan(input, bindings, store, fetcher, manager) });
         if (input?.action === "resume")

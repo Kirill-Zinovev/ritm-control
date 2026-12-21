@@ -33,6 +33,9 @@ export type LiveEvent = {
   sourceUrl?: string;
 };
 export type LiveOrder = {
+  urgent?: boolean;
+  printingSupplyId?: string;
+  printingPositionId?: string;
   sheetsInProduct?: number | null;
   multiplicity?: number | null;
   archived?: boolean;

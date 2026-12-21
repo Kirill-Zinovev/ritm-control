@@ -3,6 +3,7 @@ import {inputInstant, moscowInput} from './productionForecastModel';
 import {validateDeadlines} from '../shared/productionPlanning';
 import { supplyPlanArea } from "../shared/supplyPlanArea.js";
 import { SupplyAreaCards, SupplyPlans, type SupplyPlan, type SupplyPlanDetail } from "./SupplyPlans";
+import { ShipmentBrowser } from "./ShipmentBrowser";
 import { SupplyDirections } from './SupplyDirections';
 import type { DirectionJob } from './supplyDirectionData';
 import {DepartmentMove} from "./DepartmentMove";
@@ -2365,7 +2366,7 @@ export function LiveSuppliesWorkspace({
           aria-pressed={supplyView === "directions"}
           onClick={() => setSupplyView("directions")}
         >
-          Сборка по направлениям
+          Направления
         </Button>
         <Button
           className={supplyView === "jobs" ? "is-active" : ""}
@@ -2389,7 +2390,13 @@ export function LiveSuppliesWorkspace({
         </p>
       )}
       {supplyView === "plan" && planNotice && <p role="status" className="supply-operation-result success">{planNotice}</p>}
-      {supplyView === "directions" && live && (
+      {supplyView === "directions" && live && isLocal && (
+        <ShipmentBrowser jobs={directionJobs} manage={canReviewAttention} owner={auth.role==="owner"}
+          refresh={async()=>{await Promise.all([refreshSupplyData(),reloadWriter()])}} onRemove={canRemoveLocalItem?openItemRemoval:undefined}
+          onJob={id=>{setSearch("");setSelectedId(id);setSupplyView("jobs")}}
+          ask={id=>launchArkady({panel:"summary"},id)} />
+      )}
+      {supplyView === "directions" && live && !isLocal && (
         <SupplyDirections
           jobs={directionJobs}
           selectedJobId={selectedId || ""}

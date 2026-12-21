@@ -17,11 +17,13 @@ export type SupplyDirection = {
   jobs: DirectionJob[];
 };
 export type DirectionProgressField =
+  | "cutProgress"
   | "printed"
   | "assemblyMachineCut"
   | "assemblyManualCut"
   | "packed";
 const cities: [string, RegExp][] = [
+  ...["Уфа","Коледино","Краснодар","Тула","Самара","Рязань","Воронеж","Пермь","Волгоград","Омск","Красноярск","Челябинск"].map((city):[string,RegExp]=>[city,new RegExp("(?:^|[^А-ЯЁA-Z0-9])"+city.toUpperCase()+"(?=$|[^А-ЯЁA-Z0-9])","u")]),
   ["Москва", /(?:^|[^А-ЯЁA-Z0-9])(?:МОСКВА|МОСКВЫ|МСК)(?=$|[^А-ЯЁA-Z0-9])/u],
   [
     "Санкт-Петербург",
@@ -112,4 +114,26 @@ export function directionJobReady(job: DirectionJob) {
     progress.plan > 0 &&
     progress.done >= progress.plan
   );
+}
+
+// Pair only unambiguous opposite departments. Display grouping never changes physical keys.
+export function combineDirectionJobs(jobs:DirectionJob[]):DirectionJob[]{
+ const buckets=new Map<string,DirectionJob[]>()
+ const replacements=new Map<string,DirectionJob|null>()
+ for(const job of jobs){
+ const ids=[...new Set(job.orders.map(o=>o.assemblyShipmentId))],shops=new Set(job.orders.map(orderStore).filter(Boolean))
+ if(!job.orders.length||ids.length!==1||shops.size>1||new Set(job.orders.map(o=>o.sourceId)).size!==1)continue
+ const id=ids[0]
+ if(!id?.startsWith("RITM-SUPPLY-")&&(!supplyMarketplace(job.name)||!shops.size))continue
+ const k=id?.startsWith("RITM-SUPPLY-")?id:JSON.stringify([job.name.trim().toUpperCase(),...shops])
+ buckets.set(k,[...(buckets.get(k)||[]),job])
+ }
+ for(const pair of buckets.values()){
+ if(pair.length!==2)continue
+ const roll=pair.find(j=>j.orders[0].sourceId==="roll-printing"),box=pair.find(j=>j.orders[0].sourceId==="box-printing")
+ if(!roll||!box)continue
+ replacements.set(roll.id,{...roll,orders:[...roll.orders,...box.orders],missingPositions:roll.missingPositions+box.missingPositions,lock:roll.lock===box.lock?roll.lock:"partial"})
+ replacements.set(box.id,null)
+ }
+ return jobs.flatMap(j=>replacements.has(j.id)?replacements.get(j.id)||[]:[j])
 }

@@ -1,3 +1,7 @@
+import { supplyCatalogShop } from "../../agent/productionCatalogSheet.js";
+import { catalogRouteSource } from "./localCatalogRoutePlan.mjs";
+import { validateDeadlines } from "../../shared/productionPlanning.js";
+import { readPlanning } from "./productionPlanning.js";
 import { createHash } from "node:crypto";
 import { DEPARTMENTS, ProductionSupplyService, normalizeMissingCatalogRoutes, requireMissingCatalogRoutes, routeAssemblyCatalogLines, shipmentMarketplace } from "../../agent/productionSupplies.js";
 import { remainingSkippedLines, selectSkippedCancellation, validateSkippedCancellation } from "../../agent/productionSkipped.js";
@@ -161,13 +165,14 @@ export async function localProductionStatus(store, bindings, removalId) {
     .slice(-100).reverse().map(({ value }) => publicOperation(value, cancelledSkipped(cancellations, value.id),
       !retiredIds.has(value.supply?.id)));
   const [busy, imported] = await Promise.all([store.leaseIsActive("production"), importedTargets(store, bindings, registry)]);
+  const dates=readPlanning(scope,active.map(operation=>operation.supply)).deadlines;
   const activeIds = new Set(active.map(operation => operation.supply.id));
   const importedSupplies = imported.filter(({ id }) => !activeIds.has(id) && !retiredIds.has(id))
     .map(({ id, name, parts }) => ({ id, name, parts }));
   return {
     ok: true, available: false, busy, mode: "local", reason: null, operations,
     production: {
-      available: true, canDeleteSupply: true, canRemoveItem: true, busy, operations, supplies: active.reverse().map(operation => operation.supply),
+      available: true, canDeleteSupply: true, canRemoveItem: true, busy, operations, supplies: active.reverse().map(({supply})=>({...supply,...(dates["shipment:"+supply.id]&&{planning:dates["shipment:"+supply.id]})})),
       importedSupplies, plans: plans.filter(plan => plan.status === "planned").reverse().map(planSummary),
     },
   };
@@ -456,7 +461,7 @@ function localOrder(operation, part, line, index) {
     spreadsheetId: part.documentId, sheetName: operation.supply.name, assemblyShipmentId: operation.supply.id,
     printingSupplyId: `${part.documentId}:${part.sheetId}`,
     printingPositionId: `${part.sheetId}::${rawUid}:${index + 5}`,
-    rawUid, uid: `${part.sheetId}::${rawUid}`, row: index + 5, article: line.article, quantity: line.quantity,
+    ...(line.addedAt && {addedAt:line.addedAt}),rawUid, uid: `${part.sheetId}::${rawUid}`, row: index + 5, article: line.article, quantity: line.quantity,
     machine: line.machine, machineSource: line.catalogMissing ? "manual" : "catalog", sourceMachine: line.machine, extension: line.extension,
     productName: line.name || "", photoUrl: line.photoUrl, workspaceLayout: "unknown", workspaceTaken: 0,
     widthM, heightM, sheetsInProduct: line.sheetsInProduct,
@@ -473,8 +478,12 @@ function localOrder(operation, part, line, index) {
 }
 
 function localOrders(operations, options) {
-  return projectLocalCatalogRoutes(operations.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
+  const projected=projectLocalCatalogRoutes(operations.flatMap(operation => operation.supply.parts.flatMap(part => operation.lines
     .filter(line => line.department === part.department).map((line, index) => localOrder(operation, part, line, index)))), options);
+  const registry=new Map(operations.map(op=>[op.supply.id,op.supply]));
+  return projected.map(o=>{const s=registry.get(o.assemblyShipmentId);
+    return s?.editRevision?{...o,sheetName:s.name,shipmentEdit:s.editRevision,identityRevision:s.identityRevision}:o});
+
 }
 
 function positionKey({ sourceId, spreadsheetId, sheetId, uid }) {
@@ -595,4 +604,129 @@ export async function localProductionSource(store, { includeRetired = false } = 
     supplies: includeRetired ? orders : excludeLocalRetiredPositions(orders, removals),
   };
   return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements, removals, savedRevision };
+}
+
+// Preserve row identities. Corrections replay in operation order alongside transfers and area repairs.
+const amendmentKind = "local-shipment-amendment";
+const invalidEdit = message => {throw new CloudError("shipment_amendment",message,409)};
+const canonicalArticle = s=>s.trim().normalize("NFC").toUpperCase();
+const validCount = n=>Number.isSafeInteger(n)&&n>0&&n<=1000000;
+function editState(scope,shipmentId) {
+  const operation=supplyState(scope).active.find(o=>o.supply.id===shipmentId);
+  if(!operation)invalidEdit("Откройте активную поставку, созданную в РИТМе.");
+  const rows=excludeLocalRetiredPositions(localOrders([operation],scope.operations),localPositionRetirements(scope));
+  const {supply}=operation;
+  const planning=readPlanning(scope,[supply]).deadlines["shipment:"+shipmentId]||{};
+  const shops=[...new Set(rows.map(o=>o.shop))];
+  const stamp=digest([supply,planning,rows.map(o=>[o.uid,o.sourceId,o.article,o.quantity,o.machine,o.extension,o.urgent])]);
+  return {operation,rows,view:{stamp,name:supply.name,market:shipmentMarketplace(supply.name),shop:shops.length===1?shops[0]:"",planning,
+    history:[...scope.operations.values()].filter(r=>r.kind===amendmentKind&&r.value.shipmentId===shipmentId).map(r=>({at:r.value.at,actor:r.value.actor,summary:r.value.summary})).reverse()}};
+}
+export async function amendShipment(input,bindings,store,fetcher,actor) {
+  const {shipmentId,stamp,operationId,changes=[],add=[],meta}=input;
+  if(typeof shipmentId!=="string"||!shipmentId.startsWith("RITM-SUPPLY-"))invalidEdit("Не выбрана поставка.");
+  if(input.action==="shipmentInfo")return editState(await store.localProductionScope(),shipmentId).view;
+  if(input.explicitWriteApproval!==true||!idPattern.test(operationId||"")||!Array.isArray(changes)||!Array.isArray(add)||changes.length+add.length>500||
+   (!changes.length&&!add.length&&!meta)||meta&&(changes.length||add.length))invalidEdit("Проверьте состав изменений.");
+  return store.withScope(async scope=>{
+    const prior=scope.operations.get(amendmentKind+":"+operationId)?.value;
+    if(prior){if(prior.request!==digest(input))invalidEdit("Повторный запрос отличается.");return {summary:prior.summary}}
+    const {operation,rows,view}=editState(scope,shipmentId);
+    if(view.stamp!==stamp)invalidEdit("Поставка изменилась. Откройте её заново.");
+    const supply=structuredClone(operation.supply), summary=[], edits=[],lines=structuredClone(operation.lines);
+    const revision=Math.max(store.now(),(scope.meta("localProductionRevision")||0)+1);
+    const at=new Date(revision).toISOString();
+    let rebind=false;
+    if(meta){
+      if(typeof meta.name!=="string"||meta.name.length>150||/[\x00-\x1f]/.test(meta.name)||typeof meta.urgent!=="boolean")invalidEdit("Проверьте название поставки.");
+      const name=meta.name.trim().replace(/🔥/gu,"").trim()+(meta.urgent?" 🔥":"");
+      if(!["WB","OZON"].includes(meta.market)||shipmentMarketplace(name)!==meta.market||!["1","2"].includes(meta.shop)||supplyCatalogShop(name)!==meta.shop)invalidEdit("Укажите в названии один маркетплейс и магазин, например WB Москва (2 магазин).");
+      if(name!==supply.name){checkSupplyName(scope,name,operation.id);summary.push(supply.name+" → "+name);if(supply.name.replace(/🔥/gu,"").trim()!==name.replace(/🔥/gu,"").trim())supply.titleRevision=revision;supply.name=name}
+      rebind=meta.market!==view.market||meta.shop!==view.shop;
+      if(rebind&&(!view.shop||rows.length!==lines.filter(l=>l.department).length))invalidEdit("Для смены магазина нужна одна подтверждённая привязка без снятых позиций.");
+      let dates;
+      try{dates=validateDeadlines(meta.planning)}catch(e){invalidEdit(e.message)}
+      if(JSON.stringify(dates)!==JSON.stringify(view.planning)){
+        const planning=readPlanning(scope,[supply]);
+        planning.deadlines["shipment:"+shipmentId]=dates;
+        scope.meta("productionPlanning",[{...planning,revision:planning.revision+1,updatedAt:at,updatedBy:actor}]);
+        supply.planning=dates;summary.push("Изменены сроки")
+      }
+    }
+    const updates=new Map();
+    for(const c of changes){
+      const o=rows.find(o=>o.sourceId===c.sourceId&&o.uid===c.uid);
+      if(!o||updates.has(o)||o.article!==c.article||o.quantity!==c.before||!validCount(c.quantity)||typeof c.urgent!=="boolean"||
+        Object.keys(c).some(k=>!["article","uid","sourceId","before","quantity","urgent"].includes(k)))invalidEdit("Проверьте артикул, тираж и срочность.");
+      if(c.quantity!==o.quantity||c.urgent!==!!o.urgent)updates.set(o,c)
+    }
+    const rename=supply.titleRevision===revision;
+    const affected=rebind||rename?rows:[...updates.keys()].filter(o=>updates.get(o).quantity!==o.quantity);
+    if(affected.length){
+      const res=await bindings.RITM_CONTROL_FACTS.fetch("https://ritm-position.internal/control",{method:"POST",body:JSON.stringify({shipment:shipmentId})});
+      if(!res.ok)invalidEdit("Участки не подтвердили выполненную работу.");
+      const facts=await res.json();
+      for(const o of affected){
+        const src=catalogRouteSource(o,supply);
+        const ps=facts.printing.filter(p=>p.supply===src?.supplyId&&p.rowId===src?.rowId);
+        const as=facts.assembly.filter(a=>a.position===src?.assemblyPositionId&&a.shipment===shipmentId);
+        const p=ps[0],a=as[0];
+        if(!src||ps.length!==1||as.length!==1||p.article!==o.article||a.sku!==o.article||p.plan!==o.quantity||a.plan!==o.quantity||a.market!==view.market||a.store!==o.shop)
+          invalidEdit(o.article+" · дождитесь сверки Печати и Сборки.");
+        const next=updates.get(o)?.quantity||o.quantity;
+        if(rename&&(a.allocated||a.sent||a.boxed))invalidEdit(o.article+" · проверьте назначение уже заполненных коробов.");
+        if(rebind&&(a.worked||a.allocated||a.sent||a.boxed||a.packed))invalidEdit(o.article+" · уже есть работа Сборки. Сначала проверьте короба и маркировку.");
+        if(next<o.quantity&&(p.taken||a.worked||a.allocated||[p.printed,p.cut,a.packed,a.boxed,a.sent].some(n=>!Number.isFinite(n)||n>next)))
+          invalidEdit(o.article+" · есть работа или резерв. Уменьшение требует сверки остатка.");
+        if(next!==o.quantity){
+          const multiple=o.multiplicity;
+          if(multiple&&((src.department==="roll"&&next%multiple)||(src.department==="box"&&o.machine?.toUpperCase()==="XEROX"&&o.sheetsInProduct&&next*o.sheetsInProduct%multiple)))
+            invalidEdit(o.article+" · проверьте кратность "+multiple+" в справочнике.");
+        }
+      }
+    }
+    for(const [o,c] of updates){
+      edits.push({uid:o.uid,sourceId:o.sourceId,article:o.article,quantity:c.quantity,urgent:c.urgent});
+      summary.push(o.article+" · "+o.quantity+" → "+c.quantity+" шт."+(c.urgent?" 🔥":o.urgent?" · обычная":""))
+    }
+    const incoming=rebind?rows.map(o=>({article:o.article,quantity:o.quantity})):add;
+    if(incoming.length){
+      if(lines.filter(l=>l.department).length+add.length>500||incoming.length>500)invalidEdit("В поставке допускается до 500 активных позиций.");
+      const seen=new Set(rebind?[]:lines.filter(l=>l.department).map(l=>canonicalArticle(l.article)));
+      const market=shipmentMarketplace(supply.name), shop=meta?.shop||view.shop;
+      if(!shop||!market)invalidEdit("Уточните магазин и маркетплейс.");
+      const request=incoming.map(row=>{
+        if(typeof row.article!=="string"||!validCount(row.quantity))invalidEdit("Проверьте артикулы и количество.");
+        const article=canonicalArticle(market==="OZON"?row.article.replace(/(?:\s*\(OZ\))+\s*$/iu,""):row.article);
+        if(!article||article.length>120||seen.has(article)||/^[=+@-]|[\x00-\x1f]/.test(article))invalidEdit(article+" · повтор или неверный артикул. Используйте изменение количества.");
+        seen.add(article);return {article,quantity:row.quantity}
+      });
+      const routed=await new LocalSupplyPlan(scope,bindings,fetcher).routedLines({name:supply.name,lines:request});
+      for(const [i,l] of routed.entries()){
+        if(!rebind&&l.rounding)invalidEdit(l.article+" · выберите допустимый тираж: "+l.rounding.choices.map(c=>c.quantity).join(", "));
+        if(!l.department||l.store!==shop||l.issue||!l.extension)invalidEdit(l.article+" · "+(l.issue||"проверьте магазин и расширение в справочнике."));
+        if(rebind){
+          const o=rows[i];
+          if(l.department+"-printing"!==o.sourceId||l.machine!==o.machine||l.extension!==o.extension)invalidEdit(l.article+" · новый маршрут отличается. Сначала сверьте справочник.");
+          edits.push({uid:o.uid,sourceId:o.sourceId,article:o.article,quantity:o.quantity,urgent:!!o.urgent,shop,productName:l.name||l.article,photoUrl:l.photoUrl||""});
+        }else{
+          if(!supply.parts.some(p=>p.department===l.department))supply.parts.push(...productionParts([l.department],scope));
+          lines.push({...l,addedAt:revision});
+          summary.push("+ "+l.article+" · "+l.quantity+" шт.")
+        }
+        supply.catalogStores={...supply.catalogStores,[canonicalArticle(l.article)]:shop};
+      }
+      if(rebind){supply.identityRevision=revision;summary.push(meta.market+" · магазин "+shop)}
+    }
+    if(!summary.length)invalidEdit("Нет изменений.");
+    supply.editRevision=revision;
+    const finalRows=localOrders([{...operation,supply,lines}],scope.operations);
+    const steps=supply.parts.map(part=>({department:part.department,name:DEPARTMENTS[part.department].name,spreadsheetUrl:"",
+      rows:finalRows.filter(o=>o.sourceId===part.department+"-printing").length,status:"verified",message:null}));
+    const result={...operation.result,name:supply.name,steps,rows:finalRows.length,updatedAt:at};
+    scope.putOperation(kind,{...operation,updatedAt:at,supply,lines,result});
+    scope.putOperation(amendmentKind,{id:operationId,shipmentId,request:digest(input),edits,actor,at,summary});
+    scope.meta("localProductionRevision",revision);
+    return {summary};
+  })
 }

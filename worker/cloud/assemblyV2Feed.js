@@ -337,7 +337,7 @@ export function buildAssemblyV2Feed({
       sku: o.article.trim(),
       ...(photoUrl ? {photoUrl} : {}),
       name: typeof o.productName === "string" ? o.productName : "",
-      quantity: o.quantity,
+      ...(o.urgent===true&&{urgent:true}),quantity: o.quantity,
       sourceId: o.sourceId,
       sheetId: o.sheetId,
       row: o.row,
@@ -461,6 +461,8 @@ export function buildAssemblyV2Feed({
         const schedule = assemblySchedule(g, planning, scheduleOrders.get(g.shipmentId) || []);
         return {
           ...g,
+          ...(registry.get(g.shipmentId)?.titleRevision&&{titleRevision:registry.get(g.shipmentId).titleRevision}),
+          ...(registry.get(g.shipmentId)?.identityRevision&&{identityRevision:registry.get(g.shipmentId).identityRevision}),
           ...(creationTimes.has(g.shipmentId) ? { createdAt: creationTimes.get(g.shipmentId) } : {}),
           ...(schedule ? { schedule } : {}),
           positions: g.positions.sort((a, b) => a.positionId.localeCompare(b.positionId)),

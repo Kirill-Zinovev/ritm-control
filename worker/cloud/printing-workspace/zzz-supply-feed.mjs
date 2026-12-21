@@ -87,6 +87,7 @@ function workspaceRows({ group, positions }) {
       : "";
     const projected = {
       ...row,
+      ...(order.shipmentEdit&&{urgent:!!order.urgent,addedAt:order.addedAt}),
       ...layoutStatusFields(order, row.extension),
       photo: position.photoUrl || "",
       layout: order.workspaceLayout || "unknown",
@@ -255,6 +256,7 @@ export async function zzzPrintingSupplyFeed(request, bindings, store, fetcher) {
       shipmentId,
       market,
       createdAt,
+      ...(orders[0]?.shipmentEdit&&{shipmentEdit:orders[0].shipmentEdit,identityRevision:orders[0].identityRevision}),
       count: orders.length,
       status: status(orders),
       progress: summarizeShipment(orders.map(order => {
