@@ -141,7 +141,7 @@ export function useWorkspace(view = "all") {
         checking = false;
       }
     };
-    const timer = setInterval(() => void check(), pollInterval);
+    const timer = setInterval(() => void check(), Math.min(3000, pollInterval));
     const onVisible = () => {
       if (document.visibilityState === "visible") void check();
     };

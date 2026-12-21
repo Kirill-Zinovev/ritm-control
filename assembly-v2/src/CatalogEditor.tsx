@@ -16,7 +16,7 @@ import { CatalogLabelPreview, type LabelLookup } from './CatalogLabelPreview';
 import { labelInputKey, missingLabelFields } from '../shared/product-label-fields';
 import { CatalogChoiceField } from './CatalogChoiceField';
 import { CatalogFamilyPicker } from './CatalogFamilyPicker';
-import { CatalogRouteReview, type CatalogRouteConfirmation, type CatalogRoutePreview } from './CatalogRouteReview';
+import { automaticRoute, blockedReasons, validQuantity, CatalogRouteReview, type CatalogRouteConfirmation, type CatalogRoutePreview } from './CatalogRouteReview';
 import { CatalogPrintingReport, type CatalogPrintingFeedback } from './CatalogPrintingReport';
 import { printingCatalogDifferences, readPrintingCatalogReport } from '../shared/printing-catalog-report';
 
@@ -350,6 +350,11 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         const preview = await catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', routeRequest);
         setRouteCheck({ key: routeKey, preview });
         if (preview.status === 'ready' && preview.rows.length) {
+          const confirmation = automaticRoute(preview);
+          if (confirmation) {
+            await saveProduct(createPair, confirmation, preview.rows);
+            return;
+          }
           setRouteReview({ key: routeKey, preview, createPair, version: 0 });
           return;
         }
@@ -365,7 +370,8 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     await saveProduct(createPair);
   }
 
-  async function saveProduct(createPair: boolean, routeConfirmation?: CatalogRouteConfirmation) {
+  async function saveProduct(createPair: boolean, routeConfirmation?: CatalogRouteConfirmation,
+    automaticRows: Extract<CatalogRoutePreview, {status:'ready'}>['rows'] = []) {
     try {
       const draft:ManagedProduct={...product,sku:normalizedSku,aliases:[normalizedSku,...aliases.split(/[,;\n]/).map(catalogKey).filter(Boolean)],unitsPerBox:capacity ? Number(capacity) : null,
         workNorms:Object.fromEntries(Object.entries(norms).map(([k,v])=>[k,v ? Number(v.replace(',','.')) : null]))};
@@ -415,6 +421,14 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           printingNotice = 'Карточка сохранена. Для обновления Печати заполните размер и число листов на изделие.';
         }
       }
+      const skipped = automaticRows.filter(row => row.blocked);
+      const routeMessage = skipped.map(row =>
+        row.name + ' · ' + (row.fromMachine || row.from) + ' / ' + row.fromCode + ' → ' + draft.machine + ' / ' +
+        draft.printExtension + ' — ' + (blockedReasons[row.blocked!] ?? 'Требуется проверка.')).join(' ');
+      if (routeMessage) {
+        printingNotice = [printingNotice, 'Карточка сохранена. Оставлены без изменения: ' + routeMessage].filter(Boolean).join(' ');
+        if (savedPrinting) savedPrinting.feedback.routeWarning = routeMessage;
+      }
       setChanged(false);
       let workNotice: { text:string; pending:boolean } | undefined;
       if (!createPair && appliesToWork && normRequest && savedEntryId) {
@@ -427,6 +441,9 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           if (!saved) throw error;
           workNotice = { text: `Карточка сохранена. КЭФ ждёт проверки. ${(error as Error).message}`, pending: true };
         }
+      }
+      if (automaticRows.length && !workNotice && !printingNotice) {
+        workNotice = { pending: false, text: 'Карточка сохранена. Заданий передано на обновление без изменения тиража: ' + automaticRows.length + '.' };
       }
       onSaved(createPair ? {
         ...emptyCatalogProduct(),...templateValues(draft),market:pairedMarket,store:draft.store,
@@ -580,7 +597,9 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     : !currentRouteCheck ? 'Станок или код печати изменён. Проверяем поставки и запасы…'
     : currentRouteCheck.error ? currentRouteCheck.error
     : routePreview?.status === 'unavailable' ? 'Проверка переноса доступна в РИТМ, подключённом к Печати.'
-    : affected.length ? `Изменение затрагивает задания (${affected.length}). При сохранении откроется список поставок и запасов.`
+    : affected.length ? affected.some(row => !row.blocked && !validQuantity(row, row.quantity))
+      ? 'Нужна проверка кратности. При сохранении откроется список заданий.'
+      : `При сохранении автоматически обновятся доступные задания без изменения тиража: ${affected.filter(row => !row.blocked).length}.`
     : 'Активных заданий, которых коснётся изменение, нет.';
   if (savedRouteReview && item) return <Dialog title="Изменить задания Печати" kicker={kicker} className="catalog-editor" busy={busy} onClose={backToProduction}>
     <CatalogRouteReview key={savedRouteReview.token} rows={savedRouteReview.rows} busy={busy} error={error}
@@ -646,6 +665,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           </Button>}
         </>}
         {tab==='Производство' && <>
+          {printingSave?.feedback.routeWarning && <p role="alert" className="catalog-route-message is-warning">Оставлены без изменения: {printingSave.feedback.routeWarning}</p>}
           {printingSave && <CatalogPrintingReport key={printingSave.revision} feedback={printingSave.feedback}/>}
           {item && <details className="catalog-norm-panel" open={productionReferenceOpen}
             onToggle={event=>setProductionReferenceOpen(event.currentTarget.open)}>
@@ -669,6 +689,9 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           </details>}
           {routeChanged && <div className={`catalog-route-message${currentRouteCheck?.error ? ' is-warning' : ''}`}>
             <p role="status" tabIndex={-1} ref={routeNotice}>{routeSummary}</p>
+            {affected.filter(row => row.blocked).map(row => <p key={row.id} className="catalog-route-message is-warning">
+              {row.name} · {row.fromMachine || row.from} / {row.fromCode} → {routeMachine} / {routeExtension}. Без переноса. {blockedReasons[row.blocked!] ?? 'Требуется проверка.'}
+            </p>)}
             {currentRouteCheck?.error && <Button disabled={busy} onClick={() => setRouteCheck(undefined)}>Повторить проверку</Button>}
           </div>}
           <section className="catalog-production">

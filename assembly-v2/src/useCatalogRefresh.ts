@@ -1,0 +1,34 @@
+import { useEffect, useRef } from "react";
+
+// Only ZZZ has a cross-application catalog revision. Keep drafts intact on refresh.
+export function useCatalogRefresh(refresh: () => void, paused = false) {
+  const callback = useRef(refresh);
+  const revision = useRef<string | undefined>(undefined);
+  useEffect(() => { callback.current = refresh; });
+  useEffect(() => {
+    if (paused) return;
+    const controller = new AbortController();
+    let pending = false;
+    async function check() {
+      if (document.hidden || pending) return;
+      pending = true;
+      try {
+        const response = await fetch("/api/catalog-revision", {cache:"no-store", signal:controller.signal});
+        if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return;
+        const data = await response.json();
+        if (controller.signal.aborted || typeof data.revision !== "string") return;
+        if (revision.current !== undefined && data.revision !== revision.current) callback.current();
+        revision.current = data.revision;
+      } catch { /* Retry on the next poll. */ }
+      finally { pending = false; }
+    }
+    void check();
+    const timer = window.setInterval(check, 3000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [paused]);
+}

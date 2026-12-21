@@ -1,3 +1,4 @@
+import { useCatalogRefresh } from "./useCatalogRefresh";
 import { Plus, Upload } from "lucide-react";
 import { CatalogResults, useCatalogLayout } from "./CatalogResults";
 import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
@@ -108,7 +109,9 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [importing, setImporting] = useState(false);
   const [importingPhotos, setImportingPhotos] = useState(false);
   const [version, setVersion] = useState(0);
+  useCatalogRefresh(() => setVersion(v => v + 1));
   const [notice, setNotice] = useState("");
+  const [saveWarning, setSaveWarning] = useState("");
   const [opening,setOpening]=useState(false);
   const safely=useDraftNavigation();
   const editorRequest=useRef<AbortController | null>(null);
@@ -243,6 +246,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           <Button primary disabled={!data?.active || !canOpenEditor} onClick={() => safely(() => {editorRequest.current?.abort();setOpening(false);setEditor("new");})}><Plus size={19}/>Добавить товар</Button>
         </div>
       </div>
+      {saveWarning && <p className="catalog-route-message is-warning" role="alert">{saveWarning}</p>}
       {notice ? (
         <p className="status-success" role="status">
           {notice}
@@ -414,8 +418,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           }
           setVersion(v=>v+1);
           setNotice(workNotice?.pending || printingNotice ? "" : workNotice?.text || (nextDraft ? `Открыт черновик для ${nextDraft.market === "OZON" ? "Ozon" : "WB"}. Введите штрихкод этого маркетплейса.` : "Карточка сохранена. Данные сборки обновлены."));
-          if (workNotice?.pending || printingNotice)
-            setError([workNotice?.pending && workNotice.text, printingNotice].filter(Boolean).join(" "));
+          setSaveWarning([workNotice?.pending && workNotice.text, printingNotice].filter(Boolean).join(" "));
           void w.refresh();
         }}/>:null}
       </div>

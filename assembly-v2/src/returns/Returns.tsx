@@ -1,3 +1,4 @@
+import { useCatalogRefresh } from "../useCatalogRefresh";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -351,7 +352,34 @@ function Intake({ employee, tab, onTab, canCorrect }: {
       clearTimeout(timer);
       request.abort();
     };
-  }, [code, card, query, batchMode]);
+  }, [code, card, query, batchMode, batchRetry]);
+
+  const [catalogChange, setCatalogChange] = useState(0);
+  useCatalogRefresh(() => {
+    setCatalogChange(v => v + 1);
+    setBatchRetry(v => v + 1);
+  }, busy || !!confirm || !!retry || !!batchAcceptance);
+  const appliedChange = useRef(0);
+  useEffect(() => {
+    if (appliedChange.current === catalogChange || busy || confirm || retry || batchAcceptance) return;
+    if (!card) { appliedChange.current = catalogChange; return; }
+    const controller = new AbortController();
+    void catalogRequest<ReturnSearchPage>("/api/catalog?view=returns&q=" + encodeURIComponent(card.sku),
+      undefined, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      const fresh = result.items.find(item => item.id === card.id && item.importId === card.importId);
+      appliedChange.current = catalogChange;
+      const next = fresh && batchCard(fresh, card);
+      if (JSON.stringify(next) === JSON.stringify(card)) return;
+      setCard(next);
+      setChecked([]);
+      setLabelled(false);
+      setWarning("Карточка изменилась в справочнике. Проверьте комплектность и штрихкод ещё раз.");
+    }).catch(() => {
+      if (!controller.signal.aborted) setWarning("Не удалось обновить карточку. Повторите поиск.");
+    });
+    return () => controller.abort();
+  }, [catalogChange, card, busy, confirm, retry, batchAcceptance]);
   function command(action: ReceiptAction): ReceiptCommand {
     return {
       requestId: crypto.randomUUID(),

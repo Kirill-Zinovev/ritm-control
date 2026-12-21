@@ -35,7 +35,7 @@ const department = (value: CatalogRouteRow['from'], code: string) => {
   return code ? `${name} · ${code}` : name;
 };
 
-const blockedReasons: Record<string, string> = {
+export const blockedReasons: Record<string, string> = {
   assembly_unconfirmed_or_started: 'Позиция уже в работе у сборщиков или её состояние не подтверждено.',
   catalog_identity_unconfirmed: 'Не подтверждён магазин этого задания.',
   printing_started: 'По заданию уже есть работа в Печати.',
@@ -57,8 +57,15 @@ function maximumQuantity(row: CatalogRouteRow) {
   return row.kind === 'supply' ? 1_000_000 : Number.MAX_SAFE_INTEGER;
 }
 
-function validQuantity(row: CatalogRouteRow, quantity: number) {
+export function validQuantity(row: CatalogRouteRow, quantity: number) {
   return Number.isSafeInteger(quantity) && quantity > 0 && quantity <= maximumQuantity(row) && quantity % (row.step ?? 1) === 0;
+}
+
+export function automaticRoute(preview: CatalogRoutePreview): CatalogRouteConfirmation | undefined {
+  if (preview.status !== 'ready' || !preview.rows.length) return;
+  const ready = preview.rows.filter(row => !row.blocked);
+  if (!ready.every(row => validQuantity(row, row.quantity))) return;
+  return { token: preview.token, choices: ready.map(({ id, quantity }) => ({ id, quantity })) };
 }
 
 function selectedQuantity(row: CatalogRouteRow, selection?: QuantitySelection) {

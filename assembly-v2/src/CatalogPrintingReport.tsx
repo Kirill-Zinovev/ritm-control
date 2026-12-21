@@ -10,6 +10,7 @@ export type CatalogPrintingFeedback = {
   report?: PrintingCatalogReport;
   changes: PrintingCatalogDifference[];
   article: string;
+  routeWarning?: string;
 };
 
 const plural = new Intl.PluralRules("ru-RU");
