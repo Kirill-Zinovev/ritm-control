@@ -1,3 +1,4 @@
+import { useCatalogRevision } from './useCatalogRevision.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ProductPhoto } from './BatchWork.jsx';
 import { LayoutCatalogAvailability, LayoutCatalogState, defaultLayoutDisableReason } from './LayoutCatalogAvailability.jsx';
@@ -559,6 +560,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const rows = data?.rows || empty;
   const tab = tabChoice ?? (linkedTask ? rows.find(row => keyFor(row) === linkedTask)?.status : undefined) ?? 'designer';
   const refresh = () => setReload(value => value + 1);
+  useCatalogRevision('/api/printing-layouts?view=catalog-revision', !!snapshot, refresh);
   useEffect(() => {
     if (results.current) results.current.scrollTop = 0;
   },[search,tab,sourceFilter,sourceKind,extension,availability,dateOrder]);
