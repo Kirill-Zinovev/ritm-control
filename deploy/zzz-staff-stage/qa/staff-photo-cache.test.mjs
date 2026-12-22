@@ -482,3 +482,53 @@ test("catalog save updates both print departments immediately within the exact W
     }
   } finally { print.close(); db.close(); }
 });
+
+test("stock history resolves shared catalog corrections for old orders without changing production facts", async t => {
+  const article = "MI0008.A0002";
+  const { media, filenames } = await fixture(t,{cards:[
+    {sku:article,market:"WB",store:"2",importId:"current",name:"Наклейки",photoUrl:null},
+    {sku:article+"(OZ)",market:"OZON",store:"2",importId:"current",name:"Наклейки Ozon",aliases:[article]},
+  ]});
+  const db = new DatabaseSync(filenames.assembly);
+  try {
+    db.prepare("INSERT INTO av2_photo_overrides VALUES(?,?,?)").run(article,source,"today");
+    const headers = {cookie:"__Host-ritm_session=fixture-only"};
+    const req = new Request("https://zzz:8671/api/stocks/history",{headers});
+    const task = {article,catalogStore:"2",quantity:126,print:"done",cut:"not_started",batchName:"Заявка №10"};
+    const fields = ["active","ready","checking","entries","completed"];
+    const read = async () => (await media.decorate("main",req,Response.json(Object.fromEntries(fields.map(k=>[k,[
+      task,{...task,catalogMarket:"WB"},{...task,catalogStore:"1"}
+    ]]))))).json();
+    const data = await read();
+    for (const field of fields) {
+      const [old,wb,otherStore] = data[field];
+      assert.deepEqual(old,{...task,photoUrl:old.photoUrl,productName:"Наклейки Ozon"});
+      assert.ok(old.photoUrl.includes(hash(source)));
+      assert.equal(wb.productName,"Наклейки");
+      assert.equal(wb.photoUrl,old.photoUrl);
+      assert.equal(otherStore.photoUrl,"");
+      assert.equal(otherStore.productName,"");
+    }
+    db.prepare("UPDATE av2_resolved_catalog_entries SET data=json_set(data,'$.name',?) WHERE sku=?").run("Новое название",article);
+    db.exec("INSERT INTO av2_catalog_products VALUES('edited')");
+    assert.equal((await read()).active[1].productName,"Новое название");
+  } finally { db.close(); }
+});
+
+test("stock loads registered WB photos outside the cache only for the signed main session", async t => {
+  const article = "WB_STOCK";
+  const {media} = await fixture(t,{cards:[
+    {sku:article,market:"WB",store:"1",importId:"current",photoUrl:source+"?123",wbExport:{id:"1234056"},name:"Фото WB"},
+  ],fetchSource:async url=>{
+    assert.equal(url,source+"?123");
+    return new Response(png,{headers:{"content-type":"image/png"}});
+  }});
+  const headers = {cookie:"__Host-ritm_session=fixture-only"};
+  const req = new Request("https://zzz:8671/api/stocks/history",{headers});
+  const {active:[row]} = await (await media.decorate("main",req,Response.json({active:[{article}]}))).json();
+  assert.ok(row.photoUrl.startsWith("/api/staff-media/wb/"));
+  const url = new URL(row.photoUrl,req.url);
+  assert.equal((await media.image("main",new Request(url))).status,401);
+  assert.equal((await media.image("main",new Request(url,{headers:{cookie:"__Host-ritm_session=different"}}))).status,404);
+  assert.deepEqual(Buffer.from(await (await media.image("main",new Request(url,{headers}))).arrayBuffer()),png);
+});

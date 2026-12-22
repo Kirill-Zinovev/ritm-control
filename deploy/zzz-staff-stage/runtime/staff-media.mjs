@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 const hex = /^[a-f0-9]{64}$/;
 const catalogOrigin = "https://assembly-v2.zinovevkirill234.chatgpt.site";
-const mediaRoute = /^\/api\/staff-media\/(images|media)\/([a-f0-9]{64})\/([a-f0-9]{64})$/;
+const mediaRoute = /^\/api\/staff-media\/(images|media|wb)\/([a-f0-9]{64})\/([a-f0-9]{64})$/;
 const localHeader = { "cache-control":"private, no-store", "x-content-type-options":"nosniff" };
 const hash = data => createHash("sha256").update(data).digest("hex");
 const maxPhotoBytes = 8 * 1024 * 1024;
@@ -115,6 +115,19 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
   const indexed = new Map(), gallery = new Map(), importedPhotoUrls = new Map();
   const layoutPrimaryPhotos = new Map(), layoutAliasPhotos = new Map();
   const primaryTitles = new Map(), aliasTitles = new Map();
+  // Stock requests keep their production facts. Resolve display fields on every read.
+  const stockCards = new Map();
+  function stockCard(row) {
+    const sku = normalizeSku(row.article).replace(/\s*\(OZ\)$/u, "");
+    const store = String(row.catalogStore ?? "").trim();
+    if (!sku || !/^[12]?$/.test(store)) return;
+    const find = market => stockCards.get(catalogKey(market,store,sku));
+    if (row.catalogMarket) return find(String(row.catalogMarket).toUpperCase());
+    // Historical stock orders use Ozon by default. Never substitute a different store.
+    if (/\(OZ\)$/iu.test(row.article.trim())) return find("OZON");
+    const ozon = find("OZON");
+    return ozon === undefined ? find("WB") : ozon;
+  }
   let updated = -Infinity, revision = null;
   let titleRevision = 0;
   const record = (namespace,id) => records.get(namespace + "/" + id);
@@ -159,8 +172,8 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     if (!["OZON","WB"].includes(market) || !/^(?:[12])?$/.test(store) || typeof article !== "string" || !article.trim()) return;
     return catalogValue(primaryTitles,market,store,article) ?? catalogValue(aliasTitles,market,store,article);
   }
-  function refresh() {
-    if (Date.now() - updated < 5000) return;
+  function refresh(checkRevision = false) {
+    if (!checkRevision && Date.now() - updated < 5000) return;
     const meta = db.prepare(`SELECT
       (SELECT group_concat(id) FROM av2_catalog_imports WHERE state='active') active,
       (SELECT max(updated_at) FROM av2_catalog_products) edits,
@@ -178,6 +191,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
         bytesIndex.set(sha256,item);
       }
     }
+    stockCards.clear();
     indexed.clear(); gallery.clear(); layoutPrimaryPhotos.clear(); layoutAliasPhotos.clear();
     importedPhotoUrls.clear();
     primaryTitles.clear(); aliasTitles.clear();
@@ -211,6 +225,24 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
       const scopes = new Set(["",String(row.store || "")]);
       const card = {market:row.market,scopes,skus,sku:normalizeSku(row.sku),candidate};
       const title = typeof data.name === "string" ? data.name.trim() : "";
+      // Match Assembly's effectiveCatalogData: a direct SKU override wins over
+      // alias overrides, even when WB and Ozon share a base article.
+      let overridePhoto;
+      if (data.photoUrl == null) {
+        const direct = manual.get(card.sku);
+        const alternatives = new Set([...skus].map(sku => manual.get(sku)?.image).filter(Boolean));
+        overridePhoto = direct?.image || (alternatives.size === 1 && alternatives.values().next().value);
+      }
+      const stock = { title, photo: overridePhoto || candidate ||
+        (registeredPhoto && {namespace:"wb",id:registeredPhoto.id}) };
+      const base = value => value.replace(/\s*\(OZ\)$/u, "");
+      for (const alias of new Set([...skus].map(base))) for (const store of scopes) {
+        const ck = catalogKey(row.market,store,alias);
+        const primary = alias === base(card.sku);
+        const old = stockCards.get(ck);
+        if (!old || (primary && !old.primary)) stockCards.set(ck,{primary,stock});
+        else if (old.primary === primary) old.stock = null;
+      }
       indexLayoutPhoto(card,candidate);
       for (const sku of skus) {
         const override = manual.get(sku);
@@ -332,11 +364,12 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     if (!role) return new Response(null,{status:401,headers:localHeader});
     refresh();
     if (route) {
-      const item = record(route[1],route[2]);
+      const source = app === "main" && route[1] === "wb" && importedPhotoUrls.get(route[2]);
+      const item = source ? {namespace:"wb",id:route[2]} : record(route[1],route[2]);
       const session = sessionKey(app,req);
       if (!item || !session || u.search || !timingSafeEqual(Buffer.from(route[3],"hex"),Buffer.from(sign(app,session,item),"hex")))
         return new Response(null,{status:404,headers:localHeader});
-      return serve(item,req);
+      return source ? serveRegisteredPhoto(item.id,source,req) : serve(item,req);
     }
     if (u.pathname === "/api/catalog/media") {
       const digest = u.searchParams.get("sha256");
@@ -415,7 +448,7 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
     const isStockHistory = app === "main" && req.method === "GET" && url.pathname === "/api/stocks/history";
     if (!response.ok || !(isCatalog || isStockHistory || rewriteable(app,url,req.method)) ||
         !response.headers.get("content-type")?.includes("application/json")) return response;
-    try { refresh(); }
+    try { refresh(isStockHistory); }
     catch (error) {
       if (isStockHistory) return response;
       throw error;
@@ -434,16 +467,9 @@ export async function staffMedia({ stageRoot, filenames, key, getBucket, fetchWo
         if (!Array.isArray(value?.[field])) continue;
         for (const row of value[field]) {
           if (typeof row?.article !== "string") continue;
-          const sku = normalizeSku(row.article).replace(/\s+\(OZ\)$/u, "(OZ)");
-          const baseSku = sku.replace(/\(OZ\)$/u, "");
-          const ozonSku = baseSku + "(OZ)";
-          const store = String(row.catalogStore ?? "");
-          const hasOzonCard = sku !== baseSku || indexed.has(catalogKey("OZON","",baseSku)) ||
-            indexed.has(catalogKey("OZON","",ozonSku));
-          const market = row.catalogMarket || (hasOzonCard ? "OZON" : "WB");
-          const item = catalogPhoto(market,store,sku);
-          const title = currentTitle(market,store,sku);
-          if (title && "productName" in row) row.productName = title;
+          const product = stockCard(row)?.stock;
+          const item = product?.photo;
+          row.productName = product?.title || "";
           row.photoUrl = item && session ? signedPhotoUrl(app,session,item) : "";
         }
       }

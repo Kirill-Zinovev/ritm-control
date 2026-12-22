@@ -127,7 +127,10 @@
 .stock-task-table td { min-width: 90px; padding-block: 9px; }
 .stock-task-table td.stock-task-article-cell { padding-block: 6px; white-space: nowrap; }
 .stock-task-article { display: flex; align-items: center; gap: 10px; }
-.stock-task-article .stock-photo { width: 32px; height: 32px; border-radius: 6px; background: var(--surface-muted); color: var(--muted); }
+.stock-task-product { display: grid; gap: 3px; min-width: 12rem; max-width: clamp(14rem, 24vw, 25rem); }
+.stock-task-product > span { font-size: 12px; color: var(--muted); line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+.stock-task-article .stock-photo img { object-fit: contain; }
+.stock-task-article .stock-photo { width: 44px; height: 52px; border-radius: 6px; background: var(--surface-muted); color: var(--muted); }
 .stock-task-table th:first-child, .stock-task-table td:first-child { white-space: nowrap; }
 .stock-task-table td .button { min-height: 30px; padding: 4px 10px; white-space: nowrap; }
 .stock-history-note { color: var(--muted); font-size: 14px; margin: 12px 0 0; }

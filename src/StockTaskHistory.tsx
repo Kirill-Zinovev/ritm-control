@@ -5,7 +5,7 @@ import { runStockRequest } from './stockRecovery';
 import { stockCloseBatchSize } from '../shared/stockCloseBatch.js';
 
 type Source = { department: 'roll' | 'box'; destination: 'warehouse' | 'urgent'; batchName?: string };
-type Task = Source & { id: string; article: string; quantity: number; photoUrl?: string };
+type Task = Source & { id: string; article: string; quantity: number; photoUrl?: string; productName?: string };
 type CloseTask = Task & { operationId: string };
 type Stage = 'done' | 'partial' | 'not_started' | 'unknown';
 type WorkTask = Task & { print: Stage; cut: Stage };
@@ -39,7 +39,7 @@ function StageBadge({ stage }: { stage: Stage }) {
   return <span className={`stock-history-status stock-history-status--${stage}`}>{labels[stage]}</span>;
 }
 
-function StockArticle({ article, photoUrl }: Pick<Task, 'article' | 'photoUrl'>) {
+function StockArticle({ article, photoUrl, productName }: Pick<Task, 'article' | 'photoUrl' | 'productName'>) {
   const [failedUrl, setFailedUrl] = useState('');
   return <div className="stock-task-article">
     <span className="stock-photo">
@@ -47,7 +47,10 @@ function StockArticle({ article, photoUrl }: Pick<Task, 'article' | 'photoUrl'>)
         ? <img src={photoUrl} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailedUrl(photoUrl)} />
         : <ImageOff size={16} aria-hidden="true" />}
     </span>
-    <strong>{article}</strong>
+    <span className="stock-task-product">
+      <strong>{article}</strong>
+      {productName && productName !== article && <span title={productName}>{productName}</span>}
+    </span>
   </div>;
 }
 
@@ -207,7 +210,8 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
   const disabled=blocked || loading || !!loadError;
   const readyById=new Map(tasks.ready.map(task=>[task.id,task]));
   const query = articleSearch.trim().normalize('NFC').toUpperCase().replace(/\(OZ\)$/u, '').trim();
-  const matches = ({ article }: Task) => article.normalize('NFC').toUpperCase().includes(query);
+  const matches = ({ article, productName }: Task) =>
+    [article, productName].some(value => value?.normalize('NFC').toUpperCase().includes(query));
   const ready = readiness === 'all' || readiness === 'ready' ? tasks.ready.filter(matches) : [];
   const checking = readiness === 'all' ? tasks.checking.filter(matches) : [];
   const active = (tasks.active ?? tasks.entries.flatMap(entry => !isClosed(entry) && !entry.readyId ?
@@ -247,7 +251,7 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
       <div className="stock-task-toolbar">
         <label className="stock-article-search">
           <Search size={16} aria-hidden="true" />
-          <input type="search" aria-label="Поиск по артикулу в заданиях" placeholder="Поиск по артикулу"
+          <input type="search" aria-label="Поиск по артикулу или названию в заданиях" placeholder="Поиск по артикулу или названию"
             value={articleSearch} onChange={event => setArticleSearch(event.target.value)} />
         </label>
         {view === 'active' && <>
@@ -294,7 +298,7 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
           <td>{task.manager || 'Не указан'}</td>
         </tr>)}</tbody>
       </table></div> : !loadError && <p className="stock-history-note">{loading ? 'Загружаем задания…' : query ?
-        'Завершённых позиций по этому артикулу нет.' : 'Нет завершённых заданий.'}</p>)}
+        'Завершённых позиций по этому запросу нет.' : 'Нет завершённых заданий.'}</p>)}
       </div>
     </section>
     <details className="stock-task-history">
@@ -313,7 +317,7 @@ export default function StockTaskHistory({ blocked, setBusy, revision, localProd
               ? <Button disabled={disabled || !!batch} onClick={()=>setConfirmation({tasks:[task],all:false})}>Завершить</Button> : '—'}</td>
           </tr>;
         })}</tbody>
-      </table></div> : !loadError && <p className="stock-history-note">{loading ? 'Загружаем историю…' : query ? 'Записей по этому артикулу нет.' : 'За последние 7 дней записей нет.'}</p>}
+      </table></div> : !loadError && <p className="stock-history-note">{loading ? 'Загружаем историю…' : query ? 'Записей по этому запросу нет.' : 'За последние 7 дней записей нет.'}</p>}
     </details>
     {confirmation && <Modal open onClose={()=>setConfirmation(null)}
       title={confirmation.all ? query ? 'Завершить найденные позиции?' : 'Завершить все готовые позиции?' : `Завершить ${confirmation.tasks[0].article}?`}
