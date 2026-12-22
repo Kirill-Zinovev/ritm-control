@@ -12,6 +12,23 @@ const layoutDayFormat = new Intl.DateTimeFormat('sv-SE',{
   year:'numeric', month:'2-digit', day:'2-digit', timeZone:'Europe/Moscow',
 });
 
+// A transfer can leave one source link per department. Keep all links for filters.
+export function layoutSourceNames(row) {
+  const seen = new Set();
+  const names = [];
+  for (const source of row.sources || []) {
+    const name = (source.name || '').normalize('NFC').trim().replace(/\s+/gu, ' ');
+    if (!name) continue;
+    if (source.kind === 'supply') {
+      const key = name.toLocaleLowerCase('ru');
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    names.push(name);
+  }
+  return names.join(' · ');
+}
+
 export function layoutMoscowDay(value) {
   const date = new Date(value ?? NaN);
   return Number.isFinite(date.getTime()) ? layoutDayFormat.format(date) : null;

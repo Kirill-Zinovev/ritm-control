@@ -5,7 +5,7 @@ import { LayoutCatalogAvailability, LayoutCatalogState, defaultLayoutDisableReas
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { LayoutEmployeeAccess } from './LayoutEmployeeAccess.jsx';
 import {
-  LAYOUT_BATCH_SIZE, layoutMoscowDay, layoutRegistryDates, layoutRequest, layoutTaskLabels,
+  LAYOUT_BATCH_SIZE, layoutMoscowDay, layoutRegistryDates, layoutSourceNames, layoutRequest, layoutTaskLabels,
   sortLayoutRegistryRows, submitLayoutBatch,
 } from './layout-status.mjs';
 import { RegisterApprovedLayout } from './RegisterApprovedLayout.jsx';
@@ -21,7 +21,6 @@ const departmentLabel = {box:'Бокс',roll:'Рулонная печать'};
 const layoutSourceKinds = {supply:'Поставки',stock:'Запасы',standalone:'Без поставки'};
 const empty = [];
 const searchable = value => String(value ?? '').normalize('NFC').trim().toLocaleLowerCase('ru');
-const sources = row => (row.sources || []).map(source => source.name).filter(Boolean).join(' · ');
 const usesCatalogCode = row => !row.keepStandaloneCode && !row.extensionCorrectedByReviewer;
 const displayExtension = row => (usesCatalogCode(row) && row.catalogExtension) || row.extension || '';
 const extensionChoice = row => displayExtension(row) ? `code:${displayExtension(row)}` : 'unspecified';
@@ -145,7 +144,7 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
           </button>
           <CopyLayoutArticle article={row.article}/>
         </div>{catalog && <LayoutRegistryDates row={row}/>}</td>
-        <td>{catalog ? row.rollMultiple ?? '—' : sources(row) || '—'}</td>
+        <td>{catalog ? row.rollMultiple ?? '—' : layoutSourceNames(row) || '—'}</td>
         <td>{catalog ? row.xeroxMultiple ?? '—' : <>
           <LayoutState row={row}/>
           <LayoutRegistryDates row={row}/>
@@ -626,7 +625,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       (tab === 'catalog' || !sourceKind || row.sources?.some(source => source.kind === sourceKind)) &&
       (!extension || extensionChoice(row) === extension) &&
       (tab !== 'catalog' || !availability || (row.disabled === true) === (availability === 'disabled')) &&
-      (!query || searchable([row.article,displayExtension(row),row.extension,sources(row)].join(' ')).includes(query)));
+      (!query || searchable([row.article,displayExtension(row),row.extension,layoutSourceNames(row)].join(' ')).includes(query)));
     return sortLayoutRegistryRows(filtered,tab,dateOrder);
   },[rows,search,tab,approvalDay,sourceFilter,sourceKind,extension,availability,dateOrder]);
   const visible = matching.slice(0,limit);

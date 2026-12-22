@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  exactLayoutIndex, layoutBlockReason, layoutLabel, layoutMoscowDay, layoutRegistryDates, sortLayoutRegistryRows,
+  exactLayoutIndex, layoutBlockReason, layoutLabel, layoutMoscowDay, layoutRegistryDates, layoutSourceNames, sortLayoutRegistryRows,
   standaloneLayoutIndex, submitLayoutBatch, visibleBoxRow, withQueueLayout,
 } from '../src/layout-status.mjs';
 
@@ -160,4 +160,19 @@ test('keeps confirmed layout results if a later request fails', async () => {
   assert.equal(requests,2);
   assert.equal(result.failure,failure);
   assert.deepEqual(result.answers,rows.slice(0,60).map(row => ({...row,ok:true})));
+});
+
+test('transferred layouts show one supply caption without losing source links or other stores', () => {
+  const name = 'WB МОСКВА (1 магазин)';
+  const row = {article:'RT0001.A0049', sources:[
+    {kind:'supply', id:'a', department:'roll', name},
+    {kind:'supply', id:'a', department:'box', name},
+    {kind:'supply', id:'b', name:' WB  Москва (1 магазин) '},
+    {kind:'supply', id:'c', name:'WB МОСКВА (2 магазин)'},
+    {kind:'stock', id:'d', name:'Запасы'},
+  ]};
+  const before = structuredClone(row);
+  assert.equal(layoutSourceNames(row), 'WB МОСКВА (1 магазин) · WB МОСКВА (2 магазин) · Запасы');
+  assert.deepEqual(row, before);
+  assert.equal(layoutSourceNames({}), '');
 });
