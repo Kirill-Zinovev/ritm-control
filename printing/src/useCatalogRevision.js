@@ -9,6 +9,7 @@ export function useCatalogRevision(url, enabled, onChange) {
     let active;
     let timer;
     let revision;
+    let layouts;
     let stopped = false;
 
     function pause() {
@@ -36,7 +37,12 @@ export function useCatalogRevision(url, enabled, onChange) {
           if (revision === undefined) stopped = true;
           return;
         }
-        if (next !== revision && notify() !== false) revision = next;
+        const nextLayouts = data.layoutRevision;
+        if ((next !== revision || layouts !== nextLayouts) &&
+            notify({workspace:next !== revision, layouts:layouts !== nextLayouts}) !== false) {
+          revision = next;
+          layouts = nextLayouts;
+        }
       } catch {
         // The last loaded workspace stays usable while polling is unavailable.
       } finally {

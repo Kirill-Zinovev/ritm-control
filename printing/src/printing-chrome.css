@@ -129,3 +129,10 @@
 @media (max-width: 900px) {
   .printing-header-art { display: none; }
 }
+
+/* The area popup is a surface of its own, even under the dark header. */
+.header .reviewer-area-panel .reviewer-area-option:not([aria-current]) { color:var(--ink); }
+.header .header-actions .reviewer-area-switch .reviewer-area-trigger[aria-expanded="true"],
+.header .header-actions .reviewer-area-switch .reviewer-area-trigger:hover:not(:disabled) {
+  color:var(--selected-ink); background:var(--selected);
+}

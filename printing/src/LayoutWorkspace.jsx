@@ -12,6 +12,8 @@ import { RegisterApprovedLayout } from './RegisterApprovedLayout.jsx';
 import './layout-workspace.css';
 
 const symbols = {
+  table: 'M3 5h18v14H3zM3 10h18M3 15h18M9 5v14',
+  gallery:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   designer: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2',
   review: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   approved: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',
@@ -40,11 +42,12 @@ function LayoutSources({row}) {
 function LayoutPreview({row,photoRevision}) {
   const modal = useRef(null);
   const [failed,setFailed] = useState(false);
+  useEffect(() => { setFailed(false); },[photoRevision]);
   if (!row.photoUrl || failed) return <p className="quiet">Нет фото</p>;
   return <>
     <button className="layout-preview" type="button" aria-label={'Увеличить фото ' + row.article}
       onClick={() => modal.current.showModal()}>
-      <img src={row.photoUrl} alt={row.article} referrerPolicy="no-referrer" onError={() => setFailed(true)}/>
+      <img loading="lazy" src={row.photoUrl} alt={row.article} referrerPolicy="no-referrer" onError={() => setFailed(true)}/>
       <span><Icon name="expand"/></span>
     </button>
     <dialog className="layout-zoom" ref={modal} aria-label={'Фото ' + row.article}
@@ -68,10 +71,10 @@ const searchable = value => String(value ?? '').normalize('NFC').trim().toLocale
 const usesCatalogCode = row => !row.keepStandaloneCode && !row.extensionCorrectedByReviewer;
 const displayExtension = row => (usesCatalogCode(row) && row.catalogExtension) || row.extension || '';
 const extensionChoice = row => displayExtension(row) ? `code:${displayExtension(row)}` : 'unspecified';
-const caption = row => [departmentLabel[row.department] || row.department,
-  usesCatalogCode(row) && row.catalogExtension && row.extension && row.catalogExtension !== row.extension
+const shortCode = row => usesCatalogCode(row) && row.catalogExtension && row.extension && row.catalogExtension !== row.extension
     ? `${row.extension} → ${row.catalogExtension}`
-    : displayExtension(row) || 'Расширение не указано'].filter(Boolean).join(' · ');
+    : displayExtension(row);
+const caption = row => [departmentLabel[row.department] || row.department, shortCode(row) || 'Расширение не указано'].filter(Boolean).join(' · ');
 const keyFor = row => row.id || JSON.stringify([row.article,row.extension]);
 const pairKey = row => JSON.stringify([row.article,row.extension || '']);
 const revisionKey = row => JSON.stringify([keyFor(row),row.revision]);
@@ -150,24 +153,54 @@ function CopyLayoutArticle({article}) {
   </>;
 }
 
-function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch}) {
+function CatalogViewSwitch({mode,onChange}) {
+  return <div className="catalog-switch" role="group" aria-label="Вид макетов">
+    {Object.entries({table:'Таблица',gallery:'Галерея'}).map(([id,title]) =>
+      <button key={id} type="button" className="outline" aria-pressed={mode === id}
+        title={title} aria-label={title} onClick={() => onChange(id)}><Icon name={id}/></button>)}
+  </div>;
+}
+
+function LayoutRegistry({gallery,rows, selected, onSelect, catalog, photoRevision, batch}) {
   const all = useRef(null);
   const eligibleCount = batch?.eligible.size ?? 0;
   const selectable = catalog ? eligibleCount : Math.min(eligibleCount,LAYOUT_BATCH_SIZE);
   const visibleNoun = catalog ? 'доступные макеты' : 'показанные задания';
   useEffect(() => {
     if (all.current) all.current.indeterminate = batch?.count > 0 && batch.count < selectable;
-  },[batch?.count,selectable]);
-  return <table className="layout-registry" data-catalog={catalog}>
-    <thead><tr>
-      {batch && <th scope="col" className="layout-select-cell">
-        <input ref={all} type="checkbox" aria-label={eligibleCount > selectable
+  },[batch?.count,selectable,gallery]);
+  const selectAll = batch && (<input ref={all} type="checkbox" aria-label={eligibleCount > selectable
           ? `Выбрать до ${selectable} показанных заданий` : `Выбрать все ${visibleNoun}`}
           disabled={batch.disabled} checked={batch.count === selectable} onChange={event => batch.onSelectAll(event.target.checked)}/>
-      </th>}
+      );
+  const selectItem = (key,row) => batch && batch.eligible.has(key) && <input type="checkbox" checked={batch.keys.has(key)}
+          disabled={batch.disabled || (!catalog && batch.count >= selectable && !batch.keys.has(key))}
+          aria-label={`Выбрать ${row.article}${displayExtension(row) ? ` · ${displayExtension(row)}` : ''}`}
+          onChange={event => batch.onToggle(key,event.target.checked)}/>;
+  if (catalog && gallery) return <>
+    {batch && <label className="catalog-all">{selectAll} Выбрать все доступные ({eligibleCount})</label>}
+    <div className="catalog-gallery">{rows.map(row => {
+      const key = keyFor(row);
+      return <article key={key} className={selected === key ? 'active' : ''}>
+        {selectItem(key,row)}
+        <div className="catalog-image"><LayoutPreview key={row.photoUrl} row={row} photoRevision={photoRevision}/></div>
+        <button type="button" className="catalog-open" onClick={() => onSelect(key)}
+          aria-pressed={selected === key} aria-controls="layout-detail">
+          <strong>{row.article}</strong><span className="layout-code" title={caption(row)}>{shortCode(row) || '—'}</span>
+          <LayoutCatalogState row={row}/>
+        </button>
+        <CopyLayoutArticle article={row.article}/>
+      </article>;
+    })}</div>
+  </>;
+  return <table className="layout-registry" data-catalog={catalog}>
+    <thead><tr>
+      {batch && <th scope="col" className="layout-select-cell">{selectAll}</th>}
       <th scope="col" className="layout-article-cell">Артикул</th>
-      <th scope="col">{catalog ? 'Рулонная печать' : 'Поставка или запасы'}</th>
+      {catalog && <th scope="col">Расш.</th>}
+      <th scope="col">{catalog ? 'Рулон' : 'Поставка или запасы'}</th>
       <th scope="col" className={catalog ? undefined : 'layout-status-cell'}>{catalog ? 'Xerox' : 'Статус'}</th>
+      {catalog && <><th scope="col">Статус</th><th scope="col">Готово</th></>}
     </tr></thead>
     <tbody>{rows.map(row => {
       const key = keyFor(row);
@@ -175,24 +208,23 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
         onClick={event => {
           if (!event.target.closest('button, input')) onSelect(key);
         }}>
-        {batch && <td className="layout-select-cell">{batch.eligible.has(key) && <input type="checkbox" checked={batch.keys.has(key)}
-          disabled={batch.disabled || (!catalog && batch.count >= selectable && !batch.keys.has(key))}
-          aria-label={`Выбрать ${row.article}${displayExtension(row) ? ` · ${displayExtension(row)}` : ''}`}
-          onChange={event => batch.onToggle(key,event.target.checked)}/>}</td>}
+        {batch && <td className="layout-select-cell">{selectItem(key,row)}</td>}
         <td><div className="layout-article-actions">
           <button className="layout-product" type="button" onClick={() => onSelect(key)}
             aria-pressed={selected === key} aria-controls="layout-detail">
             <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
-            <span><strong>{row.article}</strong><small className="layout-code">{caption(row)}</small>
-              {catalog && <LayoutCatalogState row={row}/>}</span>
+            <span><strong>{row.article}</strong>{!catalog && <small className="layout-code">{caption(row)}</small>}</span>
           </button>
           <CopyLayoutArticle article={row.article}/>
-        </div>{catalog && <LayoutRegistryDates row={row}/>}</td>
+        </div></td>
+        {catalog && <td><span className="layout-code" title={caption(row)}>{shortCode(row) || '—'}</span></td>}
         <td>{catalog ? row.rollMultiple ?? '—' : <LayoutSources row={row}/>}</td>
         <td>{catalog ? row.xeroxMultiple ?? '—' : <>
           <LayoutState row={row}/>
           <LayoutRegistryDates row={row}/>
         </>}</td>
+        {catalog && <><td><LayoutCatalogState row={row}/></td>
+          <td>{row.approvedAt ? <LayoutDate value={row.approvedAt}/> : '—'}</td></>}
       </tr>;
     })}</tbody>
   </table>;
@@ -216,7 +248,7 @@ function LayoutFilters({
       <option value="enabled">Действующие</option>
       <option value="disabled">Отключённые</option>
     </select></label>}
-    <label>По дате<select aria-label="По дате" value={dateOrder} onChange={event => onDateOrder(event.target.value)} disabled={disabled}>
+    <label>Сортировка<select aria-label="Сортировка" value={dateOrder} onChange={event => onDateOrder(event.target.value)} disabled={disabled}>
       <option value="">{showSources ? 'По обновлению' : 'По артикулу'}</option>
       <option value="newest">Сначала новые</option>
       <option value="oldest">Сначала старые</option>
@@ -436,7 +468,7 @@ function LayoutDetail({row, catalog, role, canEditApproved, canDeleteLayout, onU
       {!usesCatalogCode(row) && row.catalogExtension && row.catalogExtension !== row.extension &&
         <p className="quiet">Код в справочнике · {row.catalogExtension}</p>}
     </div>
-    <LayoutPreview key={JSON.stringify([row.photoUrl,photoRevision])} row={row} photoRevision={photoRevision}/>
+    <LayoutPreview key={row.photoUrl} row={row} photoRevision={photoRevision}/>
     {file && <div className="layout-file">
       <strong>{file}</strong>
       {row.filePath && <button className="link" type="button" onClick={copyPath}>Копировать путь</button>}
@@ -611,7 +643,10 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const rows = data?.rows || empty;
   const tab = tabChoice ?? (linkedTask ? rows.find(row => keyFor(row) === linkedTask)?.status : undefined) ?? 'designer';
   const refresh = () => setReload(value => value + 1);
-  useCatalogRevision('/api/printing-layouts?view=catalog-revision', !!snapshot, refresh);
+  useCatalogRevision('/api/printing-layouts?view=catalog-revision', !!snapshot, () => {
+    if (busy) return false;
+    refresh();
+  });
   useEffect(() => {
     if (results.current) results.current.scrollTop = 0;
   },[search,tab,sourceFilter,sourceKind,extension,availability,dateOrder]);
@@ -705,6 +740,17 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     if (detail.current) detail.current.scrollTop = 0;
   }, [detailKey, tab, registering]);
   const canRegister = data?.canRegisterApproved === true;
+  const preference = 'ritm.layouts.view.' + (data?.role || 'observer');
+  const [modes,setModes] = useState({});
+  const mode = useMemo(() => {
+    if (modes[preference]) return modes[preference];
+    try { return localStorage.getItem(preference) === 'gallery' ? 'gallery' : 'table'; }
+    catch { return 'table'; }
+  },[preference,modes]);
+  function changeMode(value) {
+    setModes(previous => ({...previous,[preference]:value}));
+    try { localStorage.setItem(preference,value); } catch { /* Session only. */ }
+  }
   const chooseHandoff = tab === 'designer' && data?.role === 'designer';
   const canEditApproved = data?.role === 'reviewer' && data.canEditApproved === true;
   const chooseDisable = view === 'catalog' && canEditApproved && availability !== 'disabled';
@@ -984,7 +1030,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     }}/> : <main className="layout-workspace-main" data-role={data?.role}>
       <section className="layout-list" aria-labelledby="layout-title">
         <div className="layout-list-heading">
-          <h1 id="layout-title">Макеты</h1>
+          <h1 id="layout-title">Макеты{view === 'catalog' && data && <small className="catalog-count" role="status">{matching.length.toLocaleString('ru-RU')}</small>}</h1>
           {(data?.canCreate === true || canRegister) && <div className="layout-heading-actions">
             {data?.canCreate === true && <button className={canRegister ? 'outline' : 'primary'} type="button" aria-expanded={creating}
               aria-controls="layout-create" disabled={creating || registering || busy} onClick={() => openStandalone()}>Создать задание</button>}
@@ -1022,9 +1068,9 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
             availability={availability} onAvailability={value => { setAvailability(value); resetList(); }}
             dateOrder={dateOrder} onDateOrder={setDateOrder}
             onReset={() => { setSourceKind(''); setExtension(''); setAvailability(''); resetList(); }}/>}
+          {view === 'catalog' && data && <CatalogViewSwitch mode={mode} onChange={changeMode}/>}
         </div>
-        {view === 'catalog' && data && <small className="quiet" role="status">Макетов в списке: {matching.length.toLocaleString('ru-RU')}</small>}
-        {candidates.length > 0 && <div className="layout-batch-bar" aria-label={chooseDisable ? 'Выбранные макеты' : 'Выбранные задания'} role="group">
+        {candidates.length > 0 && (!chooseDisable || batchRows.length > 0) && <div className="layout-batch-bar" aria-label={chooseDisable ? 'Выбранные макеты' : 'Выбранные задания'} role="group">
           {(chooseHandoff || batchDisableReason === null) && <button type="button" className="primary"
             disabled={busy || Boolean(error) || !batchRows.length} onClick={chooseDisable ? () => setBatchDisableReason(defaultLayoutDisableReason) : handoffBatch}>
             {chooseDisable ? 'Отключить выбранные' : busy ? 'Подождите…' : 'Передать выбранные на проверку'}
@@ -1050,7 +1096,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           {!error && !data && <p className="notice" role="status">Загружаем макеты…</p>}
           {data && !matching.length && <p className="notice">{search || extension || (view === 'catalog' ? availability : sourceKind)
             ? 'По этому запросу макетов нет.' : tab === 'approved' ? 'Сегодня макеты ещё не подтверждали.' : 'В этом списке пока нет макетов.'}</p>}
-          {visible.length > 0 && <LayoutRegistry rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
+          {visible.length > 0 && <LayoutRegistry gallery={mode === 'gallery'} rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
             photoRevision={snapshot.photoRevision} batch={candidates.length > 0 ? {keys:batchKeys,count:batchRows.length,
               eligible:new Set(candidates.map(keyFor)),disabled:busy || Boolean(error),
               onToggle:toggleBatch,onSelectAll:selectAllCandidates} : null}

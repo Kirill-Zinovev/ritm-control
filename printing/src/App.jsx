@@ -129,6 +129,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const [detailError, setDetailError] = useState('');
   const [reload, setReload] = useState(0);
   const [summaryReload, setSummaryReload] = useState(0);
+  const [layoutReload,setLayoutReload] = useState(0);
   const [catalogReload, setCatalogReload] = useState(0);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [articleId, setArticleId] = useState('');
@@ -168,9 +169,10 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const keyword = normalize(query);
   const canLoadSummary = !!metadata?.supportsSupplyPreview && page === 'jobs';
   useCatalogRevision('/api/printing-workspace?' + new URLSearchParams({department,catalogRevision:'1'}),
-    page === 'jobs' && metadata?.working === true, () => {
+    page === 'jobs' && metadata?.working === true, ({workspace,layouts}) => {
       if (writing.current) return false;
-      setCatalogReload(value => value + 1);
+      if (layouts) setLayoutReload(value => value + 1);
+      if (workspace || layouts) setCatalogReload(value => value + 1);
     });
 
   useEffect(() => {
@@ -300,7 +302,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const employees = working ? details?.employees || empty : undefined;
   const draftRolls = working || readOnly ? empty : localRolls;
   const draftWork = working || readOnly ? empty : work;
-  const queueLayouts = useLayoutQueueStatuses(department,id,working && !!id && page === 'jobs',reload);
+  const queueLayouts = useLayoutQueueStatuses(department,id,working && !!id && page === 'jobs',reload,layoutReload);
   const layoutStatuses = queueLayouts.index;
   const previousLayoutStatuses = useRef(null);
   useEffect(() => {

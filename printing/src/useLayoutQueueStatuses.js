@@ -3,7 +3,7 @@ import { exactLayoutIndex, layoutRequest, requiredLayoutExtensions, standaloneLa
 
 const empty = [];
 
-export function useLayoutQueueStatuses(department, supplyId, enabled, reload) {
+export function useLayoutQueueStatuses(department, supplyId, enabled, reload, layoutReload) {
   const [snapshot,setSnapshot] = useState(null);
   useEffect(() => {
     if (!enabled) return;
@@ -25,7 +25,7 @@ export function useLayoutQueueStatuses(department, supplyId, enabled, reload) {
       clearInterval(timer);
       window.removeEventListener('focus',load);
     };
-  },[enabled,department,supplyId,reload]);
+  },[enabled,department,supplyId,reload,layoutReload]);
 
   return useMemo(() => {
     const rows = (enabled && snapshot?.rows) || empty;
