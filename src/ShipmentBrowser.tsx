@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import {
   buildSupplyDirections,
+  directionTileTitle,
+  extraSkylines,
   canEditShipment,
   orderStore,
   directionJobReady,
@@ -40,7 +42,7 @@ import { ShipmentChecks } from "./ShipmentChecks";
 import type { ReactNode } from "react";
 import "./shipmentBrowser.css";
 
-// Four columns of engraved skylines. Unknown destinations get the delivery truck.
+// Original sprite order. The last cell (generic truck) is unused.
 const skylines = [
   "Москва",
   "Санкт-Петербург",
@@ -64,14 +66,37 @@ const skylines = [
 ];
 function Skyline({ city }: { city: string }) {
   const index = skylines.indexOf(city);
-  const cell = index < 0 ? 19 : index;
-  const y = [0, 26, 51, 76, 100][Math.floor(cell / 4)];
+  const extra = extraSkylines.indexOf(city);
+  if (index < 0 && extra < 0) {
+    // Give new destinations a stable silhouette until a landmark is available.
+    const seed = Array.from(city.toUpperCase()).reduce(
+      (hash, ch) => Math.imul(hash ^ ch.charCodeAt(0), 16777619), 2166136261,
+    );
+    return (
+      <svg className="sb-sky" viewBox="0 0 180 120" aria-hidden="true" fill="none" stroke="currentColor">
+        {Array.from({ length: 12 }, (_, i) => {
+          const bits = Math.imul(seed ^ (i + 1), 2654435761) >>> (i % 7);
+          const height = 20 + (bits % 53);
+          const roof = 3 + ((bits >> 8) & 7);
+          return (
+            <g key={i} transform={`translate(${i * 15}, 98)`}>
+              <path d={`M0 0v-${height}l7 -${roof} 7 ${roof}v${height}M0 -${height}h14`} />
+              <path d={`M4 -4v-${height - 8}M10 -4v-${height - 8}`} strokeDasharray="3 3" strokeWidth="2" />
+            </g>
+          );
+        })}
+        <path d="M0 98h180M6 102h153M24 106h148" />
+      </svg>
+    );
+  }
+  const position = extra >= 0
+    ? (extra % 3) * 50 + "% " + Math.floor(extra / 3) * 100 + "%"
+    : ((index % 4) * 100) / 3 + "% " + [0, 26, 51, 76, 100][Math.floor(index / 4)] + "%";
   return (
-    <span
-      aria-hidden="true"
-      className="sb-sky"
-      style={{ backgroundPosition: ((cell % 4) * 100) / 3 + "% " + y + "%" }}
-    />
+    <span className="sb-sky" aria-hidden="true">
+      <span className={extra >= 0 ? "sb-engraving sb-engraving-extra" : "sb-engraving"}
+        style={{ maskPosition: "center, " + position }} />
+    </span>
   );
 }
 type Schedule = ReadonlyMap<string, Deadlines>;
@@ -311,6 +336,7 @@ export function ShipmentBrowser({
         <div className={tiles ? "sb-grid" : "sb-list"}>
           {visible.map((g) => {
             const orders = g.jobs.flatMap((j) => j.orders);
+            const title = tiles ? directionTileTitle(g.city) : g.city;
             return (
               <button
                 key={g.id}
@@ -321,12 +347,12 @@ export function ShipmentBrowser({
                   setQ([query, "", ""]);
                 }}
               >
-                {tiles && <Skyline city={g.city} />}
+                {tiles && <Skyline city={title} />}
                 <div className="sb-title">
                   {brand(g.marketplace)}
                   <div>
                     <strong>
-                      {g.city}
+                      {title}
                       {g.jobs.some(
                         (j) =>
                           j.name.includes("🔥") ||
@@ -336,8 +362,8 @@ export function ShipmentBrowser({
                         : ""}
                     </strong>
                     <small>
-                      Поставок {g.jobs.length} · магазинов{" "}
-                      {stores(orders).length || "—"}
+                      Поставок {g.jobs.length}
+                      {!tiles && ` · магазинов ${stores(orders).length || "—"}`}
                     </small>
                   </div>
                 </div>
@@ -357,7 +383,7 @@ export function ShipmentBrowser({
                   missing={g.jobs.some((j) => !!j.missingPositions)}
                 />
                 <footer>
-                  {date(orders)}
+                  {!tiles && date(orders)}
                   <b>
                     Открыть <ArrowRight size={15} />
                   </b>

@@ -401,18 +401,31 @@
   top: 5px;
   width: min(42%, 190px);
   aspect-ratio: 1.5;
-  background: url("./shipmentCities.png") no-repeat;
-  background-size: 400% 500%;
-  mix-blend-mode: multiply;
+  pointer-events: none;
+  color: var(--sb-link);
   mask-image:
     linear-gradient(90deg, transparent, #000 22%, #000 97%, transparent),
     linear-gradient(transparent, #000 11%, #000 92%, transparent);
   mask-composite: intersect;
 }
-:root[data-ritm-theme^="dark"] .sb-sky {
-  filter: invert(1) grayscale(1);
-  mix-blend-mode: screen;
-  opacity: 0.82;
+/* Subtract the paper luminance so every palette supplies its own ink. */
+.sb-engraving {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: currentColor;
+  mask-image: linear-gradient(black, black), url("./shipmentCities.png");
+  mask-repeat: no-repeat;
+  mask-mode: alpha, luminance;
+  mask-size: 100% 100%, 400% 500%;
+  mask-composite: subtract;
+}
+.sb-engraving-extra {
+  mask-image: linear-gradient(black, black), url("./shipmentCitiesExtra.png");
+  mask-size: 100% 100%, 300% 200%;
+}
+.sb-grid .sb-title strong {
+  overflow-wrap: anywhere;
 }
 .sb-grid .sb-title {
   align-items: flex-start;

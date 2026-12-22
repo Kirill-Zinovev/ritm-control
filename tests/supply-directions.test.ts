@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildSupplyDirections, combineDirectionJobs, canEditShipment, resolveShipment,
+  directionTileTitle, extraSkylines, buildSupplyDirections, combineDirectionJobs, canEditShipment, resolveShipment,
   directionProgress,
   directionJobReady,
   orderStore,
@@ -26,6 +26,18 @@ const job = (
   name: string,
   orders: LiveOrder[] = [order()],
 ): DirectionJob => ({ id, name, orders, missingPositions: 0, lock: "open" });
+
+test("city tiles separate marketplace and keep full names inside", () => {
+  const names = ["Ozon Ярославль - 1 магазин - 25.11.26", "OZON Тюмень 1й магазин (02.12.26)",
+    "OZON Саратов 2 магазин (04.12.2026)", "OZON Нижний-Новгород", "WB Калининград", "Ozon Владивосток"];
+  const groups = buildSupplyDirections(names.map((name, i) => job(String(i), name)));
+  assert.deepEqual(groups.map(g => g.city), extraSkylines);
+  assert.deepEqual(groups.map(g => g.jobs[0].name), names);
+  assert.equal(buildSupplyDirections([job("a", names[0]), job("b", "Ozon Ярославль 2 магазин"),
+    job("c", "WB Ярославль")]).length, 2);
+  assert.equal(directionTileTitle("OZON Иваново - 2-й магазин (04.12.2026)"), "Иваново");
+  assert.equal(directionTileTitle("Ростов-на-Дону"), "Ростов-на-Дону");
+});
 
 test("urgent supplies precede the rest inside a direction and move the direction to the top", () => {
   const groups = buildSupplyDirections([

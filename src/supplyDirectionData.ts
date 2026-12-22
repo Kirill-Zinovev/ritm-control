@@ -22,7 +22,28 @@ export type DirectionProgressField =
   | "assemblyMachineCut"
   | "assemblyManualCut"
   | "packed";
+// Order matches the two rows in shipmentCitiesExtra.png.
+export const extraSkylines = [
+  "Ярославль", "Тюмень", "Саратов",
+  "Нижний Новгород", "Калининград", "Владивосток",
+];
+
+// Keep unrecognised jobs separate while hiding import metadata on tiles.
+export function directionTileTitle(name: string) {
+  return name
+    .replace(/(?:^|\s)(?:ozon|озон|wb|вб|wildberries)(?=\s|$)/giu, " ")
+    .replace(/\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b/gu, " ")
+    .replace(/(?:\d+\s*-?\s*(?:й|ый|ой)?\s*магазин(?:а)?|магазин\s*№?\s*\d+)/giu, " ")
+    .replace(/[()🔥]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .replace(/^[\s–—-]+|[\s–—-]+$/gu, "") || "Без города";
+}
+
 const cities: [string, RegExp][] = [
+  ...extraSkylines.map((city): [string, RegExp] => [
+    city,
+    new RegExp("(?:^|[^А-ЯЁA-Z0-9])" + city.toUpperCase().replace(" ", "[ -]+") + "(?=$|[^А-ЯЁA-Z0-9])", "u"),
+  ]),
   ...["Уфа","Коледино","Краснодар","Тула","Самара","Рязань","Воронеж","Пермь","Волгоград","Омск","Красноярск","Челябинск"].map((city):[string,RegExp]=>[city,new RegExp("(?:^|[^А-ЯЁA-Z0-9])"+city.toUpperCase()+"(?=$|[^А-ЯЁA-Z0-9])","u")]),
   ["Москва", /(?:^|[^А-ЯЁA-Z0-9])(?:МОСКВА|МОСКВЫ|МСК)(?=$|[^А-ЯЁA-Z0-9])/u],
   [
