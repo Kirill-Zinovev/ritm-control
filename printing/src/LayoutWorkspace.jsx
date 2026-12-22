@@ -659,58 +659,107 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const results = useRef(null);
   const nextCatalogRows = useRef(null);
   const view = tabChoice === 'catalog' ? 'catalog' : 'tasks';
-  const data = snapshot?.view === view ? snapshot.data : null;
+  // Keep the two datasets within this signed-in workspace only. Writes and
+  // revision changes replace the cache, including outstanding requests.
+  const cache = useMemo(() => ({
+    entries:new Map(), requests:new Map(),
+  }),[accessRevision,fromPrintingMenu,reload]);
+  useEffect(() => () => {
+    for (const request of cache.requests.values()) request.controller.abort();
+    cache.requests.clear();
+    cache.entries.clear();
+  },[cache]);
+  const cached = cache.entries.get(view);
+  const currentSnapshot = snapshot?.accessRevision === accessRevision && snapshot?.view === view
+    ? snapshot : cached && Date.now() - cached.loadedAt < 30_000 ? cached : null;
+  const data = currentSnapshot?.data ?? null;
   const rows = data?.rows || empty;
   const tab = tabChoice ?? (linkedTask ? rows.find(row => keyFor(row) === linkedTask)?.status : undefined) ?? 'designer';
   const refresh = () => setReload(value => value + 1);
-  useCatalogRevision('/api/printing-layouts?view=catalog-revision', !!snapshot, () => {
+  useCatalogRevision('/api/printing-layouts?view=catalog-revision', error?.status !== 401, () => {
     if (busy) return false;
-    refresh();
+    if (snapshot) refresh();
   });
   useEffect(() => {
     if (results.current) results.current.scrollTop = 0;
   },[search,tab,sourceFilter,sourceKind,extension,availability,dateOrder]);
   useEffect(() => {
-    let active;
-    const load = () => {
+    let disposed = false;
+    let preload;
+    function read(target) {
+      const pending = cache.requests.get(target);
+      if (pending) return pending.promise;
+      const controller = new AbortController();
+      const {signal} = controller;
+      const promise = layoutRequest({view:target,signal}).then(async data => {
+        let printingEntry = data.canRegisterApproved === true;
+        if (fromPrintingMenu && !printingEntry && data.role === 'designer') {
+          const employee = await layoutRequest({view:'employee-session',signal}).catch(() => null);
+          printingEntry = employee?.role === 'designer';
+        }
+        signal.throwIfAborted();
+        const loadedAt = Date.now();
+        const entry = {view:target,data,printingEntry,accessRevision,loadedAt,photoRevision:loadedAt};
+        const other = cache.entries.get(target === 'tasks' ? 'catalog' : 'tasks');
+        if (other && (other.data.role !== data.role || other.printingEntry !== printingEntry)) {
+          cache.entries.clear();
+        }
+        cache.entries.set(target,entry);
+        return entry;
+      }).finally(() => {
+        if (cache.requests.get(target)?.controller === controller) cache.requests.delete(target);
+      });
+      cache.requests.set(target,{controller,promise});
+      return promise;
+    }
+    const load = async (force = true) => {
       if (document.visibilityState === 'hidden') return;
       const today = layoutMoscowDay(Date.now());
       setApprovalDay(today);
-      active?.abort();
-      const request = new AbortController();
-      active = request;
-      layoutRequest({view,signal:request.signal}).then(async data => {
-        if (request.signal.aborted) return;
-        let printingEntry = data.canRegisterApproved === true;
-        if (fromPrintingMenu && !printingEntry && data.role === 'designer') {
-          const employee = await layoutRequest({view:'employee-session',signal:request.signal}).catch(() => null);
-          if (request.signal.aborted) return;
-          printingEntry = employee?.role === 'designer';
-        }
+      try {
+        const saved = cache.entries.get(view);
+        const entry = !force && saved && Date.now() - saved.loadedAt < 30_000 ? saved : await read(view);
+        if (disposed) return;
         if (view === 'tasks' && linkedTask) {
-          const task = data.rows?.find(row => keyFor(row) === linkedTask);
+          const task = entry.data.rows?.find(row => keyFor(row) === linkedTask);
           if (task?.status === 'approved' && layoutMoscowDay(task.approvedAt) !== today)
             setTab(choice => choice ?? 'catalog');
         }
-        setSnapshot(previous => ({view,data,printingEntry,photoRevision:(previous?.photoRevision ?? 0) + 1}));
+        setSnapshot(entry);
         setError(null);
-      }).catch(failure => {
-        if (!request.signal.aborted) setError(failure);
-      });
+        const other = view === 'tasks' ? 'catalog' : 'tasks';
+        if (!cache.entries.has(other) && (!fromPrintingMenu || entry.printingEntry)) {
+          clearTimeout(preload);
+          preload = setTimeout(() => {
+            if (document.visibilityState === 'visible') void read(other).catch(() => {
+              // Selecting the tab retries a failed background read.
+            });
+          },250);
+        }
+      } catch (failure) {
+        if (disposed || failure.name === 'AbortError') return;
+        if (failure.status === 401 || failure.status === 403) {
+          for (const request of cache.requests.values()) request.controller.abort();
+          cache.entries.clear();
+          setSnapshot(null);
+        }
+        setError(failure);
+      }
     };
-    load();
+    void load(false);
     const timer = setInterval(load,30_000);
     window.addEventListener('focus',load);
     return () => {
-      active?.abort();
+      disposed = true;
+      clearTimeout(preload);
       clearInterval(timer);
       window.removeEventListener('focus',load);
     };
-  },[view,reload,accessRevision,fromPrintingMenu,linkedTask]);
+  },[cache,view,accessRevision,fromPrintingMenu,linkedTask]);
 
   const taskCounts = useMemo(() => {
     if (!data || view === 'catalog') {
-      const counts = snapshot?.data?.taskCounts;
+      const counts = data?.taskCounts ?? snapshot?.data?.taskCounts;
       return counts && {designer:counts.new + counts.designer,review:counts.review};
     }
     const counts = {designer:0,review:0};
@@ -752,7 +801,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   },[moreCatalogRows,autoLoadCatalog,visible.length]);
   const detail = useRef(null);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
-  const login = error?.status === 401 || Boolean(fromPrintingMenu && data && !snapshot.printingEntry);
+  const login = error?.status === 401 || Boolean(fromPrintingMenu && data && !currentSnapshot.printingEntry);
   const creating = standaloneDraft !== null;
   const registering = registrationOptions !== null && data?.canRegisterApproved !== false;
   const detailKey = current && keyFor(current);
@@ -785,6 +834,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   }
 
   function refreshEmployee(role) {
+    setSnapshot(null);
     if (role === 'designer' && view === 'tasks' && !linkedTask) setTab('designer');
     setRegistrationOptions(null);
     resetList();
@@ -1121,7 +1171,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           {data && !matching.length && <p className="notice">{search || extension || (view === 'catalog' ? availability : sourceKind)
             ? 'По этому запросу макетов нет.' : tab === 'approved' ? 'Сегодня макеты ещё не подтверждали.' : 'В этом списке пока нет макетов.'}</p>}
           {visible.length > 0 && <LayoutRegistry gallery={mode === 'gallery'} rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
-            photoRevision={snapshot.photoRevision} batch={candidates.length > 0 ? {keys:batchKeys,count:batchRows.length,
+            photoRevision={currentSnapshot.photoRevision} batch={candidates.length > 0 ? {keys:batchKeys,count:batchRows.length,
               eligible:new Set(candidates.map(keyFor)),disabled:busy || Boolean(error),
               onToggle:toggleBatch,onSelectAll:selectAllCandidates} : null}
             onSelect={key => { setSelected(key); setFeedback(null); }}/>}
@@ -1136,7 +1186,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
         {feedback && <p className={'notice ' + (feedback.error ? 'error' : 'success')}
           role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
         {current && <fieldset className="layout-detail-fields" disabled={busy || Boolean(error)}>
-          <LayoutDetail catalog={view === 'catalog'} key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={snapshot.photoRevision}
+          <LayoutDetail catalog={view === 'catalog'} key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={currentSnapshot.photoRevision}
             batchActive={chooseHandoff && batchRows.length > 0} fileExtension={fileExtensions.get(revisionKey(current)) || ''}
             onFileExtension={value => setFileExtensions(previous => new Map(previous).set(revisionKey(current),value))}
             canEditApproved={canEditApproved}
