@@ -114,6 +114,7 @@ export const moscowDay = (now = Date.now()) => new Date(now + 3 * 3600000).toISO
 export function returnBatchQueries(raw: string, allowSingle = false): string[] {
   const tokens = catalogKey(raw).replace(/\s*\(\s*OZ\s*\)/gu, "(OZ)").split(/\s+/u);
   if ((!allowSingle && tokens.length < 2) || tokens.some((token) => {
+    if (/^\d{3,30}$/u.test(token)) return false;
     const sku = token.replace(/\(OZ\)$/u, "");
     return token.length > 150 || !/^[\p{L}\d](?:[\p{L}\d._-]*[\p{L}\d])?$/u.test(sku) ||
       !/\p{L}/u.test(sku) || !/\d/u.test(sku);

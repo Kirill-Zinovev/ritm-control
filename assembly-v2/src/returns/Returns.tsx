@@ -931,7 +931,7 @@ function Intake({
                   try {
                     const text = (await navigator.clipboard.readText()).trim().replace(/\s+/gu, " ");
                     if (!text || text.length > maxReturnBatchQueryLength || !returnBatchQueries(text, true).length) {
-                      setWarning("Вставьте один столбец с артикулами.");
+                      setWarning("Вставьте один столбец с артикулами, кодами WB или штрихкодами.");
                       return;
                     }
                     reset(text);
@@ -947,7 +947,7 @@ function Intake({
           </div>
           {!card && (
             <p className="rv-search-hint">
-              Можно ввести несколько артикулов через пробел или вставить столбец из Excel.
+              Введите артикулы, коды WB или штрихкоды через пробел или вставьте столбец из Excel.
             </p>
           )}
           {batchMode && !card ? (

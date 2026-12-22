@@ -461,11 +461,17 @@ type WbReturnReference = { entryId: string; barcodes: string[] };
 // The office build can include a private lookup from the two existing WB exports.
 declare const __AV2_WB_RETURN_REFERENCE__: Record<string, WbReturnReference>;
 
+const wbReturnReference = typeof __AV2_WB_RETURN_REFERENCE__ === "undefined" ? undefined : __AV2_WB_RETURN_REFERENCE__;
+
 function catalogReturnCard(item: Parameters<typeof returnCard>[0]): ReturnSearchCard {
   return { ...returnCard(item), ...(item.market === "WB" && item.wbExport?.id ? { wbCode: item.wbExport.id } : {}) };
 }
 
-export async function searchReturnCatalogBatch(store: SqlStore, queries: string[]): Promise<ReturnBatchSearch> {
+export async function searchReturnCatalogBatch(
+  store: SqlStore, queries: string[], reference = wbReturnReference,
+): Promise<ReturnBatchSearch> {
+  const numeric = queries.flatMap((code, index) => /^\d{3,30}$/u.test(code)
+    ? [{ code, index, legacy: reference?.[code] }] : []);
   const keys = queries.flatMap((query, index) => {
     const base = query.replace(/\(OZ\)$/u, "");
     const ozon = [base, base + "(OZ)", base + " (OZ)"].map((sku) => [index, "OZON", sku]);
@@ -486,6 +492,33 @@ export async function searchReturnCatalogBatch(store: SqlStore, queries: string[
     order by q.query_index,e.sku,e.market,e.store,e.entry_id`,
     [JSON.stringify(keys)],
   );
+  // Match all numeric keys in one catalog pass, including old WB cards without an export ID.
+  if (numeric.length) {
+    const matches = await store.all<{ queryIndex: number; importId: string; data: string }>(
+      `with codes as materialized (
+        select value->>'index' query_index,value->>'code' code,value->>'legacy' legacy from json_each(?)
+      ), hits as materialized (
+        select e.entry_id,e.import_id,e.market,e.sku,e.store,e.data from ${selectableCatalog} e
+        where e.import_id=(select active_catalog_id from av2_meta where id=1) and (
+          e.market='WB' and (json_extract(e.data,'$.wbExport.id') in (select code from codes)
+            or e.entry_id in (select legacy->>'entryId' from codes))
+          or json_extract(e.data,'$.barcode') in (select code from codes)
+          or exists(select 1 from json_each(e.data,'$.wbExport.barcodes') b where b.value in (select code from codes))
+        )
+      )
+      select q.query_index,e.import_id,json_remove(${effectiveCatalogData()},'$.rows','$.aliases') data
+      from hits e join codes q on (
+        e.market='WB' and coalesce(json_extract(e.data,'$.wbExport.id')=q.code,
+          e.entry_id=q.legacy->>'entryId' and exists(
+            select 1 from json_each(q.legacy,'$.barcodes') b where b.value=json_extract(e.data,'$.barcode')))
+        or json_extract(e.data,'$.barcode')=q.code
+        or exists(select 1 from json_each(e.data,'$.wbExport.barcodes') b where b.value=q.code)
+      ) order by q.query_index,e.sku,e.market,e.store,e.entry_id`,
+      [JSON.stringify(numeric)],
+    );
+    rows.push(...matches);
+    rows.sort((a,b) => a.queryIndex - b.queryIndex);
+  }
   const groups = queries.map(() => new Set<string>());
   const items = new Map<string, ReturnSearchCard>();
   for (const { queryIndex, importId, data } of rows) {
@@ -502,7 +535,7 @@ export async function searchReturnCatalogBatch(store: SqlStore, queries: string[
 export async function searchReturnCatalog(
   store: SqlStore,
   rawQuery: string,
-  reference = typeof __AV2_WB_RETURN_REFERENCE__ === "undefined" ? undefined : __AV2_WB_RETURN_REFERENCE__,
+  reference = wbReturnReference,
 ): Promise<ReturnSearchPage> {
   const search = catalogKey(rawQuery);
   requireCatalog(search.length >= 2 && search.length <= 150, "Укажите артикул, код WB или штрихкод.");

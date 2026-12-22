@@ -432,6 +432,11 @@ test("Возвраты находят точный код WB и сохраняю
   assert.equal(linked.exact, true);
   assert.deepEqual(linked.items.map((row) => [row.id, row.wbCode, row.barcode]), [[wb.id, wbCode, wb.barcode]]);
   assert.equal(linked.items[0].wbExport, undefined);
+  const input = returnBatchQueries("262956493 248104246");
+  assert.deepEqual(input, ["262956493", "248104246"]);
+  const lookup = { [input[0]]: legacy[wbCode], [input[1]]: { entryId: wb.id, barcodes: ["9988776655"] } };
+  const old = await searchReturnCatalogBatch(db.store, input, lookup);
+  assert.deepEqual(old.results.map(r => r.itemIds), [[wb.id], []]);
   for (const reference of [
     { entryId: oz.id, barcodes: [oz.barcode] },
     { entryId: wb.id, barcodes: ["9988776655"] },
@@ -449,6 +454,10 @@ test("Возвраты находят точный код WB и сохраняю
   assert.equal((await searchReturnCatalog(db.store, "235004562", { "235004562": legacy[wbCode] })).total, 0);
 
   edit.run("$.barcode", JSON.stringify(wbCode), oz.id);
+  const batch = await searchReturnCatalogBatch(db.store, returnBatchQueries(
+    wbCode + " 123450002 262956493 " + wb.sku + " " + wbCode), lookup);
+  assert.deepEqual(batch.results.map(r => r.total), [2, 1, 0, 2]);
+  assert.equal(batch.items.find(i => i.id === wb.id)?.barcode, wb.barcode);
   const collision = await search(wbCode);
   assert.equal(collision.exact, true);
   assert.deepEqual(new Set(collision.items.map((row) => row.id)), new Set([wb.id, oz.id]));
@@ -573,12 +582,15 @@ test("Личные ссылки возвратов изолируют сотру
   const found: ReturnBatchSearch = await batch.json();
   assert.deepEqual(found.results.map(({ total, itemIds }) => [total, itemIds.length]), [[2, 2], [1, 1]]);
   assert.deepEqual(found.items.map(({ market }) => market), ["WB", "OZON"]);
+  const codes = await call(batchPath(wbCode + " 000000000"), dasha);
+  assert.equal(codes.status, 200);
+  assert.deepEqual((await codes.json()).results.map((r: { total: number }) => r.total), [1, 0]);
   const byManager = await call(batchPath(wb.sku), manager);
   assert.equal(byManager.status, 200);
   assert.deepEqual((await byManager.json()).results, [found.results[0]]);
   assert.equal((await call(batchPath(wb.sku))).status, 401);
   assert.equal((await call("catalog?codes=" + wb.sku, dasha)).status, 400);
-  for (const invalid of ["BAD ???", "1234567890", "A".repeat(maxReturnBatchQueryLength + 1),
+  for (const invalid of ["BAD ???", "12", "A".repeat(maxReturnBatchQueryLength + 1),
     Array.from({ length: maxReturnBatchArticles + 1 }, (_, index) => "SKU" + index).join(" "),
   ]) {
     assert.equal((await call(batchPath(invalid), dasha)).status, 400);
