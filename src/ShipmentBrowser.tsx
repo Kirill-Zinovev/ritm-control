@@ -436,7 +436,17 @@ export function ShipmentBrowser({
   };
   return (
     <section className="sb">
-      <div className="sb-banner">
+      <div className="sb-banner sb-destination">
+        <div className="sb-landscape" aria-hidden="true">
+          <svg className="sb-route" viewBox="0 0 480 150" preserveAspectRatio="none">
+            <path fill="currentColor" opacity=".09" d="M0 128Q72 53 162 89T325 83T480 57V150H0Z" />
+            <path fill="currentColor" opacity=".13" d="M0 135Q92 90 177 118T361 106T480 92V150H0Z" />
+            <path stroke="currentColor" strokeDasharray="3 5" fill="none" d="M0 131C49 114 46 89 103 104S164 138 216 123" />
+            <circle cx="103" cy="104" r="4" fill="currentColor" />
+            <circle cx="103" cy="104" r="9" stroke="currentColor" fill="none" opacity=".55" />
+          </svg>
+          <Skyline city={directionTileTitle(group.city)} />
+        </div>
         <nav>
           {top}
           {job && (

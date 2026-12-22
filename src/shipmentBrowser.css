@@ -306,7 +306,7 @@
   font-variant-numeric: tabular-nums;
   gap: 14px;
 }
-.sb-banner,
+.sb-banner:not(.sb-destination),
 .live-supply-detail
   .shipment-hero.panel[data-marketplace]
   .shipment-hero-banner {
@@ -319,6 +319,9 @@
     ),
     url("./shipmentPanorama.png") right 53% / min(110%, 1040px) auto no-repeat,
     var(--sb-tint) !important;
+}
+.sb-banner,
+.live-supply-detail .shipment-hero.panel[data-marketplace] .shipment-hero-banner {
   color: white;
   position: relative;
   isolation: isolate;
@@ -340,6 +343,32 @@
 }
 .sb-banner > * {
   max-width: 65%;
+}
+.sb-destination {
+  overflow: hidden;
+  background: linear-gradient(110deg, var(--sb-tint) 48%, color-mix(in srgb, var(--sb-tint) 76%, #030c19));
+}
+.sb-destination > .sb-landscape {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: min(42%, 580px);
+  pointer-events: none;
+  z-index: -1;
+  color: color-mix(in srgb, var(--palette-link, var(--primary)) 24%, #fff8df);
+  mask-image: linear-gradient(90deg, transparent, black 20%);
+}
+.sb-route {
+  width: 100%;
+  height: 100%;
+}
+.sb-landscape .sb-sky {
+  top: auto;
+  bottom: 0;
+  right: 4%;
+  width: min(76%, 310px);
+  max-height: 100%;
+  color: inherit;
+  z-index: 0;
 }
 .sb-banner nav button {
   padding: 3px 0;
@@ -578,7 +607,7 @@
   .sb-banner > * {
     max-width: 100%;
   }
-  .sb .sb-banner {
+  .sb .sb-banner:not(.sb-destination) {
     background-size:
       cover,
       auto 100%,
@@ -587,6 +616,28 @@
       center,
       40% center,
       center !important;
+  }
+}
+@container (max-width:850px) {
+  .sb-destination > :not(.sb-landscape) {
+    max-width: 67%;
+  }
+  .sb-landscape .sb-sky {
+    width: 86%;
+  }
+}
+@container (max-width:540px) {
+  .sb-destination > :not(.sb-landscape) {
+    max-width: 100%;
+  }
+  .sb-destination > .sb-landscape {
+    width: 100%;
+    max-width: none;
+    opacity: .21;
+    mask-image: linear-gradient(90deg, transparent 20%, black);
+  }
+  .sb-landscape .sb-sky {
+    width: 56%;
   }
 }
 @container (max-width:670px) {
@@ -598,7 +649,7 @@
   .sb-parts h3 {
     width: 100%;
   }
-  .sb .sb-banner {
+  .sb .sb-banner:not(.sb-destination) {
     background: linear-gradient(
       105deg,
       var(--sb-tint),
