@@ -235,6 +235,7 @@ function Intake({
   }, [sealed]);
   const recent = state?.lines.filter((x) => x.action === "accept").slice(0, 4) ?? [];
   const field = useRef<HTMLInputElement>(null);
+  const [market, setMarket] = useState<"all" | "WB" | "OZON">("all");
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Card[]>([]);
   const [batchResult, setBatchResult] = useState<BatchResult>();
@@ -281,7 +282,8 @@ function Intake({
     returnToBatch();
     field.current?.focus();
   }, [list]);
-  const batchKey = batchQueries.join(" ");
+  const codes = batchQueries.join(" ");
+  const batchKey = codes && market + ":" + codes;
   const batchMode = Boolean(batchKey);
   const batchOversize = batchQueries.length > maxReturnBatchArticles;
   const activeBatch = batchResult?.key === batchKey ? batchResult : undefined;
@@ -370,26 +372,26 @@ function Intake({
     const request = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const params = new URLSearchParams({ view: "returns", codes: batchKey });
+        const params = new URLSearchParams({ view: "returns", codes, related: "ozon" });
         const data = await catalogRequest<ReturnBatchSearch>(`/api/catalog?${params}`, undefined, request.signal);
         if (request.signal.aborted) return;
         const cards = new Map(data.items.map((item) => [item.id, item]));
         setBatchResult((previous) => {
           const priorRows = new Map(previous?.rows.map((entry) => [entry.code, entry]));
-          const rows = data.results.map(({ query: code, total, itemIds }) => {
+          const rows = data.results.map(({ query: code, itemIds }) => {
             const matches = itemIds.flatMap((id) => {
               const item = cards.get(id);
-              return item ? [item] : [];
+              return item && (market === "all" || item.market === market) ? [item] : [];
             });
-            const old = priorRows.get(code);
+            const old = previous?.key.startsWith(market + ":") ? priorRows.get(code) : undefined;
             const card =
               matches.find((item) => item.id === old?.card?.id && item.importId === old.card.importId) ??
-              (total === 1 ? matches[0] : undefined);
+              (matches.length === 1 ? matches[0] : undefined);
             return {
               code,
               matches,
               card: card ? batchCard(card, old?.card) : null,
-              quantity: old?.quantity,
+              quantity: priorRows.get(code)?.quantity,
               selected: old?.selected,
             };
           });
@@ -409,18 +411,28 @@ function Intake({
       clearTimeout(timer);
       request.abort();
     };
-  }, [batchKey, batchOversize, batchRetry]);
+  }, [batchKey, batchOversize, batchRetry, codes, market]);
 
   useEffect(() => {
     if (batchMode || code.length < 2 || card) return;
     const request = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const result = await catalogRequest<ReturnSearchPage>(
+        let result: ReturnSearchPage | undefined;
+        if (returnBatchQueries(code, true).length === 1 && (/^\d+$/.test(code) || market === "OZON")) {
+          const params = new URLSearchParams({ view: "returns", codes: code, related: "ozon" });
+          const page = await catalogRequest<ReturnBatchSearch>("/api/catalog?" + params, undefined, request.signal);
+          if (page.items.length) result = { items: page.items, total: page.items.length, exact: true };
+        }
+        result ??= await catalogRequest<ReturnSearchPage>(
           "/api/catalog?view=returns&q=" + encodeURIComponent(code),
           undefined,
           request.signal,
         );
+        if (market !== "all") {
+          const items = result.items.filter(item => item.market === market);
+          result = { ...result, items, total: result.total === result.items.length ? items.length : result.total };
+        }
         if (request.signal.aborted) return;
         const cards: Card[] = result.items.map((row) => {
           if (row.wbExport?.barcodes.includes(code)) return { ...row, barcode: code };
@@ -448,7 +460,7 @@ function Intake({
       clearTimeout(timer);
       request.abort();
     };
-  }, [code, card, query, batchMode, batchRetry]);
+  }, [code, card, query, batchMode, batchRetry, market]);
 
   const [catalogChange, setCatalogChange] = useState(0);
   useCatalogRefresh(
@@ -873,6 +885,20 @@ function Intake({
         }}
       >
         <section ref={panel} className="rv-panel rv-intake">
+          <div className="rv-market-filter" role="group" aria-label="Маркетплейс товара">
+            {(["all", "WB", "OZON"] as const).map(value => (
+              <Button key={value} primary={market === value} aria-pressed={market === value}
+                disabled={locked} onClick={() => {
+                  if (market === value) return;
+                  setMarket(value);
+                  setBatchResult(previous => previous?.key === batchKey ? previous : undefined);
+                  reset(query);
+                }}>
+                {value === "all" ? "Все" : value === "OZON" ? "Ozon" : "WB"}
+              </Button>
+            ))}
+            <small>По коду WB можно найти этикетку Ozon. Проверьте магазин перед печатью.</small>
+          </div>
           <div className="rv-search-line">
             <div className="rv-search">
               <Search />
@@ -1055,7 +1081,6 @@ function Intake({
                         disabled={locked}
                         onClick={() => {
                           setCard(item);
-                          setQuery(item.sku);
                           setMatches([]);
                         }}
                       >

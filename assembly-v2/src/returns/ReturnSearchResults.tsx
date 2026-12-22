@@ -45,7 +45,7 @@ function ResultProduct({ card }: { card: ReturnSearchResultCard }) {
         <strong>{card.sku}</strong>
         {card.name && <span>{card.name}</span>}
         <small>
-          {card.market} · Магазин {card.store || "не указан"}
+          {card.market} · Магазин {card.store || "не указан"}{card.barcode && " · " + card.barcode}
         </small>
       </span>
     </span>
@@ -87,6 +87,21 @@ function ResolvedResult({
       </label>
       <div className="rv-search-result-detail">
         <ResultProduct card={card} />
+        {row.matches.length > 1 && (
+          <label className="rv-search-result-variant">
+            Магазин
+            <select disabled={disabled} value={card.id} onChange={event => {
+              const next = row.matches.find(item => item.id === event.target.value);
+              if (next) onChoose(row.code, next);
+            }}>
+              {row.matches.map(item => (
+                <option key={item.id} value={item.id}>
+                  {item.market} · Магазин {item.store || "не указан"} · {item.barcode || "Нет штрихкода"}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {variants.length > 1 && (
           <label className="rv-search-result-variant">
             Баркод варианта

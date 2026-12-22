@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { openDatabase } from "../server/local-db";
 import { returnsApi } from "../server/returns";
-import { catalogList, searchReturnCatalog, searchReturnCatalogBatch } from "../server/catalog-store";
+import { catalogList, searchReturnCatalog, searchReturnCatalogBatch, searchReturnMarkets } from "../server/catalog-store";
 import { maxReturnBatchArticles, maxReturnBatchQueryLength, maxReturnQty, moscowDay, returnBatchQueries, returnCard, returnQuery,
   type ReturnBatchCommand, type ReturnBatchSearch, type ReturnCommand, type ReturnEmployee, type ReturnState } from "../shared/returns";
 import { warehouseWorkbook } from "../src/exports/excel";
@@ -473,11 +473,17 @@ test("Список артикулов возвратов ищет точные �
     }));
     return id;
   }
-  const anotherShop = addVariant(oz, "OZON", "2", wb.sku);
+  const anotherShop = addVariant({ ...oz, barcode: "OZN987654321" }, "OZON", "2", wb.sku);
   addVariant(wb, "WB", "2", wb.sku, true);
-  addVariant(wb, "WB", "1", wb.sku + "0");
+  addVariant({ ...wb, barcode: "123450002" }, "WB", "1", wb.sku + "0");
   const photoUrl = "https://basket-01.wbbasket.ru/vol1/part10/10001/images/big/1.webp";
   db.sqlite.prepare("INSERT INTO av2_photo_overrides(sku,url,actor,updated_at) VALUES(?,?,'test','now')").run(wb.sku, photoUrl);
+  const code = "262956493";
+  const reference = { [code]: { entryId: wb.id, barcodes: [wb.barcode] } };
+  const linked = await searchReturnMarkets(db.store, [code, wb.barcode, "248104246"], reference);
+  assert.deepEqual(linked.results.map(r => r.itemIds), [[wb.id, anotherShop, oz.id], [wb.id], []]);
+  assert.deepEqual(linked.items.filter(c => c.market === "OZON").map(c => [c.store, c.barcode]),
+    [["2", "OZN987654321"], ["1", oz.barcode]]);
   const queries = returnBatchQueries(`AA1-2\n${wb.sku.toLowerCase()}  ${wb.sku} ( OZ )\n${wb.sku}`);
   assert.deepEqual(queries, ["AA1-2", wb.sku, oz.sku]);
   const result = await searchReturnCatalogBatch(db.store, queries);
@@ -577,6 +583,10 @@ test("Личные ссылки возвратов изолируют сотру
   assert.deepEqual(byWbCode.items.map((row: { wbCode: string; barcode: string }) => [row.wbCode, row.barcode]),
     [[wbCode, wb.barcode]]);
   const batchPath = (codes: string) => "catalog?" + new URLSearchParams({ view: "returns", codes });
+  const paired = await call(batchPath(wbCode) + "&related=ozon", dasha);
+  const variants: ReturnBatchSearch = await paired.json();
+  assert.equal(variants.results[0].total, 2);
+  assert.deepEqual(variants.items.map(c => [c.market, c.barcode]), [["WB", wb.barcode], ["OZON", "OZN123456789"]]);
   const batch = await call(batchPath(wb.sku + "\n" + wb.sku + "(OZ)"), dasha);
   assert.equal(batch.status, 200);
   const found: ReturnBatchSearch = await batch.json();

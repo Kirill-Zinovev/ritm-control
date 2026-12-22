@@ -42,6 +42,7 @@ test("PDF возвратов сохраняет размер, порядок и 
     assert.equal(rendered[index].width, 696);
     assert.equal(rendered[index].height, 480);
     assert.ok(rendered[index].text.includes(product.name));
+    assert.ok(rendered[index].text.includes(product.barcode));
   }
   const imageRefs = pdf.getPages().map((page) => {
     assert.ok(Math.abs(page.getWidth() * 25.4 / 72 - 58) < 0.0001);

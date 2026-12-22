@@ -1,3 +1,15 @@
+.rv-market-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.rv-market-filter small {
+  color: #435b80;
+  flex: 1 1 260px;
+  margin-left: 6px;
+}
 .rv-desk {
   background: linear-gradient(145deg, #f6f9ff, #eaf1ff);
   font-variant-numeric: tabular-nums;

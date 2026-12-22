@@ -532,6 +532,34 @@ export async function searchReturnCatalogBatch(
   };
 }
 
+// Resolve counterparts only for a verified WB product code, never for a scanned barcode.
+export async function searchReturnMarkets(
+  store: SqlStore, queries: string[], reference = wbReturnReference,
+): Promise<ReturnBatchSearch> {
+  const page = await searchReturnCatalogBatch(store, queries, reference);
+  const cards = new Map(page.items.map(card => [card.id, card]));
+  const targets = page.results.map(({ query, itemIds }) => itemIds.flatMap(id => {
+    const card = cards.get(id);
+    if (!card || card.market !== "WB" || !/^\d{3,30}$/u.test(query)) return [];
+    const legacy = reference?.[query];
+    const verified = card.wbCode ? card.wbCode === query
+      : legacy?.entryId === id && legacy.barcodes.includes(card.barcode);
+    return verified ? [catalogKey(card.sku).replace(/\s*\(OZ\)$/u, "") + "(OZ)"] : [];
+  }));
+  const keys = [...new Set(targets.flat())];
+  if (!keys.length) return page;
+  const ozon = await searchReturnCatalogBatch(store, keys, reference);
+  const links = new Map(ozon.results.map(row => [row.query, row.itemIds]));
+  for (const card of ozon.items) cards.set(card.id, card);
+  return {
+    items: [...cards.values()],
+    results: page.results.map(({ query, itemIds }, index) => {
+      const ids = [...new Set([...itemIds, ...targets[index].flatMap(key => links.get(key) ?? [])])];
+      return { query, total: ids.length, itemIds: ids };
+    }),
+  };
+}
+
 export async function searchReturnCatalog(
   store: SqlStore,
   rawQuery: string,

@@ -17,6 +17,7 @@ import {
   requireCatalog as check,
   searchReturnCatalog,
   searchReturnCatalogBatch,
+  searchReturnMarkets,
   selectableCatalog,
 } from "./catalog-store";
 import {
@@ -178,7 +179,8 @@ export async function returnBatchCatalogApi(store: SqlStore, url: URL): Promise<
   if (queries.length > maxReturnBatchArticles)
     return json({ error: `За один раз можно найти до ${maxReturnBatchArticles} артикулов.` }, 400);
   try {
-    return json(await searchReturnCatalogBatch(store, queries));
+    const search = url.searchParams.get("related") === "ozon" ? searchReturnMarkets : searchReturnCatalogBatch;
+    return json(await search(store, queries));
   } catch {
     return json({ error: "Не удалось загрузить список артикулов. Повторите поиск." }, 503);
   }
