@@ -343,3 +343,27 @@ test("reviewed Xerox transfer preserves plan and existing geometry while waiting
   assert.equal(planLocalCatalogRoute({ ...data, choice: undefined }).status, "blocked");
   assert.equal(planLocalCatalogRoute({ ...data, order: source }).intent.target.row.sheetsInProduct, null);
 });
+test("idle catalog reconciliation preserves ten units on Xerox and skips started or ambiguous rows", async () => {
+  const order = { ...source, quantity:10, localD1:true };
+  const entry = { ...catalogEntry, sheetsPerUnit:"3", xeroxMultiplicity:"4" };
+  for (const [hasWork, cards, expected] of [[false,[entry],1],[true,[entry],0],[false,[entry,entry],0]]) {
+    const {store,options,state,operations}=tickFixture({...fixture, order, orders:[order,existingBox],
+      printingFact:{...printingFact,plan:10,hasWork},assemblyFact:{...assemblyFact,plan:10},catalogEntries:cards});
+    state.hideEvent=true;
+    state.succeedNative=true;
+    const bindings={RITM_LOCAL_CATALOG_ROUTE_REVIEW_ACTIVE:"true"};
+    await runLocalCatalogRouteTick(bindings,store,options);
+    const result=await runLocalCatalogRouteTick(bindings,store,options);
+    assert.equal(state.writes,expected,JSON.stringify(result));
+    if (expected) {
+      const {intent}=Array.from(operations.values())[0].value;
+      assert.equal(intent.catalogPlan,10);
+      assert.equal(intent.target.row.plan,10);
+      assert.equal(intent.target.row.extension,"X");
+      assert.equal(intent.target.department,"box");
+      state.inactive=true;
+      await runLocalCatalogRouteTick(bindings,store,options);
+      assert.equal(state.writes,1);
+    }
+  }
+});

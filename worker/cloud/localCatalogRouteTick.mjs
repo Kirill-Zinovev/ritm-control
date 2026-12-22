@@ -1,3 +1,4 @@
+import { collectRouteDifferences } from "./catalogSupplySweep.mjs";
 import { CloudError } from "./access.js";
 import { readAssemblyCatalogRoutePage, readAssemblyCatalogRouteProof, setAssemblyCatalogRouteHold } from "./assembly-v2-catalog-routing.mjs";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
@@ -226,6 +227,12 @@ async function runSupplyCatalogRoutes(bindings, store, {
       (!replay || change.id === replay.auditId));
     if (!replay && !dryRun) await followLayoutCatalogChanges(bindings, recent.filter(change => !change.reapply), fetcher, readCatalog);
     const changes = recent.filter(change => change.routeConfirmation || departmentChanged(change));
+    let swept;
+    if (!replay && !dryRun && !changes.length && !page.hasMore && !unresolved.size &&
+        bindings.RITM_LOCAL_CATALOG_ROUTE_REVIEW_ACTIVE === "true") {
+      swept = await readSupplies(store);
+      changes.push(...await collectRouteDifferences({production:swept,scope,bindings,readCatalog,fetcher}));
+    }
     if (!changes.length) {
       for (const operation of unresolved.values()) await cancel(operation, "catalog_route_changed");
       if (replay) return replayBlocked("catalog_route_changed");
@@ -242,20 +249,27 @@ async function runSupplyCatalogRoutes(bindings, store, {
     if (stockReviews.length) await scope.checkpoint();
     const supplyChanges = changes.filter(change => !change.routeConfirmation ||
       change.routeConfirmation.choices.some(choice => choice.kind === "supply"));
-    const production = supplyChanges.length ? await readSupplies(store) : null;
+    const production = swept ?? (supplyChanges.length ? await readSupplies(store) : null);
     const registry = new Map((production?.scope.meta("productionSupplies") || []).map(supply => [supply.id,supply]));
     let orders = production?.snapshot.value.supplies ?? [];
     for (const change of supplyChanges) {
       const { market, article } = change.after;
       const selected = change.routeConfirmation && new Map(change.routeConfirmation.choices.filter(choice => choice.kind === "supply")
         .map(choice => [choice.id, choice]));
-      const matching = orders.filter(order => articleKey(order.article) === articleKey(article) &&
+      const matching = orders.filter(order => (!change.reconcile ||
+          (change.reconcile.supplyId === order.printingSupplyId && change.reconcile.rowId === order.printingPositionId)) &&
+        articleKey(order.article) === articleKey(article) &&
         order.sourceId === machineDepartment(change.before.machine) + "-printing" &&
         (!replay || (order.assemblyShipmentId === replay.shipmentId && order.printingSupplyId === replay.sourceSupplyId &&
           order.printingPositionId === replay.sourceRowId && order.quantity === replay.expectedPlan)));
       if (!matching.length) continue;
       const catalogEntries = await readCatalog(bindings, market, [...new Set(matching.map(row => key(row.article)))], fetcher,
         { includePhotos: true, includeProductDetails: true });
+      if (change.reconcile) {
+        const exact = catalogEntries.filter(c => c.store===change.after.store && articleKey(c.article)===articleKey(article));
+        if (exact.length!==1 || key(exact[0].machine)!==key(change.after.machine) ||
+            key(exact[0].printExtension)!==key(change.after.printExtension)) continue;
+      }
       for (const order of matching) {
         const shipment = registry.get(order.assemblyShipmentId);
         const from = catalogRouteSource(order, shipment);
@@ -274,7 +288,7 @@ async function runSupplyCatalogRoutes(bindings, store, {
           continue;
         }
         const plan = planLocalCatalogRoute({change,order,shipment,orders,catalogEntries,choice,
-          printingFact:printing.source,assemblyFact,allowReady:true,preservePlan: Boolean(replay)});
+          printingFact:printing.source,assemblyFact,allowReady:true,preservePlan: Boolean(replay || change.reconcile || (!choice && !change.reapply && !change.routeConfirmation))});
         if (plan.status !== "ready") {
           if (replay) return replayBlocked(plan.reason);
           blocked++;

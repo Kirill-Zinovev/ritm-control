@@ -72,7 +72,8 @@ function targetFields({ order, source, after, shipment, catalogEntries, preserve
     (!details.sheetsPerUnit || !details.stockMultiplicity) && entries.length === 1;
   const [route] = pending ? [details] : routeAssemblyCatalogLines(lines, entries, shipment.name);
   if (!route.department || route.issue || route.rollIssue ||
-      (route.rounding && !(preservePlan && route.department === "roll" && number(route.rollMultiplicity))) ||
+      (route.rounding && !(preservePlan && ((route.department === "roll" && number(route.rollMultiplicity)) ||
+        (xerox && number(details.sheetsPerUnit) && number(details.stockMultiplicity))))) ||
       route.store !== after.store ||
       machineKey(route.machine) !== machineKey(after.machine) || normalized(route.extension) !== normalized(after.printExtension)) return null;
   const sourceSize = xerox && order.widthM > 0 && order.heightM > 0
@@ -87,7 +88,7 @@ function targetFields({ order, source, after, shipment, catalogEntries, preserve
     widthM: widthM || null,
     heightM: heightM || null,
     row: { article: source.article, plan: quantity, name, machine: route.machine, extension: route.extension || "",
-      catalogStore: after.store, photo: details.photoUrl || "", size, sheetsInProduct,
+      catalogStore: after.store, photo: details.photoUrl || order.photoUrl || "", size, sheetsInProduct,
       multiplicity: route.rollMultiplicity ?? route.xeroxMultiplicity ?? null, areaPerPiece,
       ...(pending && { layoutMultiplicityPending: true, layoutCheckPending: true }),
       layout: "unknown", printed: 0, cut: 0, ...(route.department === "roll" ? { rolls: [] } : { taken: 0 }),
@@ -146,8 +147,8 @@ export function planLocalCatalogRoute({ change, order, shipment, orders, catalog
 
   const target = targetFields({ order, source, after, shipment, catalogEntries, preservePlan: preservePlan && !choice,
     quantity: choice?.quantity ?? source.plan });
-  if (target?.row.layoutMultiplicityPending && !choice) return blocked("target_route_unconfirmed");
-  if (!target || (!choice && target.department === source.department)) return blocked("target_route_unconfirmed");
+  if (target?.row.layoutMultiplicityPending && !choice && !change.reconcile) return blocked("target_route_unconfirmed");
+  if (!target || (!choice && !change.reconcile && target.department === source.department)) return blocked("target_route_unconfirmed");
   const part = partIdentity(shipment, target.department);
   if (!part || (choice && (choice.to !== target.department || choice.targetSupplyId !== part.supplyId)))
     return blocked("target_part_unconfirmed");
@@ -168,6 +169,7 @@ export function planLocalCatalogRoute({ change, order, shipment, orders, catalog
   return {
     status: "ready", assemblyPositionId, projection: { targetOrder }, intent: {
       operationId, shipmentName: shipment.name, market, ...(choice && { reviewedPlan: choice.quantity }),
+      ...(change.reconcile && !choice && { catalogPlan: source.plan }),
       source: { ...printingSource, expectedRevision: printingFact.expectedRevision,
         machine: printingFact.machine, extension: printingFact.extension },
       target: { department: target.department, supplyId: part.supplyId, row: targetRow },
