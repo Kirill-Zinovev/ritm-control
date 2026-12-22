@@ -13,12 +13,14 @@ export type ReturnSearchResultRow = {
   card: ReturnSearchResultCard | null;
   quantity?: string;
   selected?: boolean;
+  verified?: boolean;
 };
 
 export type ReturnSearchSelection = { code: string; card: ReturnSearchResultCard; qty: number };
 type ResultActions = {
   disabled?: boolean;
   onChoose: (code: string, card: ReturnSearchResultCard) => void;
+  onVerified?: (code: string, verified: boolean) => void;
   onQuantity: (code: string, value: string) => void;
   onSelect: (code: string, selected: boolean) => void;
   onOpen: (card: ReturnSearchResultCard, qty: number) => void;
@@ -42,16 +44,27 @@ function ResultProduct({ card }: { card: ReturnSearchResultCard }) {
       <span className="rv-search-result-copy">
         <strong>{card.sku}</strong>
         {card.name && <span>{card.name}</span>}
-        <small>{card.market} · Магазин {card.store || "не указан"}</small>
+        <small>
+          {card.market} · Магазин {card.store || "не указан"}
+        </small>
       </span>
     </span>
   );
 }
 
-function ResolvedResult({ row, card, disabled, onChoose, onQuantity, onSelect, onOpen }: {
+function ResolvedResult({
+  row,
+  card,
+  disabled,
+  onChoose,
+  onVerified,
+  onQuantity,
+  onSelect,
+  onOpen,
+}: {
   row: ReturnSearchResultRow;
   card: ReturnSearchResultCard;
-} & Pick<ResultActions, "disabled" | "onChoose" | "onQuantity" | "onSelect" | "onOpen">) {
+} & Pick<ResultActions, "disabled" | "onChoose" | "onVerified" | "onQuantity" | "onSelect" | "onOpen">) {
   const id = useId();
   const qty = resultQuantity(row.quantity);
   const missing = missingLabelFields(card, true);
@@ -74,24 +87,38 @@ function ResolvedResult({ row, card, disabled, onChoose, onQuantity, onSelect, o
       </label>
       <div className="rv-search-result-detail">
         <ResultProduct card={card} />
-        {variants.length > 1 && <label className="rv-search-result-variant">
-          Баркод варианта
-          <select
-            aria-label={`Баркод варианта ${name}`}
-            value={card.barcode}
-            disabled={disabled}
-            onChange={(event) => onChoose(row.code, { ...card, barcode: event.target.value })}
-          >
-            {!card.barcode && <option value="" disabled>Выберите баркод</option>}
-            {[...new Set([card.barcode, ...variants])].filter(Boolean).map((barcode) => (
-              <option key={barcode} value={barcode}>{barcode}</option>
-            ))}
-          </select>
-        </label>}
-        {missing.length > 0 && <small id={`${id}-label`} className="rv-search-result-issue">Для этикетки нужно заполнить: {missing.join(", ")}.</small>}
-        {missingSheets && <small id={`${id}-sheets`} className="rv-search-result-issue">
-          Для добавления в короб заполните число листов в справочнике.
-        </small>}
+        {variants.length > 1 && (
+          <label className="rv-search-result-variant">
+            Баркод варианта
+            <select
+              aria-label={`Баркод варианта ${name}`}
+              value={card.barcode}
+              disabled={disabled}
+              onChange={(event) => onChoose(row.code, { ...card, barcode: event.target.value })}
+            >
+              {!card.barcode && (
+                <option value="" disabled>
+                  Выберите баркод
+                </option>
+              )}
+              {[...new Set([card.barcode, ...variants])].filter(Boolean).map((barcode) => (
+                <option key={barcode} value={barcode}>
+                  {barcode}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {missing.length > 0 && (
+          <small id={`${id}-label`} className="rv-search-result-issue">
+            Для этикетки нужно заполнить: {missing.join(", ")}.
+          </small>
+        )}
+        {missingSheets && (
+          <small id={`${id}-sheets`} className="rv-search-result-issue">
+            Для добавления в короб заполните число листов в справочнике.
+          </small>
+        )}
       </div>
       <div className="rv-search-result-actions">
         <div className="rv-quantity">
@@ -101,7 +128,9 @@ function ResolvedResult({ row, card, disabled, onChoose, onQuantity, onSelect, o
               type="button"
               aria-label={`Уменьшить количество ${name}`}
               disabled={disabled || qty === null || qty <= 1}
-              onClick={() => { if (qty !== null) onQuantity(row.code, String(qty - 1)); }}
+              onClick={() => {
+                if (qty !== null) onQuantity(row.code, String(qty - 1));
+              }}
             >
               <Minus size={16} aria-hidden="true" />
             </button>
@@ -120,23 +149,49 @@ function ResolvedResult({ row, card, disabled, onChoose, onQuantity, onSelect, o
               type="button"
               aria-label={`Увеличить количество ${name}`}
               disabled={disabled || qty === null || qty >= maxReturnQty}
-              onClick={() => { if (qty !== null) onQuantity(row.code, String(qty + 1)); }}
+              onClick={() => {
+                if (qty !== null) onQuantity(row.code, String(qty + 1));
+              }}
             >
               <Plus size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
-        <Button aria-label={`Открыть товар ${name}`} disabled={disabled || qty === null}
-          onClick={() => { if (qty !== null) onOpen(card, qty); }}>
+        {onVerified && (
+          <label className="rv-check rv-verify">
+            <input
+              type="checkbox"
+              checked={!!row.verified}
+              disabled={disabled || !qty || !sheetCount(card) || !!missing.length}
+              onChange={(event) => onVerified(row.code, event.target.checked)}
+            />
+            {row.verified ? "Проверено" : "Проверить"}
+          </label>
+        )}
+        <Button
+          aria-label={`Открыть товар ${name}`}
+          disabled={disabled || qty === null}
+          onClick={() => {
+            if (qty !== null) onOpen(card, qty);
+          }}
+        >
           Открыть <ArrowRight size={16} aria-hidden="true" />
         </Button>
-        {qty === null && <small id={`${id}-qty`} className="rv-search-result-issue">Введите от 1 до {maxReturnQty} шт.</small>}
+        {qty === null && (
+          <small id={`${id}-qty`} className="rv-search-result-issue">
+            Введите от 1 до {maxReturnQty} шт.
+          </small>
+        )}
       </div>
     </li>
   );
 }
 
-function UnresolvedResult({ row, disabled, onChoose }: {
+function UnresolvedResult({
+  row,
+  disabled,
+  onChoose,
+}: {
   row: ReturnSearchResultRow;
 } & Pick<ResultActions, "disabled" | "onChoose">) {
   const foundMatches = row.matches.length > 0;
@@ -166,8 +221,17 @@ function UnresolvedResult({ row, disabled, onChoose }: {
   );
 }
 
-export function ReturnSearchResults({ rows, onQueue, onAccept, acceptDisabled, onSelectAll, ...actions }: ResultActions & {
+export function ReturnSearchResults({
+  rows,
+  onPdf,
+  onQueue,
+  onAccept,
+  acceptDisabled,
+  onSelectAll,
+  ...actions
+}: ResultActions & {
   rows: ReturnSearchResultRow[];
+  onPdf?: (entries: ReturnSearchSelection[]) => void;
   onQueue: (entries: ReturnSearchSelection[]) => void;
   onAccept: (entries: ReturnSearchSelection[]) => void;
   acceptDisabled?: boolean;
@@ -196,38 +260,74 @@ export function ReturnSearchResults({ rows, onQueue, onAccept, acceptDisabled, o
       <header className="rv-search-results-header">
         <h3>Результаты поиска</h3>
         <div className="rv-search-results-counts">
-          <span>Найдено <strong>{found}</strong></span>
-          <span>Уточнить <strong>{clarify}</strong></span>
-          <span>Не найдено <strong>{rows.length - found - clarify}</strong></span>
+          <span>
+            Найдено <strong>{found}</strong>
+          </span>
+          <span>
+            Уточнить <strong>{clarify}</strong>
+          </span>
+          <span>
+            Не найдено <strong>{rows.length - found - clarify}</strong>
+          </span>
         </div>
       </header>
-      {eligible.length > 0 && <label className="rv-check rv-search-results-select-all">
-        <input
-          type="checkbox"
-          ref={(element) => { if (element) element.indeterminate = selected.length > 0 && !allSelected; }}
-          checked={allSelected}
-          disabled={actions.disabled}
-          onChange={(event) => selectAll(event.target.checked)}
-        />
-        Выбрать все
-      </label>}
+      {eligible.length > 0 && (
+        <label className="rv-check rv-search-results-select-all">
+          <input
+            type="checkbox"
+            ref={(element) => {
+              if (element) element.indeterminate = selected.length > 0 && !allSelected;
+            }}
+            checked={allSelected}
+            disabled={actions.disabled}
+            onChange={(event) => selectAll(event.target.checked)}
+          />
+          Выбрать все
+        </label>
+      )}
       <ol className="rv-search-result-list">
-        {rows.map((row) => row.card
-          ? <ResolvedResult key={row.code} row={row} card={row.card} {...actions} />
-          : <UnresolvedResult key={row.code} row={row} {...actions} />)}
+        {rows.map((row) =>
+          row.card ? (
+            <ResolvedResult key={row.code} row={row} card={row.card} {...actions} />
+          ) : (
+            <UnresolvedResult key={row.code} row={row} {...actions} />
+          ),
+        )}
       </ol>
       <div className="rv-footer rv-search-result-footer">
-        <Button primary disabled={!canQueue} onClick={() => { if (canQueue) onQueue(entries); }}>
-          <Barcode size={18} aria-hidden="true" />
-          В список этикеток · {total} шт.
+        <strong>
+          Выбрано · {selected.length} поз. · {total} шт.
+        </strong>
+        <Button
+          disabled={!canQueue}
+          onClick={() => {
+            if (canQueue) onQueue(entries);
+          }}
+        >
+          <Barcode size={18} aria-hidden="true" />В список этикеток
         </Button>
-        <Button disabled={!canAccept} onClick={() => { if (canAccept) onAccept(entries); }}>
+        {onPdf && (
+          <Button disabled={!canQueue} onClick={() => onPdf(entries)}>
+            Этикетки PDF · {total} шт.
+          </Button>
+        )}
+        <Button
+          primary
+          disabled={!canAccept}
+          onClick={() => {
+            if (canAccept) onAccept(entries);
+          }}
+        >
           <PackageCheck size={18} aria-hidden="true" />
-          Добавить выбранные в короб · {total} шт.
+          Добавить в короб · {total} шт.
         </Button>
       </div>
-      {total > maxReturnQty && <p className="rv-search-result-issue">За раз можно добавить в короб до {maxReturnQty} шт.</p>}
-      {missingSheets && <p className="rv-search-result-issue">Для добавления в короб снимите выбор с товаров без числа листов.</p>}
+      {total > maxReturnQty && (
+        <p className="rv-search-result-issue">За раз можно добавить в короб до {maxReturnQty} шт.</p>
+      )}
+      {missingSheets && (
+        <p className="rv-search-result-issue">Для добавления в короб снимите выбор с товаров без числа листов.</p>
+      )}
     </section>
   );
 }

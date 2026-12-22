@@ -689,3 +689,48 @@ test("Returns distinguish individual sheet markings, Ozon codes and Moscow date"
   assert.equal(returnQuery("KS0002.A7665(OZ)"), "KS0002.A7665(OZ)");
   assert.equal(moscowDay(Date.parse("2026-12-17T21:00:00Z")), "2026-12-18");
 });
+
+test("Warehouse all dates includes open and historical boxes, restricted employee cannot read all",async t=>{
+  const {post,api,db}=await setup(t);
+  assert.equal((await post({qty:2})).status,200);
+  assert.equal((await post({action:"close",card:null,checked:[],version:2,carton:1})).status,200);
+  db.sqlite.exec("UPDATE av2_return_boxes SET closed_at='2025-01-03T11:00:00.000Z'");
+  assert.equal((await post()).status,200);
+  const all=await (await api("?day=all",undefined,"manager")).json() as ReturnState;
+  assert.deepEqual(all.boxes.map(x=>[x.current,x.qty]),[[true,1],[false,2]]);
+  const one=await (await api("?day=2025-01-03",undefined,"manager")).json() as ReturnState;
+  assert.equal(one.boxes.length,1);
+  assert.equal((await api("?day=all",undefined,"collector","Даша")).status,403);
+});
+
+test("Undo cancels exactly the latest receipt, guards ownership and is idempotent",async t=>{
+  const {post,api,read,wb,oz}=await setup(t);
+  const first=crypto.randomUUID(), receipt=crypto.randomUUID();
+  assert.equal((await post({qty:3,requestId:first},"Даша")).status,200);
+  const batch:ReturnBatchCommand={action:"accept-batch",requestId:receipt,employee:"Даша",carton:1,version:3,
+    items:[{card:wb,qty:4},{card:oz,qty:2}],complete:true,labelled:true};
+  assert.equal((await api("",batch,"collector","Даша")).status,200);
+  const undo={action:"undo",employee:"Даша",requestId:crypto.randomUUID(),receipt} as const;
+  const send=(cmd:typeof undo)=>api("",cmd as unknown as ReturnCommand,"collector","Даша");
+  assert.equal((await send({...undo,receipt:first})).status,409);
+  assert.equal((await api("",undo as unknown as ReturnCommand,"collector","Карина")).status,403);
+  assert.equal((await send(undo)).status,200);
+  assert.equal((await send(undo)).status,200);
+  assert.equal((await read()).boxes[0].qty,3);
+  assert.equal((await read()).lines[0].qty,3);
+});
+
+test("Undo removes the last units without reopening a closed box or losing defect history",async t=>{
+  const {post,api,read}=await setup(t);
+  const receipt=crypto.randomUUID();
+  assert.equal((await post({qty:2,requestId:receipt},"Даша")).status,200);
+  const undo=(receipt:string)=>api("",{action:"undo",employee:"Даша",requestId:crypto.randomUUID(),receipt} as unknown as ReturnCommand,"collector","Даша");
+  assert.equal((await undo(receipt)).status,200);
+  assert.equal((await read()).boxes.length,0);
+  assert.equal((await post({}, "Даша")).status,200);
+  assert.equal((await read()).boxes[0].id,"2");
+  const defect=crypto.randomUUID();
+  assert.equal((await post({action:"defect",requestId:defect,qty:2},"Даша")).status,200);
+  assert.equal((await undo(defect)).status,200);
+  assert.equal((await read()).lines.length,1);
+});

@@ -3,7 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
-  Box,
+  List,
+  Volume2,
+  VolumeX,
+  Ellipsis,
+  Undo2,
+  Sheet,
   Check,
   CircleCheck,
   CircleX,
@@ -55,12 +60,22 @@ import { ReturnSearchResults, type ReturnSearchResultRow, type ReturnSearchSelec
 import { Boxes, BoxContents, Productivity } from "./ReturnWarehouse";
 import { useReturns } from "./useReturns";
 import "./returns.css";
+import { LiveBox, enableSound, signal } from "./LiveBox";
+import "./desk.css";
 
 type Card = WithCatalogThumbnail<ReturnSearchCard>;
 type BatchResult = { key: string; rows: ReturnSearchResultRow[]; error?: string };
 type ReceiptAction = Outcome | "close";
 type ReceiptCommand = ReturnCommand & { action: ReceiptAction };
-type ReturnWriteCommand = ReturnCommand | ReturnBatchCommand;
+type ReturnWriteCommand =
+  | ReturnCommand
+  | ReturnBatchCommand
+  | {
+      action: "undo";
+      employee: ReturnEmployee;
+      requestId: string;
+      receipt: string;
+    };
 type BatchAcceptance = {
   target: string;
   entries: ReturnSearchSelection[];
@@ -125,11 +140,21 @@ async function printBarcode(card: Card, qty: number) {
 }
 
 function itemSummary(box: ReturnBox, item: ReturnBoxItem) {
-  return [item.sku, item.barcode, `${item.qty} шт.`, item.market, `Магазин ${item.store}`, box.label].filter(Boolean).join(" · ");
+  return [item.sku, item.barcode, `${item.qty} шт.`, item.market, `Магазин ${item.store}`, box.label]
+    .filter(Boolean)
+    .join(" · ");
 }
 
-function AddToClosedBoxDialog({ box, item, disabled, onClose, onAdd }: AdditionTarget & {
-  disabled: boolean; onClose: () => void; onAdd: (qty: number) => void;
+function AddToClosedBoxDialog({
+  box,
+  item,
+  disabled,
+  onClose,
+  onAdd,
+}: AdditionTarget & {
+  disabled: boolean;
+  onClose: () => void;
+  onAdd: (qty: number) => void;
 }) {
   const [quantity, setQuantity] = useState("1");
   const [confirmed, setConfirmed] = useState(false);
@@ -139,10 +164,12 @@ function AddToClosedBoxDialog({ box, item, disabled, onClose, onAdd }: AdditionT
 
   return (
     <Dialog title="Добавить товар в короб" onClose={onClose} initialFocusId="rv-add-qty">
-      <form onSubmit={(event) => {
-        event.preventDefault();
-        if (canAdd) onAdd(qty);
-      }}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (canAdd) onAdd(qty);
+        }}
+      >
         <p>{itemSummary(box, item)}</p>
         <Field
           id="rv-add-qty"
@@ -163,19 +190,50 @@ function AddToClosedBoxDialog({ box, item, disabled, onClose, onAdd }: AdditionT
         </label>
         <div className="rv-footer">
           <Button onClick={onClose}>Отмена</Button>
-          <Button type="submit" primary disabled={!canAdd}>Добавить</Button>
+          <Button type="submit" primary disabled={!canAdd}>
+            Добавить
+          </Button>
         </div>
       </form>
     </Dialog>
   );
 }
 
-function Intake({ employee, tab, onTab, canCorrect }: {
-  employee: ReturnEmployee; tab: Tab; onTab: (next: Tab) => void; canCorrect: boolean;
+function Intake({
+  employee,
+  tab,
+  onTab,
+  canCorrect,
+  list,
+  setList,
+}: {
+  list: boolean;
+  setList: (v: boolean) => void;
+  employee: ReturnEmployee;
+  tab: Tab;
+  onTab: (next: Tab) => void;
+  canCorrect: boolean;
 }) {
   const [day, setDay] = useState(moscowDay);
   const { state, error, refresh } = useReturns(tab === "Приёмка" ? moscowDay() : day, employee);
   const box = state?.boxes.find((item) => item.current);
+  const [undo, setUndo] = useState<{ receipt: string; qty: number }>();
+  const [sound, setSound] = useState(() => {
+    try {
+      return localStorage.getItem("ritm.return.sound") !== "off";
+    } catch {
+      return true;
+    }
+  });
+  const [sealed, setSealed] = useState<ReturnBox>();
+  const parcel = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!sealed) return;
+    const timer = setTimeout(() => setSealed(undefined), 2200);
+    return () => clearTimeout(timer);
+  }, [sealed]);
+  const recent = state?.lines.filter((x) => x.action === "accept").slice(0, 4) ?? [];
   const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Card[]>([]);
@@ -208,17 +266,32 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   const [retry, setRetry] = useState<ReturnWriteCommand>();
   const count = sheetCount(card || null);
   const missing = card ? missingLabelFields(card, true) : [];
-  const batchQueries = returnBatchQueries(query);
+  const batchQueries = list ? returnBatchQueries(query, true) : [];
+  const savedList = useRef("");
+  const previousList = useRef(list);
+  useEffect(() => {
+    if (previousList.current === list) return;
+    previousList.current = list;
+    if (list && returnBatchQueries(query).length) return;
+    if (!list) savedList.current = query;
+    const value = list ? savedList.current : "";
+    setQuery(value);
+    setMatches([]);
+    setSearching(false);
+    returnToBatch();
+    field.current?.focus();
+  }, [list]);
   const batchKey = batchQueries.join(" ");
   const batchMode = Boolean(batchKey);
   const batchOversize = batchQueries.length > maxReturnBatchArticles;
   const activeBatch = batchResult?.key === batchKey ? batchResult : undefined;
   const code = batchMode && card ? card.sku : returnQuery(query);
   function reset(value: string) {
+    if (returnBatchQueries(value).length) setList(true);
     setQuery(value);
     setMatches([]);
-    setSearching(!returnBatchQueries(value).length && returnQuery(value).length >= 2);
-    if (!value.trim()) setBatchResult(undefined);
+    setSearching(!returnBatchQueries(value, list).length && returnQuery(value).length >= 2);
+    if (!value.trim() && list) setBatchResult(undefined);
     setCard(undefined);
     setQuantity("1");
     setChecked([]);
@@ -227,9 +300,11 @@ function Intake({ employee, tab, onTab, canCorrect }: {
     setMessage("");
   }
   function updateBatchRow(code: string, update: (row: ReturnSearchResultRow) => ReturnSearchResultRow) {
-    setBatchResult((previous) => previous?.key === batchKey
-      ? { ...previous, rows: previous.rows.map((row) => row.code === code ? update(row) : row) }
-      : previous);
+    setBatchResult((previous) =>
+      previous?.key === batchKey
+        ? { ...previous, rows: previous.rows.map((row) => (row.code === code ? update(row) : row)) }
+        : previous,
+    );
   }
   function returnToBatch() {
     setCard(undefined);
@@ -252,7 +327,12 @@ function Intake({ employee, tab, onTab, canCorrect }: {
     const queue = new Map(labelQueue.map((entry) => [entry.id, entry]));
     for (const { card: item, qty: copies } of items) {
       const { market, store, sku, barcode, name, packaging } = item;
-      if (!Number.isSafeInteger(copies) || copies < 1 || copies > maxReturnQty || missingLabelFields(item, true).length) {
+      if (
+        !Number.isSafeInteger(copies) ||
+        copies < 1 ||
+        copies > maxReturnQty ||
+        missingLabelFields(item, true).length
+      ) {
         setWarning(`${sku} · проверьте количество и данные для этикетки.`);
         return false;
       }
@@ -262,7 +342,12 @@ function Intake({ employee, tab, onTab, canCorrect }: {
         setWarning(`Для одного товара в списке можно подготовить до ${maxReturnQty} этикеток.`);
         return false;
       }
-      queue.set(id, { id, product: { market, store, sku, barcode, name, packaging }, copies: nextCopies, selected: true });
+      queue.set(id, {
+        id,
+        product: { market, store, sku, barcode, name, packaging },
+        copies: nextCopies,
+        selected: true,
+      });
     }
     const next = [...queue.values()];
     if (next.length > labelBatchLimit || next.reduce((sum, entry) => sum + entry.copies, 0) > labelCopyLimit) {
@@ -297,15 +382,26 @@ function Intake({ employee, tab, onTab, canCorrect }: {
               return item ? [item] : [];
             });
             const old = priorRows.get(code);
-            const card = matches.find((item) => item.id === old?.card?.id && item.importId === old.card.importId) ??
+            const card =
+              matches.find((item) => item.id === old?.card?.id && item.importId === old.card.importId) ??
               (total === 1 ? matches[0] : undefined);
-            return { code, matches, card: card ? batchCard(card, old?.card) : null, quantity: old?.quantity, selected: old?.selected };
+            return {
+              code,
+              matches,
+              card: card ? batchCard(card, old?.card) : null,
+              quantity: old?.quantity,
+              selected: old?.selected,
+            };
           });
           return { key: batchKey, rows };
         });
       } catch (failure) {
         if (!request.signal.aborted) {
-          setBatchResult({ key: batchKey, rows: [], error: failure instanceof Error ? failure.message : "Не удалось открыть справочник." });
+          setBatchResult({
+            key: batchKey,
+            rows: [],
+            error: failure instanceof Error ? failure.message : "Не удалось открыть справочник.",
+          });
         }
       }
     }, 220);
@@ -355,31 +451,80 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   }, [code, card, query, batchMode, batchRetry]);
 
   const [catalogChange, setCatalogChange] = useState(0);
-  useCatalogRefresh(() => {
-    setCatalogChange(v => v + 1);
-    setBatchRetry(v => v + 1);
-  }, busy || !!confirm || !!retry || !!batchAcceptance);
+  useCatalogRefresh(
+    () => {
+      setCatalogChange((v) => v + 1);
+      setBatchRetry((v) => v + 1);
+    },
+    busy || !!confirm || !!retry || !!batchAcceptance,
+  );
   const appliedChange = useRef(0);
   useEffect(() => {
     if (appliedChange.current === catalogChange || busy || confirm || retry || batchAcceptance) return;
-    if (!card) { appliedChange.current = catalogChange; return; }
-    const controller = new AbortController();
-    void catalogRequest<ReturnSearchPage>("/api/catalog?view=returns&q=" + encodeURIComponent(card.sku),
-      undefined, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
-      const fresh = result.items.find(item => item.id === card.id && item.importId === card.importId);
+    if (!card) {
       appliedChange.current = catalogChange;
-      const next = fresh && batchCard(fresh, card);
-      if (JSON.stringify(next) === JSON.stringify(card)) return;
-      setCard(next);
-      setChecked([]);
-      setLabelled(false);
-      setWarning("Карточка изменилась в справочнике. Проверьте комплектность и штрихкод ещё раз.");
-    }).catch(() => {
-      if (!controller.signal.aborted) setWarning("Не удалось обновить карточку. Повторите поиск.");
-    });
+      return;
+    }
+    const controller = new AbortController();
+    void catalogRequest<ReturnSearchPage>(
+      "/api/catalog?view=returns&q=" + encodeURIComponent(card.sku),
+      undefined,
+      controller.signal,
+    )
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const fresh = result.items.find((item) => item.id === card.id && item.importId === card.importId);
+        appliedChange.current = catalogChange;
+        const next = fresh && batchCard(fresh, card);
+        if (JSON.stringify(next) === JSON.stringify(card)) return;
+        setCard(next);
+        setChecked([]);
+        setLabelled(false);
+        setWarning("Карточка изменилась в справочнике. Проверьте комплектность и штрихкод ещё раз.");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setWarning("Не удалось обновить карточку. Повторите поиск.");
+      });
     return () => controller.abort();
   }, [catalogChange, card, busy, confirm, retry, batchAcceptance]);
+  useEffect(() => {
+    if (sound && (warning || error)) signal(false);
+  }, [warning, error, sound]);
+  function fly() {
+    const source = panel.current?.querySelector(
+      ".rv-photo img, .rv-search-result-row:has(.rv-search-result-select input:checked) img",
+    );
+    if (!source || !parcel.current || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const start = source.getBoundingClientRect(),
+      end = parcel.current.getBoundingClientRect();
+    const ghost = source.cloneNode(true) as HTMLImageElement;
+    Object.assign(ghost.style, {
+      position: "fixed",
+      pointerEvents: "none",
+      zIndex: "9999",
+      width: "55px",
+      height: "70px",
+      borderRadius: "7px",
+      top: start.y + "px",
+      left: start.x + "px",
+    });
+    document.body.append(ghost);
+    const x = end.x + end.width * 0.72 - start.x,
+      y = end.y + end.height * 0.35 - start.y;
+    ghost
+      .animate(
+        [
+          { transform: "scale(1)" },
+          { transform: "translate(" + x * 0.5 + "px," + (y * 0.5 - 70) + "px) rotate(12deg)" },
+          { transform: "translate(" + x + "px," + y + "px) scale(.25)", opacity: 0 },
+        ],
+        { duration: 570, easing: "ease-in-out" },
+      )
+      .finished.then(
+        () => ghost.remove(),
+        () => ghost.remove(),
+      );
+  }
   function command(action: ReceiptAction): ReceiptCommand {
     return {
       requestId: crypto.randomUUID(),
@@ -397,6 +542,7 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   }
   async function save(input: ReturnWriteCommand) {
     if (busy) return;
+    if (sound) enableSound();
     setBusy(true);
     setConfirm(undefined);
     setBatchAcceptance(undefined);
@@ -415,6 +561,7 @@ function Intake({ employee, tab, onTab, canCorrect }: {
       if (!result.ok || !answer.ok) {
         if (result.status < 500) {
           setRetry(undefined);
+          if (input.action === "undo") setUndo(undefined);
           refresh();
           setWarning(answer.error || "Обновите данные.");
           return;
@@ -422,16 +569,45 @@ function Intake({ employee, tab, onTab, canCorrect }: {
         throw Error();
       }
       setRetry(undefined);
-      if (input.action === "accept-batch") {
+      if (sound) signal(true);
+      if (input.action === "accept" || input.action === "accept-batch") {
+        setSealed(undefined);
+        try {
+          fly();
+        } catch {
+          /* Motion never affects the receipt. */
+        }
+      }
+      const reversibleQty =
+        input.action === "accept-batch"
+          ? input.items.reduce((n, x) => n + x.qty, 0)
+          : input.action !== "undo" && input.action in outcomes
+            ? (input.qty ?? 1)
+            : 0;
+      setUndo(canCorrect && reversibleQty ? { receipt: input.requestId, qty: reversibleQty } : undefined);
+      if (input.action === "undo") {
+        setMessage("Последняя приёмка отменена.");
+      } else if (input.action === "accept-batch") {
         const total = input.items.reduce((sum, item) => sum + item.qty, 0);
-        setBatchResult((previous) => previous?.key === batchKey ? {
-          ...previous,
-          rows: previous.rows.map((row) => {
-            const selected = row.card;
-            return selected && input.items.some(({ card }) => card.id === selected.id &&
-              card.importId === selected.importId && card.barcode === selected.barcode) ? { ...row, selected: false } : row;
-          }),
-        } : previous);
+        setBatchResult((previous) =>
+          previous?.key === batchKey
+            ? {
+                ...previous,
+                rows: previous.rows.map((row) => {
+                  const selected = row.card;
+                  return selected &&
+                    input.items.some(
+                      ({ card }) =>
+                        card.id === selected.id &&
+                        card.importId === selected.importId &&
+                        card.barcode === selected.barcode,
+                    )
+                    ? { ...row, selected: false, verified: false }
+                    : row;
+                }),
+              }
+            : previous,
+        );
         if (input.carton === null) setNewBoxName("");
         setMessage(`Добавлено в короб ${total} шт.`);
       } else if (input.action === "rename") {
@@ -443,11 +619,23 @@ function Intake({ employee, tab, onTab, canCorrect }: {
       } else if (input.action === "add-items") {
         setMessage(`В короб добавлено ${input.qty} шт.`);
       } else if (input.action === "close") {
+        setSealed(box);
         const label = box?.id === String(input.carton) ? box.label : returnBoxLabel(input.carton!);
         setMessage("Короб «" + label + "» закрыт и доступен на складе.");
       } else {
-        if (batchMode) returnToBatch();
-        else reset("");
+        if (batchMode) {
+          if (input.card)
+            setBatchResult(
+              (previous) =>
+                previous && {
+                  ...previous,
+                  rows: previous.rows.map((row) =>
+                    row.card?.id === input.card?.id ? { ...row, selected: false, verified: false } : row,
+                  ),
+                },
+            );
+          returnToBatch();
+        } else reset("");
         if (input.action === "accept") setNewBoxName("");
         setMessage((input.card?.sku || input.code) + " · " + outcomes[input.action] + " · " + input.qty + " шт.");
       }
@@ -485,13 +673,53 @@ function Intake({ employee, tab, onTab, canCorrect }: {
     setRemoval({ box: targetBox, item, quantity: "1" });
   }
   const removeQty = Number(removal?.quantity);
-  const removalQuantityError = removal?.item &&
-    (!/^\d+$/.test(removal.quantity) || removeQty < 1 || removeQty > removal.item.qty)
-    ? `Введите от 1 до ${removal.item.qty} шт.`
-    : undefined;
-  const notices = (message || warning || error) && (
+  const removalQuantityError =
+    removal?.item && (!/^\d+$/.test(removal.quantity) || removeQty < 1 || removeQty > removal.item.qty)
+      ? `Введите от 1 до ${removal.item.qty} шт.`
+      : undefined;
+  const quantityControl = (
+    <div className="rv-quantity">
+      <label htmlFor="rv-qty">Количество</label>
+      <div>
+        <button
+          aria-label="Уменьшить количество"
+          disabled={locked || !validQty || qty <= 1}
+          onClick={() => changeQty(String(qty - 1))}
+        >
+          <Minus size={18} />
+        </button>
+        <input
+          id="rv-qty"
+          inputMode="numeric"
+          value={quantity}
+          aria-invalid={!validQty}
+          disabled={locked}
+          onFocus={(e) => e.target.select()}
+          onChange={(e) => changeQty(e.target.value.trim())}
+        />
+        <button
+          aria-label="Увеличить количество"
+          disabled={locked || !validQty || qty >= maxReturnQty}
+          onClick={() => changeQty(String(qty + 1))}
+        >
+          <Plus size={18} />
+        </button>
+      </div>
+      шт.
+      {!validQty && <small role="alert">Введите от 1 до {maxReturnQty} шт.</small>}
+    </div>
+  );
+  const notices = (message || warning || error || undo) && (
     <div role={warning || error ? "alert" : "status"} className="rv-message">
-      {warning || error || message}
+      <span>{warning || error || message || "Последняя приёмка"}</span>
+      {undo && !warning && !error && !retry && (
+        <Button
+          disabled={blocked}
+          onClick={() => void save({ action: "undo", employee, requestId: crypto.randomUUID(), receipt: undo.receipt })}
+        >
+          <Undo2 size={16} /> Отменить · {undo.qty} шт.
+        </Button>
+      )}
       {retry ? (
         <Button disabled={busy} onClick={() => void save(retry)}>
           Повторить запрос
@@ -507,28 +735,26 @@ function Intake({ employee, tab, onTab, canCorrect }: {
       onClose={() => setRemoval(undefined)}
       initialFocusId={removal.item && removal.item.qty > 1 ? "rv-remove-qty" : undefined}
     >
-      <form onSubmit={(event) => {
-        event.preventDefault();
-        if (blocked || removalQuantityError) return;
-        void save({
-          requestId: crypto.randomUUID(),
-          employee,
-          action: removal.item ? "remove-items" : "remove-box",
-          carton: Number(removal.box.id),
-          version: removal.box.version,
-          previousClosedAt: removal.box.closedAt,
-          ...(removal.item ? { itemIds: [removal.item.id], removeQty } : {}),
-          card: null,
-          code: "",
-          checked: [],
-          labelled: false,
-        });
-      }}>
-        <p>
-          {removal.item
-            ? itemSummary(removal.box, removal.item)
-            : `${removal.box.label} · ${removal.box.qty} шт.`}
-        </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (blocked || removalQuantityError) return;
+          void save({
+            requestId: crypto.randomUUID(),
+            employee,
+            action: removal.item ? "remove-items" : "remove-box",
+            carton: Number(removal.box.id),
+            version: removal.box.version,
+            previousClosedAt: removal.box.closedAt,
+            ...(removal.item ? { itemIds: [removal.item.id], removeQty } : {}),
+            card: null,
+            code: "",
+            checked: [],
+            labelled: false,
+          });
+        }}
+      >
+        <p>{removal.item ? itemSummary(removal.box, removal.item) : `${removal.box.label} · ${removal.box.qty} шт.`}</p>
         {removal.item && removal.item.qty > 1 && (
           <Field
             id="rv-remove-qty"
@@ -546,7 +772,9 @@ function Intake({ employee, tab, onTab, canCorrect }: {
         )}
         <div className="rv-footer">
           <Button onClick={() => setRemoval(undefined)}>Отмена</Button>
-          <Button type="submit" danger disabled={blocked || !!removalQuantityError}>Удалить</Button>
+          <Button type="submit" danger disabled={blocked || !!removalQuantityError}>
+            Удалить
+          </Button>
         </div>
       </form>
     </Dialog>
@@ -588,20 +816,22 @@ function Intake({ employee, tab, onTab, canCorrect }: {
             {...addition}
             disabled={blocked}
             onClose={() => setAddition(undefined)}
-            onAdd={(qty) => void save({
-              requestId: crypto.randomUUID(),
-              employee,
-              action: "add-items",
-              carton: Number(addition.box.id),
-              version: addition.box.version,
-              previousClosedAt: addition.box.closedAt,
-              itemIds: [addition.item.id],
-              qty,
-              card: null,
-              code: "",
-              checked: [],
-              labelled: true,
-            })}
+            onAdd={(qty) =>
+              void save({
+                requestId: crypto.randomUUID(),
+                employee,
+                action: "add-items",
+                carton: Number(addition.box.id),
+                version: addition.box.version,
+                previousClosedAt: addition.box.closedAt,
+                itemIds: [addition.item.id],
+                qty,
+                card: null,
+                code: "",
+                checked: [],
+                labelled: true,
+              })
+            }
           />
         )}
       </>
@@ -609,312 +839,432 @@ function Intake({ employee, tab, onTab, canCorrect }: {
   return (
     <>
       {notices}
-      <div className="rv-columns">
-        <section className="rv-panel rv-intake">
-          <div className="rv-search">
-            <Search />
-            <input
-              autoFocus
-              ref={field}
-              disabled={locked}
-              maxLength={maxReturnBatchQueryLength}
-              aria-label="Артикул, код WB или штрихкод"
-              placeholder="Артикул, код WB или штрихкод"
-              autoComplete="off"
-              value={query}
-              onChange={(e) => reset(e.target.value)}
-              onPaste={(event) => {
-                const text = event.clipboardData.getData("text");
-                if (!/[\r\n\t]/.test(text)) return;
-                event.preventDefault();
-                const { value, selectionStart, selectionEnd } = event.currentTarget;
-                const next = value.slice(0, selectionStart ?? value.length) + text.trim().replace(/\s+/gu, " ") +
-                  value.slice(selectionEnd ?? value.length);
-                if (next.length > maxReturnBatchQueryLength) {
-                  setWarning(`Вставьте до ${maxReturnBatchArticles} артикулов за раз.`);
-                  return;
-                }
-                reset(next);
-              }}
-            />
-            {query && (
-              <button
-                aria-label="Очистить"
+      <div className="rv-shift">
+        <strong>Сегодня</strong>
+        {Object.entries(outcomes).map(([key, title]) => (
+          <span key={key}>
+            {key === "accept" ? "Принято" : title}{" "}
+            <b>{state ? state.lines.reduce((n, x) => n + (x.action === key ? x.qty : 0), 0) : "—"}</b>
+          </span>
+        ))}
+        <span>
+          Закрыто коробов <b>{state ? state.boxes.filter((b) => b.closedAt).length : "—"}</b>
+        </span>
+        <button
+          aria-pressed={sound}
+          aria-label="Звуковые сигналы"
+          onClick={() => {
+            try {
+              localStorage.setItem("ritm.return.sound", sound ? "off" : "on");
+            } catch {
+              /* Session only */
+            }
+            if (!sound) enableSound();
+            setSound(!sound);
+          }}
+        >
+          {sound ? <Volume2 size={18} /> : <VolumeX size={18} />} Звук
+        </button>
+      </div>
+      <div
+        className="rv-columns"
+        onPointerDown={() => {
+          if (sound) enableSound();
+        }}
+      >
+        <section ref={panel} className="rv-panel rv-intake">
+          <div className="rv-search-line">
+            <div className="rv-search">
+              <Search />
+              <input
+                autoFocus
+                ref={field}
                 disabled={locked}
+                maxLength={maxReturnBatchQueryLength}
+                aria-label="Артикул, код WB или штрихкод"
+                placeholder="Артикул, код WB или штрихкод"
+                autoComplete="off"
+                value={query}
+                onChange={(e) => reset(e.target.value)}
+                onPaste={(event) => {
+                  const text = event.clipboardData.getData("text");
+                  if (!/[\r\n\t]/.test(text)) return;
+                  event.preventDefault();
+                  const { value, selectionStart, selectionEnd } = event.currentTarget;
+                  const next =
+                    value.slice(0, selectionStart ?? value.length) +
+                    text.trim().replace(/\s+/gu, " ") +
+                    value.slice(selectionEnd ?? value.length);
+                  if (next.length > maxReturnBatchQueryLength) {
+                    setWarning(`Вставьте до ${maxReturnBatchArticles} артикулов за раз.`);
+                    return;
+                  }
+                  reset(next);
+                }}
+              />
+              {query && (
+                <button
+                  aria-label="Очистить"
+                  disabled={locked}
+                  onClick={() => {
+                    reset("");
+                    field.current?.focus();
+                  }}
+                >
+                  <X />
+                </button>
+              )}
+              <button
+                aria-label="Сканировать в поле поиска"
                 onClick={() => {
-                  reset("");
                   field.current?.focus();
+                  field.current?.select();
                 }}
               >
-                <X />
+                <ScanBarcode />
               </button>
-            )}
-            <button
-              aria-label="Сканировать в поле поиска"
-              onClick={() => {
-                field.current?.focus();
-                field.current?.select();
-              }}
-            >
-              <ScanBarcode />
-            </button>
-          </div>
-          {!card && <p className="rv-search-hint">Можно ввести несколько артикулов через пробел или вставить столбец из Excel.</p>}
-          {batchMode && !card ? (
-            batchOversize ? <p role="alert">Укажите до {maxReturnBatchArticles} артикулов за раз.</p> :
-            !activeBatch ? <p role="status">Ищем артикулы в справочнике…</p> :
-            activeBatch.error ? <div className="rv-message" role="alert">
-              {activeBatch.error}
-              <Button disabled={locked} onClick={() => { setBatchResult(undefined); setBatchRetry((value) => value + 1); }}>
-                Повторить поиск
+            </div>
+            {list && !card && (
+              <Button
+                disabled={locked}
+                onClick={async () => {
+                  try {
+                    const text = (await navigator.clipboard.readText()).trim().replace(/\s+/gu, " ");
+                    if (!text || text.length > maxReturnBatchQueryLength || !returnBatchQueries(text, true).length) {
+                      setWarning("Вставьте один столбец с артикулами.");
+                      return;
+                    }
+                    reset(text);
+                  } catch {
+                    field.current?.focus();
+                    setWarning("Вставьте столбец в строку поиска через Ctrl+V.");
+                  }
+                }}
+              >
+                <Sheet size={18} /> Вставить из Excel
               </Button>
-            </div> : <ReturnSearchResults
-              rows={activeBatch.rows}
-              disabled={locked}
-              acceptDisabled={blocked}
-              onChoose={(code, chosen) => updateBatchRow(code, (row) => ({
-                ...row,
-                card: batchCard(chosen, row.card?.id === chosen.id ? chosen : undefined),
-              }))}
-              onQuantity={(code, quantity) => updateBatchRow(code, (row) => ({ ...row, quantity }))}
-              onSelect={(code, selected) => updateBatchRow(code, (row) => ({ ...row, selected }))}
-              onSelectAll={(selected) => setBatchResult((previous) => previous?.key === batchKey ? {
-                ...previous,
-                rows: previous.rows.map((row) => row.card && !missingLabelFields(row.card, true).length
-                  ? { ...row, selected } : row),
-              } : previous)}
-              onOpen={openBatchCard}
-              onAccept={chooseBatchAcceptance}
-              onQueue={(entries) => {
-                if (!enqueueLabels(entries)) return;
-                const added = new Set(entries.map(({ code }) => code));
-                setBatchResult((previous) => previous?.key === batchKey ? {
-                  ...previous,
-                  rows: previous.rows.map((row) => added.has(row.code) ? { ...row, selected: false } : row),
-                } : previous);
-              }}
-            />
-          ) : <>
-          {batchMode && <Button disabled={locked} onClick={returnToBatch}>
-            <ArrowLeft size={17} /> К результатам поиска
-          </Button>}
-          <div className="rv-review">
-            {code && !searching && (card || !matches.length) && (
-              <div className="rv-quantity">
-                <label htmlFor="rv-qty">Количество</label>
-                <div>
-                  <button
-                    aria-label="Уменьшить количество"
-                    disabled={locked || !validQty || qty <= 1}
-                    onClick={() => changeQty(String(qty - 1))}
-                  >
-                    <Minus size={18} />
-                  </button>
-                  <input
-                    id="rv-qty"
-                    inputMode="numeric"
-                    value={quantity}
-                    aria-invalid={!validQty}
-                    disabled={locked}
-                    onFocus={(e) => e.target.select()}
-                    onChange={(e) => changeQty(e.target.value.trim())}
-                  />
-                  <button
-                    aria-label="Увеличить количество"
-                    disabled={locked || !validQty || qty >= maxReturnQty}
-                    onClick={() => changeQty(String(qty + 1))}
-                  >
-                    <Plus size={18} />
-                  </button>
-                </div>
-                шт.
-                {!validQty && <small role="alert">Введите от 1 до {maxReturnQty} шт.</small>}
-              </div>
             )}
-            <button
-              disabled={blocked || !code || searching || !validQty}
-              onClick={() => setConfirm(command("review"))}
-            >
-              {card ? "На проверку" : "Не нашли товар? На проверку"}
-            </button>
           </div>
-          {!card ? (
-            searching ? (
-              <p role="status">Ищем в справочнике…</p>
-            ) : matches.length ? (
-              <div className="rv-matches">
-                <h3>Выберите товар и магазин</h3>
-                {matches.map((item) => (
-                  <button
-                    key={item.id}
-                    disabled={locked}
-                    onClick={() => {
-                      setCard(item);
-                      setQuery(item.sku);
-                      setMatches([]);
-                    }}
-                  >
-                    <Photo card={item} />
-                    <span>
-                      <b>{item.sku}</b> · {item.market} · Магазин {item.store}
-                      <small>{item.name}</small>
-                      {item.wbCode && <small>Код WB {item.wbCode}</small>}
-                      {item.barcode}
-                    </span>
-                  </button>
-                ))}
+          {!card && (
+            <p className="rv-search-hint">
+              Можно ввести несколько артикулов через пробел или вставить столбец из Excel.
+            </p>
+          )}
+          {batchMode && !card ? (
+            batchOversize ? (
+              <p role="alert">Укажите до {maxReturnBatchArticles} артикулов за раз.</p>
+            ) : !activeBatch ? (
+              <p role="status">Ищем артикулы в справочнике…</p>
+            ) : activeBatch.error ? (
+              <div className="rv-message" role="alert">
+                {activeBatch.error}
+                <Button
+                  disabled={locked}
+                  onClick={() => {
+                    setBatchResult(undefined);
+                    setBatchRetry((value) => value + 1);
+                  }}
+                >
+                  Повторить поиск
+                </Button>
               </div>
             ) : (
-              <div className="rv-empty">
-                <ScanBarcode size={58} />
-                <h2>{code.length < 2 ? "Найдите товар" : "Товар не найден"}</h2>
-                <p>
-                  {code.length < 2
-                    ? "Введите артикул с листа или отсканируйте штрихкод."
-                    : "Проверьте артикул или отложите товар на проверку."}
-                </p>
-              </div>
+              <ReturnSearchResults
+                rows={activeBatch.rows}
+                disabled={locked}
+                acceptDisabled={blocked}
+                onChoose={(code, chosen) =>
+                  updateBatchRow(code, (row) => ({
+                    ...row,
+                    verified: false,
+                    card: batchCard(chosen, row.card?.id === chosen.id ? chosen : undefined),
+                  }))
+                }
+                onVerified={(code, verified) => updateBatchRow(code, (row) => ({ ...row, verified }))}
+                onQuantity={(code, quantity) => updateBatchRow(code, (row) => ({ ...row, quantity, verified: false }))}
+                onSelect={(code, selected) => updateBatchRow(code, (row) => ({ ...row, selected }))}
+                onSelectAll={(selected) =>
+                  setBatchResult((previous) =>
+                    previous?.key === batchKey
+                      ? {
+                          ...previous,
+                          rows: previous.rows.map((row) =>
+                            row.card && !missingLabelFields(row.card, true).length ? { ...row, selected } : row,
+                          ),
+                        }
+                      : previous,
+                  )
+                }
+                onOpen={openBatchCard}
+                onAccept={chooseBatchAcceptance}
+                onPdf={async (entries) => {
+                  setBusy(true);
+                  setWarning("");
+                  try {
+                    const { buildReturnLabelsPdf } = await import("../exports/return-labels");
+                    const { downloadPdf } = await import("../exports/download-pdf");
+                    const pdf = await buildReturnLabelsPdf(
+                      entries.map(({ card, qty }) => ({ product: card, copies: qty })),
+                    );
+                    downloadPdf(pdf, "Возвраты — Этикетки — " + moscowDay() + ".pdf");
+                  } catch (e) {
+                    setWarning(e instanceof Error ? e.message : "Не удалось подготовить PDF.");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                onQueue={(entries) => {
+                  if (!enqueueLabels(entries)) return;
+                  const added = new Set(entries.map(({ code }) => code));
+                  setBatchResult((previous) =>
+                    previous?.key === batchKey
+                      ? {
+                          ...previous,
+                          rows: previous.rows.map((row) => (added.has(row.code) ? { ...row, selected: false } : row)),
+                        }
+                      : previous,
+                  );
+                }}
+              />
             )
           ) : (
             <>
-              <div className="rv-product">
-                <div>
-                  <button className="rv-photo" aria-label="Увеличить фото" onClick={() => setZoom(true)}>
-                    <Photo card={card} />
-                    <ZoomIn />
-                  </button>
-                  <span className="rv-source">
-                    <CircleCheck size={18} />
-                    {card.wbExport ? "Выгрузка с WB" : "Из справочника РИТМ"}
-                  </span>
-                </div>
-                <div className="rv-details">
-                  <h2>{card.sku}</h2>
-                  <div className="rv-market">
-                    <b className={card.market.toLowerCase()}>{card.market}</b>Магазин {card.store || "не указан"}
-                    {card.wbCode && <span>Код WB {card.wbCode}</span>}
-                  </div>
-                  <p>{card.name}</p>
-                  <div className="rv-spec">
-                    {[
-                      ["Размер", card.size],
-                      ["Упаковка", card.packaging],
-                      ["Листов", count],
-                    ].map(([label, v]) => (
-                      <div key={label}>
-                        {label}
-                        <strong>{v || "—"}</strong>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="rv-bar">
-                    <h3>{qty > 1 && validQty ? "Проверить у всех · " + qty + " шт." : "Комплектность"}</h3>
-                    <b>{count ? checked.length + " из " + count : "Нет данных"}</b>
-                  </div>
-                  {!count && <p role="alert">Уточните число листов в справочнике или отправьте на проверку.</p>}
-                  <div className="rv-sheets">
-                    {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
+              {batchMode && (
+                <Button disabled={locked} onClick={returnToBatch}>
+                  <ArrowLeft size={17} /> К результатам поиска
+                </Button>
+              )}
+              <div className="rv-review">
+                {code && !searching && !card && !matches.length && quantityControl}
+                <button
+                  disabled={blocked || !code || searching || !validQty}
+                  onClick={() => setConfirm(command("review"))}
+                >
+                  {card ? "На проверку" : "Не нашли товар? На проверку"}
+                </button>
+              </div>
+              {!card ? (
+                searching ? (
+                  <p role="status">Ищем в справочнике…</p>
+                ) : matches.length ? (
+                  <div className="rv-matches">
+                    <h3>Выберите товар и магазин</h3>
+                    {matches.map((item) => (
                       <button
+                        key={item.id}
                         disabled={locked}
-                        key={n}
-                        aria-pressed={checked.includes(n)}
-                        onClick={() =>
-                          setChecked((prev) => (prev.includes(n) ? prev.filter((v) => v !== n) : [...prev, n]))
-                        }
+                        onClick={() => {
+                          setCard(item);
+                          setQuery(item.sku);
+                          setMatches([]);
+                        }}
                       >
-                        <span>{checked.includes(n) && <Check size={16} />}</span>Лист {n}
+                        <Photo card={item} />
+                        <span>
+                          <b>{item.sku}</b> · {item.market} · Магазин {item.store}
+                          <small>{item.name}</small>
+                          {item.wbCode && <small>Код WB {item.wbCode}</small>}
+                          {item.barcode}
+                        </span>
                       </button>
                     ))}
                   </div>
-                  <div className="rv-label">
-                    <strong>Внутренний ШК товара</strong>
-                    {card.wbExport && card.wbExport.barcodes.length > 1 && (
-                      <label className="rv-bar">
-                        Баркод варианта
-                        <select value={card.barcode} disabled={locked} onChange={(event) => {
-                          const barcode = event.target.value;
-                          setCard({ ...card, barcode });
-                          setLabelled(false);
-                        }}>
-                          {!card.barcode && <option value="" disabled>Выберите баркод</option>}
-                          {[...new Set([card.barcode, ...card.wbExport.barcodes])].filter(Boolean).map((barcode) => (
-                            <option key={barcode} value={barcode}>{barcode}</option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    <div className="rv-bar">
-                      <Barcode value={card.barcode} />
-                      <Button
-                        disabled={locked || !!missing.length || !validQty}
-                        onClick={async () => {
-                          setBusy(true);
-                          setWarning("");
-                          try {
-                            await printBarcode(card, qty);
-                          } catch (e) {
-                            setWarning(e instanceof Error ? e.message : "Ошибка печати.");
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        <Printer size={20} />
-                        Печать ШК{validQty && qty > 1 ? " × " + qty : ""}
-                      </Button>
-                    </div>
-                    <div className="rv-bar">
-                      <Button disabled={locked || !!missing.length || !validQty} onClick={() => addToLabelQueue(card, qty)}>
-                        <Plus size={18} />
-                        Добавить в список этикеток
-                      </Button>
-                    </div>
-                    {missing.length ? (
-                      <small role="alert">Не заполнено — {missing.join(", ")}</small>
-                    ) : (
-                      <label className="rv-check">
-                        <input
-                          type="checkbox"
-                          disabled={locked || !validQty}
-                          checked={labelled}
-                          onChange={(e) => setLabelled(e.target.checked)}
-                        />
-                        {validQty && qty > 1 ? "ШК наклеены на все " + qty + " шт." : "ШК наклеен на товар"}
-                      </label>
-                    )}
+                ) : !code && recent.length && !list ? (
+                  <div className="rv-recent">
+                    <h3>Последние принятые сегодня</h3>
+                    {recent.map((line, i) => {
+                      const item = state?.boxes
+                        .find((b) => Number(b.id) === line.carton)
+                        ?.items.find((x) => x.sku === line.sku);
+                      return (
+                        <button key={i} disabled={locked} onClick={() => reset(line.sku)}>
+                          {item && (
+                            <ProductPhoto
+                              sku={item.sku}
+                              importId={item.catalogImportId || ""}
+                              id={item.photoId}
+                              sourceUrl={item.photoUrl}
+                            />
+                          )}
+                          <span>
+                            <b>{line.sku}</b>
+                            <small>{item?.name}</small>
+                          </span>
+                          <span>{line.cartonLabel ?? "ВОЗ" + line.carton}</span>
+                          <b>{line.qty} шт.</b>
+                        </button>
+                      );
+                    })}
                   </div>
-                </div>
-              </div>
-              <div className="rv-actions">
-                <Button
-                  className="rv-warn"
-                  disabled={blocked || !validQty || (!!count && checked.length === count)}
-                  onClick={() => setConfirm(command("incomplete"))}
-                >
-                  <AlertTriangle size={20} />
-                  Некомплект
-                </Button>
-                <Button danger disabled={blocked || !validQty} onClick={() => setConfirm(command("defect"))}>
-                  <CircleX size={20} />
-                  Брак
-                </Button>
-                <Button
-                  primary
-                  disabled={
-                    blocked || !validQty || !count || checked.length !== count || !labelled || !!missing.length
-                  }
-                  onClick={() => void save(command("accept"))}
-                >
-                  <Plus />
-                  <span>Добавить в {target} · {validQty ? qty : "—"} шт.</span>
-                </Button>
-              </div>
+                ) : (
+                  <div className="rv-empty">
+                    <ScanBarcode size={58} />
+                    <h2>{code.length < 2 ? "Найдите товар" : "Товар не найден"}</h2>
+                    <p>
+                      {code.length < 2
+                        ? "Введите артикул с листа или отсканируйте штрихкод."
+                        : "Проверьте артикул или отложите товар на проверку."}
+                    </p>
+                  </div>
+                )
+              ) : (
+                <>
+                  <div className="rv-product">
+                    <div>
+                      <button className="rv-photo" aria-label="Увеличить фото" onClick={() => setZoom(true)}>
+                        <Photo card={card} />
+                        <ZoomIn />
+                      </button>
+                      <span className="rv-source">
+                        <CircleCheck size={18} />
+                        {card.wbExport ? "Выгрузка с WB" : "Из справочника РИТМ"}
+                      </span>
+                    </div>
+                    <div className="rv-details">
+                      <h2>{card.sku}</h2>
+                      <div className="rv-market">
+                        <b className={card.market.toLowerCase()}>{card.market}</b>Магазин {card.store || "не указан"}
+                        {card.wbCode && <span>Код WB {card.wbCode}</span>}
+                      </div>
+                      <p>{card.name}</p>
+                      <div className="rv-spec">
+                        {[
+                          ["Размер", card.size],
+                          ["Упаковка", card.packaging],
+                          ["Листов", count],
+                        ].map(([label, v]) => (
+                          <div key={label}>
+                            {label}
+                            <strong>{v || "—"}</strong>
+                          </div>
+                        ))}
+                      </div>
+                      {quantityControl}
+                      <div className="rv-bar">
+                        <h3>{qty > 1 && validQty ? "Проверить у всех · " + qty + " шт." : "Комплектность"}</h3>
+                        <b>{count ? checked.length + " из " + count : "Нет данных"}</b>
+                      </div>
+                      {!count && <p role="alert">Уточните число листов в справочнике или отправьте на проверку.</p>}
+                      <div className="rv-sheets">
+                        {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
+                          <button
+                            disabled={locked}
+                            key={n}
+                            aria-pressed={checked.includes(n)}
+                            onClick={() =>
+                              setChecked((prev) => (prev.includes(n) ? prev.filter((v) => v !== n) : [...prev, n]))
+                            }
+                          >
+                            <span>{checked.includes(n) && <Check size={16} />}</span>Лист {n}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="rv-label">
+                        <strong>Внутренний ШК товара</strong>
+                        {card.wbExport && card.wbExport.barcodes.length > 1 && (
+                          <label className="rv-bar">
+                            Баркод варианта
+                            <select
+                              value={card.barcode}
+                              disabled={locked}
+                              onChange={(event) => {
+                                const barcode = event.target.value;
+                                setCard({ ...card, barcode });
+                                setLabelled(false);
+                              }}
+                            >
+                              {!card.barcode && (
+                                <option value="" disabled>
+                                  Выберите баркод
+                                </option>
+                              )}
+                              {[...new Set([card.barcode, ...card.wbExport.barcodes])]
+                                .filter(Boolean)
+                                .map((barcode) => (
+                                  <option key={barcode} value={barcode}>
+                                    {barcode}
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
+                        )}
+                        <div className="rv-bar">
+                          <Barcode value={card.barcode} />
+                          <Button
+                            disabled={locked || !!missing.length || !validQty}
+                            onClick={async () => {
+                              setBusy(true);
+                              setWarning("");
+                              try {
+                                await printBarcode(card, qty);
+                              } catch (e) {
+                                setWarning(e instanceof Error ? e.message : "Ошибка печати.");
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          >
+                            <Printer size={20} />
+                            Печать ШК{validQty && qty > 1 ? " × " + qty : ""}
+                          </Button>
+                        </div>
+                        <div className="rv-bar">
+                          <Button
+                            disabled={locked || !!missing.length || !validQty}
+                            onClick={() => addToLabelQueue(card, qty)}
+                          >
+                            <Plus size={18} />
+                            Добавить в список этикеток
+                          </Button>
+                        </div>
+                        {missing.length ? (
+                          <small role="alert">Не заполнено — {missing.join(", ")}</small>
+                        ) : (
+                          <label className="rv-check">
+                            <input
+                              type="checkbox"
+                              disabled={locked || !validQty}
+                              checked={labelled}
+                              onChange={(e) => setLabelled(e.target.checked)}
+                            />
+                            {validQty && qty > 1 ? "ШК наклеены на все " + qty + " шт." : "ШК наклеен на товар"}
+                          </label>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="rv-actions">
+                    <Button
+                      className="rv-warn"
+                      disabled={blocked || !validQty || (!!count && checked.length === count)}
+                      onClick={() => setConfirm(command("incomplete"))}
+                    >
+                      <AlertTriangle size={20} />
+                      Некомплект
+                    </Button>
+                    <Button danger disabled={blocked || !validQty} onClick={() => setConfirm(command("defect"))}>
+                      <CircleX size={20} />
+                      Брак
+                    </Button>
+                    <Button
+                      primary
+                      disabled={
+                        blocked || !validQty || !count || checked.length !== count || !labelled || !!missing.length
+                      }
+                      onClick={() => void save(command("accept"))}
+                    >
+                      <Plus />
+                      <span>
+                        Добавить в {target} · {validQty ? qty : "—"} шт.
+                      </span>
+                    </Button>
+                  </div>
+                </>
+              )}
             </>
           )}
-          </>}
         </section>
         <div className="rv-side">
-          {labelQueue.length > 0 && <ReturnLabelQueue entries={labelQueue} onChange={setLabelQueue} disabled={locked} />}
           <section className="rv-panel rv-current">
             <div className="rv-bar">
               <h2>Текущий короб</h2>
@@ -922,38 +1272,50 @@ function Intake({ employee, tab, onTab, canCorrect }: {
                 <RefreshCw size={18} />
               </button>
             </div>
+            <div className="rv-box-hero" ref={parcel}>
+              <div>
+                <strong>{sealed ? "ВОЗ" + sealed.id : box ? "ВОЗ" + box.id : "Новый короб"}</strong>
+                <span>{sealed?.name || box?.name || (!box && !sealed ? newBoxName : "")}</span>
+                <small>{sealed ? "Закрыт" : box ? "Открыт" : "Ожидает приёмки"}</small>
+              </div>
+              <LiveBox qty={sealed?.qty ?? box?.qty ?? 0} sealed={!!sealed} />
+            </div>
             {state ? (
               box ? (
                 <>
-                  <div className="rv-banner">
-                    <Box size={46} />
-                    <strong className="rv-box-label">{box.label}</strong>
-                    <b>Открыт</b>
-                    <strong>{box.qty} шт.</strong>
+                  <div className="rv-box-tools">
+                    <h3>
+                      Артикулов · {box.itemCount}　{box.qty} шт.
+                    </h3>
+                    <details
+                      onBlur={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+                      }}
+                    >
+                      <summary aria-label="Действия с коробом">
+                        <Ellipsis />
+                      </summary>
+                      <div>
+                        <Button disabled={blocked} onClick={() => setRename({ box, name: box.name ?? "" })}>
+                          <Pencil size={17} /> Изменить название
+                        </Button>
+                        {canCorrect && (
+                          <Button danger disabled={blocked} onClick={() => chooseRemoval(box)}>
+                            <Trash2 size={17} /> Удалить короб
+                          </Button>
+                        )}
+                      </div>
+                    </details>
                   </div>
-                  <h3>Состав короба</h3>
                   <BoxContents box={box} onRemove={canCorrect ? chooseRemoval : undefined} disabled={blocked} />
                   <div className="rv-footer">
-                    <Button disabled={blocked} onClick={() => setRename({ box, name: box.name ?? "" })}>
-                      <Pencil size={18} />
-                      Изменить название
-                    </Button>
                     <Button disabled={blocked} onClick={() => setConfirm(command("close"))}>
-                      <PackageCheck />
-                      Закрыть короб
+                      <PackageCheck /> Закрыть короб
                     </Button>
-                    {canCorrect && (
-                      <Button danger disabled={blocked} onClick={() => chooseRemoval(box)}>
-                        <Trash2 size={18} />
-                        Удалить короб
-                      </Button>
-                    )}
                   </div>
                 </>
               ) : (
                 <div className="rv-empty">
-                  <Box size={60} />
-                  <h3>Новый короб</h3>
                   <label className="rv-box-name">
                     Название короба
                     <input
@@ -972,18 +1334,23 @@ function Intake({ employee, tab, onTab, canCorrect }: {
               !error && <p>Загружаем короб…</p>
             )}
           </section>
+          {labelQueue.length > 0 && (
+            <ReturnLabelQueue entries={labelQueue} onChange={setLabelQueue} disabled={locked} />
+          )}
         </div>
       </div>
       {removalDialog}
-      {batchAcceptance && <ReturnBatchAcceptDialog
-        entries={batchAcceptance.entries}
-        target={batchAcceptance.target}
-        disabled={blocked}
-        onClose={() => setBatchAcceptance(undefined)}
-        onConfirm={() => {
-          if (!blocked) void save({ ...batchAcceptance.command, complete: true, labelled: true });
-        }}
-      />}
+      {batchAcceptance && (
+        <ReturnBatchAcceptDialog
+          entries={batchAcceptance.entries}
+          target={batchAcceptance.target}
+          disabled={blocked}
+          onClose={() => setBatchAcceptance(undefined)}
+          onConfirm={() => {
+            if (!blocked) void save({ ...batchAcceptance.command, complete: true, labelled: true });
+          }}
+        />
+      )}
       {zoom && card && (
         <Dialog title={card.sku} className="rv-zoom" onClose={() => setZoom(false)}>
           <Photo card={card} />
@@ -1028,18 +1395,20 @@ function Intake({ employee, tab, onTab, canCorrect }: {
           initialFocusId="rv-rename-box"
           onClose={() => setRename(undefined)}
         >
-          <form onSubmit={(e) => {
-            e.preventDefault();
-            if (blocked || rename.name.trim() === (rename.box.name ?? "")) return;
-            void save({
-              ...command("close"),
-              action: "rename",
-              carton: Number(rename.box.id),
-              version: rename.box.version,
-              boxName: rename.name,
-              previousBoxName: rename.box.name ?? "",
-            });
-          }}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (blocked || rename.name.trim() === (rename.box.name ?? "")) return;
+              void save({
+                ...command("close"),
+                action: "rename",
+                carton: Number(rename.box.id),
+                version: rename.box.version,
+                boxName: rename.name,
+                previousBoxName: rename.box.name ?? "",
+              });
+            }}
+          >
             <label className="rv-box-name">
               Новое название
               <input
@@ -1066,8 +1435,11 @@ export default function Returns({
   onBack,
   assigned,
   canCorrect,
-}: { onBack: () => void; assigned?: never; canCorrect?: boolean } | { assigned: ReturnEmployee; onBack?: never; canCorrect?: never }) {
+}:
+  | { onBack: () => void; assigned?: never; canCorrect?: boolean }
+  | { assigned: ReturnEmployee; onBack?: never; canCorrect?: never }) {
   const [employee, setEmployee] = useState<ReturnEmployee | undefined>(assigned);
+  const [list, setList] = useState(false);
   const [tab, setTab] = useState<Tab>("Приёмка");
   const [logoutError, setLogoutError] = useState(false);
   useEffect(() => {
@@ -1111,6 +1483,7 @@ export default function Returns({
               </nav>
               {assigned ? (
                 <>
+                  <span className="rv-avatar">{assigned[0]}</span>
                   <strong>{assigned}</strong>
                   <button onClick={() => void logout()}>Выйти</button>
                 </>
@@ -1137,12 +1510,32 @@ export default function Returns({
             </button>
           )}
         </div>
-        <h1>{tab === "Приёмка" ? "Приёмка возвратов" : tab}</h1>
+        <div className="rv-title">
+          <h1>{tab === "Приёмка" ? "Приёмка возвратов" : tab}</h1>
+          {employee && tab === "Приёмка" && (
+            <div className="rv-modes">
+              <button aria-pressed={!list} onClick={() => setList(false)}>
+                <ScanBarcode size={20} /> По одному
+              </button>
+              <button aria-pressed={list} onClick={() => setList(true)}>
+                <List size={20} /> Списком
+              </button>
+            </div>
+          )}
+        </div>
       </header>
       <main>
         {logoutError && <p role="alert">Не удалось выйти. Проверьте соединение и повторите.</p>}
         {employee ? (
-          <Intake key={employee} employee={employee} tab={tab} onTab={setTab} canCorrect={Boolean(assigned || canCorrect)} />
+          <Intake
+            list={list}
+            setList={setList}
+            key={employee}
+            employee={employee}
+            tab={tab}
+            onTab={setTab}
+            canCorrect={Boolean(assigned || canCorrect)}
+          />
         ) : (
           <section className="rv-panel rv-staff">
             <h2>Кто принимает возвраты?</h2>

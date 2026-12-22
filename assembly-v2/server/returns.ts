@@ -79,8 +79,9 @@ const validBoxVersion = (carton: number | null, version: number) => Number.isSaf
 const validRequestId = (requestId: unknown) => typeof requestId === "string" && /^[a-f0-9-]{36}$/i.test(requestId);
 
 async function readState(store: SqlStore, employee: ReturnEmployee | null, day: string): Promise<ReturnState> {
-  const start = Date.parse(day + "T00:00:00+03:00");
-  check(Number.isFinite(start) && moscowDay(start) === day, "Укажите дату.");
+  const all = !employee && day === "all";
+  const start = all ? 0 : Date.parse(day + "T00:00:00+03:00");
+  check(all || (Number.isFinite(start) && moscowDay(start) === day), "Укажите дату.");
   const schema = await store.all<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE name IN ('av2_return_open','av2_return_box_names','av2_return_cancellations')",
   );
@@ -90,10 +91,10 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
   const stillActive = (alias: string) => hasCancellations ? `AND ${activeEvent(alias)}` : "";
   const from = new Date(start).toISOString(),
     until = new Date(start + 86400000).toISOString();
-  const scope = employee
+  const scope = all ? "1=1" : employee
     ? "b.employee=? AND (b.closed_at IS NULL OR (b.closed_at>=? AND b.closed_at<?))"
     : "b.closed_at>=? AND b.closed_at<?";
-  const args = employee ? [employee, from, until] : [from, until];
+  const args = all ? [] : employee ? [employee, from, until] : [from, until];
   const [rows, totals] = await store.readBatch([
     sql(
       `SELECT b.number,b.employee,b.created_at,b.closed_at,${boxVersion} version,e.card,count(*) pieces,min(e.created_at) added,
@@ -111,11 +112,10 @@ async function readState(store: SqlStore, employee: ReturnEmployee | null, day: 
         ${hasNames ? "n.name AS carton_name" : "NULL AS carton_name"}
       FROM av2_return_events e
       ${hasNames ? "LEFT JOIN av2_return_box_names n ON n.number=e.carton" : ""}
-      WHERE created_at>=? AND created_at<? AND action IN ('accept','incomplete','defect','review')
+      WHERE ${all ? "" : "created_at>=? AND created_at<? AND"} action IN ('accept','incomplete','defect','review')
         ${employee ? "AND employee=?" : ""} ${stillActive("e")}
       GROUP BY employee,action,sku,carton,missing ORDER BY max(created_at) DESC`,
-      from,
-      until,
+      ...(all ? [] : [from, until]),
       ...(employee ? [employee] : []),
     ),
   ]);
@@ -377,6 +377,34 @@ function additionStatements(
   ];
 }
 
+// Reverse one whole receipt (including its numbered copies) only while it is
+// the last action of this operator. Preserve the originals for history.
+async function undoReceipt(store: SqlStore, actor: string, command: {employee: ReturnEmployee; requestId: string; receipt: string}) {
+  const {employee,requestId,receipt}=command;
+  check(isReturnEmployee(employee) && validRequestId(requestId) && validRequestId(receipt), "Проверьте операцию.");
+  const intent=JSON.stringify([employee,"undo",receipt]);
+  const {exists,recorded,commit}=await prepareReceipt(store,requestId,actor,intent);
+  if(recorded) return;
+  check(exists,"Нет операции для отмены.");
+  await store.batch([cancellationsTable]);
+  const group = "substr(e.request_id,1,36)=?";
+  await commit([
+    sql(`INSERT INTO av2_return_events(request_id,employee,action,actor,sku,missing,intent,created_at,carton)
+      SELECT ?,src.employee,'remove-items',?,'','',?,?,src.carton FROM (SELECT 1) guard
+      LEFT JOIN av2_return_events src ON src.request_id=? AND src.employee=? AND src.actor=?
+        AND src.action IN ('accept','incomplete','defect','review')
+        AND (src.carton IS NULL OR EXISTS (SELECT 1 FROM av2_return_boxes b WHERE b.number=src.carton AND b.employee=src.employee AND b.closed_at IS NULL))
+        AND (SELECT substr(last.request_id,1,36) FROM av2_return_events last WHERE last.employee=src.employee ORDER BY last.rowid DESC LIMIT 1)=src.request_id
+        AND NOT EXISTS(SELECT 1 FROM av2_return_events e WHERE ${group} AND NOT ${activeEvent("e")})`,
+      requestId,actor,intent,new Date().toISOString(),receipt,employee,actor,receipt),
+    sql(`INSERT INTO av2_return_cancellations(event_id,removal_id)
+      SELECT e.request_id,? FROM av2_return_events e WHERE ${group} AND e.employee=? AND e.actor=?`,requestId,receipt,employee,actor),
+    sql(`UPDATE av2_return_boxes AS b SET closed_at=? WHERE b.number=(SELECT carton FROM av2_return_events WHERE request_id=?)
+      AND NOT EXISTS(SELECT 1 FROM av2_return_events e WHERE e.carton=b.number AND e.action='accept' AND ${activeEvent("e")})`,
+      new Date().toISOString(),requestId)
+  ]);
+}
+
 async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   const { requestId, employee, action, carton, version, checked, labelled } = input;
   const rename = action === "rename";
@@ -538,9 +566,10 @@ export async function returnsApi(
     check(command.action === "accept-batch" || body.length <= 16_000, "Слишком длинная запись.");
     if (assigned && command.employee !== assigned) return json({ error: "Доступны только свои возвраты." }, 403);
     if (!assigned && role === "collector" &&
-      (command.action === "remove-box" || command.action === "remove-items" || command.action === "add-items"))
+      (command.action === "undo" || command.action === "remove-box" || command.action === "remove-items" || command.action === "add-items"))
       return json({ error: "Для исправления короба откройте свою личную ссылку возвратов." }, 403);
-    if (command.action === "accept-batch") await writeBatch(store, actor, command);
+    if (command.action === "undo") await undoReceipt(store, actor, command);
+    else if (command.action === "accept-batch") await writeBatch(store, actor, command);
     else await write(store, actor, command);
     return json({ ok: true });
   } catch (error) {

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Download, Package, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { moscowDay, outcomes, returnBoxLabel, type ReturnBox, type ReturnLine } from "../../shared/returns";
+import { outcomes, returnBoxLabel, type ReturnBox, type ReturnLine } from "../../shared/returns";
 import { useReturns } from "./useReturns";
 import { Button } from "../ui";
 import { ProductPhoto } from "../ProductPhoto";
@@ -81,7 +81,10 @@ export function Boxes({ boxes, onAdd, onRemove, disabled }: { boxes: ReturnBox[]
             <span>
               {box.closedAt
                 ? "Закрыт " +
-                  new Date(box.closedAt).toLocaleTimeString("ru-RU", {
+                  new Date(box.closedAt).toLocaleString("ru-RU", {
+                    day: "2-digit",
+                    month: "2-digit",
+                    year: "numeric",
                     timeZone: "Europe/Moscow",
                     hour: "2-digit",
                     minute: "2-digit",
@@ -120,7 +123,7 @@ export function Productivity({ lines }: { lines: ReturnLine[] }) {
           <strong>{row.sku}</strong>
           <span>{row.employee}</span>
           <span>
-            {row.carton ? row.cartonLabel ?? returnBoxLabel(row.carton) : outcomes[row.action]}
+            {row.carton ? (row.cartonLabel ?? returnBoxLabel(row.carton)) : outcomes[row.action]}
             {row.missing && " · Нет листов " + row.missing}
           </span>
           <b>{row.qty} шт.</b>
@@ -131,12 +134,13 @@ export function Productivity({ lines }: { lines: ReturnLine[] }) {
 }
 
 export default function ReturnWarehouse() {
-  const [day, setDay] = useState(moscowDay);
+  const [day, setDay] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState("");
-  const { state, error, refresh } = useReturns(day);
-  const boxes = state?.boxes ?? [];
+  const { state, error, refresh } = useReturns(day || "all");
+  const boxes = state?.boxes.filter((b) => b.closedAt) ?? [];
+  const open = state?.boxes.filter((b) => !b.closedAt) ?? [];
   const chosen = boxes.filter((box) => selected.includes(box.id));
   async function download() {
     setSaving(true);
@@ -150,8 +154,8 @@ export default function ReturnWarehouse() {
       }
       const info = book.getWorksheet("Параметры")!;
       info.getCell("B5").value = "Возвраты · Закрытые короба по дате закрытия, МСК";
-      info.addRow(["Дата закрытия", day]);
-      await downloadWorkbook(book, `Возвраты — короба ВОЗ — ${day}.xlsx`);
+      info.addRow(["Дата закрытия", day || "За всё время"]);
+      await downloadWorkbook(book, `Возвраты — короба ВОЗ — ${day || "за всё время"}.xlsx`);
     } catch (e) {
       setFailure(e instanceof Error ? e.message : "Не удалось скачать отчёт.");
     } finally {
@@ -162,16 +166,23 @@ export default function ReturnWarehouse() {
     <section className="rv rv-panel">
       <div className="rv-bar">
         <h2>Короба возвратов</h2>
+        <Button
+          primary={!day}
+          onClick={() => {
+            setDay("");
+            setSelected([]);
+          }}
+        >
+          За всё время
+        </Button>
         <label>
           Дата закрытия, МСК{" "}
           <input
             type="date"
             value={day}
             onChange={(e) => {
-              if (e.target.value) {
-                setDay(e.target.value);
-                setSelected([]);
-              }
+              setDay(e.target.value);
+              setSelected([]);
             }}
           />
         </label>
@@ -187,6 +198,17 @@ export default function ReturnWarehouse() {
       {!state && !error && <p role="status">Загружаем короба…</p>}
       {state && (
         <>
+          <p>
+            Открыто · {open.length}　Закрыто · {boxes.length}　В закрытых коробах ·{" "}
+            {boxes.reduce((sum, b) => sum + b.qty, 0)} шт.
+          </p>
+          {open.length > 0 && (
+            <>
+              <h3>Открытые · {open.length}</h3>
+              <Boxes boxes={open} />
+            </>
+          )}
+          <h3>Закрытые · {boxes.length}</h3>
           {boxes.length ? (
             <label className="rv-check">
               <input
@@ -197,7 +219,7 @@ export default function ReturnWarehouse() {
               Выбрать все · {boxes.length} кор.
             </label>
           ) : (
-            <p>Закрытых коробов за эту дату нет.</p>
+            <p>Закрытых коробов {day ? "за эту дату " : ""}нет.</p>
           )}
           {boxes.map((box) => (
             <div className="rv-choice" key={box.id}>
@@ -212,8 +234,10 @@ export default function ReturnWarehouse() {
               <Boxes boxes={[box]} />
             </div>
           ))}
-          <h3>Выработка за день</h3>
-          <Productivity lines={state.lines} />
+          <details>
+            <summary>Выработка {day ? "за день" : "за всё время"}</summary>
+            <Productivity lines={state.lines} />
+          </details>
         </>
       )}
     </section>
