@@ -396,3 +396,16 @@ test("the previous office work stays available after uncertain source snapshots"
   await save(snapshot);
   assert.equal((await get(endpoint)).status, 409);
 });
+test("restored and transferred jobs can share a row number with distinct physical IDs", async t => {
+  const { get, snapshot, save } = await setup(t);
+  const old = snapshot.supplies.find(o => o.sourceId === "box-printing");
+  const rawUid = "ritm-" + randomUUID() + "-1";
+  snapshot.supplies.push({ ...old, rawUid, uid: old.sheetId + "::" + rawUid, article:"OTHER.0002" });
+  const revision = await save(snapshot);
+  const path = printing + "?department=box";
+  const list = await body(await get(path));
+  assert.equal(list.supplies[0].count, 2);
+  const detail = await body(await get(path + "&supply=" + list.supplies[0].id + "&revision=" + revision));
+  assert.equal(new Set(detail.rows.map(r => r.id)).size, 2);
+  assert.deepEqual(new Set(detail.rows.map(r => r.rawUid)), new Set([old.rawUid, rawUid]));
+});

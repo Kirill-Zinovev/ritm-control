@@ -15,7 +15,8 @@ import { readLocalPrintingDeadlines } from "./supply-deadlines.mjs";
 import { isDesignExtension } from "../layout-workflow-store.js";
 
 const managed = /^RITM-SUPPLY-[a-f0-9-]{36}$/i;
-const sheetRow = ({ sheetId, row }) => `${sheetId}:${row}`;
+// Restored positions can reuse a display row already occupied by a transfer.
+const sheetRow = ({ sheetId, row, rawUid }) => JSON.stringify([sheetId, row, rawUid || null]);
 const positive = value => Number.isFinite(value) && value > 0;
 const stockLists = new Map([["Запасы склад", "warehouse"], ["Срочные 2 этаж", "urgent"]]);
 
