@@ -954,6 +954,9 @@
   padding: 14px;
   font-weight: 650;
 }
+.sb .sb-tools > summary {
+  color: var(--text);
+}
 .sb .sb-remove {
   display: flex;
   justify-content: flex-end;
@@ -961,9 +964,8 @@
 .sb .sb-remove:empty {
   display: none;
 }
-.sb .sb-remove .button {
-  color: var(--danger);
-  border-color: currentColor;
+.sb .sb-remove .button.danger:not(:disabled) {
+  color: #fff;
 }
 .sb .sb-production .supply-overview-stages {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 196px), 1fr));
