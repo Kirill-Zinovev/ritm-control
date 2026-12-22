@@ -198,7 +198,10 @@ function LayoutRegistry({gallery,rows, selected, onSelect, catalog, photoRevisio
     {batch && <label className="catalog-all">{selectAll} Выбрать все доступные ({eligibleCount})</label>}
     <div className="catalog-gallery">{rows.map(row => {
       const key = keyFor(row);
-      return <article key={key} className={selected === key ? 'active' : ''}>
+      return <article key={key} className={selected === key ? 'active' : ''}
+        onClick={event => {
+          if (!event.target.closest('button, input, dialog')) onSelect(key);
+        }}>
         {selectItem(key,row)}
         <div className="catalog-image"><LayoutPreview iconOnly key={row.photoUrl} row={row} photoRevision={photoRevision}/></div>
         <button type="button" className="catalog-open" onClick={() => onSelect(key)}

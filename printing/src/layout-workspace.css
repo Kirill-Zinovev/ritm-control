@@ -515,13 +515,13 @@
 .catalog-gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,205px),1fr)); gap:12px; padding:4px; }
 .catalog-gallery article {
   min-width:0; position:relative; border:1px solid var(--line); background:var(--paper);
-  border-radius:16px; padding:8px; box-shadow:0 3px 8px #0000000a;
+  border-radius:16px; padding:8px; box-shadow:0 3px 8px #0000000a; cursor:pointer;
 }
 .catalog-gallery article:hover { border-color:var(--accent); }
 .catalog-gallery article.active { box-shadow:0 0 0 2px var(--accent); }
 .catalog-gallery article > input { position:absolute; top:16px; left:16px; z-index:1; width:20px; height:20px; accent-color:var(--accent); }
 .catalog-image { display:grid; place-items:center; aspect-ratio:1.24; background:var(--surface); border-radius:11px; }
-.catalog-image .layout-preview { height:100%; border:0; border-radius:11px; cursor:default; }
+.catalog-image .layout-preview { height:100%; border:0; border-radius:11px; cursor:pointer; }
 .catalog-zoom-button {
   position:absolute; top:10px; right:10px; display:grid; place-items:center;
   width:36px; height:36px; padding:0; border:0; border-radius:8px;
