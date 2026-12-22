@@ -73,6 +73,10 @@ function prepare(intent) {
   const row = target?.row;
   const sameList = source?.supplyId === target?.supplyId;
   const reviewed = positiveInt(reviewedPlan) && reviewedPlan === row?.plan;
+  const catalogPlan = kind === 'supply' && positiveInt(intent.catalogPlan) &&
+    intent.catalogPlan === source?.plan && row?.plan === source.plan && !geometryOnly &&
+    reviewedPlan === undefined && (source.machine !== row.machine || source.extension !== row.extension);
+  if (intent?.catalogPlan !== undefined && !catalogPlan) throw Error('Не подтверждён исходный тираж.');
   const updateStock = sameList && kind === 'stock';
   const updateSupplyGeometry = geometryOnly && kind === 'supply' && sameList;
   if (!row || !uuid.test(operationId || '') || typeof shipmentName !== 'string' || !titleKey(shipmentName) ||
@@ -81,7 +85,7 @@ function prepare(intent) {
       typeof catalogBackfill !== 'boolean' || (catalogBackfill && (!updateStock || geometryOnly || reviewedPlan !== undefined)) ||
       typeof updateSheets !== 'boolean' || (updateSheets && (!geometryOnly || !updateStock || !positiveInt(row.sheetsInProduct))) ||
       !departments.has(source?.department) || !departments.has(target?.department) ||
-      (source.department === target.department) !== sameList || (sameList && !reviewed && !geometryOnly && !catalogBackfill) ||
+      (source.department === target.department) !== sameList || (sameList && !reviewed && !catalogPlan && !geometryOnly && !catalogBackfill) ||
       !supplyId.test(source.supplyId || '') || !supplyId.test(target.supplyId || '') ||
       !source.rowId || source.rowId.length > 240 || typeof source.machine !== 'string' ||
       typeof source.extension !== 'string' || !Number.isSafeInteger(source.expectedRevision) || source.expectedRevision < 0 ||
@@ -104,7 +108,7 @@ function prepare(intent) {
   }
   const xerox = !geometry && target.department === 'box' && /^(?:xerox|ксерокс|x|х)$/iu.test(row.machine.trim());
   const waiting = row.layoutMultiplicityPending === true && row.layoutCheckPending === true &&
-    xerox && kind === 'supply' && reviewed && source.department === 'roll' && source.plan === row.plan &&
+    xerox && kind === 'supply' && (reviewed || catalogPlan) && source.department === 'roll' && source.plan === row.plan &&
     row.extension === 'X' && row.multiplicity === null &&
     (row.sheetsInProduct === null || positiveInt(row.sheetsInProduct));
   if (xerox && !waiting && (!positiveInt(row.sheetsInProduct) || !positiveInt(row.multiplicity))) {
@@ -124,6 +128,7 @@ function prepare(intent) {
     source.expectedRevision, source.machine, source.extension, target.supplyId, target.department, normalized,
     ...(stock ? [kind, stock.destination, stock.createdAt, stock.sortOrder] : []),
     ...(reviewed ? [reviewedPlan] : []),
+    ...(catalogPlan ? ["catalog-plan",intent.catalogPlan] : []),
     ...(geometry ? [stock ? (updateSheets ? 'stock-measurements-v1' : 'stock-geometry-v1') : 'supply-geometry-v1', geometry] : []),
     ...(catalogBackfill ? ['stock-card-v1'] : []),
   ])).digest('hex');
@@ -478,12 +483,12 @@ function checkQueue(db, change) {
     }
     return { status:'ready', old, row };
   }
-  const destination = db.prepare('SELECT row_id,payload FROM printing_positions WHERE supply_id=?').all(target.supplyId);
+  const destination = db.prepare('SELECT row_id,payload,stock_archived FROM printing_positions WHERE supply_id=?').all(target.supplyId);
   if (destination.some(item => {
     if (sameList && item.row_id === source.rowId) return false;
     const row = JSON.parse(item.payload);
     return item.row_id === normalized.id || row.rawUid === normalized.rawUid ||
-      articleKey(row.article) === articleKey(source.article);
+      (!item.stock_archived && articleKey(row.article) === articleKey(source.article));
   })) {
     return { status:'counterpart-article-exists' };
   }
@@ -544,7 +549,7 @@ export function applyPrintingRoute({ dbFile, intent }) {
       updated = db.prepare(`UPDATE printing_positions SET payload=?,revision=revision+1 ${sourceWhere}`)
         .run(JSON.stringify(next),...sourceArgs);
     } else {
-      const priority = stock && normalized.urgent === undefined && typeof checked.row.urgent === 'boolean'
+      const priority = normalized.urgent === undefined && typeof checked.row.urgent === 'boolean'
         ? { urgent: checked.row.urgent } : {};
       const payload = JSON.stringify({ ...normalized, ...priority });
       const cutAvailable = availableToCut(normalized,target.department);

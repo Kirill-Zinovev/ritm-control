@@ -639,3 +639,12 @@ test('amendment appends once, preserves work and rejects stale versions',t=>{
  const result=open(dbFile,db=>db.prepare("select plan,printed,payload from printing_positions where row_id=?").get(source.rowId));
  assert.deepEqual([result.plan,result.printed,JSON.parse(result.payload).urgent],[17,7,true]);
 });
+test('catalog route keeps the exact source plan without rounding or double posting', t => {
+  const dbFile = fixture(t);
+  const request = {...intent(), catalogPlan:15};
+  assert.throws(()=>applyPrintingRoute({dbFile,intent:{...request,catalogPlan:16}}));
+  assert.equal(applyPrintingRoute({dbFile,intent:request}).status,'applied');
+  assert.equal(applyPrintingRoute({dbFile,intent:request}).status,'already-applied');
+  assert.deepEqual(counts(dbFile),[[to,1]]);
+  assert.equal(open(dbFile,db=>db.prepare('SELECT plan FROM printing_positions').get().plan),15);
+});
