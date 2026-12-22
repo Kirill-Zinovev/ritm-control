@@ -144,15 +144,39 @@ function referencesRow(value, rowId) {
 function hasJournalWork(db, source) {
   const rows = db.prepare(`SELECT payload,facts,commit_token FROM printing_receipts
     WHERE supply_id=?`).all(source.supplyId);
-  return rows.some(({ payload, facts, commit_token }) => {
+  // An allocation is not printed work. Ignore only fully reversed assignments
+  // on this physical supply row, with no remaining rolls or production facts.
+  const rollSupply = source.supplyId.startsWith('RITM_LOCAL_D1_ROLL_PRINTING:');
+  const balance = new Map();
+  const removed = new Set();
+  for (const { payload, facts, commit_token } of rows) {
     const records = JSON.parse(facts);
     const identity = [source.rowId, ...(source.rawUid && source.rawUid !== source.rowId ? [source.rawUid] : [])];
     const details = JSON.parse(payload);
-    return identity.some(id => referencesRow(details,id) || referencesRow(records,id)) ||
-      (commit_token !== 'sqlite-import' && records.some(item => articleKey(item.article) === articleKey(source.article)));
-  });
+    const relevant = records.filter(item => articleKey(item.article) === articleKey(source.article));
+    if (!identity.some(id => referencesRow(details,id) || referencesRow(records,id)) &&
+        (commit_token === 'sqlite-import' || !relevant.length)) continue;
+    if (!rollSupply || commit_token === 'sqlite-import' || details[0] !== source.supplyId) return true;
+    if (details[1] === 'create' && !records.length && Array.isArray(details[3])) {
+      const items = details[3].filter(i => i.rowId === source.rowId);
+      if (items.length !== 1) return true;
+      const { quantity, count, expectedPlan } = items[0];
+      if (!positiveInt(quantity) || !positiveInt(count) || expectedPlan !== source.plan) return true;
+      balance.set(quantity,(balance.get(quantity) || 0) + count);
+    } else if (details[1] === 'delete-roll' && Array.isArray(details[2]) && relevant.length) {
+      const items = details[2].filter(i => i.rowId === source.rowId);
+      if (items.length !== relevant.length) return true;
+      for (const fact of relevant) {
+        if (!['roll-remove-article','roll-delete'].includes(fact.operation) || fact.correction !== true ||
+            !positiveInt(fact.quantity) || fact.before !== fact.quantity || fact.after !== 0 ||
+            !validUid(fact.rollId) || removed.has(fact.rollId) || !items.some(i=>i.rollId === fact.rollId)) return true;
+        removed.add(fact.rollId);
+        balance.set(fact.quantity,(balance.get(fact.quantity) || 0) - 1);
+      }
+    } else return true;
+  }
+  return [...balance.values()].some(value => value !== 0);
 }
-
 function getPosition(db, id, rowId) {
   return db.prepare(`SELECT row_id,payload,plan,printed,cut,cut_available,sort_order,revision,stock_archived
     FROM printing_positions WHERE supply_id=? AND row_id=?`).get(id,rowId);
@@ -258,7 +282,7 @@ export function inspectPrintingRouteSource({ dbFile, source }) {
       ...supplyFields, kind:'supply', supplyGeometrySupported:true, market:supply.market, department:supply.department,
     } : null;
     if (source.kind === 'supply' && !supplyGeometry) return null;
-    const work = hasProductionWork(db,{ ...source, article:row.article, rawUid:stock?.rawUid ?? supplyGeometry?.rawUid },stored,row);
+    const work = hasProductionWork(db,{ ...source, article:row.article, plan:stored.plan, rawUid:stock?.rawUid ?? supplyGeometry?.rawUid },stored,row);
     db.exec('COMMIT');
     return { article:row.article, plan:stored.plan, machine:row.machine, extension:row.extension ?? '',
       expectedRevision:stored.revision, hasWork:work, ...stock, ...supplyGeometry };

@@ -648,3 +648,18 @@ test('catalog route keeps the exact source plan without rounding or double posti
   assert.deepEqual(counts(dbFile),[[to,1]]);
   assert.equal(open(dbFile,db=>db.prepare('SELECT plan FROM printing_positions').get().plan),15);
 });
+test('fully reversed roll allocation preserves the journal and permits a catalog move',t=>{
+  const dbFile=fixture(t);
+  const {rowId}=source;
+  const rollId=randomUUID();
+  const insert=(payload,facts)=>open(dbFile,db=>db.prepare("INSERT INTO printing_receipts VALUES(?, ?, ?, 'employee')")
+    .run(from,JSON.stringify(payload),JSON.stringify(facts)));
+  insert([from,'create',null,[{rowId,expectedPlan:15,quantity:15,count:1}]],[]);
+  const probe=()=>inspectPrintingRouteSource({dbFile,source:{supplyId:from,rowId}});
+  assert.equal(probe().hasWork,true);
+  insert([from,'delete-roll',[{rowId,rollId}],'articles'],[{article,rollId,operation:'roll-remove-article',
+    correction:true,quantity:15,before:15,after:0}]);
+  assert.equal(probe().hasWork,false);
+  assert.equal(applyPrintingRoute({dbFile,intent:{...intent(),catalogPlan:15}}).status,'applied');
+  assert.equal(open(dbFile,db=>db.prepare("SELECT count(*) n FROM printing_receipts").get().n),2);
+});
