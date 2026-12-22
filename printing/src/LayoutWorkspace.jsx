@@ -39,17 +39,24 @@ function LayoutSources({row}) {
   })}</span>;
 }
 
-function LayoutPreview({row,photoRevision}) {
+function LayoutPreview({row,photoRevision,iconOnly=false}) {
   const modal = useRef(null);
   const [failed,setFailed] = useState(false);
   useEffect(() => { setFailed(false); },[photoRevision]);
   if (!row.photoUrl || failed) return <p className="quiet">Нет фото</p>;
+  const photo = <img loading="lazy" src={row.photoUrl} alt={row.article} referrerPolicy="no-referrer" onError={() => setFailed(true)}/>;
+  const zoomLabel = 'Увеличить фото ' + row.article;
+  const openPhoto = () => modal.current.showModal();
   return <>
-    <button className="layout-preview" type="button" aria-label={'Увеличить фото ' + row.article}
-      onClick={() => modal.current.showModal()}>
-      <img loading="lazy" src={row.photoUrl} alt={row.article} referrerPolicy="no-referrer" onError={() => setFailed(true)}/>
+    {iconOnly ? <div className="layout-preview">
+      {photo}
+      <button className="catalog-zoom-button" type="button" aria-label={zoomLabel} onClick={openPhoto}>
+        <Icon name="expand"/>
+      </button>
+    </div> : <button className="layout-preview" type="button" aria-label={zoomLabel} onClick={openPhoto}>
+      {photo}
       <span><Icon name="expand"/></span>
-    </button>
+    </button>}
     <dialog className="layout-zoom" ref={modal} aria-label={'Фото ' + row.article}
       onClick={event => { if (event.target === event.currentTarget) modal.current.close(); }}>
       <button type="button" className="outline" aria-label="Закрыть фото" onClick={() => modal.current.close()}>×</button>
@@ -153,6 +160,16 @@ function CopyLayoutArticle({article}) {
   </>;
 }
 
+function downloadCatalogArticles(rows) {
+  const articles = [...new Set(rows.map(row => row.article))].sort((a,b) => a.localeCompare(b,'ru',{numeric:true}));
+  const url = URL.createObjectURL(new Blob([articles.join('\r\n') + '\r\n'], {type:'text/plain;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'Макеты без расширения.txt';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function CatalogViewSwitch({mode,onChange}) {
   return <div className="catalog-switch" role="group" aria-label="Вид макетов">
     {Object.entries({table:'Таблица',gallery:'Галерея'}).map(([id,title]) =>
@@ -183,7 +200,7 @@ function LayoutRegistry({gallery,rows, selected, onSelect, catalog, photoRevisio
       const key = keyFor(row);
       return <article key={key} className={selected === key ? 'active' : ''}>
         {selectItem(key,row)}
-        <div className="catalog-image"><LayoutPreview key={row.photoUrl} row={row} photoRevision={photoRevision}/></div>
+        <div className="catalog-image"><LayoutPreview iconOnly key={row.photoUrl} row={row} photoRevision={photoRevision}/></div>
         <button type="button" className="catalog-open" onClick={() => onSelect(key)}
           aria-pressed={selected === key} aria-controls="layout-detail">
           <strong>{row.article}</strong><span className="layout-code" title={caption(row)}>{shortCode(row) || '—'}</span>
@@ -1070,6 +1087,10 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
             onReset={() => { setSourceKind(''); setExtension(''); setAvailability(''); resetList(); }}/>}
           {view === 'catalog' && data && <CatalogViewSwitch mode={mode} onChange={changeMode}/>}
         </div>
+        {view === 'catalog' && extension === 'unspecified' && matching.length > 0 &&
+          <div className="catalog-export"><button className="outline" type="button" onClick={() => downloadCatalogArticles(matching)}>
+            Скачать артикулы
+          </button></div>}
         {candidates.length > 0 && (!chooseDisable || batchRows.length > 0) && <div className="layout-batch-bar" aria-label={chooseDisable ? 'Выбранные макеты' : 'Выбранные задания'} role="group">
           {(chooseHandoff || batchDisableReason === null) && <button type="button" className="primary"
             disabled={busy || Boolean(error) || !batchRows.length} onClick={chooseDisable ? () => setBatchDisableReason(defaultLayoutDisableReason) : handoffBatch}>
