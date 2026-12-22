@@ -19,6 +19,22 @@ test('registry shows only recorded dates for the visible workflow stages', () =>
     updatedAt:approvedAt}), []);
 });
 
+test('supply layouts lead each task queue even with mixed sources and manual date sorting', () => {
+  const item = (day,...kinds) => {
+    const date = '2026-12-0' + day;
+    return {day,status:'approved',createdAt:date,handedOffAt:date,approvedAt:date,sources:kinds.map(kind => ({kind}))};
+  };
+  const rows = [item(4,'stock'),item(2,'stock','supply'),item(1,'standalone'),item(3,'supply')];
+  const days = (tab,order) => sortLayoutRegistryRows(rows,tab,order).map(row => row.day);
+  for (const tab of ['designer','review','approved']) {
+    assert.deepEqual(days(tab,''), [2,3,4,1]);
+    assert.deepEqual(days(tab,'newest'), [3,2,4,1]);
+    assert.deepEqual(days(tab,'oldest'), [2,3,1,4]);
+  }
+  assert.deepEqual(days('catalog',''), [4,2,1,3]);
+  assert.deepEqual(days('catalog','oldest'), [1,2,3,4]);
+});
+
 test('registry sorting uses the date of the current stage and leaves undated rows last', () => {
   const first = '2026-12-17T08:00:00.000Z';
   const second = '2026-12-17T09:00:00.000Z';

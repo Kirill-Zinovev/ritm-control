@@ -35,14 +35,19 @@ export function layoutRegistryDates(row) {
 }
 
 export function sortLayoutRegistryRows(rows, tab, order) {
-  if (!order) return rows;
+  const priority = row => tab !== 'catalog' && row.sources?.some(source => source.kind === 'supply') ? 1 : 0;
+  if (!order) {
+    if (!rows.some(priority)) return rows;
+    return [...rows].sort((a,b) => priority(b) - priority(a));
+  }
   const stageField = layoutMilestones[stageDateIndex[tab]]?.[0];
   const direction = order === 'oldest' ? 1 : -1;
   return rows.map(row => {
     const time = stageField ? milestoneTime(row[stageField]) : layoutRegistryDates(row)
       .reduce((latest,{value}) => Math.max(latest, Date.parse(value)), -Infinity);
-    return {row,time:time === -Infinity ? null : time};
+    return {row,priority:priority(row),time:time === -Infinity ? null : time};
   }).sort((a,b) => {
+    if (a.priority !== b.priority) return b.priority - a.priority;
     if (a.time === null || b.time === null) return Number(a.time === null) - Number(b.time === null);
     return (a.time - b.time) * direction;
   }).map(({row}) => row);
