@@ -13,7 +13,7 @@ const layoutDayFormat = new Intl.DateTimeFormat('sv-SE',{
 });
 
 // A transfer can leave one source link per department. Keep all links for filters.
-export function layoutSourceNames(row) {
+export function layoutSourceList(row) {
   const seen = new Set();
   const names = [];
   for (const source of row.sources || []) {
@@ -26,7 +26,11 @@ export function layoutSourceNames(row) {
     }
     names.push(name);
   }
-  return names.join(' · ');
+  return names;
+}
+
+export function layoutSourceNames(row) {
+  return layoutSourceList(row).join(' · ');
 }
 
 export function layoutMoscowDay(value) {

@@ -5,11 +5,55 @@ import { LayoutCatalogAvailability, LayoutCatalogState, defaultLayoutDisableReas
 import { PrintingHeader, SearchField } from './PrintingChrome.jsx';
 import { LayoutEmployeeAccess } from './LayoutEmployeeAccess.jsx';
 import {
-  LAYOUT_BATCH_SIZE, layoutMoscowDay, layoutRegistryDates, layoutSourceNames, layoutRequest, layoutTaskLabels,
+  LAYOUT_BATCH_SIZE, layoutMoscowDay, layoutRegistryDates, layoutSourceList, layoutSourceNames, layoutRequest, layoutTaskLabels,
   sortLayoutRegistryRows, submitLayoutBatch,
 } from './layout-status.mjs';
 import { RegisterApprovedLayout } from './RegisterApprovedLayout.jsx';
 import './layout-workspace.css';
+
+const symbols = {
+  designer: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2',
+  review: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  approved: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',
+  catalog: 'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
+  expand: 'M14 4h6v6M20 4l-6 6M4 14v6h6M4 20l6-6',
+  plus: 'M12 4v16M4 12h16',
+  edit: 'M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4',
+  remove: 'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+};
+function Icon({name}) {
+  return <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={symbols[name]}/></svg>;
+}
+
+function LayoutSources({row}) {
+  const names = layoutSourceList(row);
+  if (!names.length) return '—';
+  return <span className="layout-sources">{names.map((name,index) => {
+    const prefix = name.match(/^(WB|ВБ|OZON|ОЗОН)(?=\s|$)/iu)?.[0];
+    const market = prefix && (/^(WB|ВБ)$/iu.test(prefix) ? 'WB' : 'OZON');
+    return <span key={index}>{market && <b data-market={market}>{market}</b>}
+      {prefix ? name.slice(prefix.length).trim() : name}</span>;
+  })}</span>;
+}
+
+function LayoutPreview({row,photoRevision}) {
+  const modal = useRef(null);
+  const [failed,setFailed] = useState(false);
+  if (!row.photoUrl || failed) return <p className="quiet">Нет фото</p>;
+  return <>
+    <button className="layout-preview" type="button" aria-label={'Увеличить фото ' + row.article}
+      onClick={() => modal.current.showModal()}>
+      <img src={row.photoUrl} alt={row.article} referrerPolicy="no-referrer" onError={() => setFailed(true)}/>
+      <span><Icon name="expand"/></span>
+    </button>
+    <dialog className="layout-zoom" ref={modal} aria-label={'Фото ' + row.article}
+      onClick={event => { if (event.target === event.currentTarget) modal.current.close(); }}>
+      <button type="button" className="outline" aria-label="Закрыть фото" onClick={() => modal.current.close()}>×</button>
+      <ProductPhoto url={row.photoUrl} retryRevision={photoRevision}/>
+    </dialog>
+  </>;
+}
 
 const taskTabs = [
   ['designer','У дизайнера'],
@@ -114,7 +158,7 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
   useEffect(() => {
     if (all.current) all.current.indeterminate = batch?.count > 0 && batch.count < selectable;
   },[batch?.count,selectable]);
-  return <table className="layout-registry">
+  return <table className="layout-registry" data-catalog={catalog}>
     <thead><tr>
       {batch && <th scope="col" className="layout-select-cell">
         <input ref={all} type="checkbox" aria-label={eligibleCount > selectable
@@ -139,12 +183,12 @@ function LayoutRegistry({rows, selected, onSelect, catalog, photoRevision, batch
           <button className="layout-product" type="button" onClick={() => onSelect(key)}
             aria-pressed={selected === key} aria-controls="layout-detail">
             <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
-            <span><strong>{row.article}</strong><small>{caption(row)}</small>
+            <span><strong>{row.article}</strong><small className="layout-code">{caption(row)}</small>
               {catalog && <LayoutCatalogState row={row}/>}</span>
           </button>
           <CopyLayoutArticle article={row.article}/>
         </div>{catalog && <LayoutRegistryDates row={row}/>}</td>
-        <td>{catalog ? row.rollMultiple ?? '—' : layoutSourceNames(row) || '—'}</td>
+        <td>{catalog ? row.rollMultiple ?? '—' : <LayoutSources row={row}/>}</td>
         <td>{catalog ? row.xeroxMultiple ?? '—' : <>
           <LayoutState row={row}/>
           <LayoutRegistryDates row={row}/>
@@ -277,20 +321,21 @@ function ApprovedLayoutMultiples({row, editable, onUpdate}) {
   </form>;
 
   return <>
+    <h3>Кратность</h3>
     <dl className="layout-multiples layout-approved">
-      <div><dt>Кратность · Рулонная печать</dt><dd>{row.rollMultiple ?? '—'}</dd></div>
-      <div><dt>Кратность · Xerox</dt><dd>{row.xeroxMultiple ?? '—'}</dd></div>
+      <div><dt>Рулонная печать</dt><dd>{row.rollMultiple ?? '—'}</dd></div>
+      <div><dt>Xerox</dt><dd>{row.xeroxMultiple ?? '—'}</dd></div>
     </dl>
     {editable && <button className="outline layout-edit-approved-button" type="button" onClick={() => setDraft({
       revision:row.revision,roll:row.rollMultiple ?? '',xerox:row.xeroxMultiple ?? '',
-    })}>Редактировать кратность</button>}
+    })}><Icon name="edit"/>Изменить кратность</button>}
   </>;
 }
 
 function EditLayoutExtension({row,onUpdate}) {
   const [draft,setDraft] = useState(null);
   if (!draft) return <button type="button" className="outline layout-edit-approved-button"
-    onClick={() => setDraft({extension:row.extension || '',revision:row.revision})}>Изменить расширение</button>;
+    onClick={() => setDraft({extension:row.extension || '',revision:row.revision})}><Icon name="edit"/>Изменить расширение</button>;
 
   const nextExtension = draft.extension.trim().toUpperCase();
   const suggest = row.catalogExtension && row.catalogExtension !== nextExtension && row.catalogExtension !== row.extension;
@@ -336,7 +381,7 @@ function DeleteLayout({row, onUpdate}) {
   }
 
   return <>
-    <button className="outline layout-delete-action" type="button" onClick={open}>Удалить макет</button>
+    <button className="outline layout-delete-action" type="button" onClick={open}><Icon name="remove"/>Удалить макет</button>
     <dialog className="layout-delete-dialog" ref={dialog} aria-labelledby={titleId} aria-describedby={descriptionId}
       onClose={() => { target.current = null; }}>
       <h2 id={titleId}>Удалить запись о макете?</h2>
@@ -352,7 +397,7 @@ function DeleteLayout({row, onUpdate}) {
   </>;
 }
 
-function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, photoRevision, fileExtension, onFileExtension, batchActive}) {
+function LayoutDetail({row, catalog, role, canEditApproved, canDeleteLayout, onUpdate, photoRevision, fileExtension, onFileExtension, batchActive}) {
   const [roll,setRoll] = useState(row.rollMultiple ?? '');
   const [xerox,setXerox] = useState(row.xeroxMultiple ?? '');
   const [comment,setComment] = useState('');
@@ -382,24 +427,25 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
 
   return <>
     <div className="layout-detail-heading">
-      <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} loading="eager" retryRevision={photoRevision}/>
-      <div>
-        <div className="layout-article-actions"><h2>{row.article}</h2><CopyLayoutArticle article={row.article}/></div>
-        <p className="quiet">{caption(row)}</p>
-        {!usesCatalogCode(row) && row.catalogExtension && row.catalogExtension !== row.extension &&
-          <p className="quiet">Код в справочнике · {row.catalogExtension}</p>}
-        {row.status === 'approved' && row.disabled === true ? <LayoutCatalogState row={row}/> : <LayoutState row={row}/>}
+      {!catalog && row.sources?.length > 0 && <LayoutSources row={row}/>}
+      <div className="layout-article-actions">
+        <h2>{row.article}</h2><CopyLayoutArticle article={row.article}/>
+        <small className="layout-code">{caption(row)}</small>
+        {catalog || (row.status === 'approved' && row.disabled === true) ? <LayoutCatalogState row={row}/> : <LayoutState row={row}/>}
       </div>
+      {!usesCatalogCode(row) && row.catalogExtension && row.catalogExtension !== row.extension &&
+        <p className="quiet">Код в справочнике · {row.catalogExtension}</p>}
     </div>
+    <LayoutPreview key={JSON.stringify([row.photoUrl,photoRevision])} row={row} photoRevision={photoRevision}/>
     {file && <div className="layout-file">
       <strong>{file}</strong>
       {row.filePath && <button className="link" type="button" onClick={copyPath}>Копировать путь</button>}
       {copied && <small role="status">{copied}</small>}
       {copied.startsWith('Скопируйте') && <input readOnly aria-label="Путь к файлу" value={row.filePath} onFocus={event => event.currentTarget.select()}/>}
     </div>}
-    <LayoutProgress row={row}/>
-    {canEditApproved && row.source === 'manual' && (row.status === 'designer' || row.status === 'review') &&
-      <EditLayoutExtension row={row} onUpdate={onUpdate}/>}
+    {(catalog || reviewer) && (row.source !== 'import' || row.registeredApproved)
+      ? <details className="layout-history"><summary>История макета</summary><LayoutProgress row={row}/></details>
+      : <LayoutProgress row={row}/>}
     {row.comment && <div className="layout-remark">
       <strong>Доработка{row.commentBy ? ' · '+row.commentBy : ''}</strong>
       <p>{row.comment}</p>
@@ -408,21 +454,23 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
       <span className="quiet">Файл для проверки</span>
       <strong>{catalogHandoffFile}</strong>
     </div>}
-    {canTake && <button type="button" className="primary layout-handoff" onClick={() => void onUpdate(row,'take')}>Взять в работу</button>}
-    {designer && (row.extension
-      ? <button type="button" className={(canTake ? 'outline' : 'primary')+' layout-handoff'}
-        onClick={() => void onUpdate(row,'handoff')}>{handoffLabel}</button>
-      : <form className="layout-handoff-fields" onSubmit={event => {
-        event.preventDefault();
-        const extension = fileExtension.trim();
-        void onUpdate(row,'handoff',extension ? {fileExtension:extension} : {});
-      }}>
-        <label>Расширение макета
-          <input value={fileExtension} onChange={event => onFileExtension(event.target.value)} maxLength={48}
-            autoComplete="off" spellCheck={false} placeholder="Укажите, если файлов несколько"/>
-        </label>
-        <button type="submit" className={(canTake ? 'outline' : 'primary')+' layout-handoff'}>{handoffLabel}</button>
-      </form>)}
+    {designer && <div className="layout-designer-actions">
+      {canTake && <button type="button" className="primary layout-handoff" onClick={() => void onUpdate(row,'take')}>Взять в работу</button>}
+      {row.extension
+        ? <button type="button" className={(canTake ? 'outline' : 'primary')+' layout-handoff'}
+          onClick={() => void onUpdate(row,'handoff')}>{handoffLabel}</button>
+        : <form className="layout-handoff-fields" onSubmit={event => {
+          event.preventDefault();
+          const extension = fileExtension.trim();
+          void onUpdate(row,'handoff',extension ? {fileExtension:extension} : {});
+        }}>
+          <label>Расширение макета
+            <input value={fileExtension} onChange={event => onFileExtension(event.target.value)} maxLength={48}
+              autoComplete="off" spellCheck={false} placeholder="Укажите, если файлов несколько"/>
+          </label>
+          <button type="submit" className={(canTake ? 'outline' : 'primary')+' layout-handoff'}>{handoffLabel}</button>
+        </form>}
+    </div>}
     {reviewer && <form className="layout-review" onSubmit={review}>
       <fieldset>
         <legend>Кратность</legend>
@@ -434,12 +482,16 @@ function LayoutDetail({row, role, canEditApproved, canDeleteLayout, onUpdate, ph
         onClick={() => void onUpdate(row,'return',{comment:comment.trim()})}>Вернуть на доработку</button>
       <button className="primary" type="submit">Подтвердить макет</button>
     </form>}
-    {row.status === 'approved' && <>
+    {row.status === 'approved' && <div className="layout-approved-panel">
       <ApprovedLayoutMultiples row={row} editable={canEditApproved} onUpdate={onUpdate}/>
       {(canEditApproved || row.disabled === true) && <LayoutCatalogAvailability
         key={row.availabilityRevision ?? 0} row={row} editable={canEditApproved} onUpdate={onUpdate}/>}
-    </>}
-    {canDeleteLayout && Number.isSafeInteger(row.revision) && row.revision > 0 && <DeleteLayout row={row} onUpdate={onUpdate}/>}
+    </div>}
+    <div className="layout-tools">
+      {canEditApproved && row.source === 'manual' && (row.status === 'designer' || row.status === 'review') &&
+        <EditLayoutExtension row={row} onUpdate={onUpdate}/>}
+      {canDeleteLayout && Number.isSafeInteger(row.revision) && row.revision > 0 && <DeleteLayout row={row} onUpdate={onUpdate}/>}
+    </div>
   </>;
 }
 
@@ -643,10 +695,15 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     observer.observe(sentinel);
     return () => observer.disconnect();
   },[moreCatalogRows,autoLoadCatalog,visible.length]);
+  const detail = useRef(null);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401 || Boolean(fromPrintingMenu && data && !snapshot.printingEntry);
   const creating = standaloneDraft !== null;
   const registering = registrationOptions !== null && data?.canRegisterApproved !== false;
+  const detailKey = current && keyFor(current);
+  useEffect(() => {
+    if (detail.current) detail.current.scrollTop = 0;
+  }, [detailKey, tab, registering]);
   const canRegister = data?.canRegisterApproved === true;
   const chooseHandoff = tab === 'designer' && data?.role === 'designer';
   const canEditApproved = data?.role === 'reviewer' && data.canEditApproved === true;
@@ -924,7 +981,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     {accessError && <p className="notice error" role="alert">{accessError}</p>}
     {login ? <LayoutSignIn boxSignIn={boxSignIn} onRefresh={refreshEmployee} onChooseReviewer={() => {
       if (view === 'tasks' && !params.has('task')) setTab('review');
-    }}/> : <main className="layout-workspace-main">
+    }}/> : <main className="layout-workspace-main" data-role={data?.role}>
       <section className="layout-list" aria-labelledby="layout-title">
         <div className="layout-list-heading">
           <h1 id="layout-title">Макеты</h1>
@@ -933,7 +990,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
               aria-controls="layout-create" disabled={creating || registering || busy} onClick={() => openStandalone()}>Создать задание</button>}
             {canRegister && <button className="primary" type="button" aria-expanded={registering} aria-controls="layout-detail"
               disabled={creating || registering || busy} onClick={() => setRegistrationOptions(Array.isArray(data.registerApprovedOptions)
-                ? data.registerApprovedOptions : empty)}>Добавить готовый макет</button>}
+                ? data.registerApprovedOptions : empty)}><Icon name="plus"/>Добавить готовый макет</button>}
           </div>}
         </div>
         {creating && data?.canCreate === true && <StandaloneLayoutForm key={standaloneDraft.revision} initialArticles={standaloneDraft.articles}
@@ -950,15 +1007,15 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           {taskTabs.map(([key,label]) => {
             const count = taskCounts?.[key];
             return <button key={key} type="button" className="outline" aria-pressed={tab === key}
-              onClick={() => switchTab(key)} disabled={busy}>{label}
+              onClick={() => switchTab(key)} disabled={busy}><Icon name={key}/>{label}
               {Number.isSafeInteger(count) && <span className="tab-count">{count.toLocaleString('ru-RU')}</span>}
             </button>;
           })}
           <button type="button" className="outline layout-catalog-tab" aria-pressed={tab === 'catalog'}
-            onClick={() => switchTab('catalog')} disabled={busy}>Все макеты</button>
+            onClick={() => switchTab('catalog')} disabled={busy}><Icon name="catalog"/>Все макеты</button>
         </div>
         <div className="layout-search-filters">
-          <SearchField label="Артикул или поставка" placeholder="Артикул, поставка или расширение" maxLength={160} value={search}
+          <SearchField label="Артикул или поставка" placeholder="Артикул или поставка" maxLength={160} value={search}
             disabled={busy} onChange={event => { setSearch(event.target.value); resetList(); }}/>
           {data && <LayoutFilters showSources={view !== 'catalog'} sourceKind={sourceKind} extensions={extensions} extension={extension} disabled={busy}
             onSourceKind={value => { setSourceKind(value); resetList(); }} onExtension={value => { setExtension(value); resetList(); }}
@@ -1003,13 +1060,13 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
             disabled={busy} onClick={() => setLimit(value => value + PAGE_SIZE)}>Показать ещё</button>}
         </div>
       </section>
-      <section className="layout-detail" id="layout-detail" aria-label="Карточка макета">
+      <section ref={detail} className="layout-detail" id="layout-detail" aria-label="Карточка макета">
         {registering ? <RegisterApprovedLayout options={registrationOptions} isValidArticle={validFilePart} busy={busy}
           onSave={registerApproved} onCancel={() => setRegistrationOptions(null)}/> : <>
         {feedback && <p className={'notice ' + (feedback.error ? 'error' : 'success')}
           role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
         {current && <fieldset className="layout-detail-fields" disabled={busy || Boolean(error)}>
-          <LayoutDetail key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={snapshot.photoRevision}
+          <LayoutDetail catalog={view === 'catalog'} key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={snapshot.photoRevision}
             batchActive={chooseHandoff && batchRows.length > 0} fileExtension={fileExtensions.get(revisionKey(current)) || ''}
             onFileExtension={value => setFileExtensions(previous => new Map(previous).set(revisionKey(current),value))}
             canEditApproved={canEditApproved}
