@@ -1,3 +1,4 @@
+import { MarketChevron, MarketProduct } from "./MarketProduct";
 import { useId } from "react";
 import { ArrowRight, Barcode, Minus, PackageCheck, Plus } from "lucide-react";
 import { missingLabelFields } from "../../shared/product-label-fields";
@@ -41,13 +42,7 @@ function ResultProduct({ card }: { card: ReturnSearchResultCard }) {
         sourceUrl={card.photoUrl}
         thumbnailUrl={card.thumbnailUrl || undefined}
       />
-      <span className="rv-search-result-copy">
-        <strong>{card.sku}</strong>
-        {card.name && <span>{card.name}</span>}
-        <small>
-          {card.market} · Магазин {card.store || "не указан"}{card.barcode && " · " + card.barcode}
-        </small>
-      </span>
+      <MarketProduct product={card} />
     </span>
   );
 }
@@ -74,7 +69,7 @@ function ResolvedResult({
   const name = `${card.sku}, ${card.market}, магазин ${card.store || "не указан"}`;
 
   return (
-    <li className="rv-search-result-row rv-search-result-row-resolved">
+    <li className="rv-search-result-row rv-search-result-row-resolved" data-rv-market={card.market}>
       <label className="rv-search-result-select">
         <input
           type="checkbox"
@@ -221,12 +216,13 @@ function UnresolvedResult({
           {row.matches.map((card) => (
             <li key={card.id}>
               <Button
+                data-rv-market={card.market}
                 aria-label={`Выбрать ${card.sku}, ${card.market}, магазин ${card.store || "не указан"}`}
                 disabled={disabled}
                 onClick={() => onChoose(row.code, card)}
               >
                 <ResultProduct card={card} />
-                <ArrowRight size={16} aria-hidden="true" />
+                <MarketChevron />
               </Button>
             </li>
           ))}

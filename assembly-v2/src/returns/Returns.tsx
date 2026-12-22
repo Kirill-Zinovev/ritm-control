@@ -1,3 +1,4 @@
+import { MarketBadge, MarketChevron, MarketProduct } from "./MarketProduct";
 import { useCatalogRefresh } from "../useCatalogRefresh";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -1078,6 +1079,7 @@ function Intake({
                     {matches.map((item) => (
                       <button
                         key={item.id}
+                        data-rv-market={item.market}
                         disabled={locked}
                         onClick={() => {
                           setCard(item);
@@ -1085,12 +1087,8 @@ function Intake({
                         }}
                       >
                         <Photo card={item} />
-                        <span>
-                          <b>{item.sku}</b> · {item.market} · Магазин {item.store}
-                          <small>{item.name}</small>
-                          {item.wbCode && <small>Код WB {item.wbCode}</small>}
-                          {item.barcode}
-                        </span>
+                        <MarketProduct product={item} />
+                        <MarketChevron />
                       </button>
                     ))}
                   </div>
@@ -1147,8 +1145,8 @@ function Intake({
                     </div>
                     <div className="rv-details">
                       <h2>{card.sku}</h2>
-                      <div className="rv-market">
-                        <b className={card.market.toLowerCase()}>{card.market}</b>Магазин {card.store || "не указан"}
+                      <div className="rv-market" data-rv-market={card.market}>
+                        <MarketBadge market={card.market} store={card.store} />
                         {card.wbCode && <span>Код WB {card.wbCode}</span>}
                       </div>
                       <p>{card.name}</p>

@@ -1,3 +1,4 @@
+import { MarketProduct } from "./MarketProduct";
 import { useState } from "react";
 import { Download, Package, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { outcomes, returnBoxLabel, type ReturnBox, type ReturnLine } from "../../shared/returns";
@@ -18,21 +19,14 @@ export function BoxContents({ box, onAdd, onRemove, disabled }: { box: ReturnBox
   return (
     <div className="rv-items">
       {box.items.map((item) => (
-        <div key={item.id}>
+        <div key={item.id} data-rv-market={item.market}>
           <ProductPhoto
             sku={item.sku}
             importId={item.catalogImportId || ""}
             id={item.photoId}
             sourceUrl={item.photoUrl}
           />
-          <div>
-            <strong>{item.sku}</strong>
-            <small>{item.name}</small>
-            <small>
-              {item.market} · Магазин {item.store}
-              {item.barcode && ` · ${item.barcode}`}
-            </small>
-          </div>
+          <MarketProduct product={item} />
           <b>{item.qty} шт.</b>
           {(addToClosedBox || onRemove) && (
             <div className="rv-item-actions">
