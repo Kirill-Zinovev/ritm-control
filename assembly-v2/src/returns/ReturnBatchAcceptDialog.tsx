@@ -1,12 +1,15 @@
+import { labelCopyLimit } from "../../shared/labels";
+import { MarketProduct } from "./MarketProduct";
 import { useState } from "react";
 import { PackageCheck } from "lucide-react";
 import { maxReturnQty, sheetCount } from "../../shared/returns";
 import { Button, Dialog } from "../ui";
 import type { ReturnSearchSelection } from "./ReturnSearchResults";
 
-export function ReturnBatchAcceptDialog({ entries, target, onClose, onConfirm, disabled }: {
+export function ReturnBatchAcceptDialog({ entries, target, fromLabels, onClose, onConfirm, disabled }: {
   entries: ReturnSearchSelection[];
   target: string;
+  fromLabels?: boolean;
   onClose: () => void;
   onConfirm: () => void;
   disabled?: boolean;
@@ -14,7 +17,7 @@ export function ReturnBatchAcceptDialog({ entries, target, onClose, onConfirm, d
   const [checked, setChecked] = useState(false);
   const [labelled, setLabelled] = useState(false);
   const total = entries.reduce((sum, { qty }) => sum + qty, 0);
-  const valid = total >= 1 && total <= maxReturnQty && entries.every(({ card, qty }) =>
+  const valid = total >= 1 && total <= (fromLabels ? labelCopyLimit : maxReturnQty) && entries.every(({ card, qty }) =>
     Number.isSafeInteger(qty) && qty > 0 && sheetCount(card) > 0);
   const canConfirm = !disabled && valid && checked && labelled;
 
@@ -28,13 +31,10 @@ export function ReturnBatchAcceptDialog({ entries, target, onClose, onConfirm, d
           <strong>{target}</strong>
           <span>{total} шт.</span>
         </div>
+        {fromLabels && <p>После приёмки добавленные товары исчезнут из списка этикеток.</p>}
         <ul className="rv-batch-accept-items" aria-label="Товары для добавления">
-          {entries.map(({ code, card, qty }) => <li key={code}>
-            <div>
-              <strong>{card.sku}</strong>
-              <span>{card.name}</span>
-              <small>{card.market} · Магазин {card.store} · {card.barcode}</small>
-            </div>
+          {entries.map(({ code, card, qty }) => <li key={code} data-rv-market={card.market}>
+            <MarketProduct product={card} />
             <div>
               <b>{qty} шт.</b>
               <small>Листов на изделие · {sheetCount(card)}</small>

@@ -1104,6 +1104,8 @@
   --rv-tint: #f1f7ff;
 }
 .rv-matches button[data-rv-market]:not(.button),
+.rv-label-entries li[data-rv-market],
+.rv-batch-accept-items li[data-rv-market],
 .rv-items > div[data-rv-market],
 .rv-search-result-matches .button[data-rv-market],
 .rv-search-result-row-resolved[data-rv-market] {
@@ -1183,4 +1185,28 @@
     grid-column: 2;
     margin-left: 0;
   }
+}
+
+.rv-label-target {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0 6px;
+  font-weight: 600;
+}
+.rv-label-target select {
+  min-height: 44px;
+  padding: 8px 10px;
+  background: white;
+  color: #102649;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+  width: 100%;
+}
+.rv-label-entries li + li,
+.rv-batch-accept-items li + li {
+  margin-top: 8px;
+}
+.rv-label-queue .rv-footer {
+  flex-wrap: wrap;
 }

@@ -1,25 +1,33 @@
 import { useState } from "react";
-import { Download, X } from "lucide-react";
-import { moscowDay } from "../../shared/returns";
+import { Download, PackageCheck, X } from "lucide-react";
+import { moscowDay, sheetCount, type ReturnBoxTarget, type ReturnSearchCard } from "../../shared/returns";
 import { downloadPdf } from "../exports/download-pdf";
-import type { ReturnLabelRow } from "../exports/return-labels";
+import { MarketProduct } from "./MarketProduct";
 import { Button } from "../ui";
 
-export type QueuedReturnLabel = ReturnLabelRow & { id: string; selected: boolean };
+export type QueuedReturnLabel = { product: ReturnSearchCard; copies: number; id: string; selected: boolean };
 
 export function ReturnLabelQueue({
   entries,
   onChange,
-  disabled,
+  disabled, target, closedTargets, onAccept, blocked,
 }: {
   entries: QueuedReturnLabel[];
   onChange: (entries: QueuedReturnLabel[]) => void;
   disabled: boolean;
+  blocked: boolean;
+  target: string;
+  closedTargets: ReturnBoxTarget[];
+  onAccept: (rows: QueuedReturnLabel[], closed?: ReturnBoxTarget) => void;
 }) {
   const [exporting, setExporting] = useState(false);
   const [feedback, setFeedback] = useState<{ error: boolean; message: string }>();
   const chosen = entries.filter((row) => row.selected);
   const selectedCopies = chosen.reduce((total, row) => total + row.copies, 0);
+  const [destination, setDestination] = useState("");
+  const closed = closedTargets.find((box) => box.id === destination);
+  const missing = chosen.filter((row) => !sheetCount(row.product));
+  const unavailable = Boolean(destination && !closed);
   const locked = exporting || disabled;
 
   async function download() {
@@ -60,7 +68,7 @@ export function ReturnLabelQueue({
       </div>
       <ul className="rv-label-entries">
         {entries.map((row) => (
-          <li key={row.id}>
+          <li key={row.id} data-rv-market={row.product.market}>
             <label className="rv-check">
               <input
                 type="checkbox"
@@ -69,10 +77,7 @@ export function ReturnLabelQueue({
                 disabled={locked}
                 onChange={(e) => update(entries.map((item) => item.id === row.id ? { ...item, selected: e.target.checked } : item))}
               />
-              <span>
-                <strong>{row.product.sku}</strong>
-                <small>{row.product.market} · Магазин {row.product.store} · {row.product.barcode}</small>
-              </span>
+              <MarketProduct product={row.product} />
             </label>
             <b>{row.copies} шт.</b>
             <button
@@ -87,8 +92,26 @@ export function ReturnLabelQueue({
           </li>
         ))}
       </ul>
+      <label className="rv-label-target">
+        Короб для выбранных товаров
+        <select value={destination} disabled={locked || blocked} onChange={(e) => setDestination(e.target.value)}>
+          <option value="">{target}</option>
+          {unavailable && <option disabled value={destination}>Короб недоступен</option>}
+          {closedTargets.map((box) => (
+            <option key={box.id} value={box.id}>
+              {box.label} · закрыт {new Date(box.closedAt!).toLocaleDateString("ru-RU", { timeZone: "Europe/Moscow" })}
+            </option>
+          ))}
+        </select>
+      </label>
+      {closed && <small>После добавления короб останется закрытым.</small>}
+      {missing.length > 0 && <p role="status">Для приёмки укажите число листов в справочнике или снимите выбор с этих товаров — {missing.map(row => row.product.sku).join(", ")}.</p>}
       <div className="rv-footer">
-        <Button primary disabled={locked || !chosen.length} onClick={() => void download()}>
+        <Button primary disabled={locked || blocked || unavailable || !chosen.length || !!missing.length}
+          onClick={() => onAccept(chosen, closed)}>
+          <PackageCheck size={18} /> Добавить в короб · {selectedCopies} шт.
+        </Button>
+        <Button disabled={locked || !chosen.length} onClick={() => void download()}>
           <Download size={18} />
           {exporting ? "Собираем PDF…" : "Скачать выбранные этикетки"}
         </Button>

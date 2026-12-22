@@ -45,6 +45,7 @@ import {
   type ReturnBatchCommand,
   type ReturnBatchSearch,
   type ReturnBox,
+  type ReturnBoxTarget,
   type ReturnCommand,
   type ReturnEmployee,
   type ReturnSearchCard,
@@ -216,7 +217,7 @@ function Intake({
   canCorrect: boolean;
 }) {
   const [day, setDay] = useState(moscowDay);
-  const { state, error, refresh } = useReturns(tab === "Приёмка" ? moscowDay() : day, employee);
+  const { state, error, refresh } = useReturns(tab === "Приёмка" ? moscowDay() : day, employee, canCorrect && tab === "Приёмка");
   const box = state?.boxes.find((item) => item.current);
   const [undo, setUndo] = useState<{ receipt: string; qty: number }>();
   const [sound, setSound] = useState(() => {
@@ -329,7 +330,7 @@ function Intake({
     setMessage("");
     const queue = new Map(labelQueue.map((entry) => [entry.id, entry]));
     for (const { card: item, qty: copies } of items) {
-      const { market, store, sku, barcode, name, packaging } = item;
+      const { market, store, sku, barcode } = item;
       if (
         !Number.isSafeInteger(copies) ||
         copies < 1 ||
@@ -347,7 +348,7 @@ function Intake({
       }
       queue.set(id, {
         id,
-        product: { market, store, sku, barcode, name, packaging },
+        product: item,
         copies: nextCopies,
         selected: true,
       });
@@ -583,7 +584,8 @@ function Intake({
       }
       setRetry(undefined);
       if (sound) signal(true);
-      if (input.action === "accept" || input.action === "accept-batch") {
+      const closedBatch = input.action === "accept-batch" && input.previousClosedAt;
+      if (input.action === "accept" || (input.action === "accept-batch" && !closedBatch)) {
         setSealed(undefined);
         try {
           fly();
@@ -597,10 +599,14 @@ function Intake({
           : input.action !== "undo" && input.action in outcomes
             ? (input.qty ?? 1)
             : 0;
-      setUndo(canCorrect && reversibleQty ? { receipt: input.requestId, qty: reversibleQty } : undefined);
+      setUndo(canCorrect && reversibleQty && !closedBatch ? { receipt: input.requestId, qty: reversibleQty } : undefined);
       if (input.action === "undo") {
         setMessage("Последняя приёмка отменена.");
       } else if (input.action === "accept-batch") {
+        if (input.fromLabels) {
+          setLabelQueue((rows) => rows.filter(({ product }) => !input.items.some(({ card }) =>
+            card.importId === product.importId && card.id === product.id && card.barcode === product.barcode)));
+        }
         const total = input.items.reduce((sum, item) => sum + item.qty, 0);
         setBatchResult((previous) =>
           previous?.key === batchKey
@@ -622,7 +628,7 @@ function Intake({
             : previous,
         );
         if (input.carton === null) setNewBoxName("");
-        setMessage(`Добавлено в короб ${total} шт.`);
+        setMessage(input.previousClosedAt ? `Добавлено в закрытый короб ВОЗ${input.carton} · ${total} шт.` : `Добавлено в короб ${total} шт.`);
       } else if (input.action === "rename") {
         setMessage("Название короба сохранено.");
       } else if (input.action === "remove-box") {
@@ -664,20 +670,23 @@ function Intake({
   const locked = busy || !!retry;
   const blocked = locked || !!error || !state;
   const target = box?.label ?? (newBoxName.trim() ? "короб «" + newBoxName.trim() + "»" : "новый короб");
-  function chooseBatchAcceptance(entries: ReturnSearchSelection[]) {
+  function chooseBatchAcceptance(entries: ReturnSearchSelection[], fromLabels = false, closed?: ReturnBoxTarget) {
+    const destination = closed ?? box;
     if (blocked) return;
     setWarning("");
     setMessage("");
     setBatchAcceptance({
-      target,
+      target: closed ? closed.label + " · останется закрытым" : target,
       entries,
       command: {
         requestId: crypto.randomUUID(),
         action: "accept-batch",
         employee,
-        carton: box ? Number(box.id) : null,
-        version: box?.version ?? 0,
-        ...(!box && newBoxName.trim() ? { boxName: newBoxName.trim() } : {}),
+        ...(fromLabels ? { fromLabels: true } : {}),
+        ...(closed?.closedAt ? { previousClosedAt: closed.closedAt } : {}),
+        carton: destination ? Number(destination.id) : null,
+        version: destination?.version ?? 0,
+        ...(!destination && newBoxName.trim() ? { boxName: newBoxName.trim() } : {}),
         items: entries.map(({ card, qty }) => ({ card: returnCard(card), qty })),
       },
     });
@@ -1358,7 +1367,13 @@ function Intake({
             )}
           </section>
           {labelQueue.length > 0 && (
-            <ReturnLabelQueue entries={labelQueue} onChange={setLabelQueue} disabled={locked} />
+            <ReturnLabelQueue
+              entries={labelQueue} onChange={setLabelQueue} disabled={locked} blocked={blocked}
+              target={target} closedTargets={canCorrect ? state?.closedTargets ?? [] : []}
+              onAccept={(rows, closed) => chooseBatchAcceptance(
+                rows.map(({ id, product, copies }) => ({ code: id, card: product, qty: copies })), true, closed,
+              )}
+            />
           )}
         </div>
       </div>
@@ -1367,6 +1382,7 @@ function Intake({
         <ReturnBatchAcceptDialog
           entries={batchAcceptance.entries}
           target={batchAcceptance.target}
+          fromLabels={batchAcceptance.command.fromLabels}
           disabled={blocked}
           onClose={() => setBatchAcceptance(undefined)}
           onConfirm={() => {

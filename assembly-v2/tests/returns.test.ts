@@ -756,3 +756,46 @@ test("Undo removes the last units without reopening a closed box or losing defec
   assert.equal((await undo(defect)).status,200);
   assert.equal((await read()).lines.length,1);
 });
+
+test("label queue targets own older closed boxes without reopening them or duplicating a retry", async (t) => {
+  const { post, api, read, db, wb, oz } = await setup(t);
+  assert.equal((await post({ boxName: "Старый" })).status, 200);
+  assert.equal((await post({ action: "close", card: null, checked: [], carton: 1, version: 1 })).status, 200);
+  const closedAt = "2024-01-01T10:00:00.000Z";
+  db.sqlite.prepare("update av2_return_boxes set closed_at=? where number=1").run(closedAt);
+  assert.equal((await post({ boxName: "Сегодня" })).status, 200);
+  const targets = async (employee: ReturnEmployee) => (await (await api("?employee=" + employee + "&targets=1",
+    undefined, "collector", employee)).json() as ReturnState).closedTargets;
+  assert.deepEqual(await targets("Карина"), []);
+  assert.deepEqual(await targets("Даша"), [{ id: "1", label: "ВОЗ1 · Старый", version: 1, closedAt }]);
+  const command: ReturnBatchCommand = {
+    action: "accept-batch", fromLabels: true, requestId: crypto.randomUUID(), employee: "Даша",
+    carton: 1, version: 1, previousClosedAt: closedAt, complete: true, labelled: true,
+    items: [{ card: wb, qty: 2 }, { card: oz, qty: 3 }],
+  };
+  const submit = (patch: Partial<ReturnBatchCommand> = {}) => api("", { ...command, ...patch }, "collector", "Даша");
+  assert.equal((await api("", command)).status, 403);
+  assert.equal((await api("", { ...command, employee: "Карина" }, "collector", "Карина")).status, 409);
+  assert.equal((await submit({ previousClosedAt: new Date().toISOString() })).status, 409);
+  assert.equal((await submit()).status, 200);
+  assert.equal((await submit()).status, 200);
+  assert.equal((await submit({ requestId: crypto.randomUUID() })).status, 409);
+  const { boxes } = await (await api("?day=all", undefined, "manager")).json() as ReturnState;
+  assert.deepEqual(boxes.map(b => [b.id, b.qty, b.closedAt]), [["2", 1, null], ["1", 6, closedAt]]);
+  assert.equal((await read()).boxes.length, 1);
+  assert.equal((await targets("Даша"))?.[0].version, 6);
+});
+
+test("label batch accepts a full queue with one thousand labels and rejects overflow", async (t) => {
+  const { api, read, wb } = await setup(t);
+  const items = Array.from({ length: 150 }, (_, i) => ({ card: wb, qty: i < 100 ? 7 : 6 }));
+  const command: ReturnBatchCommand = {
+    action: "accept-batch", fromLabels: true, requestId: crypto.randomUUID(), employee: "Даша",
+    carton: null, version: 0, complete: true, labelled: true, items,
+  };
+  items[0].qty++;
+  assert.equal((await api("", command)).status, 409);
+  items[0].qty--;
+  assert.equal((await api("", command)).status, 200);
+  assert.equal((await read()).boxes[0].qty, 1000);
+});

@@ -64,7 +64,9 @@ export interface ReturnLine {
   cartonLabel?: string;
   missing: string;
 }
+export type ReturnBoxTarget = Pick<ReturnBox, "id" | "label" | "version" | "closedAt">;
 export interface ReturnState {
+  closedTargets?: ReturnBoxTarget[];
   boxes: ReturnBox[];
   lines: ReturnLine[];
 }
@@ -87,6 +89,8 @@ export interface ReturnCommand {
 }
 export interface ReturnBatchCommand {
   action: "accept-batch";
+  fromLabels?: boolean;
+  previousClosedAt?: string;
   requestId: string;
   employee: ReturnEmployee;
   carton: number | null;
