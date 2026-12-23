@@ -1,11 +1,10 @@
 import { useState } from "react";
 import { Download, PackageCheck, X } from "lucide-react";
-import { moscowDay, type ReturnBoxTarget, type ReturnSearchCard } from "../../shared/returns";
+import { moscowDay, type ReturnBoxTarget } from "../../shared/returns";
 import { downloadPdf } from "../exports/download-pdf";
 import { MarketProduct } from "./MarketProduct";
 import { Button } from "../ui";
-
-export type QueuedReturnLabel = { product: ReturnSearchCard; copies: number; id: string; selected: boolean };
+import type { QueuedReturnLabel } from "./return-label-queue";
 
 export function ReturnLabelQueue({
   entries,

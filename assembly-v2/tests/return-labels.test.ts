@@ -3,11 +3,18 @@ import test from "node:test";
 import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
 import type { LabelProduct } from "../shared/product-label-fields";
 import { buildReturnLabelsPdf } from "../src/exports/return-labels";
+import { appendReturnLabels } from "../src/returns/return-label-queue";
+import type { ReturnSearchCard } from "../shared/returns";
 
 const wb: LabelProduct = { market: "WB", sku: "TEST.A1234", name: "Набор WB", barcode: "2044882135692", store: "1", packaging: "" };
 const ozon: LabelProduct = { market: "OZON", sku: "TEST.A5678", name: "Набор Ozon", barcode: "OZN6055940879", store: "2", packaging: "" };
 
-test("PDF возвратов сохраняет размер, порядок и число этикеток и использует одно изображение на позицию", async (t) => {
+const returnCard = (product: LabelProduct): ReturnSearchCard => ({
+  ...product, id: product.sku, importId: "test-catalog", packaging: product.packaging ?? "",
+  size: "20 × 30", sheetsPerUnit: "1", photoId: null, photoUrl: "",
+});
+
+test("PDF возвратов печатает A, A, B, A в порядке добавления и сохраняет размер этикеток", async (t) => {
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aNTcAAAAASUVORK5CYII=", "base64");
   const rendered: { width: number; height: number; text: string[] }[] = [];
   const noop = () => {};
@@ -35,10 +42,16 @@ test("PDF возвратов сохраняет размер, порядок и 
     else Reflect.deleteProperty(globalThis, "document");
   });
 
-  const pdf = await PDFDocument.load(await buildReturnLabelsPdf([{ product: wb, copies: 2 }, { product: ozon, copies: 1 }]));
-  assert.equal(pdf.getPageCount(), 3);
-  assert.equal(rendered.length, 2);
-  for (const [index, product] of [wb, ozon].entries()) {
+  const a = returnCard(wb), b = returnCard(ozon);
+  const initial = appendReturnLabels([], [{ card: a, qty: 1 }, { card: a, qty: 1 }]);
+  const queue = appendReturnLabels(initial, [{ card: b, qty: 1 }, { card: a, qty: 1 }]);
+  assert.deepEqual(queue.map(row => [row.product.sku, row.copies]), [[a.sku, 2], [b.sku, 1], [a.sku, 1]]);
+  assert.equal(new Set(queue.map(row => row.id)).size, 3);
+  assert.equal(initial[0].copies, 2);
+  const pdf = await PDFDocument.load(await buildReturnLabelsPdf(queue));
+  assert.equal(pdf.getPageCount(), 4);
+  assert.equal(rendered.length, 3);
+  for (const [index, product] of [wb, ozon, wb].entries()) {
     assert.equal(rendered[index].width, 696);
     assert.equal(rendered[index].height, 480);
     assert.ok(rendered[index].text.includes(product.name));
@@ -53,6 +66,17 @@ test("PDF возвратов сохраняет размер, порядок и 
   });
   assert.equal(imageRefs[0], imageRefs[1]);
   assert.notEqual(imageRefs[1], imageRefs[2]);
+  assert.notEqual(imageRefs[2], imageRefs[3]);
+});
+
+test("Очередь возвратов сохраняет снятый флажок и проверяет общее число копий товара", () => {
+  const product = returnCard(wb);
+  const existing = appendReturnLabels([], [{ card: product, qty: 2 }]);
+  const unchecked = existing.map(row => ({ ...row, selected: false }));
+  const queue = appendReturnLabels(unchecked, [{ card: product, qty: 3 }]);
+  assert.deepEqual(queue.map(row => [row.selected, row.copies]), [[false, 2], [true, 3]]);
+  assert.throws(() => appendReturnLabels(queue, [{ card: product, qty: 995 }]), /до 999/);
+  assert.equal(unchecked.length, 1);
 });
 
 test("PDF возвратов проверяет выбор и количество до подготовки файла", async () => {

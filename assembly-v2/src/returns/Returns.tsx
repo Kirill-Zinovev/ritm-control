@@ -26,7 +26,6 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { catalogKey } from "../../shared/catalog";
-import { labelBatchLimit, labelCopyLimit } from "../../shared/labels";
 import { missingLabelFields } from "../../shared/product-label-fields";
 import {
   moscowDay,
@@ -57,7 +56,8 @@ import { generateProductLabel } from "../generate-product-label";
 import { ProductPhoto } from "../ProductPhoto";
 import { Button, Dialog, Field } from "../ui";
 import { ReturnBatchAcceptDialog } from "./ReturnBatchAcceptDialog";
-import { ReturnLabelQueue, type QueuedReturnLabel } from "./ReturnLabelQueue";
+import { ReturnLabelQueue } from "./ReturnLabelQueue";
+import { appendReturnLabels, type QueuedReturnLabel } from "./return-label-queue";
 import { ReturnSearchResults, type ReturnSearchResultRow, type ReturnSearchSelection } from "./ReturnSearchResults";
 import { Boxes, BoxContents, Productivity } from "./ReturnWarehouse";
 import { useReturns } from "./useReturns";
@@ -78,6 +78,7 @@ type ReturnWriteCommand =
       requestId: string;
       receipt: string;
     };
+type ReturnWriteAttempt = { command: ReturnWriteCommand; labelRows: readonly string[] };
 type BatchAcceptance = {
   target: string;
   entries: ReturnSearchSelection[];
@@ -266,7 +267,7 @@ function Intake({
   const [warning, setWarning] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<ReceiptCommand>();
-  const [retry, setRetry] = useState<ReturnWriteCommand>();
+  const [retry, setRetry] = useState<ReturnWriteAttempt>();
   const count = sheetCount(card || null);
   const missing = card ? missingLabelFields(card, true) : [];
   const batchQueries = list ? returnBatchQueries(query, true) : [];
@@ -328,37 +329,12 @@ function Intake({
   function enqueueLabels(items: { card: Card; qty: number }[]) {
     setWarning("");
     setMessage("");
-    const queue = new Map(labelQueue.map((entry) => [entry.id, entry]));
-    for (const { card: item, qty: copies } of items) {
-      const { market, store, sku, barcode } = item;
-      if (
-        !Number.isSafeInteger(copies) ||
-        copies < 1 ||
-        copies > maxReturnQty ||
-        missingLabelFields(item, true).length
-      ) {
-        setWarning(`${sku} · проверьте количество и данные для этикетки.`);
-        return false;
-      }
-      const id = JSON.stringify([market, store, sku, barcode.trim()]);
-      const nextCopies = (queue.get(id)?.copies ?? 0) + copies;
-      if (nextCopies > maxReturnQty) {
-        setWarning(`Для одного товара в списке можно подготовить до ${maxReturnQty} этикеток.`);
-        return false;
-      }
-      queue.set(id, {
-        id,
-        product: item,
-        copies: nextCopies,
-        selected: true,
-      });
-    }
-    const next = [...queue.values()];
-    if (next.length > labelBatchLimit || next.reduce((sum, entry) => sum + entry.copies, 0) > labelCopyLimit) {
-      setWarning(`В один список можно добавить до ${labelBatchLimit} позиций и ${labelCopyLimit} этикеток.`);
+    try {
+      setLabelQueue(appendReturnLabels(labelQueue, items));
+    } catch (error) {
+      setWarning(error instanceof Error ? error.message : "Не удалось добавить этикетки.");
       return false;
     }
-    setLabelQueue(next);
     const copies = items.reduce((sum, item) => sum + item.qty, 0);
     setMessage(`Добавлено в список этикеток ${copies} шт.`);
     return true;
@@ -378,10 +354,11 @@ function Intake({
         const data = await catalogRequest<ReturnBatchSearch>(`/api/catalog?${params}`, undefined, request.signal);
         if (request.signal.aborted) return;
         const cards = new Map(data.items.map((item) => [item.id, item]));
+        const matchesByCode = new Map(data.results.map(({ query, itemIds }) => [query, itemIds]));
         setBatchResult((previous) => {
           const priorRows = new Map(previous?.rows.map((entry) => [entry.code, entry]));
-          const rows = data.results.map(({ query: code, itemIds }) => {
-            const matches = itemIds.flatMap((id) => {
+          const rows = codes.split(" ").map((code) => {
+            const matches = (matchesByCode.get(code) ?? []).flatMap((id) => {
               const item = cards.get(id);
               return item && (market === "all" || item.market === market) ? [item] : [];
             });
@@ -554,7 +531,7 @@ function Intake({
       ...(action === "accept" && !box && newBoxName.trim() ? { boxName: newBoxName.trim() } : {}),
     };
   }
-  async function save(input: ReturnWriteCommand) {
+  async function save(input: ReturnWriteCommand, labelRows: readonly string[] = []) {
     if (busy) return;
     if (sound) enableSound();
     setBusy(true);
@@ -604,8 +581,8 @@ function Intake({
         setMessage("Последняя приёмка отменена.");
       } else if (input.action === "accept-batch") {
         if (input.fromLabels) {
-          setLabelQueue((rows) => rows.filter(({ product }) => !input.items.some(({ card }) =>
-            card.importId === product.importId && card.id === product.id && card.barcode === product.barcode)));
+          const accepted = new Set(labelRows);
+          setLabelQueue((rows) => rows.filter(({ id }) => !accepted.has(id)));
         }
         const total = input.items.reduce((sum, item) => sum + item.qty, 0);
         setBatchResult((previous) =>
@@ -661,7 +638,7 @@ function Intake({
       refresh();
       requestAnimationFrame(() => field.current?.focus());
     } catch {
-      setRetry(input);
+      setRetry({ command: input, labelRows });
       setWarning("Нет подтверждения записи. Повторите тот же запрос.");
     } finally {
       setBusy(false);
@@ -743,7 +720,7 @@ function Intake({
         </Button>
       )}
       {retry ? (
-        <Button disabled={busy} onClick={() => void save(retry)}>
+        <Button disabled={busy} onClick={() => void save(retry.command, retry.labelRows)}>
           Повторить запрос
         </Button>
       ) : error ? (
@@ -1389,7 +1366,9 @@ function Intake({
           disabled={blocked}
           onClose={() => setBatchAcceptance(undefined)}
           onConfirm={() => {
-            if (!blocked) void save({ ...batchAcceptance.command, complete: true, labelled: true });
+            if (blocked) return;
+            const labelRows = batchAcceptance.command.fromLabels ? batchAcceptance.entries.map(({ code }) => code) : [];
+            void save({ ...batchAcceptance.command, complete: true, labelled: true }, labelRows);
           }}
         />
       )}
