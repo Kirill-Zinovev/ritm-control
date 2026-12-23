@@ -538,7 +538,7 @@ export function BoxDrawer({
                             box={detail}
                             workspace={w}
                             onClose={() => setDetailsId(null)}
-                            showLabel={false}
+                            compact
                           />
                         )}
                       </article>

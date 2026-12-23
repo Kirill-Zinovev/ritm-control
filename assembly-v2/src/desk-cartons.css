@@ -823,3 +823,83 @@
   height: 6px;
   accent-color: var(--carton-green);
 }
+
+.desk .inspector .desk-carton-card .desk-carton-contents {
+  display: grid;
+  gap: 7px;
+  padding: 8px;
+  background: #fffdfa;
+  color: var(--carton-ink);
+}
+.desk .inspector .desk-carton-contents-heading,
+.desk .inspector .desk-carton-contents-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.desk .inspector .desk-carton-contents-heading h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.desk .inspector .desk-carton-items {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  list-style: none;
+  border: 1px solid var(--carton-line);
+  border-radius: 7px;
+  background: white;
+}
+.desk .inspector .desk-carton-items li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 6px;
+}
+.desk .inspector .desk-carton-items li + li {
+  border-top: 1px solid var(--carton-line);
+}
+.desk .inspector .desk-carton-items .carton-product {
+  min-width: 0;
+  gap: 6px;
+}
+.desk .inspector .desk-carton-items .carton-product-copy {
+  min-width: 0;
+}
+.desk .inspector .desk-carton-items .carton-content-photo {
+  width: 32px;
+  height: 39px;
+}
+.desk .inspector .desk-carton-items .carton-product-name {
+  font-size: 11px;
+}
+.desk .inspector .desk-carton-items .carton-product-supply {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+}
+.desk .inspector .desk-carton-items .carton-item-quantity {
+  min-width: 0;
+  padding: 4px 6px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.desk .inspector .desk-carton-items .button,
+.desk .inspector .desk-carton-contents-actions .button {
+  min-height: 31px;
+  min-width: max-content;
+  padding: 4px 7px;
+  white-space: nowrap;
+  font-size: 12px;
+  word-break: normal;
+}
+.desk .inspector .desk-carton-contents-actions .primary {
+  margin-left: auto;
+}

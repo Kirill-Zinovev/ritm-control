@@ -14,14 +14,14 @@ export function CartonDetails({
   onClose,
   onReopened,
   inline=false,
-  showLabel=true,
+  compact=false,
 }: {
   box: Carton;
   workspace: Workspace;
   onClose(): void;
   onReopened?(cartonId: string): void;
   inline?:boolean;
-  showLabel?:boolean;
+  compact?:boolean;
 }) {
   const [confirmClose, setConfirmClose] = useState(false);
   const [confirmReopen, setConfirmReopen] = useState<Pick<Carton, "closedAt"> | null>(null);
@@ -79,15 +79,32 @@ export function CartonDetails({
   }
   const Surface = inline ? ManagerPanel : Dialog;
   const status = current.state === "open" ? "Открыт" : "Закрыт";
-  return (
-    <Surface
-      title={inline ? current.label : `${current.label} · ${status}`}
-      {...(inline && { badge: <span className={`carton-state ${current.state}`}>{status}</span> })}
-      className="legacy-carton-details"
-      busy={w.busy}
-      onClose={onClose}
+  const items = inline && !allItems ? current.items.slice(0, 3) : current.items;
+  const extractButton = (id: string) => (
+    <Button
+      onClick={() => {
+        setRemove(id);
+        setReason("");
+        setError("");
+      }}
+      disabled={w.busy}
     >
-      {inline ? (
+      Извлечь
+    </Button>
+  );
+  const showMore = inline && current.items.length > 3 && (
+    <Button onClick={() => setAllItems(!allItems)}>
+      {compact
+        ? allItems ? "Свернуть список" : `Показать ещё · ${current.items.length - 3}`
+        : allItems ? "Свернуть состав" : `Показать весь состав · ${current.items.length}`}
+    </Button>
+  );
+  const details = (
+    <>
+      {compact ? <header className="desk-carton-contents-heading">
+        <h3>Состав короба · {number(current.items.length)}</h3>
+        <span className={`box-card-badge ${current.state}`}>{current.dispatchId ? "На отгрузку" : status}</span>
+      </header> : inline ? (
         <>
           <CartonDestination box={current} full />
           <div className="carton-fill-summary">
@@ -112,46 +129,39 @@ export function CartonDetails({
           </div>
         </>
       )}
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Товар / поставка</th>
-              <th>Количество</th>
-              {current.state === "open" ? <th>Действие</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {(inline && !allItems ? current.items.slice(0,3) : current.items).map((i) => (
-              <tr key={i.id}>
-                <td>
-                  <CartonProduct item={i} />
-                </td>
-                <td>
-                  <strong className="carton-item-quantity">
-                    {number(i.qty)} шт.
-                  </strong>
-                </td>
-                {current.state === "open" ? (
-                  <td>
-                    <Button
-                      onClick={() => {
-                        setRemove(i.id);
-                        setReason("");
-                        setError("");
-                      }}
-                      disabled={w.busy}
-                    >
-                      Извлечь
-                    </Button>
-                  </td>
-                ) : null}
+      {compact ? (
+        <ul className="desk-carton-items" aria-label={`Товары в коробе ${current.label}`}>
+          {items.map(item => (
+            <li key={item.id}>
+              <CartonProduct item={item} />
+              <strong className="carton-item-quantity">{number(item.qty)} шт.</strong>
+              {current.state === "open" && extractButton(item.id)}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Товар / поставка</th>
+                <th>Количество</th>
+                {current.state === "open" && <th>Действие</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {inline && current.items.length>3 && <Button onClick={()=>setAllItems(!allItems)}>{allItems?'Свернуть состав':`Показать весь состав · ${current.items.length}`}</Button>}
+            </thead>
+            <tbody>
+              {items.map(item => (
+                <tr key={item.id}>
+                  <td><CartonProduct item={item} /></td>
+                  <td><strong className="carton-item-quantity">{number(item.qty)} шт.</strong></td>
+                  {current.state === "open" && <td>{extractButton(item.id)}</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!compact && showMore}
       {!current.items.length ? (
         <p className="muted">
           В коробе пока нет товаров. Добавьте их на экране сборки.
@@ -239,8 +249,8 @@ export function CartonDetails({
         <p className="muted">Чтобы открыть короб, сначала отмените подготовленную отгрузку.</p>
       )}
       {inline && (
-        <div className="carton-label-action">
-          {showLabel && <Button onClick={() => setPrinting(true)}><Printer size={17} />Этикетка короба</Button>}
+        <div className={compact ? "desk-carton-contents-actions" : "carton-label-action"}>
+          {compact ? showMore : <Button onClick={() => setPrinting(true)}><Printer size={17} />Этикетка короба</Button>}
           {current.state === "open" && !remove && !confirmClose && (
             <Button primary disabled={w.busy || !current.qty} onClick={() => setConfirmClose(true)}>
               Закрыть короб
@@ -249,6 +259,21 @@ export function CartonDetails({
         </div>
       )}
       {printing && <CartonLabel box={current} onClose={()=>setPrinting(false)}/>}
+    </>
+  );
+  return compact ? (
+    <section className="legacy-carton-details desk-carton-contents" aria-label={`Состав ${current.label}`}>
+      {details}
+    </section>
+  ) : (
+    <Surface
+      title={inline ? current.label : `${current.label} · ${status}`}
+      {...(inline && { badge: <span className={`carton-state ${current.state}`}>{status}</span> })}
+      className="legacy-carton-details"
+      busy={w.busy}
+      onClose={onClose}
+    >
+      {details}
     </Surface>
   );
 }

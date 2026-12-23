@@ -67,9 +67,12 @@ export function useStockDesk() {
     rows.push(r);
     batches.set(r.batch, rows);
   }
-  const list = [...batches.values()].sort((a, b) =>
-    b[0].created.localeCompare(a[0].created),
-  );
+  const list = [...batches.values()]
+    .sort((a, b) => b[0].created.localeCompare(a[0].created))
+    .flatMap((rows) => [
+      rows.filter((row) => row.legacy),
+      rows.filter((row) => !row.legacy),
+    ].filter((part) => part.length));
   const status = (rows: StockRow[]) =>
     rows.every((r) => r.legacy)
       ? "Архив"
@@ -86,7 +89,10 @@ export function useStockDesk() {
           .includes(search.trim().toLowerCase()),
       ),
   );
-  const rows = batches.get(selected) ?? visible[0] ?? [];
+  const selectedPart = list.find((part) =>
+    part[0].batch === selected && part[0].legacy === (section === "Архив"),
+  );
+  const rows = selectedPart ?? visible[0] ?? [];
   useEffect(() => {
     if (!selected && rows.length) setSelected(rows[0].batch);
   }, [rows, selected]);

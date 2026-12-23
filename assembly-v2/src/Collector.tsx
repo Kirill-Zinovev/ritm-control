@@ -427,7 +427,7 @@ export function Collector({
             </div>
           </div>
         </aside>
-        {stockMode ? <StockDesk key={stock.rows[0]?.batch} desk={stock} w={w}/> : <>
+        {stockMode ? <StockDesk key={stock.rows[0] ? `${stock.rows[0].batch}:${stock.rows[0].legacy}` : ""} desk={stock} w={w}/> : <>
         <main className="legacy-main" aria-busy={w.loading}>
           <div className="page-head">
             <div className="shipment-title-block">
