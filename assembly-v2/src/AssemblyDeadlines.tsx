@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { DeskMenu } from "./DeskMenu";
 import { CalendarDays, Check, ChevronRight, Package } from "lucide-react";
 import {
   deadlineCaption, deadlineClock, deadlineDate, deadlineWeekday, longDeadlineDate,
@@ -21,33 +21,6 @@ export function shipmentDate(deadlines: SupplyDeadlines) {
   return shipping ? `Отправка ${deadlineDate(shipping)}` : "Дата отправки не указана";
 }
 
-const expressSnow = Array.from({ length: 64 }, (_, index) => {
-  const duration = 5.5 + (index * 31 % 71) / 10;
-  const near = index % 8 === 0;
-  return {
-    near,
-    style: {
-      "--snow-x": (2 + index * 37 % 96) + "%",
-      "--snow-y": (-31 + index * 23 % 81) + "%",
-      "--snow-size": (near ? 0.51 : 0.095 + (index * 7 % 15) * 0.021).toFixed(3) + "cqw",
-      "--snow-time": duration.toFixed(1) + "s",
-      "--snow-delay": (-(index * 1.38 + 0.8) % duration).toFixed(2) + "s",
-    } as CSSProperties,
-  };
-});
-
-function GiftExpressScene() {
-  return <div className="assembly-express-art" aria-hidden="true">
-    <div className="assembly-express-motion">
-      <span className="assembly-express-gift" />
-      <span className="assembly-express-gift is-berry" />
-      {expressSnow.map(({ near, style }, index) =>
-        <span className={near ? "assembly-express-snow is-near" : "assembly-express-snow"} style={style} key={index} />
-      )}
-    </div>
-  </div>;
-}
-
 export function UpcomingDeadlines({ now, items, selected, disabled, onSelect }: {
   now: number;
   items: (DeadlineShipment & { title: string })[];
@@ -55,43 +28,30 @@ export function UpcomingDeadlines({ now, items, selected, disabled, onSelect }: 
   disabled: boolean;
   onSelect: (id: string) => void;
 }) {
-  if (!items.length && !selected) return null;
-  return <section className="assembly-upcoming" aria-labelledby="assembly-upcoming-title">
-    <GiftExpressScene />
-    <div className="assembly-upcoming-head">
-      <h2 id="assembly-upcoming-title">Ближайшие сроки</h2>
-      <span className="assembly-upcoming-date">{deadlineWeekday.format(now)}, {longDeadlineDate.format(now)}</span>
-    </div>
-    {items.length === 0 ? <p className="assembly-upcoming-empty">Ближайших сроков нет</p> : <div className="assembly-upcoming-grid">
-      {items.map(({ supply, title, deadlines }) => {
-        const shipping = deadlines.stages[3].at;
-        const completed = deadlines.stages.filter(({ id, state }) =>
-          (id === "print" || id === "cut") && state === "done");
-        return (
-          <button type="button" key={supply.id} className="assembly-upcoming-card" data-tone={deadlineTone(deadlines)}
-            aria-current={supply.id === selected ? "true" : undefined}
-            title={supply.title} disabled={disabled} onClick={() => onSelect(supply.id)}>
-            <span>
-              <strong>{title}</strong>
-              {shipping
-                ? <span className="assembly-upcoming-shipping">
-                    Отправка <time dateTime={shipping}>{longDeadlineDate.format(Date.parse(shipping))}</time>
-                  </span>
-                : <span>{shipmentDate(deadlines)}</span>}
-              <span className="assembly-deadline-caption">{deadlineCaption(deadlines, true)}</span>
-              {completed.length > 0 && <span className="assembly-upcoming-completed">
-                {completed.map(stage => <span key={stage.id} className="assembly-deadline-badge" data-tone="done">
-                  <Check size={13} strokeWidth={2.5} aria-hidden="true" />
-                  {stage.label} готова
-                </span>)}
-              </span>}
-            </span>
-            <ChevronRight size={18} aria-hidden="true" />
-          </button>
-        );
-      })}
-    </div>}
-  </section>;
+  return <DeskMenu className="desk-dates" label={<><CalendarDays size={16}/>Ближайшие сроки</>}>
+    {close => <section className="desk-deadlines" aria-label="Ближайшие сроки">
+      <div className="direction-jobs-heading">
+        <strong>Ближайшие сроки</strong>
+        <span>{deadlineWeekday.format(now)}, {longDeadlineDate.format(now)}</span>
+      </div>
+      {!items.length && <p>Ближайших сроков нет</p>}
+      {items.map(({ supply, title, deadlines }) => (
+        <button type="button" key={supply.id} data-tone={deadlineTone(deadlines)}
+          aria-current={supply.id === selected || undefined} disabled={disabled}
+          onClick={() => {close(); onSelect(supply.id);}}>
+          <span>
+            <strong>{title}</strong>
+            <small>{shipmentDate(deadlines)}</small>
+            <b>{deadlineCaption(deadlines, true)}</b>
+            {deadlines.stages.filter(stage =>
+              (stage.id === "print" || stage.id === "cut") && stage.state === "done"
+            ).map(stage => <small key={stage.id}><Check size={13}/> {stage.label} готова</small>)}
+          </span>
+          <ChevronRight size={16} aria-hidden="true"/>
+        </button>
+      ))}
+    </section>}
+  </DeskMenu>;
 }
 
 const statusLabel: Record<DeadlineState, string> = {

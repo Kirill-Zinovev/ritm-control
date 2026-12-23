@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Box, ChevronDown, History, Printer } from "lucide-react";
-import type { Operation, Position, Supply } from "../shared/model";
+import type { Operation, Position, Supply, Work } from "../shared/model";
 import { dateTime, number, operationLabels } from "../shared/model";
 import { availableOperations, boxingBlockedReason, workBlockedReason } from "../shared/assembly";
-import { Button } from "./ui";
-import type { Workspace } from "./useWorkspace";
+import { Button, Pagination } from "./ui";
+import { request, type Workspace } from "./useWorkspace";
 import { CancelWorkDialog } from "./WorkHistory";
 import { ProductPhoto } from "./ProductPhoto";
 import { CatalogArticleLink } from "./CatalogArticleLink";
@@ -182,7 +182,30 @@ export function ProductDetails({
   const [storeError, setStoreError] = useState("");
   const [historyOpen, setHistoryOpen] = useState(showHistory);
   const [cancelId, setCancelId] = useState<string | null>(null);
-  const records = w.state!.works.filter((x) => x.positionId === p.id);
+  const [page, setPage] = useState(0);
+  const [retry, setRetry] = useState(0);
+  const [journal, setJournal] = useState<{items: Work[]; total: number; page: number}>();
+  const [failed, setFailed] = useState(false);
+  const revision = w.state?.revision;
+  useEffect(() => {
+    if (!historyOpen) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({supply: p.supplyId, position: p.id, page: String(page)});
+    setFailed(false);
+    void request<{items: (Work & {supplyId: string})[]; total: number; page: number}>(
+      `/api/work-history?${params}`, {signal: controller.signal, cache: "no-store"}
+    ).then(result => {
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(result.items) || result.page !== page ||
+          result.items.some(item => item.positionId !== p.id || item.supplyId !== p.supplyId))
+        throw new Error("История не соответствует выбранной позиции");
+      setJournal(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => controller.abort();
+  }, [historyOpen, p.id, p.supplyId, page, retry, revision]);
+  const records = journal?.page === page ? journal.items : [];
   const boxes = w.state!.cartons.filter((c) =>
     c.items.some((i) => i.positionId === p.id),
   );
@@ -200,15 +223,19 @@ export function ProductDetails({
   }
   return (
     <div className="details compact-details">
+      {showHistory && <div className="journal-scope"><strong>{supply.title}</strong>
+        <span>Упаковано {number(p.packing)} из {number(p.plan)} шт.</span>
+        {p.packing > p.plan && <b>+{number(p.packing - p.plan)} сверх плана</b>}
+      </div>}
       <div className="compact-actions">
-        <Button
+        {!showHistory && <Button
           className="button-quiet history-toggle"
           aria-expanded={historyOpen}
           onClick={() => setHistoryOpen((v) => !v)}
         >
           <History size={15} aria-hidden="true" />
-          История работы{records.length ? ` · ${records.length}` : ""}
-        </Button>
+          История работы
+        </Button>}
         <Button className="button-quiet label-action" disabled={w.loading || w.selectionPending}
           aria-label={`Печать этикетки ${p.sku}`} onClick={onLabel}>
           <Printer size={15} aria-hidden="true" />Этикетка
@@ -278,7 +305,24 @@ export function ProductDetails({
           className="compact-history"
           aria-label={`История работы ${p.sku}`}
         >
-          <h3>История работы</h3>
+          <div className="journal-head"><h3>История работы</h3>
+            {journal && <span>{journal.total}</span>}
+          </div>
+          {failed ? <div role="alert">Не удалось обновить журнал. <Button onClick={() => setRetry(n => n + 1)}>Повторить</Button></div>
+          : journal?.page !== page ? <p role="status">Загружаем записи…</p>
+          : records.length === 0 ? <p>По этой позиции в журнале нет записей.</p>
+          : <div className="journal-entries">
+            {records.map(x => <article className="journal-entry" key={x.id}>
+              <div><strong>{operationLabels[x.operation]}</strong><b>{number(x.qty)} шт.</b></div>
+              <span>{x.employee}</span>
+              <div><time dateTime={x.createdAt}>{dateTime(x.createdAt)} МСК</time>
+                {!x.canceled && <Button disabled={w.busy || w.selectionPending} onClick={() => setCancelId(x.id)}>Отменить запись</Button>}
+              </div>
+              {x.canceled && <small>Отменено · {x.cancelReason}</small>}
+            </article>)}
+            {journal.total > 20 && <Pagination page={page} total={journal.total} size={20} onChange={setPage}/>}
+          </div>}
+          {!!p.team.length && <details className="journal-totals"><summary>Итоги по сотрудникам · {p.team.length}</summary>
           <div className="worker-card-list">
             {p.team.map((t) => (
               <article className="worker-card" key={t.employeeId}>
@@ -306,45 +350,15 @@ export function ProductDetails({
               </article>
             ))}
           </div>
-          {!p.team.length ? (
-            <p className="empty-workers">Работа ещё не записана.</p>
-          ) : null}
-          <div className="history-panel">
-            {records.map((x) => (
-              <div className="history-event" key={x.id}>
-                <div>
-                  <strong className="history-event-summary">
-                    {x.employee} · {operationLabels[x.operation]} ·{" "}
-                    {number(x.qty)} шт.
-                  </strong>
-                  <span className="history-event-meta">
-                    {dateTime(x.createdAt)} МСК
-                    {x.canceled ? ` · Отменена: ${x.cancelReason}` : ""}
-                  </span>
-                </div>
-                {!x.canceled ? (
-                  <Button
-                    className="history-event-delete"
-                    disabled={w.busy}
-                    onClick={() => setCancelId(x.id)}
-                  >
-                    Отменить запись
-                  </Button>
-                ) : null}
-              </div>
-            ))}
-          </div>
-          <p className="readonly-note">
-            Показаны записи из последних 100 операций поставки; итог по
-            сотрудникам включает всю работу.
-          </p>
+          </details>}
         </section>
       ) : null}
       {cancel ? (
         <CancelWorkDialog
           work={cancel}
+          supplyTitle={supply.title}
           workspace={w}
-          onClose={() => setCancelId(null)}
+          onClose={() => {setCancelId(null); setRetry(n => n + 1);}}
         />
       ) : null}
     </div>

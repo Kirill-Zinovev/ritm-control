@@ -299,6 +299,13 @@ test("a local feed retirement removes a completed imported job, keeps its carton
   const before = await c.state(supply.id);
   const historyUrl = new URL(`https://assembly.test/api/work-history?supply=${supply.id}`);
   const beforeHistory = await readWorkHistory(c.db.store, historyUrl);
+  const positionHistory = new URL(historyUrl);
+  positionHistory.searchParams.set("position", oid);
+  const exact = await readWorkHistory(c.db.store, positionHistory);
+  assert.equal(exact.total, 1);
+  assert.equal(exact.items[0].positionId, oid);
+  positionHistory.searchParams.set("position", "different-row");
+  assert.equal((await readWorkHistory(c.db.store, positionHistory)).total, 0);
   c.setFeed({...earlier, sourceRevision:at+1,sourceAt:new Date(at+1).toISOString(), retiredShipmentIds:[box.shipmentId]});
   assert.equal((await c.sync()).status, "waiting");
   assert.equal((await c.state(supply.id)).positions[0].sourceActive, true);

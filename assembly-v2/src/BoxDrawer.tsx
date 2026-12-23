@@ -23,6 +23,7 @@ const boxTabs = [
 
 export function BoxDrawer({
   initialPositionId,
+  onPositionChange,
   supply: directionSupply,
   positions,
   workspace: w,
@@ -31,6 +32,7 @@ export function BoxDrawer({
   onWork,
 }: {
   initialPositionId: string | null;
+  onPositionChange?(id: string): void;
   supply: Supply;
   positions: Position[];
   workspace: Workspace;
@@ -256,6 +258,7 @@ export function BoxDrawer({
               onChange={(e) =>
                 safely(() => {
                   setPositionId(e.target.value);
+                  onPositionChange?.(e.target.value);
                   setQty("");
                   setExcessDestination("box");
                   setError("");
@@ -270,7 +273,7 @@ export function BoxDrawer({
             </NativeSelect>
             {p ? (
               <>
-                <div className="box-product-card">
+                {!inline && <div className="box-product-card">
                   <ProductPhoto
                     importId={p.photoCatalogImportId ?? p.catalogImportId ?? ""}
                     id={p.catalog?.photoId || null}
@@ -290,7 +293,8 @@ export function BoxDrawer({
                         : "Норма короба не задана"}
                     </span>
                   </div>
-                </div>
+                </div>}
+                {inline && <small className="readonly-note">{p.unitsPerBox ? `Норма короба · ${number(p.unitsPerBox)} шт.` : "Норма короба не задана"}</small>}
                 <div className="box-facts">
                   <div>
                     <span>Упаковано</span>
@@ -394,10 +398,10 @@ export function BoxDrawer({
                         />
                       </span>
                       <span className="box-card-meta">
-                        {number(c.qty)} шт. · заполнен на{" "}
+                        {number(c.qty)} шт. · {" "}
                         {c.capacityUnknown
                           ? "Вместимость не уточнена"
-                          : `${Math.round(c.fill * 100)}%`}
+                          : `заполнен на ${Math.round(c.fill * 100)}%`}
                       </span>
                     </button>
                     <div className="box-card-actions">

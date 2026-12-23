@@ -225,10 +225,12 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
 }
 
 export function CancelWorkDialog({
+  supplyTitle,
   work,
   workspace: w,
   onClose,
 }: {
+  supplyTitle?: string;
   work: Work;
   workspace: Workspace;
   onClose(): void;
@@ -248,7 +250,7 @@ export function CancelWorkDialog({
     }
   }
   return (
-    <Dialog title="Отменить запись работы" busy={w.busy} onClose={onClose}>
+    <Dialog title="Отменить запись работы" kicker={supplyTitle} busy={w.busy} onClose={onClose}>
       <form
         className="stack"
         noValidate
@@ -259,7 +261,7 @@ export function CancelWorkDialog({
       >
         <p>
           {work.employee} · {work.sku} · {operationLabels[work.operation]} ·{" "}
-          {number(work.qty)} шт.
+          {number(work.qty)} шт. · {dateTime(work.createdAt)} МСК
         </p>
         <p className="muted">
           {work.scope === "warehouse" && work.operation !== "packing"

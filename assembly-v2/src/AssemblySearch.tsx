@@ -63,6 +63,7 @@ export function AssemblySearch({ query, currentId, positions, disabled, onQuery,
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
       }).then(({ items, nextOffset }) => {
         if (controller.signal.aborted) return;
+        if (!Array.isArray(items)) throw new Error("Некорректный ответ поиска");
         setResult(previous => {
           const earlier = offset && previous?.key === key ? previous.items.slice(0, offset) : [];
           return { key, items: [...earlier, ...items.filter(item => !earlier.some(p => p.id === item.id))], nextOffset };
@@ -146,7 +147,7 @@ export function AssemblySearch({ query, currentId, positions, disabled, onQuery,
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
       onKeyDown={handleKeys}>
-      <Search placeholder="Артикул или название" label="Артикул, название или последние 4 цифры" value={query} onChange={value => {
+      <Search placeholder="По всем поставкам" label="Артикул, название или последние 4 цифры" value={query} onChange={value => {
         setPage({ key: "", offset: 0, retry: 0 });
         setOtherExpanded(true);
         setOpen(true);

@@ -652,9 +652,7 @@
 .desk .desk-scroll .work-remaining-value {
   font-size: 21px;
 }
-.desk .desk-scroll .article-details {
-  display: block;
-}
+
 .desk .stock-form .desk-save {
   background: #074bf5;
   color: white;
@@ -704,13 +702,6 @@
 }
 .desk .desk-head-tools .desk-dates summary {
   color: #fff;
-}
-.desk .desk-head-tools .desk-dates > :not(summary) {
-  position: absolute;
-  top: 69px;
-  left: 2%;
-  width: 96%;
-  z-index: 20;
 }
 .legacy-assembly.desk .sidebar {
   background: #f8f3ec;
@@ -884,14 +875,6 @@
   font-weight: 600;
   margin-top: 5px;
 }
-.desk .ship-timing[open] > :not(summary) {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 18;
-  background: white;
-}
 .desk .desk-actions,
 .desk .desk-actions > button,
 .desk .desk-stages,
@@ -933,21 +916,6 @@
 .desk .desk-jobs {
   margin-right: auto;
   min-width: 0;
-}
-.desk .desk-jobs summary {
-  font-size: 0;
-  display: flex;
-  gap: 3px;
-  padding: 4px;
-  min-height: 30px;
-}
-.desk .desk-jobs summary span {
-  font-size: 12px;
-}
-.desk .desk-jobs .direction-jobs-panel {
-  right: auto;
-  left: 0;
-  max-width: min(500px, 48vw);
 }
 .desk .desk-step {
   display: flex;
@@ -1295,18 +1263,6 @@
     min-height: 26px !important;
     padding: 0 !important;
   }
-  .desk .desk-jobs summary {
-    width: auto !important;
-    min-width: 56px;
-    max-width: none !important;
-  }
-  .desk .desk-jobs summary svg:first-child {
-    flex: 0 0 16px;
-    display: block !important;
-  }
-  .desk .desk-jobs summary svg:last-child {
-    display: none !important;
-  }
   .desk .legacy-main .article-main .product-name {
     -webkit-line-clamp: 1 !important;
     max-height: 15px;
@@ -1332,4 +1288,609 @@
     height: 35px !important;
     min-height: 35px !important;
   }
+}
+
+.desk .desk-jobs .direction-jobs {
+  max-width: none;
+}
+.desk .desk-jobs .direction-jobs summary {
+  min-height: 32px;
+  padding: 4px 8px;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.desk .desk-head-tools .desk-dates summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  list-style: none;
+}
+.desk .desk-dates summary::-webkit-details-marker {
+  display: none;
+}
+.legacy-assembly.desk details[open] > .desk-popup {
+  position: fixed;
+  right: auto;
+  visibility: hidden;
+  padding: 0;
+  z-index: 90;
+  width: min(410px, calc(100vw - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: #142d50;
+  background: white;
+  border-radius: 12px;
+  border: 1px solid #c9d9ee;
+  box-shadow: 0 12px 32px #10274626;
+}
+.desk .desk-jobs .direction-jobs-panel {
+  position: static;
+  width: 100%;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+}
+.desk .desk-jobs .direction-jobs-list {
+  max-height: none;
+  overflow: visible;
+}
+.desk .desk-jobs .direction-jobs-name {
+  min-width: 0;
+  white-space: normal;
+}
+.desk .desk-deadlines .direction-jobs-heading {
+  grid-template-columns: 1fr auto;
+  font-size: 13px;
+  padding: 12px 14px;
+}
+.desk .desk-deadlines .direction-jobs-heading span {
+  font-weight: 400;
+  font-size: 12px;
+}
+.desk .desk-deadlines p {
+  padding: 10px 14px;
+}
+.desk .desk-deadlines button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  background: white;
+  border: 0;
+  border-bottom: 1px solid #e6ecf4;
+  padding: 12px 14px;
+  width: 100%;
+  color: #142d50;
+  font-size: 14px;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.desk .desk-deadlines button[aria-current],
+.desk .desk-deadlines button:hover {
+  background: #edf4ff;
+}
+.desk .desk-deadlines button[aria-current] {
+  box-shadow: inset 3px 0 #2663eb;
+}
+.desk .desk-deadlines button span {
+  display: flex;
+  align-items: center;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.desk .desk-deadlines button svg {
+  flex-shrink: 0;
+}
+.desk .desk-deadlines strong {
+  width: 100%;
+}
+.desk .desk-deadlines button small {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: #425a77;
+}
+.desk .desk-deadlines button b {
+  font-size: 12px;
+  color: #146345;
+}
+.desk .desk-deadlines [data-tone="today"] b {
+  color: #905003;
+}
+.desk .desk-deadlines [data-tone="overdue"] b {
+  color: #b62229;
+}
+.desk .legacy-main .list-toolbar-main .type-filter {
+  width: clamp(128px, 10vw, 180px);
+  flex-shrink: 0;
+}
+.desk .legacy-main .list-toolbar-main .type-filter select {
+  width: 100%;
+  padding-inline: 10px 5px;
+  text-overflow: ellipsis;
+}
+@media (max-width: 1300px) {
+  .desk .desk-task-label {
+    display: none;
+  }
+}
+@media (max-width: 540px) {
+  .desk .desk-banner {
+    gap: 8px;
+    padding-inline: 8px;
+  }
+  .desk .desk-banner .brand-mark {
+    display: none;
+  }
+  .desk .desk-head-tools .desk-dates {
+    padding-inline: 6px;
+  }
+}
+
+.legacy-assembly.desk details.advanced-filters[open] > .desk-popup {
+  width: min(270px, calc(100vw - 16px));
+}
+.desk .desk-filter-fields {
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+}
+.desk .legacy-main .list-toolbar-main .desk-filter-fields :is(select, label) {
+  width: 100%;
+  margin: 0;
+  display: grid;
+  gap: 5px;
+}
+.desk .desk-filter-fields .status-toolbar-filter span {
+  display: block;
+}
+.desk .desk-filter-fields p {
+  margin: 0;
+}
+.desk .ship-timing .assembly-schedule {
+  display: block;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+}
+.desk .ship-timing .assembly-schedule-shipping {
+  padding: 14px;
+  border: 0;
+  border-radius: 0;
+  min-height: auto;
+}
+.desk .ship-timing .assembly-schedule-shipping time {
+  font-size: 23px;
+}
+.desk .ship-timing .assembly-schedule-illustration {
+  display: none;
+}
+.desk .ship-timing .assembly-schedule-plan {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+.desk .ship-timing .assembly-schedule-head {
+  display: grid;
+  gap: 4px;
+}
+.desk .ship-timing .assembly-schedule-head span {
+  white-space: normal;
+  text-align: left;
+}
+.desk .ship-timing .assembly-schedule-stages {
+  display: grid;
+  grid-template-columns: 1fr;
+  margin: 0;
+  gap: 0;
+}
+.desk .ship-timing .assembly-schedule-stages > div {
+  display: grid;
+  grid-template-columns: 80px 1fr;
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid #e6ecf4;
+  align-items: center;
+}
+.desk .ship-timing .assembly-schedule-stages dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.desk .inspector .box-drawer .drawer-content {
+  padding: 0;
+  overflow: visible;
+}
+.desk .inspector .warehouse-tabs {
+  margin: 0 0 10px;
+}
+.desk .inspector .box-facts > div {
+  padding: 8px;
+  display: grid;
+  gap: 4px;
+}
+.desk .inspector .box-facts span {
+  font-size: 11px;
+}
+.desk .inspector .box-facts strong {
+  margin: 0;
+}
+.desk .inspector .box-card .box-card-button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px;
+}
+.desk .inspector .box-card-button .box-card-title {
+  grid-area: 1 / 1;
+}
+.desk .inspector .box-card-button .box-card-badge {
+  grid-area: 1 / 2;
+}
+.desk .inspector .box-card-button .box-card-progress {
+  grid-area: 2 / 1 / 3 / -1;
+  display: block;
+  width: 100%;
+  height: 6px;
+}
+.desk .inspector .box-card-button .box-card-meta {
+  grid-area: 3 / 1 / 4 / -1;
+}
+.desk .inspector .box-card-actions {
+  margin-top: 0;
+}
+.desk .inspector .box-drawer.show-carton-merge {
+  --merge-gutter: 0px;
+}
+.desk .inspector .merge-body {
+  padding: 0;
+  overflow: visible;
+}
+.desk .inspector .merge-choices {
+  gap: 5px;
+}
+.desk .inspector .merge-carton {
+  padding: 8px;
+}
+.desk .inspector .merge-carton select {
+  padding-inline: 6px 0;
+}
+.desk .inspector .merge-composition thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+.desk .inspector .merge-composition :is(table, tbody) {
+  display: block;
+  width: 100%;
+}
+.desk .inspector .merge-composition tbody tr {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid #dfe7ef;
+}
+.desk .inspector .merge-composition tbody th {
+  grid-column: 1/-1;
+  width: 100%;
+  text-align: left;
+  background: #f3f7fd;
+  font-size: 14px;
+  padding: 8px;
+}
+.desk .inspector .merge-composition tbody td {
+  width: 100%;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  padding: 8px 2px;
+}
+.desk .inspector .merge-composition td::before {
+  font-size: 11px;
+  color: #425a77;
+}
+.desk .inspector .merge-composition td:nth-child(2)::before {
+  content: "В исходном";
+}
+.desk .inspector .merge-composition td:nth-child(3)::before {
+  content: "Переносим";
+}
+.desk .inspector .merge-composition td:nth-child(4)::before {
+  content: "В получателе";
+}
+.desk .inspector .merge-quantity {
+  width: 86px;
+  max-width: 100%;
+}
+.desk .desk-banner .head-tools {
+  margin: 0;
+  padding: 0;
+  width: auto;
+}
+@media (max-width: 760px) {
+  .legacy-assembly.desk .sidebar {
+    height: auto;
+    max-height: 46dvh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .desk .sidebar .shipments-navigation,
+  .desk .sidebar .stock-nav,
+  .desk .sidebar .sidebar-bottom {
+    flex: none;
+    position: static;
+    overflow: visible;
+  }
+  .legacy-assembly.desk .sidebar .shipments {
+    overflow: visible;
+  }
+  .legacy-assembly.desk .desk-banner .head-tools {
+    margin: 0;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  .desk .desk-banner .desk-head-tools {
+    min-width: 0;
+    gap: 5px;
+  }
+  .desk .desk-banner .brand {
+    min-width: 0;
+    padding: 0;
+  }
+  .desk .desk-banner .brand-word {
+    display: grid;
+  }
+  .desk .desk-banner .desk-dates summary {
+    min-height: 20px;
+    padding: 0;
+  }
+  .desk .legacy-main .list-toolbar-main {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .desk .legacy-main .list-toolbar-main .supply-search {
+    width: 100%;
+    flex: auto;
+  }
+  .desk .legacy-main .list-toolbar-main .supply-search .search {
+    width: 100%;
+  }
+  .desk .legacy-main .list-toolbar-main .type-filter {
+    flex: 1;
+    min-width: 128px;
+  }
+  .desk .legacy-main .list-toolbar-main .type-filter select {
+    min-width: 120px;
+    max-width: none;
+  }
+  .desk .legacy-main .list-toolbar-main .completion-tabs {
+    width: 100%;
+  }
+}
+.desk .shipment-title-block:has(.ship-timing[open]) {
+  z-index: 12;
+}
+.desk .desk-popup {
+  min-width: 0;
+}
+.desk details:not([open]) > .desk-popup {
+  display: none;
+}
+.desk .legacy-main .list-foot {
+  min-width: 0;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.desk .legacy-main .list-toolbar-main .status-toolbar-filter span {
+  display: block;
+}
+.desk .advanced-filters[open] .desk-popup {
+  display: block;
+}
+.desk .inspector .merge-carton .form-field {
+  min-width: 0;
+}
+.desk .inspector .merge-carton select {
+  font-size: 13px;
+}
+
+.desk .inspector .details.compact-details {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  min-width: 0;
+}
+.desk .inspector .compact-details .compact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.desk .inspector .compact-details .compact-actions .button {
+  padding: 7px;
+  font-size: 12px;
+}
+.desk .inspector .compact-history :is(.history-event, .worker-operation-list) {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.desk .inspector .compact-history .worker-operation {
+  min-width: 86px;
+  flex: 1;
+}
+.desk .inspector .history-event .history-event-delete {
+  font-size: 12px;
+}
+.desk .inspector .compact-history .worker-card-list {
+  max-height: none;
+  overflow: visible;
+}
+.desk .inspector .compact-history .history-event-meta {
+  overflow-wrap: anywhere;
+}
+.desk .desk-popup .direction-jobs-departments {
+  overflow-wrap: anywhere;
+}
+
+.desk .list-toolbar-main {
+  position: relative;
+}
+.desk .list-toolbar-main .supply-search-popover {
+  width: min(510px, 100%);
+  max-height: min(52dvh, 410px);
+}
+.desk .inspector .worker-card {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+.desk .inspector .worker-card-head,
+.desk .inspector .worker-card-person {
+  width: 100%;
+  max-width: none;
+}
+.desk .inspector .worker-card-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: none;
+}
+.desk .inspector .details.compact-details {
+  padding: 0 !important;
+}
+.desk .inspector .compact-history .worker-operation {
+  padding: 6px;
+  min-width: 76px;
+}
+.desk .inspector .compact-history .worker-operation-label {
+  font-size: 11px;
+}
+.desk .desk-scroll .compact-history {
+  padding: 10px;
+}
+.desk .inspector .desk-scroll .warehouse-stock-view .actions {
+  flex-wrap: wrap;
+}
+.desk .inspector .desk-scroll .stock-carton-heading {
+  flex-wrap: wrap;
+}
+
+.legacy-assembly.desk .legacy-main > .page-head::after {
+  display: none;
+}
+@media (min-width: 761px) {
+  .desk .list-toolbar-main .supply-search-popover {
+    right: clamp(0px, calc(100% - 780px), 15%);
+  }
+}
+@media (min-width: 1240px) and (max-width: 1340px) {
+  .desk .legacy-main .list-toolbar-main .completion-tabs button {
+    font-size: 11px;
+    padding-inline: 5px;
+  }
+}
+
+.desk .inspector .journal-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 12px;
+  background: #eff5ff;
+  border-radius: 10px;
+  font-size: 13px;
+  color: #23436d;
+  overflow-wrap: anywhere;
+}
+.desk .inspector .journal-scope strong {
+  width: 100%;
+  font-size: 14px;
+}
+.desk .inspector .journal-scope b {
+  color: #ac5000;
+}
+.desk .inspector .compact-details .compact-history {
+  grid-row: 2;
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  background: transparent;
+}
+.desk .journal-head,
+.desk .journal-entry > div {
+  display: flex;
+  align-items: center;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+}
+.desk .journal-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.desk .journal-head span {
+  border-radius: 8px;
+  background: #ebeff5;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.desk .journal-entries {
+  display: grid;
+  gap: 8px;
+}
+.desk .journal-entry {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid #dfe6f1;
+  background: white;
+  border-radius: 11px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.desk .journal-entry > div {
+  justify-content: space-between;
+}
+.desk .journal-entry b {
+  font-size: 16px;
+}
+.desk .journal-entry time,
+.desk .journal-entry small {
+  color: #4a617c;
+  font-size: 12px;
+}
+.desk .inspector .journal-entry .button {
+  color: #a32229;
+  background: #fff6f5;
+  border: 1px solid #ffd1ce;
+  min-height: 32px;
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.desk .journal-totals summary {
+  padding: 9px 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+.desk .journal-entries .pagination {
+  display: flex;
+  flex-wrap: wrap;
+}
+.desk .inspector .compact-details {
+  grid-template-columns: minmax(0, 1fr);
 }

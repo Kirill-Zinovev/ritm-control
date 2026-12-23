@@ -97,6 +97,7 @@ export async function readWorkHistory(store: SqlStore, url: URL) {
   if (p.get("includeDemo") !== "1") filters.push("w.is_demo=0");
   for (const [param, column] of [
     ["supply", "w.supply_id"],
+    ["position", "w.position_id"],
     ["employee", "w.employee_id"],
   ] as const) {
     const value = p.get(param);
