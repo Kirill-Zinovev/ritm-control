@@ -8,6 +8,7 @@ import { readPlanning } from "./productionPlanning.js";
 import { isSupplyReadSecret, matchesSupplyReadSignature } from "./ritmSupplyReadAuth.js";
 import { localPrintingDocuments, localProductionEnabled, localProductionSource } from "./localProduction.js";
 import { readLocalPrintingState } from "./local-printing-state.mjs";
+import { validateDeadlines } from "../../shared/productionPlanning.js";
 
 export { feedSignature } from "./ritmSupplyReadAuth.js";
 
@@ -82,6 +83,7 @@ export function buildAssemblyV2Feed({
   documents,
   localImports = false,
   withCreationTime = false,
+  importedDeadlineIds = [],
 }) {
   if (scope.meta("migrationReady") !== true)
     fail(
@@ -433,6 +435,13 @@ export function buildAssemblyV2Feed({
   const blocked = new Set(issues.map((i) => i.shipmentId));
   // Planning and lock checkpoints can change independently of the printing snapshot.
   const planning = readPlanning(scope);
+  const importedDeadlines = [];
+  for (const shipmentId of importedDeadlineIds) {
+    try {
+      const { readyAt, packingAt = null, shipAt } = validateDeadlines(planning.deadlines["shipment:" + shipmentId]);
+      importedDeadlines.push({ shipmentId, readyAt, packingAt, shipAt });
+    } catch { /* An incomplete historical deadline should not block the rest of the feed. */ }
+  }
   const planningAt = Date.parse(planning.updatedAt || "");
   let sourceRevision = Number.isFinite(planningAt) && planningAt <= now + 60000
     ? Math.max(snapshot.at, planningAt) : snapshot.at;
@@ -458,6 +467,7 @@ export function buildAssemblyV2Feed({
     sourceRevision,
     sourceAt: new Date(sourceRevision).toISOString(),
     activeShipmentIds: [...active].sort(),
+    ...(importedDeadlines.length ? { importedDeadlines } : {}),
     supplies: [...groups.values()]
       .filter((g) => !blocked.has(g.shipmentId))
       .map((g) => {
@@ -486,7 +496,7 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
       "В РИТМ выполняется изменение поставок. Предыдущие данные нового Assembly сохранены.",
     );
   const local = localProductionEnabled(bindings);
-  const { snapshot, scope, retirements = [], removals = [] } = local ? await localProductionSource(store) : {
+  const { snapshot, scope, retirements = [], removals = [], importedDeadlineIds } = local ? await localProductionSource(store) : {
     snapshot: await (store.assemblySourceSnapshot ? store.assemblySourceSnapshot() : store.snapshot("printing")),
     scope: await (store.assemblyFeedContext ? store.assemblyFeedContext() : store.scope()),
   };
@@ -503,6 +513,7 @@ export async function readConfirmedSupplySource(bindings, store, project = feed 
     now,
     maxAgeMs: local ? Infinity : cloudConfig(bindings).snapshotMaxAgeMs,
     withCreationTime,
+    importedDeadlineIds: forAssembly ? importedDeadlineIds : undefined,
     localImports: local,
     documents: local ? localPrintingDocuments : {
       "roll-printing": sourceId(bindings, "rollPrintingId"),

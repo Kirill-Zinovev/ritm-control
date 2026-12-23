@@ -11,7 +11,7 @@ import { readLayoutEvents } from "../worker/cloud/layout-workflow.js";
 import { CloudStore } from "../worker/cloud/store.js";
 import { validateApi } from "../agent/adapters.js";
 import { localPrintingStateService } from "../scripts/local-printing-state-service.mjs";
-import { readPositionTargets, readPrintingStateSnapshot, readSupplyLaunchDelivery } from "../deploy/zzz-staff-stage/runtime/staff-runtime.mjs";
+import { readPositionTargets, readPrintingStateSnapshot, readSupplyLaunchDelivery, stageFeed } from "../deploy/zzz-staff-stage/runtime/staff-runtime.mjs";
 import { bindings } from "./cloud-env.mjs";
 import { cloudSchemaStatements } from "./helpers/cloud-schema.mjs";
 import { LocalD1 } from "./helpers/d1-sqlite.mjs";
@@ -1408,6 +1408,71 @@ test("shipment editor changes marketplace and store only against confirmed catal
  assert.equal(next.market,"WB");
  assert.deepEqual(next.positions.map(p=>p.store),["2","2"]);
  assert.deepEqual(next.positions.map(p=>p.positionId),original.positions.map(p=>p.positionId));
+});
+
+test("legacy shipment deadlines save with a different roster in Printing and Assembly", async t => {
+  const { db, open, api, signed, ownerRequest } = setup(t);
+  const store = new CloudStore(db);
+  const path = "/api/roll-supplies";
+  const shipmentId = "RITM-SUPPLY-" + randomUUID();
+  const name = "OZON СПБ 1й магазин (23.11.26)";
+  const sheets = ["roll", "box"].map((department, index) => ({
+    name, sourceId: department + "-printing", sheetId: index + 10,
+    spreadsheetId: "legacy-production-document-" + department, assemblyShipmentId: shipmentId,
+  }));
+  const rows = sheets.map((sheet, index) => ({
+    ...sheet, sheetName: name, uid: sheet.sheetId + "::original", rawUid: "original", row: 9,
+    article: base.lines[index].article, quantity: base.lines[index].quantity, shop: "1",
+    shopCatalogStatus: "matched", machine: index ? "УФ планшет" : "2-GO",
+    extension: index ? "U3" : "CBI", productionTabComplete: true,
+  }));
+  await store.withScope(scope => store.saveSnapshot("printing", { sheets, supplies: rows }, scope.lease));
+  const info = () => open(path, { action: "shipmentInfo", shipmentId }).then(response => body(response));
+  const before = await info();
+  assert.equal(before.imported, true);
+  const readyAt = "2026-12-25T10:37:00.000Z";
+  const packingAt = "2026-12-28T10:37:00.000Z";
+  const shipAt = "2026-12-29T10:37:00.000Z";
+  const meta = { name, market: "OZON", shop: "1", urgent: false, planning: { readyAt, packingAt, shipAt } };
+  const patch = {
+    action: "amendShipment", shipmentId, stamp: before.stamp, operationId: randomUUID(),
+    explicitWriteApproval: true, meta,
+  };
+  let factsReads = 0;
+  const submit = payload => api(ownerRequest(path, payload), { RITM_CONTROL_FACTS: {
+    fetch: async () => {
+      factsReads++;
+      return Response.json({ printing: [{ supply: sheets[1].spreadsheetId + ":11" }], assembly: [] });
+    },
+  } });
+  assert.equal((await submit({ ...patch, meta: { ...meta, planning: base.planning } })).status, 409);
+  assert.equal((await submit({ ...patch, meta: { ...meta, planning: { readyAt: shipAt, shipAt: readyAt } } })).status, 409);
+  assert.equal(factsReads, 0);
+  assert.equal((await submit({ ...patch, meta: { ...meta, name: "OZON СПБ (1 магазин)" } })).status, 409);
+  assert.equal(factsReads, 1);
+  assert.deepEqual((await body(await submit(patch))).summary, ["Изменены сроки"]);
+  assert.deepEqual((await body(await submit(patch))).summary, ["Изменены сроки"]);
+  assert.equal((await submit({ ...patch, operationId: randomUUID() })).status, 409);
+  assert.equal(factsReads, 1);
+  const after = await info();
+  assert.equal(after.imported, true);
+  assert.equal(after.name, name);
+  assert.deepEqual(after.planning, meta.planning);
+  assert.deepEqual(after.history.map(entry => entry.summary), [["Изменены сроки"]]);
+  const { planning } = await body(await open("/api/production-planning"));
+  assert.deepEqual(planning.deadlines["shipment:" + shipmentId], meta.planning);
+  const assembly = await body(await signed("/api/assembly-v2/feed"));
+  assert.deepEqual(assembly.importedDeadlines, [{ shipmentId, ...meta.planning }]);
+  assert.deepEqual(assembly.supplies, []);
+  const officeFeed = stageFeed(assembly, [shipmentId], importAt);
+  assert.deepEqual(officeFeed.importedDeadlines, assembly.importedDeadlines);
+  assert.deepEqual(officeFeed.activeShipmentIds, [shipmentId]);
+  for (const [index, department] of ["roll", "box"].entries()) {
+    const { deadlines } = await body(await signed("/api/printing-workspace-feed?department=" + department + "&deadlines=1"));
+    assert.deepEqual(deadlines, [{ id: sheets[index].spreadsheetId + ":" + sheets[index].sheetId, readyAt }]);
+  }
+  assert.deepEqual((await localProductionSource(store)).snapshot.value.supplies, []);
+  assert.deepEqual((await store.snapshot("printing")).value.supplies, rows);
 });
 
 test("an edited archive keeps physical keys, both live feeds and one copy in the report",async t=>{

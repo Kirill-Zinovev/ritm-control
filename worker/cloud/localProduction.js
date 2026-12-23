@@ -569,7 +569,7 @@ export async function retireLocalPosition(input, store, bindings, manager) {
 
 export async function localProductionSource(store, { includeRetired = false } = {}) {
   const source = await store.localProductionScope();
-  const { active, operations, retirements } = supplyState(source);
+  const { active, operations, retirements, retiredIds } = supplyState(source);
   const selected = includeRetired ? operations : active;
   const removals = localPositionRetirements(source);
   const orders = localOrders(selected, source.operations);
@@ -579,6 +579,11 @@ export async function localProductionSource(store, { includeRetired = false } = 
   const at = new Date(revision).toISOString();
   const localIds = new Set(registry.map(supply => supply.id));
   const localLocks = [...source.operations].filter(([, row]) => row.kind === "production-shipment-lock" && localIds.has(row.value.shipmentId));
+  const importedDeadlineIds = new Set();
+  for (const { kind, value } of source.operations.values()) {
+    if (kind === amendmentKind && value.importedDeadlines && !localIds.has(value.shipmentId) && !retiredIds.has(value.shipmentId))
+      importedDeadlineIds.add(value.shipmentId);
+  }
   const verifiedOperations = active.map(({ id, action, status, createdAt, updatedAt, supply }) => [
     "production:" + id,
     { kind: "production", value: { id, action, status, createdAt, updatedAt, shipmentId: supply.id } },
@@ -605,7 +610,7 @@ export async function localProductionSource(store, { includeRetired = false } = 
     }))),
     supplies: includeRetired ? orders : excludeLocalRetiredPositions(orders, removals),
   };
-  return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements, removals, savedRevision };
+  return { snapshot: { at: revision, value: snapshot }, scope: scopes, retirements, removals, savedRevision, importedDeadlineIds };
 }
 
 // Preserve row identities. Corrections replay in operation order alongside transfers and area repairs.
@@ -613,8 +618,8 @@ const amendmentKind = "local-shipment-amendment";
 const invalidEdit = message => {throw new CloudError("shipment_amendment",message,409)};
 const canonicalArticle = s=>s.trim().normalize("NFC").toUpperCase();
 const validCount = n=>Number.isSafeInteger(n)&&n>0&&n<=1000000;
-// Materialize the archive only on first save, in the same transaction as the
-// amendment. Reading the editor never registers a supply or sends a new job.
+// Materialize the archive only when adopting it for a production amendment.
+// Reading the editor and changing deadlines leave the original rows in place.
 async function archiveOperation(scope, shipmentId, store, bindings) {
   const { active, retiredIds } = supplyState(scope);
   if (retiredIds.has(shipmentId)) invalidEdit("Поставка снята с плана.");
@@ -677,21 +682,36 @@ export async function amendShipment(input,bindings,store,fetcher,actor) {
     const supply=structuredClone(operation.supply), summary=[], edits=[],lines=structuredClone(operation.lines);
     const revision=Math.max(store.now(),(scope.meta("localProductionRevision")||0)+1);
     const at=new Date(revision).toISOString();
+    const recordAmendment=(importedDeadlines=false)=>{
+      scope.putOperation(amendmentKind,{id:operationId,shipmentId,request:digest(input),edits,actor,at,summary,
+        ...(importedDeadlines&&{importedDeadlines})});
+      return {summary};
+    };
     let rebind=false, pendingPlanning;
     if(meta){
       if(typeof meta.name!=="string"||meta.name.length>150||/[\x00-\x1f]/.test(meta.name)||typeof meta.urgent!=="boolean")invalidEdit("Проверьте название поставки.");
-      const name=meta.name.trim().replace(/🔥/gu,"").trim()+(meta.urgent?" 🔥":"");
-      if(!["WB","OZON"].includes(meta.market)||shipmentMarketplace(name)!==meta.market||!["1","2"].includes(meta.shop)||supplyCatalogShop(name)!==meta.shop)invalidEdit("Укажите в названии один маркетплейс и магазин, например WB Москва (2 магазин).");
-      if(name!==supply.name){checkSupplyName(scope,name,operation.id);summary.push(supply.name+" → "+name);if(supply.name.replace(/🔥/gu,"").trim()!==name.replace(/🔥/gu,"").trim())supply.titleRevision=revision;supply.name=name}
+      const title=meta.name.replace(/🔥/gu,"").trim();
+      const currentTitle=supply.name.replace(/🔥/gu,"").trim();
+      const keepName=title===currentTitle&&meta.urgent===supply.name.includes("🔥");
+      const name=keepName?supply.name:title+(meta.urgent?" 🔥":"");
       rebind=meta.market!==view.market||meta.shop!==view.shop;
+      if((!keepName||rebind)&&(!["WB","OZON"].includes(meta.market)||shipmentMarketplace(name)!==meta.market||!["1","2"].includes(meta.shop)||supplyCatalogShop(name)!==meta.shop))invalidEdit("Укажите в названии один маркетплейс и магазин, например WB Москва (2 магазин).");
+      if(name!==supply.name){checkSupplyName(scope,name,operation.id);summary.push(supply.name+" → "+name);if(supply.name.replace(/🔥/gu,"").trim()!==name.replace(/🔥/gu,"").trim())supply.titleRevision=revision;supply.name=name}
       if(rebind&&!view.shop)invalidEdit("Для смены магазина нужна одна подтверждённая привязка.");
       let dates;
       try{dates=validateDeadlines(meta.planning)}catch(e){invalidEdit(e.message)}
-      if(JSON.stringify(dates)!==JSON.stringify(view.planning)){
+      if(["readyAt","packingAt","shipAt"].some(key=>(dates[key]??null)!==(view.planning[key]??null))){
         const planning=readPlanning(scope,[supply]);
         planning.deadlines["shipment:"+shipmentId]=dates;
         pendingPlanning=[{...planning,revision:planning.revision+1,updatedAt:at,updatedBy:actor}];
         supply.planning=dates;summary.push("Изменены сроки")
+      }
+      if(keepName&&!rebind&&input.adopt!==true){
+        if(!pendingPlanning)invalidEdit("Нет изменений.");
+        // A date edit advances the feed without adopting a historical roster.
+        scope.meta("productionPlanning",pendingPlanning);
+        scope.meta("localProductionRevision",revision);
+        return recordAmendment(view.imported);
       }
     }
     const updates=new Map();
@@ -780,8 +800,7 @@ export async function amendShipment(input,bindings,store,fetcher,actor) {
     const result={...operation.result,name:supply.name,steps,rows:finalRows.length,updatedAt:at};
     if(pendingPlanning)scope.meta("productionPlanning",pendingPlanning);
     scope.putOperation(kind,{...operation,updatedAt:at,supply,lines,result});
-    scope.putOperation(amendmentKind,{id:operationId,shipmentId,request:digest(input),edits,actor,at,summary});
     scope.meta("localProductionRevision",revision);
-    return {summary};
+    return recordAmendment();
   })
 }
