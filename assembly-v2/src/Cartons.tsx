@@ -14,12 +14,14 @@ export function CartonDetails({
   onClose,
   onReopened,
   inline=false,
+  showLabel=true,
 }: {
   box: Carton;
   workspace: Workspace;
   onClose(): void;
   onReopened?(cartonId: string): void;
   inline?:boolean;
+  showLabel?:boolean;
 }) {
   const [confirmClose, setConfirmClose] = useState(false);
   const [confirmReopen, setConfirmReopen] = useState<Pick<Carton, "closedAt"> | null>(null);
@@ -238,7 +240,7 @@ export function CartonDetails({
       )}
       {inline && (
         <div className="carton-label-action">
-          <Button onClick={() => setPrinting(true)}><Printer size={17} />Этикетка короба</Button>
+          {showLabel && <Button onClick={() => setPrinting(true)}><Printer size={17} />Этикетка короба</Button>}
           {current.state === "open" && !remove && !confirmClose && (
             <Button primary disabled={w.busy || !current.qty} onClick={() => setConfirmClose(true)}>
               Закрыть короб

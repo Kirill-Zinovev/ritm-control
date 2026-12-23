@@ -1,9 +1,19 @@
+import { Check, ChevronDown, Plus } from "lucide-react";
+import "./desk-cartons.css";
 import { sameCartonScope } from "../shared/carton-scope";
 import { StockBoxSelect } from "./StockBoxSelect";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { Position, Supply } from "../shared/model";
 import { number } from "../shared/model";
-import { boxCapacity, boxingBlockedReason, isCartonOverCapacity, placementAmounts, workBlockedReason, type CartonFitConfirmation, type ExcessDestination } from "../shared/assembly";
+import {
+  boxCapacity,
+  boxingBlockedReason,
+  isCartonOverCapacity,
+  placementAmounts,
+  workBlockedReason,
+  type CartonFitConfirmation,
+  type ExcessDestination,
+} from "../shared/assembly";
 import { cartonMergeFingerprint } from "../shared/carton-merge";
 import { cartonPrefix, cartonStoreNumber } from "../shared/carton-number";
 import type { Workspace } from "./useWorkspace";
@@ -11,7 +21,6 @@ import { Button, Dialog, Empty, NativeSelect, Search } from "./ui";
 import { useDirty, useDraftNavigation } from "./DraftGuard";
 import { CartonDetails } from "./Cartons";
 import { ProductPhoto } from "./ProductPhoto";
-import { CartonProduct } from "./CartonProduct";
 import { WarehouseStock } from "./WarehouseStock";
 import { CartonMerge } from "./CartonMerge";
 
@@ -27,7 +36,7 @@ export function BoxDrawer({
   supply: directionSupply,
   positions,
   workspace: w,
-  inline=false,
+  inline = false,
   onClose,
   onWork,
 }: {
@@ -36,12 +45,12 @@ export function BoxDrawer({
   supply: Supply;
   positions: Position[];
   workspace: Workspace;
-  inline?:boolean;
+  inline?: boolean;
   onClose(): void;
   onWork?(positionId: string): void;
 }) {
   const state = w.state!;
-  const [stockBox,setStockBox]=useState("");
+  const [stockBox, setStockBox] = useState("");
   const [tab, setTab] = useState<(typeof boxTabs)[number]["id"]>("direction");
   const tabsId = useId();
   const warehouse = tab === "warehouse";
@@ -56,8 +65,10 @@ export function BoxDrawer({
     initialPositionId ?? positions.find((p) => p.ready)?.id ?? "",
   );
   const p = positions.find((p) => p.id === positionId);
-  const supply = state.sourceSupplies?.find(source => source.id === p?.supplyId) ?? directionSupply;
-  useEffect(()=>setStockBox(""),[supply.market,supply.store]);
+  const supply =
+    state.sourceSupplies?.find((source) => source.id === p?.supplyId) ??
+    directionSupply;
+  useEffect(() => setStockBox(""), [supply.market, supply.store]);
   const scopeBoxes = state.cartons.filter((c) => sameCartonScope(c, supply));
   const [boxId, setBoxId] = useState(
     () =>
@@ -73,10 +84,15 @@ export function BoxDrawer({
   const [newBox, setNewBox] = useState(false);
   const [closed, setClosed] = useState(false);
   const [qty, setQty] = useState("");
-  const [excessDestination, setExcessDestination] = useState<ExcessDestination>("box");
+  const [excessDestination, setExcessDestination] =
+    useState<ExcessDestination>("box");
   const [error, setError] = useState("");
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const drawer = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    drawer.current?.closest(".desk-scroll")?.scrollTo({ top: 0 });
+  }, [tab]);
   const saving = useRef(false);
   const safely = useDraftNavigation();
   useDirty(tab === "direction" && !!qty);
@@ -92,7 +108,9 @@ export function BoxDrawer({
     ? Math.max(0, p.plan - p.boxed + (p.warehouseQty || 0))
     : 0;
   const { shipmentQty, warehouseQty, excessQty } = placementAmounts(
-    Number.isSafeInteger(value) && value > 0 ? value : 0, shipmentRemaining, excessDestination,
+    Number.isSafeInteger(value) && value > 0 ? value : 0,
+    shipmentRemaining,
+    excessDestination,
   );
   const fill =
     (box || newBox) && p?.unitsPerBox
@@ -105,18 +123,33 @@ export function BoxDrawer({
         : boxCapacity(box?.fill || 0, p?.unitsPerBox ?? null)
       : 0;
   const placementCapacity =
-    excessDestination === "stock" && capacity >= shipmentRemaining ? available : capacity;
-  let prefix = "", prefixError = "";
+    excessDestination === "stock" && capacity >= shipmentRemaining
+      ? available
+      : capacity;
+  let prefix = "",
+    prefixError = "";
   try {
     prefix = cartonPrefix(supply);
   } catch (e) {
-    prefixError = e instanceof Error ? e.message : "Проверьте название и магазин поставки в РИТМ.";
+    prefixError =
+      e instanceof Error
+        ? e.message
+        : "Проверьте название и магазин поставки в РИТМ.";
   }
   const blocked = p ? workBlockedReason(p, supply) : "Выберите товар.";
   const itemBlock = p ? boxingBlockedReason(p, supply) : blocked;
-  const newBoxBlock = blocked || (cartonStoreNumber(supply.store) === null ? itemBlock : prefixError);
-  const validQuantity = /^\d+$/.test(qty) && Number.isSafeInteger(value) && value > 0 && value <= 2147483647;
-  let placementBlock = closed ? "Переключитесь на открытые короба, чтобы добавить товар." : itemBlock;
+  const newBoxBlock =
+    blocked ||
+    (cartonStoreNumber(supply.store) === null ? itemBlock : prefixError);
+  const validQuantity =
+    /^\d+$/.test(qty) &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= 2147483647;
+  const quantityPrompt = "Введите количество целым числом больше нуля.";
+  let placementBlock = closed
+    ? "Переключитесь на открытые короба, чтобы добавить товар."
+    : itemBlock;
   if (!placementBlock) {
     if (!available) {
       placementBlock = p?.packing
@@ -127,21 +160,30 @@ export function BoxDrawer({
     } else if ((shipmentQty > 0 || !qty) && !box && !newBox) {
       placementBlock = "Выберите открытый короб или нажмите «Новый короб».";
     } else if (!validQuantity) {
-      placementBlock = "Введите количество целым числом больше нуля.";
+      placementBlock = quantityPrompt;
     } else if (value > available) {
       placementBlock = `Упаковано без короба ${number(available)} шт. Уменьшите количество.`;
     } else if (shipmentQty > 0 && box?.capacityUnknown) {
-      placementBlock = "У товара в этом коробе нет подтверждённой вместимости. Выберите другой короб.";
+      placementBlock =
+        "У товара в этом коробе нет подтверждённой вместимости. Выберите другой короб.";
     } else if (warehouseQty > 0 && !stockBox) {
       placementBlock = "Выберите складской короб для излишка.";
-    } else if (warehouseQty > 0 && !state.employees.some(e => e.id === employeeId && e.active)) {
+    } else if (
+      warehouseQty > 0 &&
+      !state.employees.some((e) => e.id === employeeId && e.active)
+    ) {
       placementBlock = "Выберите сотрудника для записи товара на склад.";
     }
   }
-  const requiresFitConfirmation = !placementBlock && shipmentQty > 0 && isCartonOverCapacity(fill);
+  const requiresFitConfirmation =
+    !placementBlock && shipmentQty > 0 && isCartonOverCapacity(fill);
   const guidance = requiresFitConfirmation
     ? `По норме в коробе есть место для ${number(capacity)} шт. Подтвердите, если ${number(shipmentQty)} шт. физически помещаются.`
-    : placementBlock || (newBox ? "Короб создастся при добавлении первого товара." : "");
+    : !qty && placementBlock === quantityPrompt
+      ? newBox
+        ? "Короб создастся при добавлении первого товара."
+        : ""
+      : placementBlock;
   const rows = scopeBoxes.filter(
     (c) =>
       (closed ? c.state === "closed" : c.state === "open") &&
@@ -150,6 +192,20 @@ export function BoxDrawer({
         .includes(query.toLocaleLowerCase("ru")),
   );
   const [limit, setLimit] = useState(30);
+  function openTab(next: typeof tab) {
+    if (next === tab) return;
+    setDetailsId(null);
+    setTab(next);
+  }
+  function showClosed(next: boolean) {
+    if (closed === next) return;
+    safely(() => {
+      setClosed(next);
+      setDetailsId(null);
+      setQty("");
+      setLimit(30);
+    });
+  }
   function close() {
     if (!w.busy) safely(onClose);
   }
@@ -158,6 +214,7 @@ export function BoxDrawer({
     setClosed(false);
     setQuery("");
     setNewBox(true);
+    setDetailsId(null);
     setBoxId("");
     setQty("");
     setExcessDestination("box");
@@ -168,15 +225,24 @@ export function BoxDrawer({
     void add(false);
   }
   async function add(confirmFit: boolean) {
-    if (!p?.unitsPerBox || placementBlock || w.busy || saving.current || confirmFit !== requiresFitConfirmation) return;
+    if (
+      !p?.unitsPerBox ||
+      placementBlock ||
+      w.busy ||
+      saving.current ||
+      confirmFit !== requiresFitConfirmation
+    )
+      return;
     saving.current = true;
     setError("");
     try {
-      const fitConfirmation: CartonFitConfirmation | undefined = confirmFit ? {
-        cartonFingerprint: box ? await cartonMergeFingerprint(box) : null,
-        shipmentQty,
-        unitsPerBox: p.unitsPerBox,
-      } : undefined;
+      const fitConfirmation: CartonFitConfirmation | undefined = confirmFit
+        ? {
+            cartonFingerprint: box ? await cartonMergeFingerprint(box) : null,
+            shipmentQty,
+            unitsPerBox: p.unitsPerBox,
+          }
+        : undefined;
       const result = await w.command(
         "allocation.place",
         {
@@ -185,13 +251,20 @@ export function BoxDrawer({
           qty: value,
           excessDestination,
           ...(fitConfirmation ? { fitConfirmation } : {}),
-          ...(warehouseQty > 0 ? { employeeId, warehouseCartonId:stockBox === "new" ? undefined : stockBox, newWarehouseCarton:stockBox === "new" } : {}),
+          ...(warehouseQty > 0
+            ? {
+                employeeId,
+                warehouseCartonId: stockBox === "new" ? undefined : stockBox,
+                newWarehouseCarton: stockBox === "new",
+              }
+            : {}),
         },
         warehouseQty > 0
           ? `В направление: ${number(shipmentQty)} шт. На склад: ${number(warehouseQty)} шт.`
           : `Товар добавлен в короб · ${number(value)} шт.`,
       );
-      if(typeof result.warehouseCartonId === "string")setStockBox(result.warehouseCartonId);
+      if (typeof result.warehouseCartonId === "string")
+        setStockBox(result.warehouseCartonId);
       setNewBox(false);
       if (result.cartonId) setBoxId(String(result.cartonId));
       setQty("");
@@ -204,16 +277,17 @@ export function BoxDrawer({
     }
   }
   return (
-    <Dialog inline={inline}
+    <Dialog
+      inline={inline}
       title="📦 Короба"
       kicker={`Поставка · ${supply.title}`}
-      className={`box-drawer legacy-box-drawer ${warehouse ? "show-warehouse-stock" : ""}${tab === "merge" ? " show-carton-merge" : ""}`}
+      className={`box-drawer legacy-box-drawer desk-cartons ${warehouse ? "show-warehouse-stock" : ""}${tab === "merge" ? " show-carton-merge" : ""}`}
       busy={w.busy}
       onClose={close}
     >
-      <div className="drawer-content">
+      <div className="drawer-content" ref={drawer}>
         <div
-          className="warehouse-tabs"
+          className="warehouse-tabs desk-carton-tabs"
           role="tablist"
           aria-label="Назначение коробов"
         >
@@ -224,17 +298,25 @@ export function BoxDrawer({
               key={id}
               id={`${tabsId}-${id}`}
               aria-selected={tab === id}
-              aria-controls={id === "merge" && tab === id ? `${tabsId}-merge-panel` : undefined}
+              aria-controls={tab === id ? `${tabsId}-panel` : undefined}
               tabIndex={tab === id ? 0 : -1}
               disabled={w.busy}
-              onClick={() => { if (tab !== id) safely(() => setTab(id)); }}
+              onClick={() => {
+                if (tab !== id) safely(() => openTab(id));
+              }}
               onKeyDown={(e) => {
                 if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                   e.preventDefault();
                   const offset = e.key === "ArrowRight" ? 1 : -1;
-                  const next = (index + offset + boxTabs.length) % boxTabs.length;
-                  const nextButton = e.currentTarget.parentElement?.children[next] as HTMLElement | undefined;
-                  safely(() => { setTab(boxTabs[next].id); nextButton?.focus(); });
+                  const next =
+                    (index + offset + boxTabs.length) % boxTabs.length;
+                  const nextButton = e.currentTarget.parentElement?.children[
+                    next
+                  ] as HTMLElement | undefined;
+                  safely(() => {
+                    openTab(boxTabs[next].id);
+                    nextButton?.focus();
+                  });
                 }
               }}
             >
@@ -242,105 +324,129 @@ export function BoxDrawer({
             </button>
           ))}
         </div>
-        {tab === "merge" ? (
-          <div id={`${tabsId}-merge-panel`} role="tabpanel" aria-labelledby={`${tabsId}-merge`} className="merge-tab-panel">
+        <div
+          id={`${tabsId}-panel`}
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-${tab}`}
+          className="desk-carton-content"
+        >
+          {tab === "merge" ? (
             <CartonMerge cartons={scopeBoxes} workspace={w} />
-          </div>
-        ) : warehouse ? (
-          <WarehouseStock workspace={w} supply={supply} />
-        ) : (
-          <>
-            <NativeSelect
-              label="Товар"
-              id="boxItemSelect"
-              disabled={w.busy}
-              value={positionId}
-              onChange={(e) =>
-                safely(() => {
-                  setPositionId(e.target.value);
-                  onPositionChange?.(e.target.value);
-                  setQty("");
-                  setExcessDestination("box");
-                  setError("");
-                })
-              }
-            >
-              {positions.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.sku} · {p.name}
-                </option>
-              ))}
-            </NativeSelect>
-            {p ? (
-              <>
-                {!inline && <div className="box-product-card">
-                  <ProductPhoto
-                    importId={p.photoCatalogImportId ?? p.catalogImportId ?? ""}
-                    id={p.catalog?.photoId || null}
-                    sourceUrl={p.photoUrl}
-                    sku={p.sku}
-                    className="box-photo-slot"
-                  />
-                  <div className="box-product-copy">
-                    <strong>{p.sku}</strong>
-                    {p.name !== p.sku ? (
-                      <span className="box-sku">{p.name}</span>
-                    ) : null}
-                    <span className="readonly-note">
-                      {p.department} ·{" "}
-                      {p.unitsPerBox
-                        ? `${number(p.unitsPerBox)} шт. / короб`
-                        : "Норма короба не задана"}
-                    </span>
-                  </div>
-                </div>}
-                {inline && <small className="readonly-note">{p.unitsPerBox ? `Норма короба · ${number(p.unitsPerBox)} шт.` : "Норма короба не задана"}</small>}
-                <div className="box-facts">
-                  <div>
-                    <span>Упаковано</span>
-                    <strong>{number(p.packing)}</strong>
-                  </div>
-                  <div>
-                    <span>В коробах</span>
-                    <strong>{number(p.boxed)}</strong>
-                  </div>
-                  <div className="box-fact-available">
-                    <span>Можно добавить</span>
-                    <strong>{number(available)}</strong>
-                  </div>
-                </div>
-                <p className="box-note">
-                  В короб добавляется только уже упакованный товар. Работа
-                  повторно не начисляется.
-                </p>
-              </>
-            ) : null}
-            <section
-              className="box-list-section"
-              aria-label={closed ? "Закрытые короба" : "Открытые короба"}
-            >
-              <div className="box-section-heading">
-                <h3>
-                  {closed ? "Закрытые короба" : "Открытые короба"} ·{" "}
-                  {
-                    scopeBoxes.filter(
-                      (c) => c.state === (closed ? "closed" : "open"),
-                    ).length
+          ) : warehouse ? (
+            <WarehouseStock
+              workspace={w}
+              supply={supply}
+              deskArticle={p?.sku ?? ""}
+            />
+          ) : (
+            <>
+              <details
+                className="desk-carton-product-picker"
+                open={!p || undefined}
+              >
+                <summary>Сменить товар</summary>
+                <NativeSelect
+                  label="Товар"
+                  id="boxItemSelect"
+                  disabled={w.busy}
+                  value={positionId}
+                  onChange={(e) =>
+                    safely(() => {
+                      setPositionId(e.target.value);
+                      onPositionChange?.(e.target.value);
+                      setQty("");
+                      setExcessDestination("box");
+                      setError("");
+                    })
                   }
-                </h3>
-                <Button
-                  disabled={w.busy || !!newBoxBlock}
-                  aria-describedby={newBoxBlock ? "new-box-blocked" : undefined}
-                  title={newBoxBlock || undefined}
-                  onClick={() => safely(create)}
                 >
-                  ＋ Новый короб
-                </Button>
-              </div>
-              {newBoxBlock && newBoxBlock !== guidance && (
-                <p id="new-box-blocked" className="box-guidance is-error" role="status">{newBoxBlock}</p>
-              )}
-              <div className="box-list-tools">
+                  {positions.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.sku} · {p.name}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </details>
+              {p ? (
+                <>
+                  {!inline && (
+                    <div className="box-product-card">
+                      <ProductPhoto
+                        importId={
+                          p.photoCatalogImportId ?? p.catalogImportId ?? ""
+                        }
+                        id={p.catalog?.photoId || null}
+                        sourceUrl={p.photoUrl}
+                        sku={p.sku}
+                        className="box-photo-slot"
+                      />
+                      <div className="box-product-copy">
+                        <strong>{p.sku}</strong>
+                        {p.name !== p.sku ? (
+                          <span className="box-sku">{p.name}</span>
+                        ) : null}
+                        <span className="readonly-note">
+                          {p.department} ·{" "}
+                          {p.unitsPerBox
+                            ? `${number(p.unitsPerBox)} шт. / короб`
+                            : "Норма короба не задана"}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="desk-carton-quantities">
+                    <span>
+                      Упаковано <b>{number(p.packing)}</b> · В коробах{" "}
+                      <b>{number(p.boxed)}</b>
+                    </span>
+                    <strong>Доступно {number(available)} шт.</strong>
+                  </div>
+                </>
+              ) : null}
+              <section
+                className="box-list-section"
+                aria-label={closed ? "Закрытые короба" : "Открытые короба"}
+              >
+                <div className="desk-carton-tools">
+                  <div
+                    className="desk-carton-status"
+                    role="group"
+                    aria-label="Статус короба"
+                  >
+                    <Button
+                      aria-pressed={!closed}
+                      disabled={w.busy}
+                      onClick={() => showClosed(false)}
+                    >
+                      Открытые ·{" "}
+                      {scopeBoxes.filter((c) => c.state === "open").length}
+                    </Button>
+                    <Button
+                      aria-pressed={closed}
+                      disabled={w.busy}
+                      onClick={() => showClosed(true)}
+                    >
+                      Закрытые ·{" "}
+                      {scopeBoxes.filter((c) => c.state === "closed").length}
+                    </Button>
+                  </div>
+                  <Button
+                    disabled={w.busy || !!newBoxBlock}
+                    title={newBoxBlock || undefined}
+                    onClick={() => safely(create)}
+                  >
+                    <Plus size={16} aria-hidden="true" /> Новый короб
+                  </Button>
+                </div>
+                {newBoxBlock && newBoxBlock !== guidance && (
+                  <p
+                    id="new-box-blocked"
+                    className="box-guidance is-error"
+                    role="status"
+                  >
+                    {newBoxBlock}
+                  </p>
+                )}
                 <Search
                   label="Найти номер короба или артикул"
                   value={query}
@@ -349,237 +455,273 @@ export function BoxDrawer({
                     setLimit(30);
                   }}
                 />
-                <Button
-                  aria-pressed={closed}
-                  disabled={w.busy}
-                  onClick={() =>
-                    safely(() => {
-                      setClosed((v) => !v);
-                      setQty("");
-                      setLimit(30);
-                    })
-                  }
-                >
-                  {closed ? "Открытые" : "Закрытые"}
-                </Button>
-              </div>
-              <div className="box-cards">
-                {rows.slice(0, limit).map((c) => (
-                  <article
-                    className={`box-card ${boxId === c.id && !closed ? "is-selected" : ""}`}
-                    key={c.id}
-                  >
-                    <button
-                      type="button"
-                      className="box-card-button"
-                      aria-pressed={boxId === c.id && !closed}
-                      disabled={w.busy || !!c.dispatchId}
-                      onClick={() => {
-                        if (closed) setDetailsId(c.id);
-                        else {
-                          setBoxId(c.id);
-                          
-      setNewBox(false);
-                          setError("");
-                        }
-                      }}
-                    >
-                      <strong className="box-card-title">{c.label}</strong>
-                      <span className={`box-card-badge ${c.state}`}>
-                        {c.dispatchId
-                          ? "На отгрузку"
-                          : c.state === "open"
-                            ? "Открыт"
-                            : "Закрыт"}
-                      </span>
-                      <span className="box-card-progress">
-                        <span
-                          style={{ width: `${Math.min(100, c.fill * 100)}%` }}
-                        />
-                      </span>
-                      <span className="box-card-meta">
-                        {number(c.qty)} шт. · {" "}
-                        {c.capacityUnknown
-                          ? "Вместимость не уточнена"
-                          : `заполнен на ${Math.round(c.fill * 100)}%`}
-                      </span>
-                    </button>
-                    <div className="box-card-actions">
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() => setDetailsId(c.id)}
+                <div className="box-cards">
+                  {rows.slice(0, limit).map((c) => {
+                    const picked = box?.id === c.id && !closed;
+                    const expanded = detailsId === c.id;
+                    const percent = Math.round(c.fill * 100);
+                    const showDetails = () =>
+                      setDetailsId(expanded ? null : c.id);
+                    return (
+                      <article
+                        className={`box-card desk-carton-card${picked ? " is-selected" : ""}`}
+                        key={c.id}
                       >
-                        Состав и {c.state === "open" ? "закрытие" : "сведения"}
-                      </button>
-                    </div>
-                    <details className="box-composition">
-                      <summary>Состав · {c.items.length}</summary>
-                      {c.items.map((i) => (
-                        <div className="box-content-row" key={i.id}>
-                          <CartonProduct item={i} />
-                          <strong className="carton-item-quantity">
-                            {number(i.qty)} шт.
-                          </strong>
-                        </div>
-                      ))}
-                    </details>
-                  </article>
-                ))}
+                        <button
+                          type="button"
+                          className="desk-carton-pick"
+                          aria-pressed={closed ? undefined : picked}
+                          aria-expanded={closed ? expanded : undefined}
+                          disabled={w.busy || (!closed && !!c.dispatchId)}
+                          onClick={() => {
+                            if (closed) showDetails();
+                            else {
+                              setBoxId(c.id);
+                              setNewBox(false);
+                              setError("");
+                            }
+                          }}
+                        >
+                          <img
+                            src="/carton-desk.png"
+                            alt=""
+                            className="desk-carton-thumb"
+                          />
+                          <span className="desk-carton-copy">
+                            <strong>{c.label}</strong>
+                            <small>
+                              {number(c.items.length)} поз. · {number(c.qty)}{" "}
+                              шт.
+                            </small>
+                          </span>
+                          <span
+                            className="desk-carton-meter"
+                            data-overfilled={percent > 100}
+                          >
+                            <b>
+                              {c.capacityUnknown ? "Без нормы" : `${percent}%`}
+                            </b>
+                            {!c.capacityUnknown && (
+                              <progress
+                                max={1}
+                                value={c.fill}
+                                aria-label="Заполнение короба"
+                              />
+                            )}
+                          </span>
+                          {picked ? (
+                            <Check size={16} aria-label="Выбран" />
+                          ) : (
+                            <span className={`box-card-badge ${c.state}`}>
+                              {c.dispatchId
+                                ? "На отгрузку"
+                                : closed
+                                  ? "Закрыт"
+                                  : "Открыт"}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="desk-carton-details-button"
+                          onClick={showDetails}
+                          aria-expanded={expanded}
+                          disabled={w.busy}
+                        >
+                          {closed ? "Состав короба" : "Состав и закрытие"}{" "}
+                          <ChevronDown size={16} aria-hidden="true" />
+                        </button>
+                        {expanded && detail && (
+                          <CartonDetails
+                            key={detail.id}
+                            inline
+                            box={detail}
+                            workspace={w}
+                            onClose={() => setDetailsId(null)}
+                            showLabel={false}
+                          />
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+                {!rows.length ? (
+                  <Empty
+                    title={
+                      closed ? "Закрытых коробов нет" : "Открытых коробов нет"
+                    }
+                  >
+                    {query
+                      ? "По этому поиску ничего не найдено."
+                      : "Откройте новый короб для размещения товара."}
+                  </Empty>
+                ) : null}
+                {rows.length > limit ? (
+                  <Button onClick={() => setLimit((n) => n + 30)}>
+                    Показать ещё · {rows.length - limit}
+                  </Button>
+                ) : null}
+              </section>
+            </>
+          )}
+          {tab === "direction" && !closed ? (
+            <form className="box-action-footer" noValidate onSubmit={submit}>
+              <div className="box-placement">
+                {newBox && (
+                  <p className="box-selected-row">
+                    Новый короб <strong>{prefix}…</strong>
+                  </p>
+                )}
+                {guidance && (
+                  <p
+                    id={
+                      newBoxBlock === guidance
+                        ? "new-box-blocked"
+                        : "box-placement-help"
+                    }
+                    className={`box-guidance${itemBlock || requiresFitConfirmation ? " is-error" : ""}`}
+                    role="status"
+                  >
+                    {guidance}
+                  </p>
+                )}
+                {excessQty > 0 ? (
+                  <>
+                    <NativeSelect
+                      label="Куда направить излишек?"
+                      value={excessDestination}
+                      disabled={w.busy}
+                      onChange={(e) => {
+                        setExcessDestination(
+                          e.target.value as ExcessDestination,
+                        );
+                        setError("");
+                      }}
+                      hint={
+                        warehouseQty > 0
+                          ? `В поставку: ${number(shipmentQty)} шт. · На склад: ${number(warehouseQty)} шт.`
+                          : `Все ${number(shipmentQty)} шт. — в выбранный короб, включая ${number(excessQty)} шт. сверх плана.`
+                      }
+                    >
+                      <option value="box">В выбранный короб</option>
+                      <option value="stock">На склад</option>
+                    </NativeSelect>
+                  </>
+                ) : null}
+                {warehouseQty > 0 ? (
+                  <>
+                    <StockBoxSelect
+                      market={supply.market}
+                      store={supply.store}
+                      value={stockBox}
+                      onChange={setStockBox}
+                      disabled={w.busy}
+                      revision={state.revision}
+                    />
+                    <NativeSelect
+                      label="Кто перемещает на склад"
+                      value={employeeId}
+                      disabled={w.busy}
+                      onChange={(e) => setEmployeeId(e.target.value)}
+                    >
+                      <option value="">Выберите своё имя</option>
+                      {state.employees
+                        .filter((e) => e.active)
+                        .map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.name}
+                          </option>
+                        ))}
+                    </NativeSelect>
+                  </>
+                ) : null}
+                {p?.ready && available <= 0 && onWork ? (
+                  <Button
+                    className="box-work-shortcut"
+                    disabled={w.busy}
+                    onClick={() => safely(() => onWork(p.id))}
+                  >
+                    Записать упаковку
+                  </Button>
+                ) : null}
+                <div className="box-quantity-field">
+                  <label htmlFor="boxQuantityInput">Количество, шт.</label>
+                  <input
+                    ref={input}
+                    className="field"
+                    id="boxQuantityInput"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder="0"
+                    value={qty}
+                    readOnly={w.busy}
+                    onChange={(e) => setQty(e.target.value)}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={
+                      box || newBox ? "box-error box-capacity" : "box-error"
+                    }
+                  />
+                  <Button
+                    disabled={
+                      w.busy || available <= 0 || placementCapacity <= 0
+                    }
+                    onClick={() =>
+                      setQty(String(Math.min(available, placementCapacity)))
+                    }
+                  >
+                    Все доступные
+                  </Button>
+                </div>
+                {(box || newBox) && (
+                  <>
+                    <p className="desk-carton-forecast" id="box-capacity">
+                      <span>Заполнение короба</span>
+                      <progress
+                        max={1}
+                        value={fill}
+                        aria-label="Заполнение после добавления"
+                      />
+                      <strong>
+                        {Math.round((box?.fill ?? 0) * 100)}% →{" "}
+                        {Math.round(fill * 100)}%
+                      </strong>
+                    </p>
+                  </>
+                )}
               </div>
-              {!rows.length ? (
-                <Empty
-                  title={
-                    closed ? "Закрытых коробов нет" : "Открытых коробов нет"
-                  }
-                >
-                  {query
-                    ? "По этому поиску ничего не найдено."
-                    : "Откройте новый короб для размещения товара."}
-                </Empty>
-              ) : null}
-              {rows.length > limit ? (
-                <Button onClick={() => setLimit((n) => n + 30)}>
-                  Показать ещё · {rows.length - limit}
-                </Button>
-              ) : null}
-            </section>
-          </>
-        )}
-      </div>
-      {tab === "direction" ? (
-        <form className="box-action-footer" noValidate onSubmit={submit}>
-          <div className="box-placement">
-            <p className="box-selected-row">
-              {newBox ? (
-                <>
-                  Создать автоматически <strong>Новый короб · {prefix}…</strong>
-                </>
-              ) : box ? (
-                <>
-                  Выбран <strong>{box.label}</strong>
-                </>
-              ) : (
-                "Выберите открытый короб или создайте новый"
-              )}
-            </p>
-            {guidance && (
-              <p id={newBoxBlock === guidance ? "new-box-blocked" : "box-placement-help"}
-                className={`box-guidance${itemBlock || requiresFitConfirmation ? " is-error" : ""}`} role="status">{guidance}</p>
-            )}
-            {excessQty > 0 ? (
-              <>
-                <NativeSelect label="Куда направить излишек?" value={excessDestination} disabled={w.busy}
-                  onChange={e => { setExcessDestination(e.target.value as ExcessDestination); setError(""); }}
-                  hint={warehouseQty > 0
-                    ? `В поставку: ${number(shipmentQty)} шт. · На склад: ${number(warehouseQty)} шт.`
-                    : `Все ${number(shipmentQty)} шт. — в выбранный короб, включая ${number(excessQty)} шт. сверх плана.`}>
-                  <option value="box">В выбранный короб</option>
-                  <option value="stock">На склад</option>
-                </NativeSelect>
-              </>
-            ) : null}
-            {warehouseQty > 0 ? (
-              <>
-                <StockBoxSelect market={supply.market} store={supply.store} value={stockBox} onChange={setStockBox} disabled={w.busy} revision={state.revision}/>
-                <NativeSelect
-                  label="Кто перемещает на склад"
-                  value={employeeId}
-                  disabled={w.busy}
-                  onChange={(e) => setEmployeeId(e.target.value)}
-                >
-                  <option value="">Выберите своё имя</option>
-                  {state.employees
-                    .filter((e) => e.active)
-                    .map((e) => (
-                      <option key={e.id} value={e.id}>
-                        {e.name}
-                      </option>
-                    ))}
-                </NativeSelect>
-              </>
-            ) : null}
-            {p?.ready && available <= 0 && onWork ? (
+              <p className="form-error" role="alert" id="box-error">
+                {error}
+              </p>
               <Button
-                className="box-work-shortcut"
-                disabled={w.busy}
-                onClick={() => safely(() => onWork(p.id))}
-              >
-                Записать упаковку
-              </Button>
-            ) : null}
-            <div className="box-quantity-field">
-              <label htmlFor="boxQuantityInput">Количество, шт.</label>
-              <input
-                ref={input}
-                className="field"
-                id="boxQuantityInput"
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
-                placeholder="0"
-                value={qty}
-                readOnly={w.busy}
-                onChange={(e) => setQty(e.target.value)}
-                aria-invalid={error ? true : undefined}
-                aria-describedby="box-error box-capacity"
-              />
-              <Button
-                disabled={w.busy || available <= 0 || placementCapacity <= 0}
-                onClick={() =>
-                  setQty(String(Math.min(available, placementCapacity)))
+                primary
+                type={requiresFitConfirmation ? "button" : "submit"}
+                className="box-primary-action"
+                disabled={w.busy || !!placementBlock}
+                aria-describedby={
+                  guidance
+                    ? newBoxBlock === guidance
+                      ? "new-box-blocked"
+                      : "box-placement-help"
+                    : undefined
+                }
+                aria-busy={w.busy}
+                onClick={
+                  requiresFitConfirmation ? () => void add(true) : undefined
                 }
               >
-                Все доступные
+                {w.busy
+                  ? "Добавляем…"
+                  : requiresFitConfirmation
+                    ? "Подтвердить и добавить"
+                    : newBox
+                      ? "Создать и добавить"
+                      : "Добавить в короб"}
               </Button>
-            </div>
-            <div className="placement-track">
-              <span
-                style={{ width: `${Math.min(100, Math.max(0, fill * 100))}%` }}
-              />
-            </div>
-            <p className="box-capacity-preview" id="box-capacity">
-              <span>
-                По норме в короб:{" "}
-                {number(Math.min(available, capacity))} шт.
-              </span>
-              <span>После добавления: {Math.round(fill * 100)}%</span>
-            </p>
-          </div>
-          <p className="form-error" role="alert" id="box-error">
-            {error}
-          </p>
-          <Button
-            primary
-            type={requiresFitConfirmation ? "button" : "submit"}
-            className="box-primary-action"
-            disabled={w.busy || !!placementBlock}
-            aria-describedby={guidance ? newBoxBlock === guidance ? "new-box-blocked" : "box-placement-help" : undefined}
-            aria-busy={w.busy}
-            onClick={requiresFitConfirmation ? () => void add(true) : undefined}
-          >
-            {w.busy
-              ? "Добавляем…"
-              : requiresFitConfirmation
-                ? "Подтвердить и добавить"
-                : newBox
-                ? "Создать и добавить"
-                : "Добавить в короб"}
-          </Button>
-          <p className="drawer-bottom">
-            {closed
-              ? "Для размещения вернитесь к открытым коробам."
-              : "Закрытие короба и отправка — отдельные действия."}
-          </p>
-        </form>
-      ) : null}
-      {detail ? (
-        <CartonDetails
-          box={detail}
-          workspace={w}
-          onClose={() => setDetailsId(null)}
-        />
-      ) : null}
+            </form>
+          ) : null}
+        </div>
+      </div>
     </Dialog>
   );
 }

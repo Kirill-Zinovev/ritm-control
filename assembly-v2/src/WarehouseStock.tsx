@@ -19,12 +19,15 @@ import { downloadWarehouseCartons, WarehouseNumberExport } from "./WarehouseNumb
 export function WarehouseStock({
   workspace: w,
   supply,
+  deskArticle,
   manager = false,
 }: {
   workspace: Workspace;
   supply?: Supply;
+  deskArticle?: string;
   manager?: boolean;
 }) {
+  const inventorySearch = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(""),
     [page, setPage] = useState(0),
     [data, setData] = useState<WarehousePage | null>(null),
@@ -151,9 +154,10 @@ export function WarehouseStock({
     };
   }
   const renderCarton = (box: WarehouseCarton) => (
-    <article className={`box-card stock-carton ${over === box.id ? "stock-drop-target" : ""}`} key={box.id}
+    <article className={`box-card stock-carton ${deskArticle === undefined ? "" : "desk-stock-carton"} ${over === box.id ? "stock-drop-target" : ""}`} key={box.id}
       {...dropHandlers(box)}>
       <div className="stock-carton-heading">
+        {deskArticle !== undefined && <img className="desk-carton-thumb" src="/carton-desk.png" alt="" />}
         <div>
           <h3>{box.label}</h3>
           <small className="readonly-note">
@@ -281,7 +285,7 @@ export function WarehouseStock({
       />;
   return (
     <section aria-label={manager ? "Запас на складе" : "На склад"} className="warehouse-stock-view">
-      {supply && <ManualReceipt workspace={w} supply={supply} />}
+      {supply && <ManualReceipt workspace={w} supply={supply} deskArticle={deskArticle} />}
       {manager ? <>
         <WarehouseOverview title="Запас на складе" metrics={[
           { label: filtered ? "Коробов по фильтрам" : "Складских коробов", value: loading ? null : data?.total ?? null },
@@ -302,6 +306,13 @@ export function WarehouseStock({
           <NativeSelect label="Статус складского короба" value={status} onChange={e=>{setStatus(e.target.value);setPage(0);setSelected(new Set())}}><option value="">Открытые и закрытые</option><option value="open">Открытые</option><option value="closed">Закрытые</option></NativeSelect>
         </div>
         {exportError && <p className="form-error" role="alert">{exportError}</p>}
+      </> : deskArticle !== undefined ? <>
+        <div className="desk-stock-list-heading">
+          <h3>Складские короба</h3>
+          <Button onClick={() => inventorySearch.current?.querySelector("input")?.focus()}>Найти на складе</Button>
+        </div>
+        <div ref={inventorySearch}>{search}</div>
+        {historyButton}
       </> : <>
         {historyButton}
         <p className="label">Найти на складе</p>
@@ -447,11 +458,15 @@ export function WarehouseStock({
 function ManualReceipt({
   workspace: w,
   supply,
+  deskArticle,
 }: {
   workspace: Workspace;
   supply: Supply;
+  deskArticle?: string;
 }) {
   const feedback=useFeedback();
+  const desk = deskArticle !== undefined;
+  const Container = desk ? "section" : "details";
   const [market, setMarket] = useState<string>(supply.market),
     [receiptMode, setReceiptMode] = useState("packing"),
     [operation, setOperation] = useState<Operation>("packing"),
@@ -462,7 +477,7 @@ function ManualReceipt({
     [store, setStore] = useState(
       /^\d+$/.test(supply.store) ? supply.store : "",
     ),
-    [sku, setSku] = useState(""),
+    [sku, setSku] = useState(deskArticle ?? ""),
     [qty, setQty] = useState(""),
     [employeeId, setEmployee] = useState(() => {
       try {
@@ -480,7 +495,7 @@ function ManualReceipt({
   const hasPacking = receiptMode === "receipt" || operation === "packing" || (additionalWork && additionalOperation === "packing");
   const quantity = useRef<HTMLInputElement>(null);
   const safely = useDraftNavigation();
-  useDirty(!!(sku || qty || comment || additionalWork));
+  useDirty(!!((sku && sku !== deskArticle) || qty || comment || additionalWork));
   useEffect(() => {
     const abort = new AbortController();
     setCatalog(null);
@@ -494,6 +509,7 @@ function ManualReceipt({
         { signal: abort.signal },
       )
         .then((p) => {
+          if (abort.signal.aborted) return;
           setCatalog(p);
           const exact = p.items.filter(
             (e) =>
@@ -525,7 +541,8 @@ function ManualReceipt({
       !catalog ||
       !/^\d+$/.test(qty) ||
       !Number.isSafeInteger(Number(qty)) ||
-      Number(qty) <= 0
+      Number(qty) <= 0 ||
+      Number(qty) > 2147483647
     ) {
       setError(
         "Выберите товар из справочника и введите целое количество больше нуля.",
@@ -572,17 +589,59 @@ function ManualReceipt({
       setError((e as Error).message);
     }
   }
+  const showLabel = product && catalog?.active?.id ? (
+    <Button disabled={w.busy}
+      onClick={() => setLabelProduct({entryId:product.id, importId:catalog.active!.id})}>Этикетка</Button>
+  ) : null;
+  const clear = <Button disabled={w.busy} onClick={() => safely(() => {
+    setSku("");
+    setQty("");
+    setComment("");
+    setError("");
+    setAdditionalWork(false);
+    setAdditionalEmployee("");
+    setAdditionalQty("");
+  })}>Очистить</Button>;
+  const employee = <NativeSelect
+          label={receiptMode === "packing" ? "Кто выполнил работу" : "Кто добавляет"}
+          value={employeeId}
+          disabled={w.busy}
+          onChange={(e) => setEmployee(e.target.value)}
+        >
+          <option value="">Выберите своё имя</option>
+          {w.state?.employees
+            .filter((e) => e.active)
+            .map((e) => (
+              <option value={e.id} key={e.id}>
+                {e.name}
+              </option>
+            ))}
+        </NativeSelect>;
   return (
-    <details className="manual-warehouse">
-      <summary>Работа в запас или приём готового остатка</summary>
+    <Container className={`manual-warehouse${desk ? " desk-manual-receipt" : ""}`}>
+      {desk ? <h2>Приём на склад</h2> : <summary>Работа в запас или приём готового остатка</summary>}
       {feedback.effect}
-      <p className="readonly-note">Для работы по заявке выберите «Запасы склада» слева. Ручная запись не закроет заявку.</p>
+      {!desk && <p className="readonly-note">Для работы по заявке выберите «Запасы склада» слева. Ручная запись не закроет заявку.</p>}
       <form noValidate onSubmit={save} className="stack">
-        <NativeSelect label="Что записываем" value={receiptMode} disabled={w.busy} onChange={e => setReceiptMode(e.target.value)}>
+        {desk ? <fieldset className="desk-receipt-modes">
+          <legend className="sr-only">Вид приёма</legend>
+          <label>
+            <input type="radio" name="warehouse-receipt-mode" value="packing"
+              checked={receiptMode === "packing"} disabled={w.busy}
+              onChange={() => setReceiptMode("packing")} />
+            <strong>Работа в запас</strong>
+          </label>
+          <label>
+            <input type="radio" name="warehouse-receipt-mode" value="receipt"
+              checked={receiptMode === "receipt"} disabled={w.busy}
+              onChange={() => setReceiptMode("receipt")} />
+            <span><strong>Приём готового остатка</strong><small>Без повторного начисления</small></span>
+          </label>
+        </fieldset> : <NativeSelect label="Что записываем" value={receiptMode} disabled={w.busy} onChange={e => setReceiptMode(e.target.value)}>
           <option value="packing">Работа в запас — учесть кэф</option>
           <option value="receipt">Приём готового остатка — без кэфа</option>
-        </NativeSelect>
-        {receiptMode === "packing" ? (
+        </NativeSelect>}
+        {receiptMode === "packing" && <div className={desk ? "manual-warehouse-grid" : undefined}>
           <NativeSelect label="Что сделали" value={operation} disabled={w.busy} onChange={e => {
             const next = e.target.value as Operation;
             setOperation(next);
@@ -590,7 +649,8 @@ function ManualReceipt({
           }}>
             {(["cut", "assembly", "packing"] as const).map(op => <option key={op} value={op}>{operationLabels[op]}</option>)}
           </NativeSelect>
-        ) : null}
+          {desk && employee}
+        </div>}
         <div className="manual-warehouse-grid">
           <NativeSelect
             label="Маркетплейс"
@@ -632,7 +692,7 @@ function ManualReceipt({
         </div>
         {loading ? (
           <p role="status">Подгружаем карточку из базы…</p>
-        ) : catalog?.items.length ? (
+        ) : desk && product && catalog?.items.length === 1 ? null : catalog?.items.length ? (
           <NativeSelect
             label="Товар из справочника"
             value={chosen}
@@ -653,41 +713,27 @@ function ManualReceipt({
               : "Введите артикул — подгрузим карточку из базы."}
           </p>
         )}
-        {product ? (
+        {product && (!desk || product.sku !== deskArticle) ? (
           <div className="manual-warehouse-product">
-            <ProductPhoto
+            {!desk && <ProductPhoto
               importId={catalog?.active?.id || ""}
               id={product.photoId}
               sourceUrl={product.photoUrl}
               sku={product.sku}
-            />
+            />}
             <div>
-              <strong>{product.sku}</strong>
+              {!desk && <strong>{product.sku}</strong>}
               <span>{product.name}</span>
-              <Button disabled={w.busy || !catalog?.active?.id} onClick={() => setLabelProduct({ entryId: product.id, importId: catalog!.active!.id })}>Этикетка</Button>
+              {showLabel}
             </div>
           </div>
         ) : null}
-        {hasPacking?<StockBoxSelect market={market} store={store} value={stockBox} onChange={setStockBox} disabled={w.busy} revision={w.state?.revision}/>:null}
-        <NativeSelect
-          label={receiptMode === "packing" ? "Кто выполнил работу" : "Кто добавляет"}
-          value={employeeId}
-          disabled={w.busy}
-          onChange={(e) => setEmployee(e.target.value)}
-        >
-          <option value="">Выберите своё имя</option>
-          {w.state?.employees
-            .filter((e) => e.active)
-            .map((e) => (
-              <option value={e.id} key={e.id}>
-                {e.name}
-              </option>
-            ))}
-        </NativeSelect>
+        {hasPacking?<StockBoxSelect illustrated={desk} market={market} store={store} value={stockBox} onChange={setStockBox} disabled={w.busy} revision={w.state?.revision}/>:null}
+        {(!desk || receiptMode === "receipt") && employee}
         {receiptMode === "packing" ? <>
           {!additionalWork ? <div className="stock-add-operation">
             <Button disabled={w.busy} aria-expanded={false} onClick={() => setAdditionalWork(true)}>+ Добавить операцию</Button>
-            <span className="readonly-note">Укажите, кто резал и кто упаковал</span>
+            <span className="readonly-note">{desk ? "Можно отдельно записать резку" : "Укажите, кто резал и кто упаковал"}</span>
           </div> : <section className="stock-extra-operation" aria-label="Дополнительная работа">
             <div className="stock-extra-heading">
               <strong>Дополнительная работа</strong>
@@ -706,13 +752,20 @@ function ManualReceipt({
             <p className="readonly-note">У каждой операции — своё количество, сотрудник и кэф. На склад поступит только количество упаковки.</p>
           </section>}
         </> : null}
-        <Field
+        {desk ? <div className="desk-stock-form-tools"><details className="desk-stock-comment">
+          <summary>Комментарий{comment && " · заполнен"}</summary>
+          <Field label="Комментарий к приёму" maxLength={500} value={comment}
+            disabled={w.busy} onChange={e => setComment(e.target.value)} />
+        </details>
+          {product?.sku === deskArticle && showLabel}
+          {clear}
+        </div> : <Field
           label="Комментарий · необязательно"
           maxLength={500}
           value={comment}
           disabled={w.busy}
-          onChange={(e) => setComment(e.target.value)}
-        />
+          onChange={e => setComment(e.target.value)}
+        />}
         {error ? (
           <p className="form-error" role="alert">
             {error}
@@ -728,29 +781,16 @@ function ManualReceipt({
               !employeeId ||
               (receiptMode === "packing" && additionalWork && (!additionalEmployee || !additionalQtyValid)) ||
               !/^\d+$/.test(qty) ||
-              Number(qty) <= 0
+              Number(qty) <= 0 ||
+              Number(qty) > 2147483647 ||
+              (hasPacking && !stockBox)
             }
           >
             {w.busy ? "Сохраняем…" : receiptMode === "packing" ? "Записать работу в запас" : "Добавить на склад"}
           </Button>
-          <Button
-            disabled={w.busy}
-            onClick={() =>
-              safely(() => {
-                setSku("");
-                setQty("");
-                setComment("");
-                setError("");
-                setAdditionalWork(false);
-                setAdditionalEmployee("");
-                setAdditionalQty("");
-              })
-            }
-          >
-            Очистить
-          </Button>
+          {!desk && clear}
         </div>
-        <p className="readonly-note">
+        <p className="readonly-note desk-stock-accounting">
           {receiptMode === "packing"
             ? additionalWork
               ? "Обе операции сохранятся вместе. Кэф каждой получит указанный сотрудник. Готовый товар добавится на склад один раз, только при наличии упаковки."
@@ -761,6 +801,6 @@ function ManualReceipt({
         </p>
       </form>
       {labelProduct ? <LabelDialog catalogEntryId={labelProduct.entryId} catalogImportId={labelProduct.importId} onClose={() => setLabelProduct(null)} /> : null}
-    </details>
+    </Container>
   );
 }

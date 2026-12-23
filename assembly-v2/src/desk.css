@@ -1507,114 +1507,6 @@
   gap: 4px;
   flex-wrap: wrap;
 }
-.desk .inspector .box-drawer .drawer-content {
-  padding: 0;
-  overflow: visible;
-}
-.desk .inspector .warehouse-tabs {
-  margin: 0 0 10px;
-}
-.desk .inspector .box-facts > div {
-  padding: 8px;
-  display: grid;
-  gap: 4px;
-}
-.desk .inspector .box-facts span {
-  font-size: 11px;
-}
-.desk .inspector .box-facts strong {
-  margin: 0;
-}
-.desk .inspector .box-card .box-card-button {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 5px;
-}
-.desk .inspector .box-card-button .box-card-title {
-  grid-area: 1 / 1;
-}
-.desk .inspector .box-card-button .box-card-badge {
-  grid-area: 1 / 2;
-}
-.desk .inspector .box-card-button .box-card-progress {
-  grid-area: 2 / 1 / 3 / -1;
-  display: block;
-  width: 100%;
-  height: 6px;
-}
-.desk .inspector .box-card-button .box-card-meta {
-  grid-area: 3 / 1 / 4 / -1;
-}
-.desk .inspector .box-card-actions {
-  margin-top: 0;
-}
-.desk .inspector .box-drawer.show-carton-merge {
-  --merge-gutter: 0px;
-}
-.desk .inspector .merge-body {
-  padding: 0;
-  overflow: visible;
-}
-.desk .inspector .merge-choices {
-  gap: 5px;
-}
-.desk .inspector .merge-carton {
-  padding: 8px;
-}
-.desk .inspector .merge-carton select {
-  padding-inline: 6px 0;
-}
-.desk .inspector .merge-composition thead {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  clip-path: inset(50%);
-  overflow: hidden;
-}
-.desk .inspector .merge-composition :is(table, tbody) {
-  display: block;
-  width: 100%;
-}
-.desk .inspector .merge-composition tbody tr {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-top: 1px solid #dfe7ef;
-}
-.desk .inspector .merge-composition tbody th {
-  grid-column: 1/-1;
-  width: 100%;
-  text-align: left;
-  background: #f3f7fd;
-  font-size: 14px;
-  padding: 8px;
-}
-.desk .inspector .merge-composition tbody td {
-  width: 100%;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  font-size: 15px;
-  padding: 8px 2px;
-}
-.desk .inspector .merge-composition td::before {
-  font-size: 11px;
-  color: #425a77;
-}
-.desk .inspector .merge-composition td:nth-child(2)::before {
-  content: "В исходном";
-}
-.desk .inspector .merge-composition td:nth-child(3)::before {
-  content: "Переносим";
-}
-.desk .inspector .merge-composition td:nth-child(4)::before {
-  content: "В получателе";
-}
-.desk .inspector .merge-quantity {
-  width: 86px;
-  max-width: 100%;
-}
 .desk .desk-banner .head-tools {
   margin: 0;
   padding: 0;
@@ -1701,12 +1593,6 @@
 }
 .desk .advanced-filters[open] .desk-popup {
   display: block;
-}
-.desk .inspector .merge-carton .form-field {
-  min-width: 0;
-}
-.desk .inspector .merge-carton select {
-  font-size: 13px;
 }
 
 .desk .inspector .details.compact-details {
@@ -1893,4 +1779,19 @@
 }
 .desk .inspector .compact-details {
   grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 760px) {
+  .legacy-assembly.desk .article-main .stage-cut {
+    grid-column: 1;
+  }
+  .legacy-assembly.desk .article-main .stage-assembly {
+    grid-column: 2;
+  }
+  .legacy-assembly.desk .article-main .stage-packing {
+    grid-column: 3;
+  }
+  .legacy-assembly.desk .article-main .stage {
+    min-width: 0;
+  }
 }
