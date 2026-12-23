@@ -705,7 +705,7 @@ export function assemblyQueueRows(lists, positions) {
       items.push({ id, batch: list.batchId, title: list.name, created: list.createdAt || "",
         sku: article, market: order.catalogMarket || "OZON", store: String(order.shop || ""),
         department: list.department, plan: quantity, name: order.productName || article,
-        printed: count("printed"), cut: count("cut"), legacy: !list.assemblyQueue });
+        printed: count("printed"), cut: count("cut"), legacy: !list.assemblyQueue && order.assemblyQueue !== true });
     }
   }
   return items;
