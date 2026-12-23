@@ -10,6 +10,7 @@ import {
   listPrintingSupplyGeometryCandidates, readPrintingRouteReceipt,
 } from '../scripts/office-print-route.mjs';
 import { syncPrintingStock } from '../scripts/office-stock-inbox.mjs';
+import { rollPlan } from '../worker/workflow.mjs';
 
 const from = 'RITM_LOCAL_D1_ROLL_PRINTING:501';
 const to = 'RITM_LOCAL_D1_BOX_PRINTING:502';
@@ -344,6 +345,79 @@ test('updates exact Roll supply dimensions and sheet count in place, with a dura
     sheetsInProduct:5, areaPerPiece:0.33, supplyGeometryFromCatalog:true });
   assert.deepEqual([saved.row_id,saved.plan,saved.printed,saved.cut,saved.cut_available,saved.revision],
     [source.rowId,18,0,0,null,1]);
+});
+
+function assignedRollWithoutArea(t) {
+  const { dbFile, original, request: base } = supplyGeometryFixture(t);
+  const roll = { id:'roll-d2', name:'д2', number:1, quantity:15, printed:0, cut:0 };
+  const saved = { ...original, article:'KD0026.A6999', plan:15, catalogStore:'2', rolls:[roll],
+    widthM:null, heightM:null, sheetsInProduct:null, areaPerPiece:null };
+  const shipmentName = 'WB МОСКВА (2 магазин)';
+  const assignment = JSON.stringify([from, 'create', null,
+    [{ rowId:saved.id, quantity:15, count:1, expectedPlan:15 }]]);
+  open(dbFile, db => {
+    db.prepare('UPDATE printing_supplies SET name=? WHERE id=?').run(shipmentName,from);
+    db.prepare('UPDATE printing_positions SET payload=?,plan=?').run(JSON.stringify(saved),saved.plan);
+    db.prepare("INSERT INTO printing_receipts VALUES(?, ?, '[]', 'allocation-receipt')").run(from,assignment);
+  });
+  const request = { ...base, shipmentName, fillMissing:true,
+    source:{ ...base.source, article:saved.article, plan:15, catalogStore:'2' },
+    target:{ ...base.target, row:{ ...saved, sheetsInProduct:2, areaPerPiece:0.0704 } } };
+  return { dbFile, saved, request, roll, assignment };
+}
+
+test('fills only catalog dimensions in an allocated WB roll and enables the normal print operation', t => {
+  const { dbFile, saved, request, roll, assignment } = assignedRollWithoutArea(t);
+  const [candidate] = listPrintingSupplyGeometryCandidates({ dbFile, filter:{
+    market:'WB', store:'2', article:saved.article, includeStarted:true,
+  } });
+  assert.equal(candidate.fillMissing,true);
+  assert.equal(candidate.assigned,true);
+  assert.equal(candidate.started,false);
+  assert.equal(candidate.geometryEligible,true);
+  assert.equal(listPrintingSupplyGeometryCandidates({ dbFile })[0].rowId,saved.id);
+  const preview = (row, revision) => rollPlan({ id:from }, {
+    command:'work', operation:'print', items:[{
+      rowId:saved.id, rollId:roll.id, expectedQuantity:15, expectedActual:0, quantity:15,
+    }],
+  }, new Map([[saved.id, { row, revision }]]), '2026-12-23T12:00:00.000Z');
+  assert.throws(() => preview(saved,0), /Проверьте листы/);
+  assert.equal(applyPrintingRoute({ dbFile, intent:{ ...request, fillMissing:false } }).status,'source-work-exists');
+  assert.equal(applyPrintingRoute({ dbFile, intent:request }).status,'applied');
+  assert.equal(applyPrintingRoute({ dbFile, intent:request }).status,'already-applied');
+  const stored = open(dbFile, db => {
+    assert.equal(db.prepare('SELECT payload FROM printing_receipts').get().payload,assignment);
+    return db.prepare('SELECT * FROM printing_positions').get();
+  });
+  const row = JSON.parse(stored.payload);
+  assert.deepEqual(row,{ ...saved,widthM:0.22,heightM:0.16,sheetsInProduct:2,areaPerPiece:0.0704,supplyGeometryFromCatalog:true });
+  assert.deepEqual([stored.plan,stored.printed,stored.cut,stored.revision],[15,0,0,1]);
+  const { facts } = preview(row,stored.revision);
+  assert.equal(facts[0].pieces,15);
+  assert.ok(Math.abs(facts[0].area - 1.056) < 1e-9);
+});
+
+test('rejects a catalog gap fill with conflicting fields, unverified assignments or production history', t => {
+  const { dbFile, saved, request } = assignedRollWithoutArea(t);
+  const apply = () => applyPrintingRoute({ dbFile, intent:request }).status;
+  const store = row => open(dbFile, db => db.prepare('UPDATE printing_positions SET payload=?').run(JSON.stringify(row)));
+  store({ ...saved, sheetsInProduct:4 });
+  assert.equal(apply(),'source-changed');
+  store({ ...saved, widthM:0.3 });
+  assert.equal(apply(),'source-changed');
+  store({ ...saved, printed:1 });
+  assert.equal(apply(),'source-work-exists');
+  store(saved);
+  open(dbFile, db => {
+    const work = JSON.stringify([from, 'work', 'print', [{ rowId:saved.id, quantity:1 }]]);
+    db.prepare("INSERT INTO printing_receipts VALUES(?, ?, '[]', 'work-receipt')").run(from,work);
+  });
+  assert.equal(apply(),'source-work-exists');
+  assert.deepEqual(listPrintingSupplyGeometryCandidates({ dbFile }),[]);
+  open(dbFile, db => db.exec('DELETE FROM printing_receipts'));
+  assert.equal(apply(),'source-work-exists');
+  assert.deepEqual(listPrintingSupplyGeometryCandidates({ dbFile }),[]);
+  assert.equal(open(dbFile, db => JSON.parse(db.prepare('SELECT payload FROM printing_positions').get().payload)).areaPerPiece,null);
 });
 
 test('refuses different markets, stores, duplicates and started or indeterminate Roll jobs', t => {
