@@ -26,6 +26,7 @@ export function BoxDrawer({
   supply: directionSupply,
   positions,
   workspace: w,
+  inline=false,
   onClose,
   onWork,
 }: {
@@ -33,6 +34,7 @@ export function BoxDrawer({
   supply: Supply;
   positions: Position[];
   workspace: Workspace;
+  inline?:boolean;
   onClose(): void;
   onWork?(positionId: string): void;
 }) {
@@ -200,7 +202,7 @@ export function BoxDrawer({
     }
   }
   return (
-    <Dialog
+    <Dialog inline={inline}
       title="📦 Короба"
       kicker={`Поставка · ${supply.title}`}
       className={`box-drawer legacy-box-drawer ${warehouse ? "show-warehouse-stock" : ""}${tab === "merge" ? " show-carton-merge" : ""}`}

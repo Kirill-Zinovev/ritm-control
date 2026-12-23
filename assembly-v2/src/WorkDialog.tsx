@@ -1,4 +1,5 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Factory, Scissors, Box } from "lucide-react";
 import type { Operation, Position, Supply } from "../shared/model";
 import { number, operationLabels } from "../shared/model";
 import type { Workspace } from "./useWorkspace";
@@ -12,13 +13,19 @@ export function WorkDialog({
   product: p,
   supply,
   workspace: w,
+  draft,
+  inline=false,
   onClose,
+  onSaved,
   onSavedPacking,
 }: {
   product: Position;
   supply: Supply;
   workspace: Workspace;
+  draft?:{current:boolean};
+  inline?:boolean;
   onClose(): void;
+  onSaved?(qty:number,sku:string,operation:string):void;
   onSavedPacking?(positionId: string): void;
 }) {
   const [employeeId, setEmployeeId] = useState(() => {
@@ -35,6 +42,11 @@ export function WorkDialog({
   const input = useRef<HTMLInputElement>(null);
   const safely = useDraftNavigation();
   useDirty(!!qty);
+  useEffect(()=>{
+    if(!draft)return;
+    draft.current=!!qty;
+    return ()=>{draft.current=false;};
+  },[draft,qty]);
   const remaining = Math.max(0, p.plan - p[operation]);
   const value = Number(qty);
   const validQty =
@@ -70,16 +82,17 @@ export function WorkDialog({
       } catch {
         /* Optional preference. */
       }
+      onSaved?.(value,p.sku,operationLabels[operation]);
       setQty("");
       if (toCarton && operation === "packing" && onSavedPacking)
         onSavedPacking(p.id);
-      else onClose();
+      else if(!inline) onClose();
     } catch (e) {
       setError((e as Error).message);
     }
   }
   return (
-    <Dialog
+    <Dialog inline={inline}
       title="Записать работу"
       kicker={supply.title}
       className="work-modal legacy-work-modal"
@@ -154,6 +167,7 @@ export function WorkDialog({
                 aria-pressed={operation === op}
                 onClick={() => setOperation(op)}
               >
+                {inline && (op==="cut"?<Factory size={18}/>:op==="assembly"?<Scissors size={18}/>:<Box size={18}/>)}
                 {operationLabels[op]}
               </button>
             ))}
@@ -212,8 +226,8 @@ export function WorkDialog({
           {error}
         </p>
         <div className="modal-actions">
-          <Button disabled={w.busy} onClick={close}>
-            Отмена
+          <Button disabled={w.busy} onClick={inline?()=>setQty(""):close}>
+            {inline?"Очистить":"Отмена"}
           </Button>
           <Button
             primary

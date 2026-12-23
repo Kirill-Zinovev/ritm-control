@@ -102,10 +102,12 @@ function stable(value: unknown): string {
   return JSON.stringify(value);
 }
 
+import { stockPlan, type StockReader } from "./stock-queue";
 export function createDatabase(
   store: SqlStore,
   onCatalogCommit?: (change?: PrintingCatalogChange) => void | Promise<PrintingCatalogSyncResult | undefined>,
   routeReview?: CatalogRouteReviewServices,
+  readStock?: StockReader,
 ): Database {
   const all = <T>(sql: string, args: (string | number | null)[] = []) =>
     store.all<T>(sql, args);
@@ -404,6 +406,8 @@ export function createDatabase(
   "warehouse.move",
       ].includes(action)
     ) {
+      if (action === "warehouse.receive" && payload.stockRequestId !== undefined)
+        return stockPlan(store,readStock,payload,actor,now);
       return warehousePlan(store, action, payload, actor, now);
     } else if (action === "employee.create") {
       const name = text(payload.name, "Имя", 120).trim();

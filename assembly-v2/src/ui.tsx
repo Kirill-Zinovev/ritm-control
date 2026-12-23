@@ -137,6 +137,7 @@ export function Search({
   );
 }
 export function Dialog({
+  inline=false,
   title,
   children,
   onClose,
@@ -150,12 +151,14 @@ export function Dialog({
   onClose(): void;
   className?: string;
   kicker?: string;
+  inline?:boolean;
   initialFocusId?: string;
   busy?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
+    if(inline) return;
     const current = ref.current;
     const focus = document.activeElement as HTMLElement | null;
     current?.showModal();
@@ -166,6 +169,7 @@ export function Dialog({
       focus?.focus();
     };
   }, []);
+  if(inline) return <div className={className}>{children}</div>;
   return (
     <dialog
       ref={ref}

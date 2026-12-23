@@ -1,3 +1,5 @@
+import { stockSource } from "./ritm-api";
+import { stockPage } from "./stock-queue";
 import { catalogDeliveryApi } from "./catalog-delivery";
 import { api, json } from "./api";
 import { returnsApi } from "./returns";
@@ -146,7 +148,7 @@ export default {
         ctx?.waitUntil(syncRitmStockCatalog(env).catch(() => false));
         if (change && env.RITM_LOCAL_PRINTING_CATALOG_SYNC)
           return syncPrintingCatalog(env.RITM_LOCAL_PRINTING_CATALOG_SYNC, change);
-      }, routeReview);
+      }, routeReview, () => stockSource(env));
       if (principal.role==="service") {
         try {
           await store.batch([{sql:"delete from av2_service_nonces where seen_at<?",args:[Date.now()-300000]},{sql:"insert into av2_service_nonces(id,seen_at) values(?,?)",args:[principal.nonce!,Date.now()]}]);
@@ -231,6 +233,10 @@ export default {
           : catalogApi(request, store, db, actor, files, undefined, env.RITM_LOCAL_LAYOUT_CATALOG, routeReview);
       }
       if (principal.role==="service") return json({error:"Служебный маршрут не разрешён."},403);
+      if (url.pathname === "/api/stock-queue" && request.method === "GET") {
+        try { return json(await stockPage(store,await stockSource(env))); }
+        catch { return json({error:"Не удалось сверить заявки с Печатью. Обновите список."},503); }
+      }
       if (url.pathname === "/api/returns") return returnsApi(request, store, principal.role, actor);
       const response = await api(request, db, actor, principal.role, catalogFiles(env.BUCKET));
       if (

@@ -1,5 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createDatabase } from "../server/database";
+import { stockPage } from "../server/stock-queue";
 import { openDatabase } from "../server/local-db";
 import { bootstrap, fixture } from "./fixtures";
 import { readWarehouse } from "../server/warehouse";
@@ -230,4 +232,53 @@ test("закрытый складской короб исправляется т
   await assert.rejects(c.cmd("warehouse.remove",p),/изменился/);
   await c.cmd("warehouse.remove",{...p,version:reopened.version});
   assert.equal((await c.warehouse()).cartons[0].qty,0);
+});
+
+test("заявка склада: разделение резки, повтор, защита от перепаковки и отмена",async t=>{
+  const c=await setup(t);
+  const row={id:"stock:1",batch:"1",title:"Заявка",sku:"STOCK",market:"OZON" as const,store:"1",
+    department:"roll" as const,plan:90,printed:90,cut:0,legacy:false,name:"Товар",created:""};
+  const db=createDatabase(c.db.store,undefined,undefined,async()=>[row]);
+  const save=(operation:string,qty:number,available:number,key:string=crypto.randomUUID())=>
+    db.command("warehouse.receive",{...c.payload,stockRequestId:row.id,operation,qty,available,newWarehouseCarton:true},key,"test");
+  row.legacy=true;
+  await assert.rejects(save("cut",40,90));
+  row.legacy=false;
+  await assert.rejects(save("packing",1,90));
+  const key=crypto.randomUUID();
+  await save("cut",40,90,key); await save("cut",40,90,key);
+  await assert.rejects(save("assembly",51,50));
+  await save("assembly",50,50);
+  await save("packing",90,90);
+  await assert.rejects(save("packing",1,90));
+  const queue=()=>stockPage(c.db.store,[row,{...row,id:"stock:2"}]);
+  const [first,second]=(await queue()).rows;
+  assert.deepEqual([first.machine,first.manual,first.packing,second.packing],[40,50,90,0]);
+  const box=(await c.warehouse()).cartons[0];
+  assert.equal(box.qty,90);
+  await c.cmd("warehouse.remove",{cartonId:box.id,receiptId:box.items[0].id,version:box.version,reason:"Ошибка"});
+  assert.equal((await queue()).rows[0].packing,0);
+});
+
+test("склад Бокса: упаковка после печати один раз, чужой и закрытый короб недоступны",async t=>{
+  const c=await setup(t);
+  const row={id:"stock:box",batch:"1",title:"Заявка",sku:"STOCK",market:"OZON" as const,store:"1",
+    department:"box" as const,plan:90,printed:89,cut:null,legacy:false,name:"Товар",created:""};
+  const db=createDatabase(c.db.store,undefined,undefined,async()=>[row]);
+  const save=(operation:string,box="")=>db.command("warehouse.receive",{...c.payload,stockRequestId:row.id,
+    operation,qty:90,available:90,newWarehouseCarton:!box,warehouseCartonId:box},crypto.randomUUID(),"test");
+  await assert.rejects(save("packing"));
+  row.printed=90;
+  await assert.rejects(save("cut"));
+  await assert.rejects(save("assembly"));
+  await assert.rejects(save("packing","unknown"));
+  const result=await Promise.allSettled([save("packing"),save("packing")]);
+  assert.equal(result.filter(x=>x.status==="fulfilled").length,1);
+  const box=(await c.warehouse()).cartons[0];
+  assert.equal(box.qty,90);
+  row.id="stock:another";
+  c.db.sqlite.prepare("update av2_warehouse_cartons set store='2' where id=?").run(box.id);
+  await assert.rejects(save("packing",box.id));
+  c.db.sqlite.prepare("update av2_warehouse_cartons set store='1',state='closed' where id=?").run(box.id);
+  await assert.rejects(save("packing",box.id));
 });

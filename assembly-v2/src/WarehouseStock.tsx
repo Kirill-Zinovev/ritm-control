@@ -1,3 +1,4 @@
+import { useFeedback } from "./Feedback";
 import { StockBoxSelect } from "./StockBoxSelect";
 import { Fragment, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { ChevronDown, Download } from "lucide-react";
@@ -450,6 +451,7 @@ function ManualReceipt({
   workspace: Workspace;
   supply: Supply;
 }) {
+  const feedback=useFeedback();
   const [market, setMarket] = useState<string>(supply.market),
     [receiptMode, setReceiptMode] = useState("packing"),
     [operation, setOperation] = useState<Operation>("packing"),
@@ -557,6 +559,7 @@ function ManualReceipt({
       try {
         sessionStorage.setItem("assembly.v2.employee", employeeId);
       } catch {}
+      if(receiptMode==="packing")feedback.show(Number(qty),product.sku,operationLabels[operation]);
       if(typeof saved.warehouseCartonId === "string")setStockBox(saved.warehouseCartonId);
       setSku("");
       setQty("");
@@ -571,7 +574,9 @@ function ManualReceipt({
   }
   return (
     <details className="manual-warehouse">
-      <summary>Записать работу в запас / добавить готовый товар</summary>
+      <summary>Работа в запас или приём готового остатка</summary>
+      {feedback.effect}
+      <p className="readonly-note">Для работы по заявке выберите «Запасы склада» слева. Ручная запись не закроет заявку.</p>
       <form noValidate onSubmit={save} className="stack">
         <NativeSelect label="Что записываем" value={receiptMode} disabled={w.busy} onChange={e => setReceiptMode(e.target.value)}>
           <option value="packing">Работа в запас — учесть кэф</option>

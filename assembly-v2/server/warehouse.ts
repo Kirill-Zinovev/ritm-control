@@ -323,6 +323,7 @@ export async function warehousePlan(
     return { statements: sql, result: { warehouseCartonId: box.id } };
   }
   let employee: { id: string; name: string } | null = null;
+  let packingId: string | undefined;
   let packingWork: { norm: number | null; coefficient: number | null; productType: string } | null = null;
   if (action === "warehouse.receive" || action === "warehouse.transfer") {
     check(
@@ -523,12 +524,13 @@ export async function warehousePlan(
       );
     if (packingWork) {
       const workId = crypto.randomUUID();
+      packingId = workId;
       sql.push(q("insert into av2_warehouse_work(id,receipt_id,product_type,norm,coefficient,created_at,actor) values(?,?,?,?,?,?,?)",
         workId, receiptId, packingWork.productType, packingWork.norm === null ? null : String(packingWork.norm), packingWork.coefficient === null ? null : String(packingWork.coefficient), now, actor), enqueueWarehouseWork(workId, now));
     }
   }
   return {
     statements: sql,
-    result: { warehouseCartonId: box.id, label: box.label },
+    result: { warehouseCartonId: box.id, label: box.label, ...(packingId && typeof p.stockRequestId==="string" && {workId:packingId}) },
   };
 }

@@ -19,6 +19,13 @@ import { collectorDirectionTitle, directionLockState, workingDirectionSources } 
 import { deadlineTone, shipmentDate, ShipmentSchedule, UpcomingDeadlines } from "./AssemblyDeadlines";
 import "./legacy.css";
 import "./legacy-adapter.css";
+import "./desk.css";
+import { ProductPhoto } from "./ProductPhoto";
+import { ProductDetails } from "./AssemblyProduct";
+import { workBlockedReason } from "../shared/assembly";
+import { StockDesk, useStockDesk } from "./StockDesk";
+import { useFeedback } from "./Feedback";
+import { History, ClipboardList, Truck } from "lucide-react";
 
 const tabs = [
   ["active", "В работе"],
@@ -95,7 +102,11 @@ export function Collector({
   const [limit, setLimit] = useState(60);
   const [supplyQuery, setSupplyQuery] = useState("");
   const [shipmentTab, setShipmentTab] = useState<ShipmentTab | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const workDraft=useRef(false);
+  const stock=useStockDesk();
+  const [stockMode,mode]=useState(false);
+  const [historyOpen,showHistory]=useState(false);
+  const fx=useFeedback();
   const [workId, setWorkId] = useState<string | null>(null);
   const [boxesFor, setBoxesFor] = useState<string | null | false>(false);
   const [labelSelection, setLabelSelection] = useState<Set<string>>(new Set());
@@ -184,7 +195,25 @@ export function Collector({
     `${source.title} ${source.destination} Магазин ${source.store}`.toLocaleLowerCase("ru").includes(shipmentQuery);
   const cards = (visibleShipmentTab === "active" ? workingCards : packedCards)
     .filter(card => matchesShipment(card.supply) || card.sources.some(matchesShipment));
-  const activeWork = state.positions.find((p) => p.id === workId);
+  const activeWork = positions.find(p=>p.id===workId) ?? matches[0];
+  useEffect(()=>{
+    if(activeWork && !workId) setWorkId(activeWork.id);
+  },[activeWork,workId]);
+  const workSupply=activeWork && (sourcesById.get(activeWork.supplyId)??supply);
+  const blocked=activeWork && workSupply && workBlockedReason(activeWork,workSupply);
+  function openPanel(id:string|null,tab="Работа"){
+    if(w.busy||w.selectionPending)return;
+    if(id===activeWork?.id && tab===(boxesFor!==false?"Короба":historyOpen?"История":"Работа")){
+      if(window.innerWidth<1240) document.querySelector(".inspector")?.scrollIntoView();
+      return;
+    }
+    safely(()=>{
+      setWorkId(id);
+      setBoxesFor(tab==="Короба"?id:false);
+      showHistory(tab==="История");
+      if(window.innerWidth<1240) requestAnimationFrame(()=>document.querySelector(".inspector")?.scrollIntoView());
+    });
+  }
   const drawerTarget = typeof boxesFor === "string" ? state.positions.find(p => p.id === boxesFor) : undefined;
   const drawerPositions = drawerTarget && !positions.some(p => p.id === drawerTarget.id) ? [...positions, drawerTarget] : positions;
   const labelVersion = labelIds?.map(id => state.positions.find(p => p.id === id)?.catalog?.labelSha ?? "").join(":");
@@ -195,6 +224,7 @@ export function Collector({
     dep = department,
     productKind = kind,
   ) {
+    if(boxesFor===false && !w.busy && !workDraft.current)setWorkId(null);
     setSearchTarget(null);
     setJumpUnavailable(false);
     setQuery(q);
@@ -221,7 +251,7 @@ export function Collector({
     setBoxesFor(false);
     setLabelIds(null);
     setLabelSelection(new Set());
-    setExpanded(new Set());
+    showHistory(false);
   }
   function selectSupply(id: string) {
     if (w.busy || w.selectionPending) return;
@@ -268,10 +298,8 @@ export function Collector({
     document.getElementById(`shipment-tab-${next}`)?.focus();
   }
   return (
-    <div className="legacy-assembly">
-      <div className="app-shell">
-        <aside className="sidebar" aria-label="Поставки">
-          <a
+    <div className="legacy-assembly desk">
+      <header className="desk-banner"><a
             className="brand"
             href="?view=assembly"
             aria-label="RITM Сборка"
@@ -284,8 +312,13 @@ export function Collector({
             <span className="brand-word">
               RITM <span>Сборка</span>
             </span>
-          </a>
-          <nav className="shipments-navigation" aria-label="Выбор поставки">
+          </a></header>
+      <div className="app-shell">
+        <aside className="sidebar" aria-label="Поставки">
+          <div className="desk-modes">
+          <button aria-pressed={!stockMode} disabled={w.busy} onClick={()=>safely(()=>mode(false))}><Truck size={19}/>Поставки <b>{shipmentCounts.active}</b></button>
+          <button aria-pressed={stockMode} disabled={w.busy} onClick={()=>safely(()=>mode(true))}><Box size={19}/>Запасы склада <b>{stock.count}</b></button></div>
+          {stockMode ? stock.sidebar : <nav className="shipments-navigation" aria-label="Выбор поставки">
             <div className="nav-heading">
               Поставки{" "}
               <span>
@@ -359,7 +392,7 @@ export function Collector({
                   : visibleShipmentTab === "completed" ? "Завершённых поставок пока нет" : "Поставок в работе нет"}</p>
               ) : null}
             </div>
-          </nav>
+          </nav>}
           <div className="sidebar-bottom">
             {sidebarNavigation}
             <div className="sidebar-foot">
@@ -368,9 +401,11 @@ export function Collector({
             </div>
           </div>
         </aside>
+        {stockMode ? <StockDesk key={stock.rows[0]?.batch} desk={stock} w={w}/> : <>
         <main className="legacy-main" aria-busy={w.loading}>
+          <details className="desk-dates"><summary>Ближайшие сроки</summary>
           <UpcomingDeadlines now={now} items={upcoming} selected={state.selectedSupplyId}
-            disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} />
+            disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} /></details>
           <div className="page-head">
             <div className="shipment-title-block">
               <div className="eyebrow">{workingDirection ? "Сборка по направлениям" : "Сборка поставки"}</div>
@@ -439,15 +474,15 @@ export function Collector({
                   w.loading ||
                   w.selectionPending
                 }
-                onClick={() => setBoxesFor(null)}
+                onClick={() => openPanel(activeWork?.id??null,"Короба")}
               >
                 <Box size={17} aria-hidden="true" />
                 Короба
               </Button>
             </div>
           </div>
-          {selectedSource && <ShipmentSchedule deadlines={supplyDeadlines(selectedSource, now)}
-            title={viewSources.length > 1 ? selectedSource.title : undefined} />}
+          {selectedSource && <details className="desk-dates"><summary>Сроки · {selectedSource.title}</summary><ShipmentSchedule deadlines={supplyDeadlines(selectedSource, now)}
+            title={viewSources.length > 1 ? selectedSource.title : undefined} /></details>}
           {jumpUnavailable && <p className="direction-read-status" role="status">Позиция больше недоступна. Повторите поиск по артикулу.</p>}
           {supply ? (
             <>
@@ -551,7 +586,7 @@ export function Collector({
                   {w.loading ? "Обновляем данные…" : "Автообновление"}
                 </span>
               </div>
-              <p className={`direction-read-status${supplyLock === "open" ? "" : " is-restricted"}`}>
+              <p hidden={supplyLock==="open"} className={`direction-read-status${supplyLock === "open" ? "" : " is-restricted"}`}>
                 {supplyLock === "locked"
                   ? "Поставка закрыта для сборки. Чтобы записывать работу, откройте её в главном РИТМе. История доступна."
                   : supplyLock === "partial" ? "Часть поставок закрыта. Название закрытой поставки указано под артикулом."
@@ -583,17 +618,11 @@ export function Collector({
                         product={p}
                         supply={sourcesById.get(p.supplyId) ?? supply}
                         workspace={w}
-                        highlighted={targetIndex >= 0 && searchTarget?.id === p.id}
-                        expanded={expanded.has(p.id)}
-                        onExpand={() =>
-                          setExpanded((old) => {
-                            const next = new Set(old);
-                            if (!next.delete(p.id)) next.add(p.id);
-                            return next;
-                          })
-                        }
-                        onWork={() => setWorkId(p.id)}
-                        onBox={() => setBoxesFor(p.id)}
+                        highlighted={activeWork?.id===p.id || (targetIndex>=0 && searchTarget?.id===p.id)}
+                        expanded={false}
+                        onExpand={()=>openPanel(p.id)}
+                        onWork={()=>openPanel(p.id)}
+                        onBox={()=>openPanel(p.id,"Короба")}
                         onLabel={() => setLabelIds([p.id])}
                         labelSelected={labelSelection.has(p.id)}
                         labelSelectionDisabled={!labelSelection.has(p.id) && labelSelection.size >= labelBatchLimit}
@@ -662,24 +691,36 @@ export function Collector({
             />
           </div>
         </main>
-      </div>
-      {labelIds ? <LabelDialog positionIds={labelIds} labelVersion={labelVersion} onClose={() => setLabelIds(null)} /> : null}
-      {activeWork && supply ? (
-        <WorkDialog
+        <aside className="inspector">{fx.effect}<div className="desk-scroll">
+        {activeWork && <div className="desk-product">
+        <ProductPhoto importId={activeWork.photoCatalogImportId??activeWork.catalogImportId??""} id={activeWork.catalog?.photoId??null} sourceUrl={activeWork.photoUrl} sku={activeWork.sku}/>
+        <div><b>{activeWork.sku}</b><span>{activeWork.name}</span><small>{activeWork.department}{activeWork.catalog?.kind && " · "+activeWork.catalog.kind}</small></div>
+        </div>}
+        <div className="desk-tabs">
+        {["Работа","Короба","История"].map((tab,i)=>{const Icon=[ClipboardList,Box,History][i];return <button key={tab} disabled={w.busy}
+        aria-pressed={tab===(boxesFor!==false?"Короба":historyOpen?"История":"Работа")}
+        onClick={()=>openPanel(activeWork?.id??null,tab)}><Icon size={17}/>{tab}</button>})}</div>
+        {activeWork && workSupply && boxesFor===false ? <>
+        <Button className="desk-label" onClick={()=>setLabelIds([activeWork.id])}><Printer size={16}/>Этикетка</Button>
+        {historyOpen?<ProductDetails key={activeWork.id} showHistory product={activeWork} supply={workSupply} workspace={w} onBox={()=>openPanel(activeWork.id,"Короба")} onLabel={()=>setLabelIds([activeWork.id])}
+          labelSelected={labelSelection.has(activeWork.id)} labelSelectionDisabled={!labelSelection.has(activeWork.id)&&labelSelection.size>=labelBatchLimit}
+          onSelectLabel={yes=>setLabelSelection(old=>{const next=new Set(old); if(yes&&next.size<labelBatchLimit)next.add(activeWork.id);else next.delete(activeWork.id);return next})}/>
+          :blocked?<p>{blocked}</p>:
+        <WorkDialog inline draft={workDraft} onSaved={fx.show}
           key={activeWork.id}
           product={activeWork}
-          supply={sourcesById.get(activeWork.supplyId) ?? supply}
+          supply={workSupply}
           workspace={w}
           onClose={() => setWorkId(null)}
           onSavedPacking={(positionId) => {
-            setWorkId(null);
+            setWorkId(positionId);
             setBoxesFor(positionId);
           }}
         />
-      ) : null}
+        }</> : boxesFor===false?<p>Выберите товар</p>:null}
       {boxesFor !== false && supply ? (
-        <BoxDrawer
-          key={state.selectedSupplyId}
+        <BoxDrawer inline
+          key={String(state.selectedSupplyId)+boxesFor}
           initialPositionId={boxesFor}
           supply={supply}
           positions={drawerPositions}
@@ -691,6 +732,9 @@ export function Collector({
           }}
         />
       ) : null}
+        </div></aside></>}
+      </div>
+      {labelIds ? <LabelDialog positionIds={labelIds} labelVersion={labelVersion} onClose={() => setLabelIds(null)} /> : null}
     </div>
   );
 }

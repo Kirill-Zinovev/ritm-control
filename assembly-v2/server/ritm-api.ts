@@ -51,6 +51,22 @@ export const ritmConfigured = (env: RitmEnv): boolean =>
   env.RITM_ASSEMBLY_V2_FEED_URL === endpoint &&
   /^[a-f0-9]{64}$/.test(env.RITM_ASSEMBLY_V2_FEED_SECRET || "");
 
+export async function stockSource(env:RitmEnv, fetcher:typeof fetch=fetch) {
+  if (!ritmConfigured(env)) throw new Error("Связь с РИТМом не настроена.");
+  const path = "/api/assembly-v2/stock-queue", body = "{}";
+  const at = String(Date.now()), nonce = crypto.randomUUID();
+  const signature = await hmac(env.RITM_ASSEMBLY_V2_FEED_SECRET!,
+    JSON.stringify([1,"POST",path,at,nonce,await digest(body)]));
+  const response = await fetcher(new URL(path,endpoint), {
+    method:"POST", body, redirect:"manual", signal:AbortSignal.timeout(12000),
+    headers:{"content-type":"application/json","x-assembly-v2-at":at,
+      "x-assembly-v2-nonce":nonce,"x-assembly-v2-signature":signature},
+  });
+  const result = response.ok && await response.json() as {ok:boolean;items:import("../shared/stock-queue").StockSource[]};
+  if (!result || !result.ok || !Array.isArray(result.items)) throw new Error("Заявки РИТМа временно недоступны.");
+  return result.items;
+}
+
 export async function syncRitmStockCatalog(env: RitmEnv, fetcher: typeof fetch = fetch) {
   if (!ritmConfigured(env)) return false;
   const path = "/api/assembly-v2/stock-catalog-sync";

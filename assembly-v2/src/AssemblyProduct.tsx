@@ -80,7 +80,7 @@ export function AssemblyProduct({
           <Stage key={op} position={p} operation={op} />
         ))}
         <div className="remaining-cell" title="Осталось упаковать">
-          {number(Math.max(0, p.plan - p.packing))}
+          {p.plan<=p.packing ? <span className="desk-done">✓</span> : <>{number(p.plan - p.packing)} <small>шт.</small></>}
         </div>
         <span className="expand-button">
           <ChevronDown size={18} aria-hidden="true" />
@@ -148,7 +148,8 @@ function Stage({
     </div>
   );
 }
-function ProductDetails({
+export function ProductDetails({
+  showHistory=false,
   product: p,
   supply,
   workspace: w,
@@ -158,6 +159,7 @@ function ProductDetails({
   labelSelectionDisabled,
   onSelectLabel,
 }: {
+  showHistory?:boolean;
   product: Position;
   supply: Supply;
   workspace: Workspace;
@@ -178,7 +180,7 @@ function ProductDetails({
     !!catalogStore && /^[1-9]\d*$/.test(catalogStore) && !catalogNeedsReview;
   const helpId = `boxing-help-${p.id}`;
   const [storeError, setStoreError] = useState("");
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(showHistory);
   const [cancelId, setCancelId] = useState<string | null>(null);
   const records = w.state!.works.filter((x) => x.positionId === p.id);
   const boxes = w.state!.cartons.filter((c) =>
