@@ -2,7 +2,7 @@ import { MarketChevron, MarketProduct } from "./MarketProduct";
 import { useId } from "react";
 import { ArrowRight, Barcode, Minus, PackageCheck, Plus } from "lucide-react";
 import { missingLabelFields } from "../../shared/product-label-fields";
-import { maxReturnQty, sheetCount, type ReturnSearchCard } from "../../shared/returns";
+import { maxReturnQty, type ReturnSearchCard } from "../../shared/returns";
 import type { WithCatalogThumbnail } from "../catalog-client";
 import { ProductPhoto } from "../ProductPhoto";
 import { Button } from "../ui";
@@ -65,7 +65,6 @@ function ResolvedResult({
   const missing = missingLabelFields(card, true);
   const variants = [...new Set(card.wbExport?.barcodes.filter(Boolean) ?? [])];
   const selected = row.selected !== false && missing.length === 0;
-  const missingSheets = selected && !sheetCount(card);
   const name = `${card.sku}, ${card.market}, магазин ${card.store || "не указан"}`;
 
   return (
@@ -74,7 +73,7 @@ function ResolvedResult({
         <input
           type="checkbox"
           aria-label={`Выбрать ${name}`}
-          aria-describedby={missing.length ? `${id}-label` : missingSheets ? `${id}-sheets` : undefined}
+          aria-describedby={missing.length ? `${id}-label` : undefined}
           checked={selected}
           disabled={disabled || missing.length > 0}
           onChange={(event) => onSelect(row.code, event.target.checked)}
@@ -124,11 +123,6 @@ function ResolvedResult({
             Для этикетки нужно заполнить: {missing.join(", ")}.
           </small>
         )}
-        {missingSheets && (
-          <small id={`${id}-sheets`} className="rv-search-result-issue">
-            Для добавления в короб заполните число листов в справочнике.
-          </small>
-        )}
       </div>
       <div className="rv-search-result-actions">
         <div className="rv-quantity">
@@ -172,7 +166,7 @@ function ResolvedResult({
             <input
               type="checkbox"
               checked={!!row.verified}
-              disabled={disabled || !qty || !sheetCount(card) || !!missing.length}
+              disabled={disabled || !qty || !!missing.length}
               onChange={(event) => onVerified(row.code, event.target.checked)}
             />
             {row.verified ? "Проверено" : "Проверить"}
@@ -258,8 +252,7 @@ export function ReturnSearchResults({
   });
   const total = entries.reduce((sum, entry) => sum + entry.qty, 0);
   const canQueue = !actions.disabled && total > 0 && entries.length === selected.length;
-  const missingSheets = selected.some((row) => !sheetCount(row.card));
-  const canAccept = canQueue && !acceptDisabled && total <= maxReturnQty && !missingSheets;
+  const canAccept = canQueue && !acceptDisabled && total <= maxReturnQty;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
   function selectAll(include: boolean) {
     if (onSelectAll) onSelectAll(include);
@@ -335,9 +328,6 @@ export function ReturnSearchResults({
       </div>
       {total > maxReturnQty && (
         <p className="rv-search-result-issue">За раз можно добавить в короб до {maxReturnQty} шт.</p>
-      )}
-      {missingSheets && (
-        <p className="rv-search-result-issue">Для добавления в короб снимите выбор с товаров без числа листов.</p>
       )}
     </section>
   );

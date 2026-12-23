@@ -1172,25 +1172,28 @@ function Intake({
                         ))}
                       </div>
                       {quantityControl}
-                      <div className="rv-bar">
-                        <h3>{qty > 1 && validQty ? "Проверить у всех · " + qty + " шт." : "Комплектность"}</h3>
-                        <b>{count ? checked.length + " из " + count : "Нет данных"}</b>
-                      </div>
-                      {!count && <p role="alert">Уточните число листов в справочнике или отправьте на проверку.</p>}
-                      <div className="rv-sheets">
-                        {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
-                          <button
-                            disabled={locked}
-                            key={n}
-                            aria-pressed={checked.includes(n)}
-                            onClick={() =>
-                              setChecked((prev) => (prev.includes(n) ? prev.filter((v) => v !== n) : [...prev, n]))
-                            }
-                          >
-                            <span>{checked.includes(n) && <Check size={16} />}</span>Лист {n}
-                          </button>
-                        ))}
-                      </div>
+                      {count > 0 && (
+                        <>
+                          <div className="rv-bar">
+                            <h3>{qty > 1 && validQty ? "Проверить у всех · " + qty + " шт." : "Комплектность"}</h3>
+                            <b>{checked.length} из {count}</b>
+                          </div>
+                          <div className="rv-sheets">
+                            {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
+                              <button
+                                disabled={locked}
+                                key={n}
+                                aria-pressed={checked.includes(n)}
+                                onClick={() =>
+                                  setChecked((prev) => (prev.includes(n) ? prev.filter((v) => v !== n) : [...prev, n]))
+                                }
+                              >
+                                <span>{checked.includes(n) && <Check size={16} />}</span>Лист {n}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
                       <div className="rv-label">
                         <strong>Внутренний ШК товара</strong>
                         {card.wbExport && card.wbExport.barcodes.length > 1 && (
@@ -1281,7 +1284,7 @@ function Intake({
                     <Button
                       primary
                       disabled={
-                        blocked || !validQty || !count || checked.length !== count || !labelled || !!missing.length
+                        blocked || !validQty || checked.length !== count || !labelled || !!missing.length
                       }
                       onClick={() => void save(command("accept"))}
                     >

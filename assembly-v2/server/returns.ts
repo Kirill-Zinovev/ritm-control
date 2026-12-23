@@ -300,7 +300,6 @@ async function writeBatch(store: SqlStore, actor: string, input: ReturnBatchComm
   const accepted = items.map((item, index) => {
     const snapshot = snapshots[index];
     const card = verifyReturnCard(item.card, snapshot?.data);
-    check(sheetCount(card), `Укажите число листов в справочнике для «${card.sku}».`);
     check(!missingLabelFields(card, true).length, `Проверьте данные для этикетки «${card.sku}».`);
     return { importId: card.importId, id: card.id, sku: card.sku, card: JSON.stringify(card),
       qty: item.qty, proof: snapshot.proof };
@@ -522,7 +521,7 @@ async function write(store: SqlStore, actor: string, input: ReturnCommand) {
   );
   const missing = Array.from({ length: count }, (_, i) => i + 1).filter((n) => !checked.includes(n));
   if (action === "accept") {
-    check(card && count && !missing.length, "Подтвердите все листы по справочнику.");
+    check(card && !missing.length, "Подтвердите все листы по справочнику.");
     check(labelled === true && !missingLabelFields(card, true).length, "Проверьте штрихкод и подтвердите наклейку.");
   }
   if (action === "incomplete") check(!count || missing.length, "Укажите, какие листы отсутствуют.");

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Download, PackageCheck, X } from "lucide-react";
-import { moscowDay, sheetCount, type ReturnBoxTarget, type ReturnSearchCard } from "../../shared/returns";
+import { moscowDay, type ReturnBoxTarget, type ReturnSearchCard } from "../../shared/returns";
 import { downloadPdf } from "../exports/download-pdf";
 import { MarketProduct } from "./MarketProduct";
 import { Button } from "../ui";
@@ -26,7 +26,6 @@ export function ReturnLabelQueue({
   const selectedCopies = chosen.reduce((total, row) => total + row.copies, 0);
   const [destination, setDestination] = useState("");
   const closed = closedTargets.find((box) => box.id === destination);
-  const missing = chosen.filter((row) => !sheetCount(row.product));
   const unavailable = Boolean(destination && !closed);
   const locked = exporting || disabled;
 
@@ -105,9 +104,8 @@ export function ReturnLabelQueue({
         </select>
       </label>
       {closed && <small>После добавления короб останется закрытым.</small>}
-      {missing.length > 0 && <p role="status">Для приёмки укажите число листов в справочнике или снимите выбор с этих товаров — {missing.map(row => row.product.sku).join(", ")}.</p>}
       <div className="rv-footer">
-        <Button primary disabled={locked || blocked || unavailable || !chosen.length || !!missing.length}
+        <Button primary disabled={locked || blocked || unavailable || !chosen.length}
           onClick={() => onAccept(chosen, closed)}>
           <PackageCheck size={18} /> Добавить в короб · {selectedCopies} шт.
         </Button>

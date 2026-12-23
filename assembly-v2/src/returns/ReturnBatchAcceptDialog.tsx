@@ -17,8 +17,8 @@ export function ReturnBatchAcceptDialog({ entries, target, fromLabels, onClose, 
   const [checked, setChecked] = useState(false);
   const [labelled, setLabelled] = useState(false);
   const total = entries.reduce((sum, { qty }) => sum + qty, 0);
-  const valid = total >= 1 && total <= (fromLabels ? labelCopyLimit : maxReturnQty) && entries.every(({ card, qty }) =>
-    Number.isSafeInteger(qty) && qty > 0 && sheetCount(card) > 0);
+  const valid = total >= 1 && total <= (fromLabels ? labelCopyLimit : maxReturnQty) && entries.every(({ qty }) =>
+    Number.isSafeInteger(qty) && qty > 0);
   const canConfirm = !disabled && valid && checked && labelled;
 
   return (
@@ -33,18 +33,21 @@ export function ReturnBatchAcceptDialog({ entries, target, fromLabels, onClose, 
         </div>
         {fromLabels && <p>После приёмки добавленные товары исчезнут из списка этикеток.</p>}
         <ul className="rv-batch-accept-items" aria-label="Товары для добавления">
-          {entries.map(({ code, card, qty }) => <li key={code} data-rv-market={card.market}>
-            <MarketProduct product={card} />
-            <div>
-              <b>{qty} шт.</b>
-              <small>Листов на изделие · {sheetCount(card)}</small>
-            </div>
-          </li>)}
+          {entries.map(({ code, card, qty }) => {
+            const count = sheetCount(card);
+            return <li key={code} data-rv-market={card.market}>
+              <MarketProduct product={card} />
+              <div>
+                <b>{qty} шт.</b>
+                {count > 0 && <small>Листов на изделие · {count}</small>}
+              </div>
+            </li>;
+          })}
         </ul>
         <div className="rv-batch-accept-checks">
           <label className="rv-check">
             <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => setChecked(event.target.checked)} />
-            Все изделия проверены, все листы на месте
+            Комплектность всех изделий проверена
           </label>
           <label className="rv-check">
             <input type="checkbox" checked={labelled} disabled={disabled} onChange={(event) => setLabelled(event.target.checked)} />

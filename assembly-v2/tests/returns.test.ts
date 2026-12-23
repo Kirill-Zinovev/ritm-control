@@ -8,7 +8,7 @@ import { maxReturnBatchArticles, maxReturnBatchQueryLength, maxReturnQty, moscow
 import { warehouseWorkbook } from "../src/exports/excel";
 import worker, { type Env } from "../server/worker";
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, { ozonSheets = "3" } = {}) {
   const db = await openDatabase();
   t.after(() => db.sqlite.close());
   db.sqlite.exec(`INSERT INTO av2_catalog_imports VALUES('test','{}','active','now','test');
@@ -24,7 +24,7 @@ async function setup(t: TestContext) {
       store: "1",
       name: "Наклейки",
       barcode: market === "WB" ? "123450001" : "OZN123456789",
-      sheetsPerUnit: "3",
+      sheetsPerUnit: market === "OZON" ? ozonSheets : "3",
       size: "22x16",
       packaging: "П.17х22",
       photoId: null,
@@ -71,8 +71,8 @@ async function setup(t: TestContext) {
   return { api, read, post, wb, oz, db };
 }
 
-test("Возвраты принимают несколько товаров в один короб, учитывают все штуки и безопасно повторяют запрос", async (t) => {
-  const { api, db, oz, post, read, wb } = await setup(t);
+test("Возвраты принимают вместе товары с числом листов и без него, учитывают все штуки и безопасно повторяют запрос", async (t) => {
+  const { api, db, oz, post, read, wb } = await setup(t, { ozonSheets: "" });
   const altBarcode = "123450002";
   wb.wbExport = { id: "23456789", barcodes: [wb.barcode, altBarcode] };
   db.sqlite.prepare("update av2_catalog_entries set data=json_set(data,'$.wbExport',json(?)) where entry_id=?")
@@ -134,10 +134,6 @@ test("Групповая приёмка целиком отклоняется б
     assert.equal((await api("", { ...batch, ...patch }, "collector", "Даша")).status, 409);
   }
   const updateOz = db.sqlite.prepare("UPDATE av2_catalog_entries SET data=json_set(data,?,?) WHERE entry_id=?");
-  updateOz.run("$.sheetsPerUnit", "", oz.id);
-  assert.equal((await api("", { ...batch, items: [batch.items[0], { card: { ...oz, sheetsPerUnit: "" }, qty: 3 }] },
-    "collector", "Даша")).status, 409);
-  updateOz.run("$.sheetsPerUnit", oz.sheetsPerUnit, oz.id);
   updateOz.run("$.barcode", "", oz.id);
   assert.equal((await api("", { ...batch, items: [batch.items[0], { card: { ...oz, barcode: "" }, qty: 3 }] },
     "collector", "Даша")).status, 409);
@@ -161,6 +157,22 @@ test("Групповая приёмка целиком отклоняется б
   updateOz.run("$.sheetsPerUnit", oz.sheetsPerUnit, oz.id);
   assert.equal((await api("", batch, "collector", "Даша")).status, 200);
   assert.equal((await read()).boxes[0].qty, 5);
+});
+
+test("Одиночная приёмка товара без числа листов считает изделия и проверяет этикетку", async (t) => {
+  const { db, oz, post, read } = await setup(t, { ozonSheets: "" });
+  const receipt = { card: oz, checked: [], qty: 2, requestId: crypto.randomUUID() };
+  assert.equal((await post({ ...receipt, labelled: false })).status, 409);
+  assert.equal((await post({ ...receipt, checked: [1] })).status, 409);
+  assert.equal((await post(receipt)).status, 200);
+  assert.equal((await post(receipt)).status, 200);
+  const { boxes, lines } = await read();
+  assert.deepEqual(boxes[0].items.map(({ sku, barcode, qty }) => ({ sku, barcode, qty })),
+    [{ sku: oz.sku, barcode: oz.barcode, qty: 2 }]);
+  assert.equal(lines[0].qty, 2);
+  const saved = db.sqlite.prepare("SELECT json_extract(card,'$.sheetsPerUnit') sheets FROM av2_return_events WHERE request_id=?")
+    .get(receipt.requestId);
+  assert.equal(saved?.sheets, "");
 });
 
 test("Количество в возвратах учитывается один раз в коробе, выработке и Excel", async (t) => {
@@ -758,7 +770,7 @@ test("Undo removes the last units without reopening a closed box or losing defec
 });
 
 test("label queue targets own older closed boxes without reopening them or duplicating a retry", async (t) => {
-  const { post, api, read, db, wb, oz } = await setup(t);
+  const { post, api, read, db, wb, oz } = await setup(t, { ozonSheets: "" });
   assert.equal((await post({ boxName: "Старый" })).status, 200);
   assert.equal((await post({ action: "close", card: null, checked: [], carton: 1, version: 1 })).status, 200);
   const closedAt = "2024-01-01T10:00:00.000Z";
