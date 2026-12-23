@@ -232,6 +232,52 @@ test("RITM confirmed deletion archives every store of one shipment and prevents 
   assert.equal(history.total,1);
 });
 
+test("imported deadlines update Assembly without importing positions or changing work", async t => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  const at = Date.now() - 1000;
+  const shipment: RitmSupply = {
+    ...source(),
+    schedule: { readyAt: null, packingAt: null, shipAt: null, urgent: false, printed: true, cut: true },
+    positions: [position("SKU-A", "box-printing", "1")],
+  };
+  c.setFeed(feed([shipment], at));
+  assert.equal((await c.sync()).status, "synced");
+  await c.cmd("employee.create", { name: "Тест" });
+  const initial = await c.state();
+  const supply = initial.supplies[0];
+  const positionId = initial.positions[0].id;
+  await c.cmd("work.save", { positionId, employeeId: initial.employees[0].id, operation: "packing", qty: 3 });
+  await c.cmd("carton.create", { supplyId: supply.id });
+  const carton = (await c.state(supply.id)).cartons.find(item => item.state === "open")!;
+  await c.cmd("allocation.add", { positionId, cartonId: carton.id, qty: 3 });
+  const before = await c.state(supply.id);
+  const dates = {
+    readyAt: "2026-12-25T10:37:00.000Z",
+    packingAt: "2026-12-28T10:37:00.000Z",
+    shipAt: "2026-12-29T10:37:00.000Z",
+  };
+  const deadlines = {
+    ...feed([], at + 1), activeShipmentIds: [id], importedDeadlines: [{ shipmentId: id, ...dates }],
+  };
+  c.setFeed(deadlines);
+  assert.equal((await c.sync()).status, "synced");
+  const after = await c.state(supply.id);
+  assert.deepEqual(after.supplies[0].schedule, { ...shipment.schedule, ...dates });
+  assert.deepEqual(after.positions, before.positions);
+  assert.deepEqual(after.works, before.works);
+  assert.deepEqual(after.cartons, before.cartons);
+  assert.equal(after.revision, before.revision + 1);
+  assert.equal((await c.sync()).status, "synced");
+  assert.equal((await c.state(supply.id)).revision, after.revision);
+  c.setFeed({
+    ...deadlines, ...feed([], at + 2), activeShipmentIds: [id],
+    importedDeadlines: [{ shipmentId: id, readyAt: null, packingAt: null, shipAt: null }],
+  });
+  assert.equal((await c.sync()).status, "synced");
+  assert.deepEqual((await c.state(supply.id)).supplies[0].schedule, shipment.schedule);
+});
+
 test("a local feed retirement removes a completed imported job, keeps its carton and blocks late replay", async t => {
   const c = await context();
   t.after(() => c.db.sqlite.close());

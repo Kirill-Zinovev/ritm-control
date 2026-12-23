@@ -7,6 +7,7 @@ export interface RitmSchedule {
   printed: boolean;
   cut: boolean;
 }
+type RitmImportedDeadlines = Pick<RitmSchedule, "readyAt" | "packingAt" | "shipAt"> & { shipmentId: string };
 export interface RitmPosition {
   urgent?:boolean;
   photoUrl?: string;
@@ -55,6 +56,7 @@ export interface RitmFeed {
   activeShipmentIds: string[];
   retiredShipmentIds?: string[];
   retiredPositionIds?: string[];
+  importedDeadlines?: RitmImportedDeadlines[];
   supplies: RitmSupply[];
   issues: RitmIssue[];
 }

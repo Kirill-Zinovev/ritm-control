@@ -192,6 +192,15 @@ function validateFeed(value: unknown): asserts value is RitmFeed {
       f.retiredPositionIds.every(retiredRitmPositionId) && new Set(f.retiredPositionIds).size === f.retiredPositionIds.length,
     "РИТМ не подтвердил снятые с плана позиции.");
   }
+  if (f.importedDeadlines !== undefined) {
+    const date = (value: unknown) => value === null ||
+      typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+    check(Array.isArray(f.importedDeadlines) && f.importedDeadlines.length <= 1000 &&
+      f.importedDeadlines.every(row => row && typeof row.shipmentId === "string" && ritmShipmentId(row.shipmentId) &&
+        date(row.readyAt) && date(row.packingAt) && date(row.shipAt)) &&
+      new Set(f.importedDeadlines.map(row => row.shipmentId)).size === f.importedDeadlines.length,
+      "Не подтверждены даты импортированных поставок РИТМ.");
+  }
   check(
     Array.isArray(f.supplies) &&
       f.supplies.length <= 1000 &&
@@ -445,6 +454,31 @@ export async function syncRitm(
           Date.now() + 60000,
           lease,
         ),
+      ]);
+    }
+    if (feed.importedDeadlines?.length) {
+      const active = new Set(feed.activeShipmentIds);
+      const roster = new Set(feed.supplies.map(supply => supply.shipmentId));
+      const deadlines = Object.fromEntries(feed.importedDeadlines
+        .filter(row => active.has(row.shipmentId) && !roster.has(row.shipmentId))
+        .map(({ shipmentId, readyAt, packingAt, shipAt }) => [shipmentId, { readyAt, packingAt, shipAt }]));
+      // An imported roster can differ physically from Main. Merge the three
+      // dates into its existing link without importing positions or work.
+      await store.batch([
+        q(`update av2_ritm_links as l set payload=json_set(l.payload,'$.schedule',
+          json_set(coalesce(json_extract(l.payload,'$.schedule'),'{}'),
+            '$.readyAt',json_extract(d.value,'$.readyAt'),
+            '$.packingAt',json_extract(d.value,'$.packingAt'),
+            '$.shipAt',json_extract(d.value,'$.shipAt')))
+          from json_each(?) d
+          where l.shipment_id=d.key and coalesce(json_extract(l.payload,'$.confirmedDeleted'),0)=0
+          and exists(select 1 from av2_supplies s where s.origin_shipment_id=l.shipment_id and s.source_active=1)
+          and exists(select 1 from av2_ritm_sync where id=1 and lease_id=? and lease_until>?)
+          and (json_extract(l.payload,'$.schedule.readyAt') is not json_extract(d.value,'$.readyAt')
+            or json_extract(l.payload,'$.schedule.packingAt') is not json_extract(d.value,'$.packingAt')
+            or json_extract(l.payload,'$.schedule.shipAt') is not json_extract(d.value,'$.shipAt'))`,
+        JSON.stringify(deadlines), lease, Date.now()),
+        q("update av2_meta set revision=revision+1 where id=1 and changes()>0"),
       ]);
     }
     // Only a complete, fresh roster can retire a previously imported source.
