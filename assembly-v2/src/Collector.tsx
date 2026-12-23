@@ -14,7 +14,7 @@ import { labelBatchLimit } from "../shared/labels";
 import { isSearchablePosition, matchesPositionQuery } from "../shared/position-search";
 import { AssemblySearch, type SearchDestination } from "./AssemblySearch";
 import { ProductionTasks } from "./ProductionTasks";
-import { compareShippingDates, compareSupplyPriority, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
+import { deadlineClock, compareShippingDates, compareSupplyPriority, deadlineCaption, supplyDeadlines } from "../shared/supply-deadlines";
 import { collectorDirectionTitle, directionLockState, workingDirectionSources } from "../shared/directions";
 import { deadlineTone, shipmentDate, ShipmentSchedule, UpcomingDeadlines } from "./AssemblyDeadlines";
 import "./legacy.css";
@@ -25,7 +25,7 @@ import { ProductDetails } from "./AssemblyProduct";
 import { workBlockedReason } from "../shared/assembly";
 import { StockDesk, useStockDesk } from "./StockDesk";
 import { useFeedback } from "./Feedback";
-import { History, ClipboardList, Truck } from "lucide-react";
+import { History, ClipboardList, Truck, Layers, Scissors, Package, ChevronRight, ChevronDown, ListFilter, Pencil } from "lucide-react";
 
 const tabs = [
   ["active", "В работе"],
@@ -214,6 +214,8 @@ export function Collector({
       if(window.innerWidth<1240) requestAnimationFrame(()=>document.querySelector(".inspector")?.scrollIntoView());
     });
   }
+  const schedule=selectedSource && supplyDeadlines(selectedSource,now);
+  const shipping=schedule?.stages[3].at;
   const drawerTarget = typeof boxesFor === "string" ? state.positions.find(p => p.id === boxesFor) : undefined;
   const drawerPositions = drawerTarget && !positions.some(p => p.id === drawerTarget.id) ? [...positions, drawerTarget] : positions;
   const labelVersion = labelIds?.map(id => state.positions.find(p => p.id === id)?.catalog?.labelSha ?? "").join(":");
@@ -312,7 +314,24 @@ export function Collector({
             <span className="brand-word">
               RITM <span>Сборка</span>
             </span>
-          </a></header>
+          </a><div className="desk-head-tools">          <details className="desk-dates"><summary>Ближайшие сроки</summary>
+          <UpcomingDeadlines now={now} items={upcoming} selected={state.selectedSupplyId}
+            disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} /></details>
+            <div className="head-tools">
+              {labelSelection.size ? <Button className="button-quiet" disabled={w.loading || w.selectionPending}
+                onClick={() => setLabelIds([...labelSelection])}>
+                <Printer size={16} aria-hidden="true" />Этикетки для выбранных · {labelSelection.size}
+              </Button> : null}
+              <Button
+                className="button-quiet"
+                aria-label="Обновить данные"
+                title="Обновить данные"
+                disabled={w.busy || w.loading}
+                onClick={() => void w.refresh()}
+              >
+                <RefreshCw size={18} aria-hidden="true" />
+              </Button>
+            </div></div></header>
       <div className="app-shell">
         <aside className="sidebar" aria-label="Поставки">
           <div className="desk-modes">
@@ -325,16 +344,6 @@ export function Collector({
                 {shipments.length}
               </span>
             </div>
-            <div className="direction-tabs" role="tablist" aria-label="Статус поставок">
-              {shipmentTabs.map(([id, label]) => (
-                <button key={id} id={`shipment-tab-${id}`} type="button" role="tab"
-                  aria-selected={visibleShipmentTab === id} aria-controls="assembly-shipment-list"
-                  tabIndex={visibleShipmentTab === id ? 0 : -1}
-                  onKeyDown={(e) => shipmentTabKey(e, id)} onClick={() => setShipmentTab(id)}>
-                  <span>{label}</span><small>{shipmentCounts[id]}</small>
-                </button>
-              ))}
-            </div>
             <input
               className="shipment-search"
               type="search"
@@ -343,6 +352,16 @@ export function Collector({
               placeholder="Название, город или магазин"
               aria-label="Поиск поставки"
             />
+            <div className="direction-tabs" role="tablist" aria-label="Статус поставок">
+              {shipmentTabs.map(([id, label]) => (
+                <button key={id} id={`shipment-tab-${id}`} type="button" role="tab"
+                  aria-selected={visibleShipmentTab === id} aria-controls="assembly-shipment-list"
+                  tabIndex={visibleShipmentTab === id ? 0 : -1}
+                  onKeyDown={(e) => shipmentTabKey(e, id)} onClick={() => setShipmentTab(id)}>
+                  <>{id==="active"?<Layers size={16}/>:<Check size={16}/>}</><span>{label}</span><small>{shipmentCounts[id]}</small>
+                </button>
+              ))}
+            </div>
             {visibleShipmentTab === "active" && <div className="assembly-deadline-order"><ArrowDownUp size={13} aria-hidden="true" />Сначала срочные</div>}
             <div className="shipment-list" id="assembly-shipment-list" role="tabpanel" aria-labelledby={`shipment-tab-${visibleShipmentTab}`}>
               {cards.map(({ supply: s, sources, deadlines, selectId, selected, locked, packed }) => (
@@ -360,9 +379,11 @@ export function Collector({
                   >
                     {s.market}
                   </span>
+                  <ChevronRight className="desk-next" size={15}/>
                   <span className="shipment-copy">
                     <strong className="shipment-name" title={s.title}>{packed ? shipmentTitle(s.title) : collectorDirectionTitle(s)}</strong>
                     {packed && <span className="shipment-meta">{shipmentStore(s.store)}</span>}
+                    {!packed && sources.length===1 && sources[0].title!==collectorDirectionTitle(s) && <span className="shipment-meta">{sources[0].title}</span>}
                     {!packed && sources.length > 1 && <span className="shipment-meta">Поставок в работе · {sources.length}</span>}
                     {locked !== "open" ? (
                       <span className="shipment-meta shipment-lock-label">
@@ -370,8 +391,8 @@ export function Collector({
                       </span>
                     ) : null}
                     {packed ? <span className="shipment-packed-label"><Check size={12} aria-hidden="true" />Упаковано</span>
-                      : deadlines.rank < 2 && <span className="assembly-deadline-badge" data-tone={deadlineTone(deadlines)}>
-                      {deadlineCaption(deadlines)}
+                      : <span className="assembly-deadline-badge" data-tone={deadlineTone(deadlines)}>
+                      {deadlines.rank<2?deadlineCaption(deadlines):"По плану"}
                     </span>}
                     <span className="shipment-meta">{shipmentDate(deadlines)}</span>
                     {selected ? (
@@ -403,9 +424,6 @@ export function Collector({
         </aside>
         {stockMode ? <StockDesk key={stock.rows[0]?.batch} desk={stock} w={w}/> : <>
         <main className="legacy-main" aria-busy={w.loading}>
-          <details className="desk-dates"><summary>Ближайшие сроки</summary>
-          <UpcomingDeadlines now={now} items={upcoming} selected={state.selectedSupplyId}
-            disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} /></details>
           <div className="page-head">
             <div className="shipment-title-block">
               <div className="eyebrow">{workingDirection ? "Сборка по направлениям" : "Сборка поставки"}</div>
@@ -420,6 +438,7 @@ export function Collector({
                 <h1>{workingDirection ? collectorDirectionTitle(workingDirection)
                   : supply ? shipmentTitle(supply.title) : "Нет активных поставок"}</h1>
               </div>
+              {schedule && <details className="ship-timing"><summary>{shipmentDate(schedule)}{shipping&&" · "+deadlineClock(shipping)+" МСК"} <span className="assembly-deadline-badge" data-tone={deadlineTone(schedule)}>{schedule.rank<2?deadlineCaption(schedule):"По плану"}</span><ChevronDown size={14}/></summary><ShipmentSchedule deadlines={schedule} title={selectedSource?.title}/></details>}
               <div className="shipment-overview" aria-label="Сводка поставки">
                 {supply && !workingDirection && <span>{shipmentStore(supply.store)}</span>}
                 <span>
@@ -437,52 +456,21 @@ export function Collector({
                     />
                   </span>
                 </span>
+              </div>
+            </div>
+          </div>
+          <div className="desk-actions">
+          <div className="desk-stages"><Printer size={16}/>Печать <Scissors size={16}/>Резка <Package size={16}/>Упаковка</div>
+          <div className="desk-jobs" title="Задания производства">
                 {supply ? (
                   <ProductionTasks sources={viewSources} selectedId={state.selectedSupplyId}
                     departments={[...new Set(positions.map(p => p.department).filter(Boolean))]}
                     disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} />
                 ) : null}
-              </div>
-            </div>
-            <div className="head-tools">
-              {labelSelection.size ? <Button className="button-quiet" disabled={w.loading || w.selectionPending}
-                onClick={() => setLabelIds([...labelSelection])}>
-                <Printer size={16} aria-hidden="true" />Этикетки для выбранных · {labelSelection.size}
-              </Button> : null}
-              <AssemblySearch
-                query={query}
-                currentId={state.selectedSupplyId}
-                positions={supply?.sourceActive === false ? noActivePositions : positions}
-                disabled={w.busy || w.selectionPending}
-                onQuery={q => changeFilters(q, filter)}
-                onSelect={selectSearchResult}
-              />
-              <Button
-                className="button-quiet"
-                aria-label="Обновить данные"
-                title="Обновить данные"
-                disabled={w.busy || w.loading}
-                onClick={() => void w.refresh()}
-              >
-                <RefreshCw size={18} aria-hidden="true" />
-              </Button>
-              <Button
-                className="open-boxes-button"
-                disabled={
-                  !positions.length ||
-                  w.busy ||
-                  w.loading ||
-                  w.selectionPending
-                }
-                onClick={() => openPanel(activeWork?.id??null,"Короба")}
-              >
-                <Box size={17} aria-hidden="true" />
-                Короба
-              </Button>
-            </div>
+</div>
+          <button type="button" className="desk-start" disabled={!activeWork||w.busy||!!blocked} title={blocked||undefined} onClick={()=>{openPanel(activeWork?.id??null);requestAnimationFrame(()=>document.getElementById("quantityInput")?.focus())}}><Pencil size={15}/>Записать работу</button>
+          <button disabled={!activeWork} onClick={()=>activeWork&&setLabelIds([activeWork.id])}><Printer size={16}/>Этикетка</button>
           </div>
-          {selectedSource && <details className="desk-dates"><summary>Сроки · {selectedSource.title}</summary><ShipmentSchedule deadlines={supplyDeadlines(selectedSource, now)}
-            title={viewSources.length > 1 ? selectedSource.title : undefined} /></details>}
           {jumpUnavailable && <p className="direction-read-status" role="status">Позиция больше недоступна. Повторите поиск по артикулу.</p>}
           {supply ? (
             <>
@@ -510,6 +498,14 @@ export function Collector({
                       </button>
                     ))}
                   </div>
+              <AssemblySearch
+                query={query}
+                currentId={state.selectedSupplyId}
+                positions={supply?.sourceActive === false ? noActivePositions : positions}
+                disabled={w.busy || w.selectionPending}
+                onQuery={q => changeFilters(q, filter)}
+                onSelect={selectSearchResult}
+              />
                   <label className="type-filter">
                     <span>Вид товара</span>
                     <select
@@ -541,7 +537,7 @@ export function Collector({
                     </select>
                   </label>
                   <details className="advanced-filters">
-                    <summary>Ещё фильтры</summary>
+                    <summary><ListFilter size={16}/> Фильтры{status||department?" •":""}</summary>
                     <div>
                       <label>
                         Участок
@@ -561,9 +557,6 @@ export function Collector({
                           ))}
                         </select>
                       </label>
-                      <p className="readonly-note">Магазин: {supply.store}</p>
-                    </div>
-                  </details>
                   <label className="status-toolbar-filter">
                     <span>Статус</span>
                     <select
@@ -581,6 +574,9 @@ export function Collector({
                       )}
                     </select>
                   </label>
+                      <p className="readonly-note">Магазин: {supply.store}</p>
+                    </div>
+                  </details>
                 </div>
                 <span className="shipment-sync">
                   {w.loading ? "Обновляем данные…" : "Автообновление"}
@@ -655,8 +651,7 @@ export function Collector({
                 </div>
                 <div className="list-foot">
                   <span>
-                    Показано {Math.min(visibleLimit, matches.length)} из{" "}
-                    {matches.length}. {workingDirection ? "Факты — из журналов поставок в работе." : "Факты — из журналов этой поставки."}
+                    Позиций {matches.length} из {positions.length} · План {number(plan)} шт.
                   </span>
                   <span title={w.ritm?.message}>
                     {w.ritm?.configured
@@ -701,7 +696,6 @@ export function Collector({
         aria-pressed={tab===(boxesFor!==false?"Короба":historyOpen?"История":"Работа")}
         onClick={()=>openPanel(activeWork?.id??null,tab)}><Icon size={17}/>{tab}</button>})}</div>
         {activeWork && workSupply && boxesFor===false ? <>
-        <Button className="desk-label" onClick={()=>setLabelIds([activeWork.id])}><Printer size={16}/>Этикетка</Button>
         {historyOpen?<ProductDetails key={activeWork.id} showHistory product={activeWork} supply={workSupply} workspace={w} onBox={()=>openPanel(activeWork.id,"Короба")} onLabel={()=>setLabelIds([activeWork.id])}
           labelSelected={labelSelection.has(activeWork.id)} labelSelectionDisabled={!labelSelection.has(activeWork.id)&&labelSelection.size>=labelBatchLimit}
           onSelectLabel={yes=>setLabelSelection(old=>{const next=new Set(old); if(yes&&next.size<labelBatchLimit)next.add(activeWork.id);else next.delete(activeWork.id);return next})}/>

@@ -663,3 +663,673 @@
 .desk .stock-line:hover {
   background: #edf3ff;
 }
+
+.desk .desk-banner {
+  height: 74px;
+  background-size: min(810px, 60%) auto;
+  background-position: right 62%;
+  background-color: #081b36;
+  gap: 25px;
+}
+.desk .desk-banner .brand-mark {
+  width: 49px;
+  height: 44px;
+  font-size: 26px;
+}
+.desk .desk-banner .brand-word {
+  font-size: 22px;
+  line-height: 1.04;
+}
+.desk .desk-banner .brand-word span {
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.desk .desk-head-tools,
+.desk .desk-head-tools .head-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+.desk .desk-head-tools .desk-dates,
+.desk .desk-head-tools .head-tools .button {
+  border: 1px solid #ffffff44;
+  color: white;
+  background: #102747e8;
+  min-height: 36px;
+  border-radius: 8px;
+  margin: 0;
+  padding: 8px 11px;
+}
+.desk .desk-head-tools .desk-dates summary {
+  color: #fff;
+}
+.desk .desk-head-tools .desk-dates > :not(summary) {
+  position: absolute;
+  top: 69px;
+  left: 2%;
+  width: 96%;
+  z-index: 20;
+}
+.legacy-assembly.desk .sidebar {
+  background: #f8f3ec;
+  padding: 13px 12px 10px;
+  gap: 13px;
+}
+.desk .desk-modes {
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e6ddd1;
+}
+.desk .desk-modes button {
+  min-height: 43px;
+  gap: 10px;
+}
+.desk .desk-modes b {
+  background: #e8e4de;
+  border-radius: 8px;
+  padding: 3px 8px;
+}
+.desk .desk-modes [aria-pressed="true"] b {
+  background: #064bf5;
+  color: white;
+}
+.desk .sidebar .shipments-navigation {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  flex: 1;
+}
+.desk .sidebar .nav-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #0b1c38;
+  font-size: 21px;
+  text-transform: none;
+  letter-spacing: -0.03em;
+  font-weight: 750;
+  margin: 0;
+}
+.desk .sidebar .nav-heading span {
+  font-size: 12px;
+  background: #e8ecf3;
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.desk .sidebar .shipment-search {
+  height: 35px;
+  min-height: 35px;
+  margin: 0;
+  padding: 8px;
+  font-size: 12px;
+}
+.desk .sidebar .direction-tabs {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  margin: 0;
+}
+.desk .sidebar .direction-tabs button {
+  justify-content: start;
+  padding: 6px 10px;
+  font-size: 13px;
+  gap: 7px;
+  color: var(--ink);
+  box-shadow: none;
+  border: 0;
+  border-radius: 8px;
+  min-height: 34px;
+}
+.desk .sidebar .direction-tabs [aria-selected="true"] {
+  background: #e1ebff;
+  color: #07399d;
+}
+.desk .sidebar .direction-tabs small {
+  font-size: 12px;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+}
+.desk .sidebar .assembly-deadline-order,
+.desk .sidebar-foot,
+.desk .shipment-readiness-track {
+  display: none;
+}
+.desk .sidebar .shipment-list {
+  padding: 0;
+  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.desk .sidebar .shipment-button {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 11px 18px 11px 9px;
+  border-radius: 11px;
+  border: 1px solid #e5dfd8;
+  background: #fffcf8;
+  flex-shrink: 0;
+  min-height: 0;
+  color: #101f38;
+}
+.desk .sidebar .shipment-button[aria-current="true"] {
+  background: #e7efff;
+  border-color: #94b2fa;
+  box-shadow: inset 3px 0 #064bf5;
+}
+.desk .sidebar .shipment-button[data-tone="overdue"] {
+  border-left: 3px solid #ef3636;
+  box-shadow: none;
+}
+.desk .sidebar .shipment-button:before {
+  display: none;
+}
+.desk .sidebar .shipment-button .desk-next {
+  position: absolute;
+  top: 11px;
+  right: 4px;
+}
+.desk .sidebar .shipment-icon {
+  width: auto;
+  min-width: 0;
+  height: 22px;
+  flex-shrink: 0;
+  padding: 0 6px;
+  font-size: 11px;
+  border-radius: 6px;
+  box-shadow: none;
+}
+.desk .sidebar .shipment-copy {
+  display: grid;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+.desk .sidebar .shipment-name {
+  font-size: 13.5px;
+  line-height: 1.28;
+}
+.desk .sidebar .shipment-meta {
+  font-size: 11px;
+  line-height: 1.25;
+  color: #51617b;
+}
+.desk .assembly-deadline-badge[data-tone="planned"] {
+  background: #dcf4e9;
+  color: #046445;
+}
+.desk .sidebar .assembly-deadline-badge {
+  white-space: normal;
+  width: fit-content;
+  font-size: 11px;
+  margin: 0;
+}
+.desk .ship-timing summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #294975;
+  font-weight: 600;
+  margin-top: 5px;
+}
+.desk .ship-timing[open] > :not(summary) {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 18;
+  background: white;
+}
+.desk .desk-actions,
+.desk .desk-actions > button,
+.desk .desk-stages,
+.desk .list-toolbar-main .advanced-filters summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.desk .desk-actions {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #faf5ee;
+  min-height: 47px;
+  flex-wrap: wrap;
+}
+.desk .desk-actions > button {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #fffdfa;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink);
+  font-weight: 650;
+  min-height: 32px;
+}
+.desk .desk-actions > button.desk-start {
+  background: #064bf5;
+  color: white;
+  border: 0;
+}
+.desk .desk-stages {
+  font-weight: 650;
+  font-size: 12px;
+}
+.desk .desk-stages svg:last-child {
+  color: #632cf5;
+}
+.desk .desk-jobs {
+  margin-right: auto;
+  min-width: 0;
+}
+.desk .desk-jobs summary {
+  font-size: 0;
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  min-height: 30px;
+}
+.desk .desk-jobs summary span {
+  font-size: 12px;
+}
+.desk .desk-jobs .direction-jobs-panel {
+  right: auto;
+  left: 0;
+  max-width: min(500px, 48vw);
+}
+.desk .desk-step {
+  display: flex;
+  border: 1px solid #ccd6e5;
+  border-radius: 8px;
+  background: white;
+}
+.desk .desk-step button {
+  width: 35px;
+  flex-shrink: 0;
+  border: 0;
+  color: #26496e;
+  font-size: 20px;
+  background: transparent;
+}
+.desk .desk-step #quantityInput {
+  border: 0;
+  text-align: center;
+  padding: 0;
+  min-height: 36px;
+  height: 36px;
+}
+.desk .desk-scroll .modal-form .work-remaining {
+  padding: 9px;
+  margin: 0;
+}
+.desk
+  .desk-scroll
+  .work-remaining
+  :is(.work-remaining-title, .work-remaining-value) {
+  font-size: 12px;
+  line-height: 16px;
+}
+.desk .desk-scroll .modal-form .work-remaining-note {
+  display: none;
+}
+.desk .desk-scroll .work-remaining progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin-top: 5px;
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.desk .work-remaining progress::-webkit-progress-bar {
+  background: #e1e4eb;
+}
+.desk .work-remaining progress::-webkit-progress-value {
+  background: #6036e7;
+  border-radius: 5px;
+}
+.desk .desk-scroll .operation-choices button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 68px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.desk .desk-scroll .operation-choice[aria-pressed="true"] {
+  border-color: #0750fd;
+  background: #e6eeff;
+  color: #10224a;
+}
+.desk .operation-cut svg {
+  color: #008358;
+}
+.desk .operation-assembly svg {
+  color: #0750fd;
+}
+.desk .operation-packing svg {
+  color: #6429fa;
+}
+.desk .desk-scroll .work-norm-details {
+  background: #f7f6f1;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  padding: 8px;
+}
+.desk .desk-scroll .work-norm-details summary {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 650;
+}
+.desk .desk-scroll .modal-actions .button.primary {
+  background: #064bf5;
+  color: white;
+  min-height: 45px;
+}
+.desk .desk-scroll .modal-actions button:first-child {
+  width: 32%;
+}
+@media (min-width: 1240px) {
+  .legacy-assembly.desk .app-shell {
+    grid-template-columns: minmax(195px, 16.45%) minmax(0, 1fr) clamp(
+        350px,
+        30.4%,
+        540px
+      );
+    height: calc(100dvh - 74px);
+  }
+  .legacy-assembly.desk .legacy-main {
+    padding: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .legacy-assembly.desk .legacy-main > * {
+    flex-shrink: 0;
+  }
+  .desk .legacy-main .page-head {
+    display: block;
+    position: relative;
+    margin: 0;
+  }
+  .desk .page-head .eyebrow,
+  .desk .page-head .shipment-overview > span:not(.shipment-overview-progress) {
+    display: none;
+  }
+  .desk .page-head .shipment-heading {
+    margin: 0;
+    padding-right: 166px;
+  }
+  .desk .page-head .shipment-heading h1 {
+    font-size: clamp(25px, 2.1vw, 34px);
+    line-height: 1.25;
+  }
+  .desk .page-head .shipment-overview {
+    position: absolute;
+    right: 0;
+    top: 10px;
+    margin: 0;
+    padding-left: 12px;
+    border-left: 1px solid var(--line);
+  }
+  .desk .page-head .shipment-overview-progress {
+    display: block;
+    font-size: 12px;
+  }
+  .desk .page-head .shipment-overview-progress strong {
+    font-size: 18px;
+  }
+  .desk .page-head .shipment-overview-track {
+    display: block;
+    width: 148px;
+    margin-top: 4px;
+    height: 8px;
+  }
+  .desk .legacy-main .list-toolbar,
+  .desk .legacy-main .list-toolbar-main {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 7px;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+  }
+  .desk .legacy-main .completion-tabs {
+    display: flex;
+    padding: 3px;
+    border: 1px solid var(--line);
+    background: #f1ece6;
+    flex-shrink: 0;
+  }
+  .desk .legacy-main .completion-tabs button {
+    min-height: 28px;
+    padding: 5px 8px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .desk .legacy-main .supply-search {
+    flex: 1;
+    min-width: 95px;
+    width: auto;
+  }
+  .desk .legacy-main .supply-search .search {
+    width: 100%;
+    min-width: 0;
+  }
+  .desk .legacy-main .supply-search input,
+  .desk .legacy-main .list-toolbar select,
+  .desk .legacy-main .advanced-filters summary {
+    min-height: 35px;
+    height: 35px;
+    font-size: 12px;
+  }
+  .desk .legacy-main .list-toolbar .type-filter {
+    margin-left: 0;
+  }
+  .desk .advanced-filters > div {
+    right: 0;
+    left: auto;
+  }
+  .desk .legacy-main .advanced-filters .status-toolbar-filter {
+    width: 100%;
+    display: block;
+  }
+  .desk .legacy-main .list-shell {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 220px;
+    overflow: visible;
+    background: #fffcf9;
+    box-shadow: none;
+  }
+  .desk .legacy-main .list-scroll {
+    min-height: 0;
+    flex: 1;
+    max-height: none;
+    overflow: auto;
+    border-radius: 12px;
+  }
+  .desk .legacy-main .list-foot {
+    min-height: 23px;
+    padding: 4px 0;
+    font-size: 11px;
+  }
+  .desk .article-main .product-type,
+  .desk .article-main .store-badge {
+    display: none;
+  }
+  .legacy-assembly.desk .legacy-main .article-main {
+    min-height: 80px;
+    padding: 8px 10px;
+    gap: 10px;
+    background: transparent;
+  }
+  .legacy-assembly.desk .legacy-main .article {
+    background: #fffaf6;
+  }
+  .legacy-assembly.desk .legacy-main .article.is-search-target {
+    background: #e6eeff;
+  }
+  .legacy-assembly.desk .article-main .product-name {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin: 2px 0;
+  }
+  .desk .legacy-main .article-main .photo {
+    height: 61px;
+    width: 50px;
+  }
+  .desk .article-main .item-source-label {
+    font-size: 10px;
+    margin: 0;
+  }
+  .desk .legacy-main .article-main .plan-cell {
+    color: var(--ink);
+    font-size: 18px;
+  }
+  .desk .legacy-main .article-main .remaining-cell {
+    font-size: 20px;
+  }
+  .desk .legacy-main .article-main .stage .track {
+    height: 7px;
+    background: #e8e5e3;
+  }
+  .desk .inspector {
+    margin: 12px 11px 12px 0;
+  }
+  .desk .inspector .desk-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 13px;
+  }
+  .desk .inspector .desk-scroll > * {
+    flex-shrink: 0;
+  }
+  .desk .desk-scroll .desk-tabs {
+    margin: 0;
+  }
+  .desk .desk-scroll .desk-tabs button {
+    min-height: 34px;
+    font-size: 13px;
+  }
+  .desk .desk-scroll .work-modal {
+    flex: 1;
+    display: flex;
+  }
+  .desk .desk-scroll .modal-form {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    gap: 10px;
+  }
+  .desk .desk-scroll .modal-form .modal-actions {
+    margin-top: auto;
+    padding: 5px 0 0;
+    bottom: 0;
+    gap: 8px;
+  }
+  .desk .desk-scroll .modal-form .form-error:empty {
+    display: none;
+  }
+  .desk
+    .desk-scroll
+    .modal-form
+    :is(.form-field, .operation-fieldset, .work-box-shortcut) {
+    margin: 0;
+    gap: 5px;
+  }
+  .desk .desk-scroll .modal-form :is(label, legend) {
+    font-size: 13px;
+  }
+  .desk .desk-scroll .modal-form select {
+    min-height: 37px;
+    height: 37px;
+    padding-block: 4px;
+  }
+}
+
+@media (min-width: 1101px) {
+  .legacy-assembly.desk .legacy-main .article-main {
+    padding: 7px 10px !important;
+    min-height: 80px !important;
+    scroll-margin-top: 46px;
+  }
+  .legacy-assembly.desk .legacy-main .column-head {
+    padding: 7px 10px !important;
+    min-height: 40px !important;
+  }
+  .desk .article-main .product-type,
+  .desk .article-main .store-badge {
+    display: none !important;
+  }
+  .desk .article-main .product-name {
+    font-size: 12px !important;
+    line-height: 15px !important;
+    max-height: 30px;
+  }
+  .desk .ship-timing summary,
+  .desk .desk-dates summary,
+  .desk .work-norm-details summary {
+    padding: 0 !important;
+    min-height: 20px !important;
+  }
+  .desk .work-box-shortcut {
+    min-height: 26px !important;
+    padding: 0 !important;
+  }
+  .desk .desk-jobs summary {
+    width: auto !important;
+    min-width: 56px;
+    max-width: none !important;
+  }
+  .desk .desk-jobs summary svg:first-child {
+    flex: 0 0 16px;
+    display: block !important;
+  }
+  .desk .desk-jobs summary svg:last-child {
+    display: none !important;
+  }
+  .desk .legacy-main .article-main .product-name {
+    -webkit-line-clamp: 1 !important;
+    max-height: 15px;
+  }
+  .desk .legacy-main .article-main .product-cell {
+    min-width: 0;
+  }
+  .desk .legacy-main .article-main .product-copy {
+    min-width: 0;
+  }
+  .desk .legacy-main .article-main .sku-line {
+    margin: 0;
+  }
+  .desk .legacy-main .list-toolbar .search {
+    min-height: 35px !important;
+    height: 35px !important;
+  }
+
+  .desk .legacy-main .list-scroll {
+    scroll-padding-top: 42px;
+  }
+  .desk .legacy-main .supply-search input {
+    height: 35px !important;
+    min-height: 35px !important;
+  }
+}

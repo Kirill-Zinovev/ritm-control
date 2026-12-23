@@ -110,29 +110,6 @@ export function WorkDialog({
           <p className="product-name">{p.name}</p>
           <p className="readonly-note">{p.department}</p>
         </div>
-        <section
-          className="work-remaining"
-          aria-label="Остаток по выбранной операции"
-          aria-live="polite"
-        >
-          <div className="work-remaining-heading">
-            <span className="work-remaining-title">Осталось выполнить</span>
-            <strong className="work-remaining-value">
-              {number(remaining)} шт.
-            </strong>
-          </div>
-          <p className="work-remaining-note">
-            {operationLabels[operation]} · выполнено {number(p[operation])} из{" "}
-            {number(p.plan)} шт.
-          </p>
-          {validQty ? (
-            <p className="work-remaining-preview">
-              {value > remaining
-                ? `Сверх плана после записи: ${number(value - remaining)} шт. Перевыполнение допустимо.`
-                : `После записи останется: ${number(remaining - value)} шт.`}
-            </p>
-          ) : null}
-        </section>
         <NativeSelect
           label="Сотрудник"
           id="employeeSelect"
@@ -173,21 +150,44 @@ export function WorkDialog({
             ))}
           </div>
         </fieldset>
+        <section
+          className="work-remaining"
+          aria-label="Остаток по выбранной операции"
+          aria-live="polite"
+        >
+          <div className="work-remaining-heading">
+            <span className="work-remaining-title">Выполнено {number(p[operation])} из {number(p.plan)} шт.</span>
+            <strong className="work-remaining-value">
+              Осталось {number(remaining)} шт.
+            </strong>
+          </div>
+          <progress aria-label="Готовность операции" value={Math.min(p.plan,p[operation])} max={p.plan||1}/><p className="work-remaining-note">
+            {operationLabels[operation]} · выполнено {number(p[operation])} из{" "}
+            {number(p.plan)} шт.
+          </p>
+          {validQty ? (
+            <p className="work-remaining-preview">
+              {value > remaining
+                ? `Сверх плана после записи: ${number(value - remaining)} шт. Перевыполнение допустимо.`
+                : `После записи останется: ${number(remaining - value)} шт.`}
+            </p>
+          ) : null}
+        </section>
         <div className="form-field">
           <label htmlFor="quantityInput">Выполнено, шт.</label>
-          <input
+          <div className="desk-step"><button type="button" disabled={w.busy} aria-label="Уменьшить" onClick={()=>setQty(String(Math.max(0,(Number(qty)||0)-1)))}>−</button><input
             ref={input}
             id="quantityInput"
             type="text"
             inputMode="numeric"
             autoComplete="off"
-            placeholder="Например, 120"
+            placeholder="0"
             value={qty}
             readOnly={w.busy}
             onChange={(e) => setQty(e.target.value)}
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? "work-error" : undefined}
-          />
+          /><button type="button" disabled={w.busy} aria-label="Увеличить" onClick={()=>setQty(String((Number(qty)||0)+1))}>+</button></div>
         </div>
         {operation === "packing" && onSavedPacking ? (
           <label className="work-box-shortcut">
@@ -200,7 +200,7 @@ export function WorkDialog({
             После записи перейти к коробам
           </label>
         ) : null}
-        <details className="work-norm-details" open={!p.workNorms?.[operation] || undefined}>
+        <details className="work-norm-details" open={!inline && !p.workNorms?.[operation] || undefined}>
           <summary>Норма и расчёт выработки</summary>
           <p className="form-hint">
             {p.workNorms?.[operation] ? (
