@@ -53,6 +53,8 @@ export async function verifyAssemblyV2EmptyCommand(request, bindings, store, com
       "Запрос не принимает адрес источника или данные поставок.",
       400,
     );
+  // This signed read has no side effects and must not grow the command journal.
+  if (command === "stock-queue") return;
   const seen = await store.db
     .prepare(
       "INSERT INTO cloud_bridge_nonces(id,bridge_id,seen_at) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",

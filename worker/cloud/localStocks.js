@@ -317,7 +317,7 @@ export async function createLocalStocks(body, bindings, store, fetcher, manager)
       if (!plan.length) continue;
       const sheetId = department === "roll" ? 1 : 2;
       const list = { id: `${documentId}:${sheetId}`, department, destination: input.destination,
-        name: batchName, documentId, sheetId, batchId, stockRevision: revision, createdAt: at(revision),
+        name: batchName, documentId, sheetId, batchId, assemblyQueue: true, stockRevision: revision, createdAt: at(revision),
         baselineConfirmed: true, orders: [] };
       list.orders = plan.map((change, index) => {
         const uid = crypto.randomUUID();
@@ -685,6 +685,39 @@ function stockTask(list, order, positions) {
     ...(list.batchId && { batchName: list.name }),
     ...(typeof order.urgent === "boolean" && { urgent: order.urgent }),
     ...(matches && { confirmed: print === "done" && cut === "done" }) };
+}
+
+export function assemblyQueueRows(lists, positions) {
+  const items = [], seen = new Set();
+  for (const list of lists) {
+    if (list.destination !== "warehouse" || !list.batchId) continue;
+    for (const order of list.orders) {
+      if (order.archived && !order.closedAt) continue;
+      const { rawUid, article, quantity } = order;
+      const id = list.batchId + ":" + rawUid;
+      if (!validUid(rawUid) || seen.has(id) || !validArticle(article) || !isQty(quantity) ||
+          !departments.includes(list.department))
+        throw new CloudError("assembly_stock_invalid", "Проверьте строки заявок на склад.", 409);
+      seen.add(id);
+      const fact = positions.get(list.id + ":" + rawUid);
+      const match = fact && fact.department === list.department && fact.article === article && fact.plan === quantity;
+      const count = key => match && isFact(fact[key]) ? Math.min(quantity, Math.floor(fact[key])) : null;
+      items.push({ id, batch: list.batchId, title: list.name, created: list.createdAt || "",
+        sku: article, market: order.catalogMarket || "OZON", store: String(order.shop || ""),
+        department: list.department, plan: quantity, name: order.productName || article,
+        printed: count("printed"), cut: count("cut"), legacy: !list.assemblyQueue });
+    }
+  }
+  return items;
+}
+
+export async function readAssemblyQueue(store, service, seed) {
+  const [state, positions] = await Promise.all([
+    store.readMeta(stateKey).then(saved => loadLocalStockState(store, saved, seed)),
+    printingFacts(service),
+  ]);
+  if (!positions) throw new CloudError("assembly_stock_unavailable", "Нет связи с Печатью.", 503);
+  return { ok: true, items: assemblyQueueRows(state.lists, positions) };
 }
 
 export async function readLocalForecastStocks(store, service, seed) {

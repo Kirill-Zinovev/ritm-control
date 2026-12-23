@@ -41,7 +41,7 @@ import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, layoutWorkflowEnabled,
   localLayoutApi, printingLayoutCatalog, readLayoutWorkspace, requestSourceLayouts,
 } from "./localLayoutWorkflow.js";
-import { closeLocalStocks, createLocalStocks, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory, readLocalStockPlans } from "./localStocks.js";
+import { closeLocalStocks, createLocalStocks, readAssemblyQueue, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory, readLocalStockPlans } from "./localStocks.js";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
 import { assertSameOrigin, changeManagerPin, createManagerUser, listManagerUsers, loginWithPin, logoutWithPin, readOwnerPinSettings, removeOwnerPin, resetManagerPin, resolvePrincipal, ritmOwnerAccount, saveOwnerPin, setManagerStatus } from "./auth.js";
 import { createServices } from "./services.js";
@@ -818,6 +818,12 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       });
     }
     if (path === '/api/assembly-v2/events') return await receiveAssemblyV2Events(request,bindings,new CloudStore(bindings.DB));
+    if (path === '/api/assembly-v2/stock-queue') {
+      if (!localProduction) throw localRouteUnavailable();
+      const store = new CloudStore(bindings.DB);
+      await verifyAssemblyV2EmptyCommand(request, bindings, store, 'stock-queue');
+      return json(await readAssemblyQueue(store, bindings.RITM_LOCAL_PRINTING_STATE, bindings.RITM_LOCAL_STOCK_SEED));
+    }
     if (path === '/api/assembly-v2/stock-catalog-sync') {
       if (localProduction) throw localRouteUnavailable();
       const store = new CloudStore(bindings.DB);
