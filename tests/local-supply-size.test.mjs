@@ -32,7 +32,7 @@ function setup(t, overrides = {}) {
     sendPrinting: async (_bindings, action, input) => {
       if (action === "route-geometry-candidates") {
         result.scans++;
-        return { rows: [result.savedRow ?? row] };
+        return { rows: [result.savedRow ?? overrides.row ?? row] };
       }
       const { intent } = input;
       if (action === "route-cancel") {
@@ -104,6 +104,44 @@ for (const [label, overrides] of [
     assert.equal(result.savedRow, undefined);
   });
 }
+
+const missingRoll = { ...row, fillMissing: true, assigned: true, areaPerPiece: null, sheetsInProduct: null };
+
+test("fills an allocated Roll position from an older catalog card with no new size edit", async t => {
+  const { tick, result } = setup(t, {
+    row: missingRoll,
+    catalog: { size: "22×16", sheetsPerUnit: "2" },
+  });
+  assert.equal(await tick(), 1);
+  assert.equal(await tick(), 0);
+  assert.equal(result.intents.length, 1);
+  const [intent] = result.intents;
+  assert.equal(intent.geometryOnly, true);
+  assert.equal(intent.fillMissing, true);
+  assert.equal(intent.target.row.plan, row.plan);
+  assert.equal(intent.target.row.sheetsInProduct, 2);
+  assert.ok(Math.abs(intent.target.row.areaPerPiece - 0.0704) < 1e-9);
+});
+
+test("automatic gap fill leaves conflicting dimensions, sheets and routing for review", async t => {
+  for (const [label, job, card] of [
+    ["known size", { size: "22×30" }, {}],
+    ["known width", { widthM: 0.3 }, {}],
+    ["known sheet count", { sheetsInProduct: 3 }, {}],
+    ["wrong route", {}, { printExtension: "G" }],
+    ["wrong store", {}, { store: "2" }],
+  ]) {
+    await t.test(label, async t => {
+      const { tick, saveSize, result } = setup(t, {
+        row: { ...missingRoll, ...job },
+        catalog: { size: "22×16", sheetsPerUnit: "2", ...card },
+      });
+      saveSize();
+      assert.equal(await tick(), 0);
+      assert.deepEqual(result.intents, []);
+    });
+  }
+});
 
 test("a confirmed saved card reports actual updates and guards for exact Box and Roll lines", async t => {
   const { store } = setup(t);

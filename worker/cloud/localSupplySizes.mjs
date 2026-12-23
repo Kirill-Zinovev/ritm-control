@@ -5,7 +5,7 @@ import { parsePrintingCatalogSheets, parsePrintingCatalogSize } from "./localPri
 import { reportGeometryReceipt } from "./localCatalogGeometryReport.mjs";
 
 const startKey = "localSupplySizeUpdatesStartedAt";
-const checkedKey = "localSupplySizeUpdatesCheckedAt";
+const checkedKey = "localSupplySizeUpdatesCheckedAtV2";
 const scanInterval = 120_000;
 const article = value => String(value ?? "").trim().normalize("NFC").toUpperCase();
 const machine = value => article(value).replace(/\s+/gu, " ");
@@ -27,7 +27,9 @@ function changedSize(row, cards, startedAt, now, confirmed, report) {
   if (matches.length !== 1) return null;
   const [entry] = matches;
   const editedAt = Date.parse(entry.sizeEditedAt);
-  if (!confirmed && !(editedAt > startedAt && editedAt <= now)) return null;
+  const catalogEdit = confirmed || (editedAt > startedAt && editedAt <= now);
+  const fillMissing = row.fillMissing === true && (row.assigned === true || !catalogEdit);
+  if (!catalogEdit && !fillMissing) return null;
   const routeMatches = machine(entry.machine) === machine(row.machine) &&
     article(entry.printExtension) === article(row.extension);
   if (!routeMatches && !report) return null;
@@ -39,6 +41,11 @@ function changedSize(row, cards, startedAt, now, confirmed, report) {
   const plannedArea = areaPerPiece * row.plan;
   const validArea = Number.isFinite(plannedArea) && plannedArea > 0 && plannedArea <= Number.MAX_SAFE_INTEGER;
   const current = parsePrintingCatalogSize(row.size);
+  const agrees = (before, after) => before == null || close(before, after);
+  const matchesKnown = !fillMissing || (row.department === "roll" && row.areaPerPiece == null &&
+    (!row.size || (close(current?.widthM, widthM) && close(current?.heightM, heightM))) &&
+    agrees(row.widthM, widthM) && agrees(row.heightM, heightM) &&
+    (row.sheetsInProduct == null || row.sheetsInProduct === sheetsInProduct));
   if (close(current?.widthM, widthM) && close(current?.heightM, heightM) &&
       row.sheetsInProduct === sheetsInProduct && close(row.areaPerPiece, areaPerPiece)) return null;
   if (report) {
@@ -47,14 +54,14 @@ function changedSize(row, cards, startedAt, now, confirmed, report) {
       report.add("supply", job, "started", "work-exists");
       return null;
     }
-    if (!routeMatches || row.geometryEligible === false || !validArea || !integer(row.plan) ||
+    if (!routeMatches || row.geometryEligible === false || !validArea || !matchesKnown || !integer(row.plan) ||
         !Number.isSafeInteger(row.revision) || row.revision < 0) {
       report.add("supply", job, "blocked", !routeMatches ? "route-changed" : "position-unconfirmed");
       return null;
     }
   }
-  if (!validArea) return null;
-  return { widthM, heightM, sheetsInProduct, areaPerPiece, plannedArea,
+  if (!validArea || !matchesKnown) return null;
+  return { widthM, heightM, sheetsInProduct, areaPerPiece, plannedArea, fillMissing,
     size: entry.size.trim().replace(/\s*[xх×]\s*/iu, " × ") };
 }
 
@@ -64,6 +71,7 @@ function prepare(row, geometry) {
   const id = crypto.randomUUID();
   return { id, status: "pending", dimensions: { widthM, heightM, sheetsInProduct, plannedArea },
     intent: { operationId: id, shipmentName: row.supplyName, market: row.market, kind: "supply", geometryOnly: true,
+      ...(geometry.fillMissing && { fillMissing: true }),
       source: { supplyId, department, rowId, rawUid, article, plan, machine, extension, expectedRevision: revision, catalogStore },
       target: { supplyId, department, row: { id: rowId, rawUid, article, plan, machine, extension,
         store: catalogStore, size, areaPerPiece, sheetsInProduct } } } };
@@ -78,12 +86,11 @@ export async function runLocalSupplySizes(bindings, store, {
       return 0;
     }
     const now = store.now();
-    const startedAt = scope.meta(startKey);
+    let startedAt = scope.meta(startKey);
     if (!Number.isSafeInteger(startedAt)) {
-      // Existing supply lines need an explicit repair. The scheduled job follows later edits.
-      scope.meta(startKey, now);
+      startedAt = now;
+      scope.meta(startKey, startedAt);
       await scope.checkpoint();
-      if (!catalogCard) return 0;
     }
     let changed = 0;
     async function settle(operation, result) {
