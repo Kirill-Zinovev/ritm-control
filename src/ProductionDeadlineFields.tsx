@@ -10,6 +10,7 @@ export function ProductionDeadlineFields({
   onShip,
   disabled = false,
   timeline = false,
+  dateOnly = false,
 }: {
   ready: string;
   packing: string;
@@ -19,6 +20,7 @@ export function ProductionDeadlineFields({
   onShip: (v: string) => void;
   disabled?: boolean;
   timeline?: boolean;
+  dateOnly?: boolean;
 }) {
   const steps = [
     {
@@ -54,7 +56,7 @@ export function ProductionDeadlineFields({
           <Field key={id} label={label}>
             <input
               aria-label={label}
-              type="datetime-local"
+              type={dateOnly ? "date" : "datetime-local"}
               value={value}
               min={min || undefined}
               disabled={disabled}
@@ -73,7 +75,7 @@ export function ProductionDeadlineFields({
           field
         );
       })}
-      {!timeline && <small>Время московское.</small>}
+      {!timeline && !dateOnly && <small>Время московское.</small>}
     </div>
   );
   if (!timeline) return fields;

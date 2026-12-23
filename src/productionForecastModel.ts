@@ -1,8 +1,4 @@
-import type {
-  Deadlines,
-  Resource,
-  Planning,
-} from "../shared/productionPlanning";
+import { validateDeadlines, type Deadlines, type Resource, type Planning } from "../shared/productionPlanning";
 
 export type ForecastTask = {
   id: string;
@@ -109,6 +105,34 @@ export function moscowInput(value: string | null | undefined) {
 }
 export const inputInstant = (value: string) =>
   value ? new Date(value + ":00+03:00").toISOString() : null;
+
+type DeadlineDays = Record<keyof Deadlines, string>;
+const moscowDay = (instant: string | null | undefined) =>
+  instant && Number.isFinite(Date.parse(instant)) ? moscowInput(instant).slice(0, 10) : "";
+
+export function shipmentDeadlineDays(saved?: Partial<Deadlines>): DeadlineDays {
+  return {
+    readyAt: moscowDay(saved?.readyAt),
+    packingAt: moscowDay(saved?.packingAt),
+    shipAt: moscowDay(saved?.shipAt),
+  };
+}
+
+export function shipmentDeadlineInstants(days: DeadlineDays, saved?: Partial<Deadlines>) {
+  const instant = (field: keyof Deadlines, next?: string | null) => {
+    const day = days[field];
+    if (!day) return null;
+    const previous = saved?.[field];
+    if (previous && day === moscowDay(previous)) return previous;
+    // Keep an existing later-stage cutoff when both stages fall on the same day.
+    if (next && day === moscowDay(next)) return next;
+    return day + "T23:59:59+03:00";
+  };
+  const shipAt = instant("shipAt");
+  const packingAt = instant("packingAt", shipAt);
+  const readyAt = instant("readyAt", packingAt ?? shipAt);
+  return validateDeadlines({ readyAt, packingAt, shipAt });
+}
 
 /** Consume minutes in Moscow shifts. Overnight windows are deliberately not guessed. */
 export function workSegments(

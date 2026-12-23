@@ -1,6 +1,6 @@
 import {ProductionDeadlineFields} from './ProductionDeadlineFields';
-import {inputInstant, moscowInput} from './productionForecastModel';
-import {validateDeadlines} from '../shared/productionPlanning';
+import {shipmentDeadlineDays, shipmentDeadlineInstants} from './productionForecastModel';
+import type {Deadlines} from '../shared/productionPlanning';
 import { supplyPlanArea } from "../shared/supplyPlanArea.js";
 import { SupplyAreaCards, SupplyPlans, type SupplyPlan, type SupplyPlanDetail } from "./SupplyPlans";
 import { ShipmentBrowser } from "./ShipmentBrowser";
@@ -1605,9 +1605,10 @@ export function LiveSuppliesWorkspace({
     setName(plan.priority === "urgent" ? plan.name.replace(/\s*🔥$/u, "") : plan.name);
     setSupplyPriority(plan.priority);
     setItemsText(formatSupplyLines(plan.input.lines));
-    setProductionReadyAt(moscowInput(plan.input.planning?.readyAt));
-    setPackingAt(moscowInput(plan.input.planning?.packingAt));
-    setShippingAt(moscowInput(plan.input.planning?.shipAt));
+    const days = shipmentDeadlineDays(plan.input.planning);
+    setProductionReadyAt(days.readyAt);
+    setPackingAt(days.packingAt);
+    setShippingAt(days.shipAt);
   }
 
   async function launchSupplyPlan(plan: SupplyPlanDetail) {
@@ -1743,9 +1744,15 @@ export function LiveSuppliesWorkspace({
       return;
     }
     let lines: SupplyImportLine[];
+    let planning: Deadlines | undefined;
     try {
       lines = parseSupplyText(itemsText);
-      if (dialog === "create") validateDeadlines({readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)});
+      if (dialog === "create") {
+        planning = shipmentDeadlineInstants(
+          { readyAt: productionReadyAt, packingAt, shipAt: shippingAt },
+          editingPlan?.input.planning,
+        );
+      }
     } catch (cause) {
       setFormError(
         cause instanceof Error ? cause.message : "Проверьте список товаров.",
@@ -1772,7 +1779,7 @@ export function LiveSuppliesWorkspace({
             name: dialog === "append" ? appendTarget!.name : name.trim(),
             lines,
             ...(isLocal && catalogRoutes(needsPreview ? manualRoutes : previewLines, catalogRoute)),
-            ...(dialog === "create" ? { lockAfterCreate: lockNewSupply, planning:{readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)}, priority: supplyPriority } : {}),
+            ...(dialog === "create" ? { lockAfterCreate: lockNewSupply, planning, priority: supplyPriority } : {}),
             ...(dialog === "append"
               ? {
                   sheetId: appendTarget!.sheetId,
@@ -1852,7 +1859,7 @@ export function LiveSuppliesWorkspace({
         previewId: routingPreview.id,
         ...(xeroxRounding.length ? { xeroxRounding } : {}),
         ...(rollRounding.length ? { rollRounding } : {}),
-        ...(dialog === "create" ? { lockAfterCreate: lockNewSupply, planning:{readyAt:inputInstant(productionReadyAt),packingAt:inputInstant(packingAt),shipAt:inputInstant(shippingAt)}, priority: supplyPriority } : {}),
+        ...(dialog === "create" ? { lockAfterCreate: lockNewSupply, planning, priority: supplyPriority } : {}),
         ...(dialog === "append"
           ? {
               sheetId: appendTarget!.sheetId,
@@ -3510,6 +3517,7 @@ export function LiveSuppliesWorkspace({
                 onShip={setShippingAt}
                 disabled={dialogReadOnly}
                 timeline
+                dateOnly
               />
             </>
           )}

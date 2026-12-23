@@ -2,6 +2,8 @@ import { useEffect, useState, useRef } from "react";
 import { Modal } from "./ui";
 import { orderStore } from "./supplyDirectionData";
 import { localAssemblyUrl } from "./localRitmLinks";
+import { shipmentDeadlineDays, shipmentDeadlineInstants } from "./productionForecastModel";
+import type { Deadlines } from "../shared/productionPlanning";
 import {
   parseSupplyWorkbook,
   parseSupplyText,
@@ -26,7 +28,7 @@ type Info = {
   name: string;
   market: string;
   shop: string;
-  planning: Record<string, string>;
+  planning: Partial<Deadlines>;
   history: { at: string; actor: string; summary: string[] }[];
 };
 type Move = {
@@ -64,7 +66,7 @@ const dateLabels = {
   readyAt: "Печать и резка",
   packingAt: "Упаковка",
   shipAt: "Отправка",
-};
+} as const;
 const message = (e: unknown) =>
   e instanceof Error ? e.message : "Не удалось сохранить";
 function rename(name: string, market: string, shop: string) {
@@ -93,7 +95,7 @@ export function ShipmentEdit({
     [title, setTitle] = useState(name),
     [shop, setShop] = useState(""),
     [mp, setMp] = useState(market.toUpperCase()),
-    [dates, setDates] = useState<Record<string, string>>({});
+    [dates, setDates] = useState(() => shipmentDeadlineDays());
   const [qty, setQty] = useState(row ? String(row.quantity) : ""),
     [priority, setPriority] = useState(row ? String(!!row.urgent) : "keep"),
     [urgent, setUrgent] = useState(false),
@@ -115,18 +117,7 @@ export function ShipmentEdit({
           setUrgent(v.name.includes("🔥"));
           setShop(v.shop);
           setMp(v.market);
-          setDates(
-            Object.fromEntries(
-              Object.keys(dateLabels).map((k) => [
-                k,
-                v.planning[k]
-                  ? new Date(Date.parse(v.planning[k]) + 10800000)
-                      .toISOString()
-                      .slice(0, 16)
-                  : "",
-              ]),
-            ),
-          );
+          setDates(shipmentDeadlineDays(v.planning));
         })
         .catch((e) => {
           if (!stale) setError(message(e));
@@ -198,12 +189,7 @@ export function ShipmentEdit({
               market: mp,
               shop,
               urgent,
-              planning: Object.fromEntries(
-                Object.entries(dates).map(([k, v]) => [
-                  k,
-                  v ? new Date(v + ":00+03:00").toISOString() : null,
-                ]),
-              ),
+              planning: shipmentDeadlineInstants(dates, info.planning),
             },
           }
         : mode === "add"
@@ -355,12 +341,12 @@ export function ShipmentEdit({
                   <p role="alert">Изменятся привязки товаров и коробов. Проверьте и замените этикетки перед отправкой. Работа и количество в коробах сохранятся.</p>
                 )}
                 <b>Сроки по Москве</b>
-                {Object.entries(dateLabels).map(([k, label]) => (
+                {(Object.keys(dateLabels) as (keyof Deadlines)[]).map((k) => (
                   <label key={k}>
-                    {label}
+                    {dateLabels[k]}
                     <input
-                      type="datetime-local"
-                      value={dates[k] || ""}
+                      type="date"
+                      value={dates[k]}
                       onChange={(e) =>
                         setDates({ ...dates, [k]: e.target.value })
                       }

@@ -1,6 +1,10 @@
 import ts from "typescript";
-import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+
+mkdirSync(".checks/shared", { recursive: true });
+copyFileSync("shared/productionPlanning.js", ".checks/shared/productionPlanning.mjs");
+
 for (const file of [
   "src/productionForecastModel",
   "src/productionForecastData",

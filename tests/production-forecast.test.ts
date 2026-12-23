@@ -6,6 +6,8 @@ import {
   workSegments,
   moscowInput,
   inputInstant,
+  shipmentDeadlineDays,
+  shipmentDeadlineInstants,
   confirmedStockPacked,
   type ForecastInput,
   type ForecastTask,
@@ -959,4 +961,25 @@ test("explicit new-roll planning zeros enter the shared queue without changing n
     now,
   );
   assert.equal(buildForecast(unknown, settings(), now)[0].status, "unknown");
+});
+
+test("shipment date fields use Moscow end of day and preserve saved times", () => {
+  const saved = {
+    readyAt: "2026-12-25T10:37:00.000Z",
+    packingAt: "2026-12-28T10:37:00.000Z",
+    shipAt: "2026-12-30T10:37:00.000Z",
+  };
+  const days = shipmentDeadlineDays(saved);
+  assert.deepEqual(days, { readyAt: "2026-12-25", packingAt: "2026-12-28", shipAt: "2026-12-30" });
+  assert.deepEqual(shipmentDeadlineInstants(days, saved), saved);
+  assert.deepEqual(shipmentDeadlineInstants(days), {
+    readyAt: "2026-12-25T20:59:59.000Z",
+    packingAt: "2026-12-28T20:59:59.000Z",
+    shipAt: "2026-12-30T20:59:59.000Z",
+  });
+  assert.equal(shipmentDeadlineInstants({ ...days, readyAt: days.packingAt }, saved).readyAt, saved.packingAt);
+  assert.equal(shipmentDeadlineInstants({ ...days, packingAt: "" }, saved).packingAt, null);
+  assert.equal(shipmentDeadlineDays({ shipAt: "2026-12-30T22:00:00.000Z" }).shipAt, "2026-12-31");
+  assert.throws(() => shipmentDeadlineInstants({ ...days, readyAt: "2026-02-31" }));
+  assert.throws(() => shipmentDeadlineInstants({ ...days, shipAt: "2026-12-26" }));
 });
