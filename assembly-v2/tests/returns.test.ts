@@ -509,6 +509,11 @@ test("Новые идентификаторы возвратов не конфл
   edit.run(JSON.stringify({ id: "300000016", barcodes: ["300000015"] }), legacyId);
   assert.deepEqual(await conflicts(["300000012", "300000016"]), ["300000016"]);
   assert.deepEqual((await searchReturnCatalog(db.store, "300000016", reference)).items.map(item => item.id), [legacyId]);
+  // An old WB code can coincide with a real barcode. Clearing that code
+  // retains barcode lookup without expanding it into an Ozon counterpart.
+  edit.run(JSON.stringify({ id: "", barcodes: [] }), wb.id);
+  const sameBarcodeReference = { [wb.barcode]: { entryId: wb.id, barcodes: [wb.barcode] } };
+  assert.deepEqual((await searchReturnMarkets(db.store, [wb.barcode], sameBarcodeReference)).items.map(item => item.id), [wb.id]);
 });
 
 test("Основной ШК остаётся доступен вместе с одним дополнительным, а старые этикетки отклоняются при приёмке", async (t) => {

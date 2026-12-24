@@ -703,7 +703,7 @@ export async function searchReturnMarkets(
     const card = cards.get(id);
     if (!card || card.market !== "WB" || !/^\d{3,30}$/u.test(query)) return [];
     const legacy = reference?.[query];
-    const verified = card.wbCode ? card.wbCode === query
+    const verified = card.wbExport?.id !== undefined ? card.wbExport.id === query
       : legacy?.entryId === id && legacy.barcodes.includes(card.barcode);
     return verified ? [catalogKey(card.sku).replace(/\s*\(OZ\)$/u, "") + "(OZ)"] : [];
   }));
