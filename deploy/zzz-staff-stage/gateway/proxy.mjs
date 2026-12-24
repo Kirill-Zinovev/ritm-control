@@ -126,97 +126,117 @@ async function relayBody(body, res, gzip) {
   }
 }
 
-const printingPagePaths = new Set(["/", "/box", "/roll", "/cutter", "/layouts"]);
-const printingAssetPath = /^assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|png|jpg|jpeg|webp|svg|woff2)$/u;
-const printingContentTypes = {
+const frontendPagePaths = {
+  main: new Set(["/", "/index.html", "/returns", "/returns/"]),
+  assembly: new Set(["/", "/index.html"]),
+  printing: new Set(["/", "/index.html", "/box", "/roll", "/cutter", "/layouts", "/box/", "/roll/", "/cutter/", "/layouts/"]),
+};
+const frontendAssetPath = /^assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|png|jpg|jpeg|webp|svg|woff2)$/u;
+const frontendContentTypes = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
   ".svg": "image/svg+xml", ".woff2": "font/woff2",
 };
-const printingDigestPattern = /^[a-f0-9]{64}$/u;
-const printingFrontendLimit = 12 * 1024 * 1024;
-const printingRetainedLimit = 16;
-const printingDigest = bytes => createHash("sha256").update(bytes).digest("hex");
-const isPrintingClientFile = file => file === "index.html" || printingAssetPath.test(file);
-const safePrintingFile = file => typeof file === "string" && isPrintingClientFile(file);
+const frontendDigestPattern = /^[a-f0-9]{64}$/u;
+const frontendBundleLimit = 48 * 1024 * 1024;
+const frontendRetainedLimit = 32;
+const frontendRetainedBytes = 96 * 1024 * 1024;
+const frontendDigest = bytes => createHash("sha256").update(bytes).digest("hex");
+const isFrontendFile = file => file === "index.html" || frontendAssetPath.test(file);
+const safeFrontendFile = file => typeof file === "string" && isFrontendFile(file);
 
-async function readPrintingBundle(file) {
+async function readFrontendBundle(file) {
   const descriptor = await lstat(file);
-  if (!descriptor.isFile() || descriptor.size < 1 || descriptor.size > printingFrontendLimit)
-    throw new Error("Invalid Printing frontend file size.");
+  if (!descriptor.isFile() || descriptor.size < 1 || descriptor.size > frontendBundleLimit)
+    throw new Error("Invalid staff frontend file size.");
   const handle = await open(file, "r");
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size !== descriptor.size) throw new Error("Printing frontend changed while reading.");
+    if (!stat.isFile() || stat.size !== descriptor.size) throw new Error("Staff frontend changed while reading.");
     const bytes = Buffer.alloc(stat.size);
     for (let offset = 0; offset < bytes.length;) {
       const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (!bytesRead) throw new Error("Incomplete Printing frontend.");
+      if (!bytesRead) throw new Error("Incomplete staff frontend.");
       offset += bytesRead;
     }
     return bytes;
   } finally { await handle.close(); }
 }
 
-function printingSnapshot(files, version, sequence) {
+function frontendSnapshot(files, version, sequence, earlier = new Map()) {
   const assets = new Map();
   for (const { path: file, sha256, body } of files) {
-    if (!safePrintingFile(file) || !printingDigestPattern.test(sha256) || printingDigest(body) !== sha256 ||
-        assets.has("/" + file)) throw new Error("Invalid Printing client entry.");
-    assets.set("/" + file, { sha256, body, type: printingContentTypes[path.extname(file)] });
+    if (!safeFrontendFile(file) || !frontendDigestPattern.test(sha256) || frontendDigest(body) !== sha256 ||
+        assets.has("/" + file)) throw new Error("Invalid staff client entry.");
+    assets.set("/" + file, { sha256, body, type: frontendContentTypes[path.extname(file)] });
   }
   const html = assets.get("/index.html")?.body.toString("utf8") ?? "";
   const entry = html.match(/<script\s[^>]*src="(\/assets\/[^"]+\.js)"/u)?.[1];
-  if (!entry || !assets.has(entry) || [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/gu)]
-    .some(match => !assets.has(match[1]))) throw new Error("Printing entry references missing assets.");
+  const available = url => assets.has(url) || earlier.has(url);
+  if (!entry || !available(entry) || [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/gu)]
+    .some(match => !available(match[1]))) throw new Error("Staff frontend entry references missing assets.");
   return { version, sequence, assets };
 }
 
-function signedPrintingSnapshot(bytes, publicKey, baseVersion) {
+function signedFrontendData(bytes, publicKey, app, baseVersion) {
   const envelope = JSON.parse(bytes.toString("utf8"));
   if (typeof envelope.payload !== "string" || typeof envelope.signature !== "string" ||
       !verifySignature(null, Buffer.from(envelope.payload), publicKey, Buffer.from(envelope.signature, "base64")))
-    throw new Error("Invalid Printing frontend signature.");
+    throw new Error("Invalid staff frontend signature.");
   const data = JSON.parse(envelope.payload);
-  if (data.format !== 1 || data.basePrintingVersion !== baseVersion || !Number.isSafeInteger(data.sequence) ||
+  if (data.format !== 1 || data.app !== app || data.baseVersion !== baseVersion || !Number.isSafeInteger(data.sequence) ||
       data.sequence < 1 || !Array.isArray(data.files) || !data.files.length || data.files.length > 200)
-    throw new Error("Incompatible Printing frontend.");
-  return printingSnapshot(data.files.map(({ path, sha256, content }) => ({
-    path, sha256, body: Buffer.from(content, "base64"),
-  })), printingDigest(bytes), data.sequence);
+    throw new Error("Incompatible staff frontend.");
+  return data;
 }
 
-export async function createPrintingFrontend({ release, clientRoot, publicKeyDer, publicationFile, cacheRoot,
+function frontendFromSignedData(data, version, earlier) {
+  return frontendSnapshot(data.files.map(({ path, sha256, content }) => ({
+    path, sha256, body: Buffer.from(content, "base64"),
+  })), version, data.sequence, earlier);
+}
+
+export async function createStaffFrontend({ app, release, clientRoot, publicKeyDer, publicationFile, cacheRoot,
   refreshMs = 2000, onInvalid = () => {} }) {
+  if (!Object.hasOwn(frontendPagePaths, app)) throw new Error("Invalid frontend application.");
   const baseVersion = release.sha256;
-  if (!printingDigestPattern.test(baseVersion)) throw new Error("Printing frontend requires the installed Printing version.");
+  if (!frontendDigestPattern.test(baseVersion)) throw new Error("Staff frontend requires the installed application version.");
   const publicKey = createPublicKey({ key: Buffer.from(publicKeyDer, "base64"), format: "der", type: "spki" });
-  if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("Invalid Printing frontend public key.");
-  const prefix = "printing-app/client/";
-  const initialFiles = release.files.filter(item => item.path.startsWith(prefix) && isPrintingClientFile(item.path.slice(prefix.length)));
-  const initial = printingSnapshot(await Promise.all(initialFiles.map(async item => {
+  if (publicKey.asymmetricKeyType !== "ed25519") throw new Error("Invalid staff frontend public key.");
+  const prefix = app === "printing" ? "printing-app/client/" : "client/";
+  const initialFiles = release.files.filter(item => item.path.startsWith(prefix) && isFrontendFile(item.path.slice(prefix.length)));
+  const initial = frontendSnapshot(await Promise.all(initialFiles.map(async item => {
     const file = item.path.slice(prefix.length);
     return { path: file, sha256: item.sha256, body: await readFile(path.join(clientRoot, file)) };
   })), baseVersion, 0);
   const retained = new Map();
   let active;
+  let retainedBytes = 0;
   let accepted = 0;
   let refreshing;
   let lastFileStamp;
   let stopped = false;
 
   function checkCandidate(candidate) {
-    if (candidate.sequence <= active.sequence || accepted >= printingRetainedLimit)
-      throw new Error("Printing frontend is out of sequence or retention is full.");
+    if (candidate.sequence <= active.sequence || accepted >= frontendRetainedLimit)
+      throw new Error("Staff frontend is out of sequence or retention is full.");
+    let incoming = 0;
     for (const [url, file] of candidate.assets) {
-      if (url !== "/index.html" && retained.has(url) && retained.get(url).sha256 !== file.sha256)
-        throw new Error("Printing asset URL has already been used with different bytes.");
+      if (url === "/index.html") continue;
+      const previous = retained.get(url);
+      if (previous && previous.sha256 !== file.sha256)
+        throw new Error("Staff asset URL has already been used with different bytes.");
+      if (!previous) incoming += file.body.length;
     }
+    if (retainedBytes + incoming > frontendRetainedBytes) throw new Error("Staff frontend asset retention is full.");
   }
 
   function activate(snapshot) {
     for (const [url, file] of snapshot.assets) {
-      if (url !== "/index.html" && !retained.has(url)) retained.set(url, file);
+      if (url !== "/index.html" && !retained.has(url)) {
+        retained.set(url, file);
+        retainedBytes += file.body.length;
+      }
     }
     active = snapshot;
   }
@@ -227,13 +247,16 @@ export async function createPrintingFrontend({ release, clientRoot, publicKeyDer
   for (const leaf of await readdir(cacheRoot)) {
     if (!/^[a-f0-9]{64}\.json$/u.test(leaf)) continue;
     try {
-      const cached = signedPrintingSnapshot(await readPrintingBundle(path.join(cacheRoot, leaf)), publicKey, baseVersion);
-      if (leaf !== cached.version + ".json") throw new Error("Invalid cached Printing release digest.");
-      snapshots.push(cached);
+      const bytes = await readFrontendBundle(path.join(cacheRoot, leaf));
+      const data = signedFrontendData(bytes, publicKey, app, baseVersion);
+      const version = frontendDigest(bytes);
+      if (leaf !== version + ".json") throw new Error("Invalid cached staff release digest.");
+      snapshots.push({ data, version });
     } catch { onInvalid(); }
   }
-  for (const snapshot of snapshots.sort((a, b) => a.sequence - b.sequence)) {
+  for (const { data, version } of snapshots.sort((a, b) => a.data.sequence - b.data.sequence)) {
     try {
+      const snapshot = frontendFromSignedData(data, version, retained);
       checkCandidate(snapshot);
       activate(snapshot);
       accepted++;
@@ -251,12 +274,14 @@ export async function createPrintingFrontend({ release, clientRoot, publicKeyDer
     const stamp = [descriptor.ino, descriptor.size, descriptor.mtimeMs, descriptor.ctimeMs].join(":");
     if (stamp === lastFileStamp) return;
     try {
-      const bytes = await readPrintingBundle(publicationFile);
-      const candidate = signedPrintingSnapshot(bytes, publicKey, baseVersion);
-      if (candidate.version === active.version) {
+      const bytes = await readFrontendBundle(publicationFile);
+      const version = frontendDigest(bytes);
+      if (version === active.version) {
         lastFileStamp = stamp;
         return;
       }
+      const data = signedFrontendData(bytes, publicKey, app, baseVersion);
+      const candidate = frontendFromSignedData(data, version, retained);
       checkCandidate(candidate);
       const temporary = path.join(cacheRoot, "." + randomUUID() + ".tmp");
       try {
@@ -283,7 +308,7 @@ export async function createPrintingFrontend({ release, clientRoot, publicKeyDer
   return {
     lookup(url, method) {
       if (method !== "GET" && method !== "HEAD") return null;
-      const page = printingPagePaths.has(url.pathname);
+      const page = frontendPagePaths[app].has(url.pathname);
       const file = page ? active.assets.get("/index.html") : retained.get(url.pathname);
       if (!file) return null;
       return {
@@ -303,7 +328,7 @@ export async function createPrintingFrontend({ release, clientRoot, publicKeyDer
 }
 
 
-export function staffHandler({app, origin, dispatch, versionedAssets = new Map(), printingFrontend}) {
+export function staffHandler({app, origin, dispatch, versionedAssets = new Map(), staffFrontend}) {
   const expected = new URL(origin);
   if (!Object.hasOwn(cookieNames, app) || app === "layouts" || expected.protocol !== "https:" || origin !== expected.origin) throw new Error("Invalid stage endpoint");
   return async (req, res) => {
@@ -332,7 +357,7 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       const returnsApi = app === "main" && url.pathname.startsWith("/api/returns/");
       if (returnsApi && typeof req.headers["x-ritm-return-device"] === "string")
         headers.set("x-ritm-return-device", req.headers["x-ritm-return-device"]);
-      const frontend = read && app === "printing" ? printingFrontend?.lookup(url, req.method) : null;
+      const frontend = read ? staffFrontend?.lookup(url, req.method) : null;
       const assetHash = read && !url.search && !headers.has("range") &&
         (frontend ? frontend.sha256 : versionedAssets.get(url.pathname));
       if (assetHash) {
@@ -373,7 +398,7 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
         "content-security-policy":scanner ? policy.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") : policy,
         "x-frame-options":"DENY"};
       for (const name of responseHeaders) if (upstream.headers.has(name)) output[name] = upstream.headers.get(name);
-      if (frontend?.version) output["x-ritm-printing-frontend"] = frontend.version;
+      if (frontend?.version) output["x-ritm-frontend"] = frontend.version;
       const location = upstream.headers.get("location");
       if (location) {
         const to = new URL(location,url);
