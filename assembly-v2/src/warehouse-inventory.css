@@ -144,3 +144,36 @@
   .warehouse-overview-metrics dd { font-size: clamp(18px, 6vw, 29px); }
   .warehouse-selected > span { padding: 0; border: 0; }
 }
+
+.manager-app .warehouse-inventory .warehouse-returns .warehouse-filters {
+  grid-template-columns: minmax(210px, 1.6fr) repeat(4, minmax(135px, 1fr));
+  align-items: end;
+  gap: clamp(12px, 1.4vw, 22px);
+}
+.return-warehouse-filter-result {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.return-warehouse-contents {
+  padding: 8px 18px;
+  background: #fff;
+  border: 1px solid #d6e1f0;
+  border-radius: 12px;
+}
+.return-warehouse-productivity {
+  margin: 24px 0 0;
+  padding: 16px 18px;
+  border: 1px solid #d6e1f0;
+  border-radius: 12px;
+  color: #172c4c;
+}
+.return-warehouse-productivity > summary { cursor: pointer; font-weight: 650; }
+@media (max-width: 1080px) {
+  .manager-app .warehouse-inventory .warehouse-returns .warehouse-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .manager-app .warehouse-inventory .warehouse-returns .warehouse-filters { grid-template-columns: minmax(0, 1fr); }
+}

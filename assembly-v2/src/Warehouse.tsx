@@ -59,8 +59,8 @@ export function Warehouse({ workspace: w }: { workspace: Workspace }) {
   const rows = filtered.slice(pg * 30, (pg + 1) * 30);
   const draftCount = state.dispatches.filter((dispatch) => dispatch.state === "draft").length;
   const departingCartons = send?.drafts.flatMap((draft) => draft.cartons) ?? [];
-  const inventory = tab === "ready" || tab === "stock";
-  const standalone = inventory || tab === "ozon" || tab === "wb" || tab === "history" || tab === "returns";
+  const inventory = tab === "ready" || tab === "stock" || tab === "returns";
+  const standalone = inventory || tab === "ozon" || tab === "wb" || tab === "history";
   function selectTab(key: string) {
     setTab(key);
     setPage(0);
