@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { openDatabase } from "../server/local-db";
 import { returnsApi } from "../server/returns";
-import { catalogList, searchReturnCatalog, searchReturnCatalogBatch, searchReturnMarkets } from "../server/catalog-store";
-import { maxReturnBatchArticles, maxReturnBatchQueryLength, maxReturnQty, moscowDay, returnBatchQueries, returnCard, returnQuery,
+import { catalogList, catalogReturnIdentifierConflicts, searchReturnCatalog, searchReturnCatalogBatch, searchReturnMarkets } from "../server/catalog-store";
+import { maxReturnBatchArticles, maxReturnBatchQueryLength, maxReturnQty, moscowDay, returnBatchQueries, returnBarcodeChoices, returnCard, returnQuery,
   type ReturnBatchCommand, type ReturnBatchSearch, type ReturnCommand, type ReturnEmployee, type ReturnState } from "../shared/returns";
 import { warehouseWorkbook } from "../src/exports/excel";
 import worker, { type Env } from "../server/worker";
@@ -473,6 +473,62 @@ test("Возвраты находят точный код WB и сохраняю
   const collision = await search(wbCode);
   assert.equal(collision.exact, true);
   assert.deepEqual(new Set(collision.items.map((row) => row.id)), new Set([wb.id, oz.id]));
+});
+
+test("Новые идентификаторы возвратов не конфликтуют со второй карточкой, дополнительными ШК и старым кодом WB", async (t) => {
+  const { db, wb, oz } = await setup(t);
+  const insert = db.sqlite.prepare("insert into av2_catalog_entries values(?,?,?,?,?,?,?,?,?,?)");
+  const add = (card: typeof wb, sku: string, barcode: string, wbExport?: typeof wb.wbExport, retiredIdentity = false) => {
+    const id = JSON.stringify([card.market, "2", sku]);
+    insert.run(id, "test", id, card.market, "2", sku, sku, "", 0,
+      JSON.stringify({ ...card, id, sku, store: "2", barcode, wbExport, ...(retiredIdentity && { retiredIdentity }) }));
+    return id;
+  };
+  const legacyId = add(wb, "ANOTHER.A1", "300000001");
+  add(wb, "ANOTHER.A2", "300000002", { id: "300000003", barcodes: ["300000004"] });
+  add(wb, "300000005", "300000006");
+  add(oz, "300000007(OZ)", "300000008");
+  add(wb, "RETIRED.A1", "300000009", { id: "300000010", barcodes: ["300000011"] }, true);
+  const reference = {
+    "300000012": { entryId: legacyId, barcodes: ["300000001"] },
+    "300000013": { entryId: legacyId, barcodes: ["99999999"] },
+    "300000014": { entryId: wb.id, barcodes: [wb.barcode] },
+  };
+  const conflicts = (codes: string[]) => catalogReturnIdentifierConflicts(db.store, "test", wb.id, codes, reference);
+  assert.deepEqual(await conflicts([wb.barcode, ...Array.from({ length: 14 }, (_, i) => String(300000001 + i)),
+    "300000012", ""]), ["300000001", "300000002", "300000003", "300000004", "300000005", "300000006", "300000007", "300000008", "300000012"]);
+  const edit = db.sqlite.prepare("update av2_catalog_entries set data=json_set(data,'$.wbExport',json(?)) where entry_id=?");
+  // An aliases-only correction keeps the verified historical reference. A
+  // cleared or replaced code suppresses it, allowing the explicit new lookup.
+  edit.run(JSON.stringify({ barcodes: ["300000015"] }), legacyId);
+  assert.deepEqual(await conflicts(["300000012", "300000015"]), ["300000012", "300000015"]);
+  edit.run(JSON.stringify({ id: "", barcodes: ["300000015"] }), legacyId);
+  assert.deepEqual(await conflicts(["300000012", "300000015"]), ["300000015"]);
+  assert.equal((await searchReturnCatalog(db.store, "300000012", reference)).total, 0);
+  assert.deepEqual((await searchReturnMarkets(db.store, ["300000012"], reference)).items, []);
+  edit.run(JSON.stringify({ id: "300000016", barcodes: ["300000015"] }), legacyId);
+  assert.deepEqual(await conflicts(["300000012", "300000016"]), ["300000016"]);
+  assert.deepEqual((await searchReturnCatalog(db.store, "300000016", reference)).items.map(item => item.id), [legacyId]);
+});
+
+test("Основной ШК остаётся доступен вместе с одним дополнительным, а старые этикетки отклоняются при приёмке", async (t) => {
+  const { db, wb, oz, post, read } = await setup(t);
+  const alternate = "123450002";
+  const wbExport = { id: "235004561", barcodes: [alternate] };
+  const edit = db.sqlite.prepare("update av2_catalog_entries set data=json_set(data,'$.wbExport',json(?)) where entry_id=?");
+  edit.run(JSON.stringify(wbExport), wb.id);
+  assert.deepEqual(returnBarcodeChoices({ ...wb, wbExport }), [wb.barcode, alternate]);
+  assert.deepEqual(returnBarcodeChoices({ ...wb, wbExport, primaryBarcode: wb.barcode, barcode: '' }), [wb.barcode, alternate]);
+  assert.deepEqual(returnBarcodeChoices({ ...wb, wbExport, primaryBarcode: wb.barcode, barcode: alternate }), [wb.barcode, alternate]);
+  assert.deepEqual(returnBarcodeChoices({ ...oz, wbExport }), [oz.barcode]);
+  const stale = returnCard({ ...wb, wbExport, barcode: alternate });
+  assert.equal((await post({ card: stale }, "Даша")).status, 200);
+  edit.run(JSON.stringify({ ...wbExport, barcodes: [] }), wb.id);
+  assert.equal((await post({ card: stale, carton: 1, version: 1 }, "Даша")).status, 409);
+  const result = await read();
+  assert.deepEqual(result.boxes[0].items.map(item => [item.barcode, item.qty]), [[alternate, 1]]);
+  assert.equal((await searchReturnCatalog(db.store, alternate)).total, 0);
+  assert.equal((await post({ card: { ...wb, wbExport: { ...wbExport, barcodes: [] } }, carton: 1, version: 1 }, "Даша")).status, 200);
 });
 
 test("Список артикулов возвратов ищет точные карточки магазинов и отправляет каждую карточку один раз", async (t) => {

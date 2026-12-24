@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { openDatabase } from "../server/local-db";
 import { createDatabase } from "../server/database";
-import { catalogFamilyDetails, catalogLabelTargets } from "../server/catalog-store";
+import { catalogFamilyDetails, catalogLabelTargets, searchReturnCatalog, searchReturnMarkets } from "../server/catalog-store";
 import { labelsApi } from "../server/labels-api";
 import { labelInputKey } from "../shared/product-label-fields";
 import type { PrintableLabel } from "../shared/labels";
@@ -291,4 +291,109 @@ test("legacy barcode-handoff interactive creation also respects one shop and pre
   assert.deepEqual((await read()).map(member=>member.store),["1","1"]);
   await assert.rejects(save({...ozon,store:"1",sku:baseSku},true),/уже есть карточка товара/);
   assert.equal(raw().length,2);
+});
+
+test("WB marketplace code and additional barcodes are editable without altering the primary label, Ozon card or history", async t => {
+  const wb = card("WB", { wbExport: { id: "1903968300", barcodes: ["2058763927629"] } });
+  const ozon = card("OZON");
+  const { db, read, raw, command } = await setup(t, [wb, ozon]);
+  const initial = await read();
+  const originalOzon = raw().find(row => row.entry_id === ozon.id);
+  const edit = async (wbExport: NonNullable<ManagedProduct['wbExport']>) => {
+    const before = (await read()).find(member => member.market === 'WB')!;
+    return command({ common: {}, members: [{ id: before.id, revision: before.editRevision,
+      product: { ...before, wbExport } }] });
+  };
+  const result = await edit({ id: "1903968301", barcodes: ["2058763927630", "2058763927630"] });
+  assert.equal(result.updatedCards, 1);
+  const saved = (await read()).find(member => member.market === 'WB')!;
+  assert.deepEqual(saved.wbExport, { id: "1903968301", barcodes: ["2058763927630"] });
+  for (const key of ["id", "sku", "store", "barcode", "labelSha", "labelNeedsRefresh", "rows"] as const)
+    assert.deepEqual(saved[key], initial.find(member => member.id === wb.id)![key], key);
+  assert.deepEqual(raw().find(row => row.entry_id === ozon.id), originalOzon);
+  const audit = db.sqlite.prepare("select before,after from av2_quality_repairs where kind='catalog.edit'").get()!;
+  assert.deepEqual(JSON.parse(String(audit.before)).wbExport, wb.wbExport);
+  assert.deepEqual(JSON.parse(String(audit.after)).wbExport, saved.wbExport);
+  assert.deepEqual((await searchReturnMarkets(db.store, ["1903968301"], {})).items.map(item => item.market).sort(), ["OZON", "WB"]);
+  assert.deepEqual((await searchReturnMarkets(db.store, ["2058763927630"], {})).items.map(item => item.id), [wb.id]);
+  for (const old of ["1903968300", "2058763927629"])
+    assert.equal((await searchReturnCatalog(db.store, old, {})).items.some(item => item.id === wb.id), false);
+
+  await edit({ id: "", barcodes: [] });
+  const cleared = (await read()).find(member => member.id === wb.id)!;
+  assert.deepEqual(cleared.wbExport, { id: "", barcodes: [] });
+  const oldReference = { "1903968301": { entryId: wb.id, barcodes: [wb.barcode] } };
+  assert.equal((await searchReturnCatalog(db.store, "1903968301", oldReference)).items.some(item => item.id === wb.id), false);
+  assert.equal((await searchReturnMarkets(db.store, ["1903968301"], oldReference)).items.some(item => item.id === wb.id), false);
+  assert.deepEqual((await searchReturnCatalog(db.store, wb.barcode, {})).items.map(item => item.id), [wb.id]);
+});
+
+test("an additional barcode on a legacy WB card leaves the verified code fallback available", async t => {
+  const wb = card("WB");
+  const { db, read, command } = await setup(t, [wb, card("OZON")]);
+  const legacy = { "1903968300": { entryId: wb.id, barcodes: [wb.barcode] } };
+  await command({ common: {}, members: [{ id: wb.id, revision: 7, product: { ...wb, wbExport: { barcodes: ["2058763927629"] } } }] });
+  assert.deepEqual((await read()).find(member => member.id === wb.id)?.wbExport, { barcodes: ["2058763927629"] });
+  assert.equal((await searchReturnCatalog(db.store, "1903968300", legacy)).items[0]?.id, wb.id);
+  assert.equal((await searchReturnMarkets(db.store, ["1903968300"], legacy)).items.length, 2);
+});
+
+test("new WB identifiers reject cross-card collisions, invalid values and edits to Ozon without changing any record", async t => {
+  const wb = card("WB", { wbExport: { id: "1903968300", barcodes: ["2058763927629"] } });
+  const ozon = card("OZON");
+  const other = card("WB", { id: JSON.stringify(["WB", "2", "OTHER.001"]), sku: "OTHER.001", store: "2", aliases: ["OTHER.001"],
+    barcode: "1234567890123", wbExport: { id: "1999999999", barcodes: ["2234567890123"] } });
+  const { read, raw, command } = await setup(t, [wb, ozon, other]);
+  const snapshot = raw();
+  const wbEdit = (wbExport: NonNullable<ManagedProduct['wbExport']>) => command({ common: {}, members: [{ id: wb.id,
+    revision: 7, product: { ...wb, wbExport } }] });
+  for (const id of [other.wbExport!.id!, other.barcode, other.wbExport!.barcodes[0]])
+    await assert.rejects(wbEdit({ id, barcodes: [] }), /уже связан/);
+  for (const barcode of [other.wbExport!.id!, other.barcode, other.wbExport!.barcodes[0]])
+    await assert.rejects(wbEdit({ id: "1903968300", barcodes: [barcode] }), /уже связан/);
+  await assert.rejects(wbEdit({ id: "not a code", barcodes: [] }), /Код WB/);
+  await assert.rejects(wbEdit({ id: "1903968300", barcodes: ["ABC123"] }), /штрихкоды WB/);
+  await assert.rejects(command({ common: {}, members: [{ id: ozon.id, revision: 7,
+    product: { ...ozon, wbExport: { id: "1903968301", barcodes: [] } } }] }), /только к карточке WB/);
+  assert.deepEqual(raw(), snapshot);
+  await command({ common: { name: "Обновлённое название" }, members: [{ id: wb.id, revision: 7, product: wb }] });
+  assert.deepEqual((await read()).find(member => member.id === wb.id)?.wbExport, wb.wbExport);
+});
+
+test("WB identifiers can be saved on a new card and collisions inside the same family transaction are rejected", async t => {
+  const { read, raw, command } = await setup(t, []);
+  const wb = card("WB", { boxType: "M", labelSha: null, wbExport: { id: "1903968301", barcodes: ["2058763927630"] } });
+  const ozon = card("OZON", { boxType: "M", labelSha: null, barcode: "2058763927630" });
+  const create = (product: ManagedProduct) => ({ create: true, revision: 0, product });
+  await assert.rejects(command({ common: { name: "Новый товар" }, members: [create(wb), create(ozon)] }), /другой карточке товара/);
+  assert.equal(raw().length, 0);
+  const result = await command({ common: { name: "Новый товар" }, members: [create(wb), create({ ...ozon, barcode: "OZN9999999999" })] });
+  assert.equal(result.updatedCards, 2);
+  assert.deepEqual((await read()).find(member => member.market === "WB")?.wbExport, wb.wbExport);
+});
+
+test("concurrent commands for distinct WB products cannot both claim the same code", async t => {
+  const first = card("WB");
+  const second = card("WB", { id: JSON.stringify(["WB", "2", "OTHER.001"]), sku: "OTHER.001", store: "2", aliases: ["OTHER.001"], barcode: "1234567890123" });
+  const { db } = await setup(t, [first, second]);
+  const write = (product: ManagedProduct) => db.command("catalog.save-family", {
+    importId, baseSku: product.sku, common: {}, expected: [{ id: product.id, revision: 7 }],
+    members: [{ id: product.id, revision: 7, product: { ...product, wbExport: { id: "1903968301", barcodes: [] } } }],
+  }, crypto.randomUUID(), "owner");
+  const outcomes = await Promise.allSettled([write(first), write(second)]);
+  assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+  const failed = outcomes.find(result => result.status === 'rejected') as PromiseRejectedResult;
+  assert.match(String(failed.reason), /уже связан/);
+  assert.equal(db.sqlite.prepare("select count(*) n from av2_catalog_products where json_extract(data,'$.wbExport.id')=?").get("1903968301")!.n, 1);
+});
+
+test("a historical family with two WB shops cannot acquire duplicate identifiers in one command", async t => {
+  const first = card("WB");
+  const second = card("WB", { id: JSON.stringify(["WB", "2", baseSku]), store: "2", barcode: "1234567890123" });
+  const { command, raw } = await setup(t, [first, second]);
+  const snapshot = raw();
+  const edit = (product: ManagedProduct) => ({ id: product.id, revision: 7,
+    product: { ...product, wbExport: { id: "1903968301", barcodes: [] } } });
+  await assert.rejects(command({ common: {}, members: [edit(first), edit(second)] }), /другой карточке товара/);
+  assert.deepEqual(raw(), snapshot);
 });

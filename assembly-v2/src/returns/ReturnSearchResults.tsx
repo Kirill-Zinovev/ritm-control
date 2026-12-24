@@ -2,7 +2,7 @@ import { MarketChevron, MarketProduct } from "./MarketProduct";
 import { useId } from "react";
 import { ArrowRight, Barcode, Minus, PackageCheck, Plus } from "lucide-react";
 import { missingLabelFields } from "../../shared/product-label-fields";
-import { maxReturnQty, type ReturnSearchCard } from "../../shared/returns";
+import { maxReturnQty, returnBarcodeChoices, type ReturnSearchCard } from "../../shared/returns";
 import type { WithCatalogThumbnail } from "../catalog-client";
 import { ProductPhoto } from "../ProductPhoto";
 import { Button } from "../ui";
@@ -63,7 +63,7 @@ function ResolvedResult({
   const id = useId();
   const qty = resultQuantity(row.quantity);
   const missing = missingLabelFields(card, true);
-  const variants = [...new Set(card.wbExport?.barcodes.filter(Boolean) ?? [])];
+  const variants = returnBarcodeChoices(card);
   const selected = row.selected !== false && missing.length === 0;
   const name = `${card.sku}, ${card.market}, магазин ${card.store || "не указан"}`;
 
@@ -110,7 +110,7 @@ function ResolvedResult({
                   Выберите баркод
                 </option>
               )}
-              {[...new Set([card.barcode, ...variants])].filter(Boolean).map((barcode) => (
+              {variants.map((barcode) => (
                 <option key={barcode} value={barcode}>
                   {barcode}
                 </option>

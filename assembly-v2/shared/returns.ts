@@ -39,7 +39,14 @@ export type ReturnCard = Pick<
   | "photoUrl"
   | "wbExport"
 >;
-export type ReturnSearchCard = ReturnCard & { wbCode?: string };
+export type ReturnSearchCard = ReturnCard & { wbCode?: string; primaryBarcode?: string };
+
+// The selected variant can differ from the product barcode. Keep the primary
+// value available when choosing an alternate or when no variant is selected.
+export function returnBarcodeChoices(card: ReturnSearchCard): string[] {
+  return [...new Set([card.primaryBarcode ?? card.barcode,
+    ...(card.market === "WB" ? card.wbExport?.barcodes ?? [] : [])].filter(Boolean))];
+}
 export interface ReturnSearchPage {
   total: number;
   items: ReturnSearchCard[];

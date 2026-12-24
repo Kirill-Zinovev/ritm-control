@@ -587,6 +587,42 @@ declare const __AV2_WB_RETURN_REFERENCE__: Record<string, WbReturnReference>;
 
 const wbReturnReference = typeof __AV2_WB_RETURN_REFERENCE__ === "undefined" ? undefined : __AV2_WB_RETURN_REFERENCE__;
 
+// Returns search is not scoped to a single store: a new lookup identifier must
+// not silently point to a second active product (including the legacy WB map).
+export async function catalogReturnIdentifierConflicts(
+  store: SqlStore, importId: string, entryId: string, identifiers: string[], reference = wbReturnReference,
+): Promise<string[]> {
+  const requested = [...new Set(identifiers.filter(Boolean))].map(code => ({ code, legacy: reference?.[code] }));
+  if (!requested.length) return [];
+  const rows = await store.all<{ code: string }>(
+    `with codes as materialized (
+      select value->>'code' code,value->>'legacy' legacy from json_each(?)
+    ), requested_skus as materialized (
+      select code,code sku from codes union all
+      select code,code||'(OZ)' from codes union all select code,code||' (OZ)' from codes
+    ), hits as materialized (
+      select e.entry_id,e.market,e.sku,e.data from ${selectableCatalog} e
+      where e.import_id=? and e.entry_id<>? and (
+        e.sku collate nocase in (select sku from requested_skus)
+        or json_extract(e.data,'$.barcode') in (select code from codes)
+        or exists(select 1 from json_each(e.data,'$.wbExport.barcodes') b where b.value in (select code from codes))
+        or e.market='WB' and (json_extract(e.data,'$.wbExport.id') in (select code from codes)
+          or e.entry_id in (select legacy->>'entryId' from codes))
+      )
+    )
+    select distinct q.code from hits e join codes q on (
+      e.sku collate nocase=q.code
+      or e.market='OZON' and e.sku collate nocase in (q.code||'(OZ)',q.code||' (OZ)')
+      or json_extract(e.data,'$.barcode')=q.code
+      or exists(select 1 from json_each(e.data,'$.wbExport.barcodes') b where b.value=q.code)
+      or e.market='WB' and coalesce(json_extract(e.data,'$.wbExport.id')=q.code,
+        e.entry_id=q.legacy->>'entryId' and exists(
+          select 1 from json_each(q.legacy,'$.barcodes') b where b.value=json_extract(e.data,'$.barcode')))
+    ) order by q.code`, [JSON.stringify(requested), importId, entryId],
+  );
+  return rows.map(({ code }) => code);
+}
+
 function catalogReturnCard(item: Parameters<typeof returnCard>[0]): ReturnSearchCard {
   return { ...returnCard(item), ...(item.market === "WB" && item.wbExport?.id ? { wbCode: item.wbExport.id } : {}) };
 }

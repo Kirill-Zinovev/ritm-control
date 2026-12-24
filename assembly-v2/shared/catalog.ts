@@ -57,7 +57,9 @@ export interface CatalogPhoto {
   sources: { sheet: string; row: number; raw: string[] }[];
 }
 export interface CatalogEntry {
-  wbExport?: { id: string; barcodes: string[] };
+  // An absent code permits the verified legacy export lookup; an explicit
+  // empty code records that the operator intentionally cleared it.
+  wbExport?: { id?: string; barcodes: string[] };
   printExtension?: string;
   photoUrl?: string | null;
   /** Public photo for Sheets when the main catalog image cannot leave RITM. */

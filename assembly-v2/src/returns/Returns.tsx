@@ -34,6 +34,7 @@ import {
   maxReturnBoxNameLength,
   maxReturnQty,
   outcomes,
+  returnBarcodeChoices,
   returnCard,
   returnBoxLabel,
   returnBatchQueries,
@@ -103,10 +104,10 @@ function Photo({ card }: { card: Card }) {
 }
 
 function batchCard(card: Card, previous?: Card | null): Card {
-  const barcodes = new Set(card.wbExport?.barcodes.filter(Boolean));
-  if (barcodes.size <= 1) return card;
-  const selected = previous?.id === card.id && previous.importId === card.importId && barcodes.has(previous.barcode);
-  return { ...card, barcode: selected ? previous.barcode : "" };
+  const barcodes = returnBarcodeChoices(card);
+  if (barcodes.length <= 1) return card.barcode || !barcodes.length ? card : { ...card, barcode: barcodes[0] };
+  const selected = previous?.id === card.id && previous.importId === card.importId && barcodes.includes(previous.barcode);
+  return { ...card, primaryBarcode: card.primaryBarcode ?? card.barcode, barcode: selected ? previous.barcode : "" };
 }
 
 async function printBarcode(card: Card, qty: number) {
@@ -414,9 +415,15 @@ function Intake({
         }
         if (request.signal.aborted) return;
         const cards: Card[] = result.items.map((row) => {
-          if (row.wbExport?.barcodes.includes(code)) return { ...row, barcode: code };
-          if (row.wbCode === code && row.barcode !== code && (row.wbExport?.barcodes.length ?? 0) > 1)
-            return { ...row, barcode: "" };
+          if (row.market !== "WB") return row;
+          const variants = returnBarcodeChoices(row);
+          if (variants.length > 1) {
+            const primaryBarcode = row.primaryBarcode ?? row.barcode;
+            if (variants.includes(code)) return { ...row, primaryBarcode, barcode: code };
+            if (row.wbCode === code) return { ...row, primaryBarcode, barcode: "" };
+            return { ...row, primaryBarcode };
+          }
+          if (!row.barcode && variants.length === 1) return { ...row, barcode: variants[0] };
           return row;
         });
         if (result.exact) {
@@ -1173,7 +1180,7 @@ function Intake({
                       )}
                       <div className="rv-label">
                         <strong>Внутренний ШК товара</strong>
-                        {card.wbExport && card.wbExport.barcodes.length > 1 && (
+                        {returnBarcodeChoices(card).length > 1 && (
                           <label className="rv-bar">
                             Баркод варианта
                             <select
@@ -1190,9 +1197,7 @@ function Intake({
                                   Выберите баркод
                                 </option>
                               )}
-                              {[...new Set([card.barcode, ...card.wbExport.barcodes])]
-                                .filter(Boolean)
-                                .map((barcode) => (
+                              {returnBarcodeChoices(card).map((barcode) => (
                                   <option key={barcode} value={barcode}>
                                     {barcode}
                                   </option>

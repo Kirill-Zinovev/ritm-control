@@ -31,7 +31,7 @@ const operations = ['cut', 'assembly', 'packing'] as const;
 type CommonString = Exclude<typeof productFields[number][0], 'barcode'>;
 const commonStrings = productFields.filter((entry): entry is Exclude<typeof productFields[number], readonly ['barcode', string]> => entry[0] !== 'barcode');
 type CommonPatch = Partial<ManagedProduct>;
-type CardInput = { barcode?: string; aliases?: string; label?: { file: Blob; generatedFor?: string } };
+type CardInput = { barcode?: string; aliases?: string; wbCode?: string; wbBarcodes?: string; label?: { file: Blob; generatedFor?: string } };
 type Card = { key: string; member?: ManagedDetail; product: ManagedProduct };
 type Options = { norms: ShiftNorm[]; machines: string[]; packaging: string[]; boxTypes: string[]; printSections?: CatalogPrintSection[]; routeReapply?: boolean };
 type Edit = { id?: string; revision: number; product: ManagedProduct; create?: boolean; routeConfirmation?: CatalogRouteConfirmation };
@@ -195,7 +195,7 @@ function MarketHeader({ card, showShop }: { card: Card; showShop: boolean }) {
 }
 
 function historyChanges(history: HistoryItem) {
-  const keys = [...productFields, ['unitsPerBox', 'Вместимость короба'], ['aliases', 'Связанные артикулы'], ['photoUrl', 'Фото'], ['labelSha', 'Этикетка'], ['workNorms', 'Нормы за смену']] as [keyof ManagedProduct, string][];
+  const keys = [...productFields, ['unitsPerBox', 'Вместимость короба'], ['aliases', 'Связанные артикулы'], ['wbExport', 'Код и дополнительные штрихкоды WB'], ['photoUrl', 'Фото'], ['labelSha', 'Этикетка'], ['workNorms', 'Нормы за смену']] as [keyof ManagedProduct, string][];
   return keys.flatMap(([field, label]) => {
     const old = history.before?.[field] ?? null, next = history.after[field] ?? null;
     if (history.before && JSON.stringify(old) === JSON.stringify(next)) return [];
@@ -204,7 +204,15 @@ function historyChanges(history: HistoryItem) {
   });
 }
 
-const displayHistoryValue = (field: keyof ManagedProduct, value: unknown) => value == null || value === '' ? '—' : ['photoUrl', 'labelSha'].includes(field) ? 'Файл сохранён' : typeof value === 'string' ? value : JSON.stringify(value);
+function displayHistoryValue(field: keyof ManagedProduct, value: unknown) {
+  if (value == null || value === '') return '—';
+  if (['photoUrl', 'labelSha'].includes(field)) return 'Файл сохранён';
+  if (field === 'wbExport') {
+    const identifiers = value as NonNullable<ManagedProduct['wbExport']>;
+    return `Код WB: ${identifiers.id || '—'} · Штрихкоды: ${identifiers.barcodes.join(', ') || '—'}`;
+  }
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
 
 export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, onSaved, onOpenIndividual }: UnifiedCatalogEditorProps) {
   const access = useAccess();
@@ -466,19 +474,28 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
       const plan: SaveReview = { common: shared, edits: [], queue: [], blocked: [] };
       for (const card of allCards) {
         const input = inputs[card.key] ?? {};
-      if (!card.member && !card.product.barcode.trim()) {
-          if (input.label || input.aliases !== undefined) throw Error('Укажите штрихкод ' + card.product.market + ' для новой карточки.');
+        const wbEdited = card.product.market === 'WB' && (input.wbCode !== undefined || input.wbBarcodes !== undefined);
+        if (!card.member && !card.product.barcode.trim()) {
+          if (input.label || input.aliases !== undefined || wbEdited) throw Error('Укажите штрихкод ' + card.product.market + ' для новой карточки.');
           continue;
         }
         if (!card.member && !catalogHandoffBarcode(card.product.barcode.trim(), card.product.market)) throw Error('Проверьте штрихкод ' + shopLabel(card.product) + '.');
         if (!card.member && !card.product.name.trim()) throw Error('Заполните название новой карточки.');
         if (card.member && input.barcode !== undefined && input.barcode.trim() && !catalogHandoffBarcode(input.barcode.trim(), card.product.market)) throw Error('Проверьте штрихкод ' + shopLabel(card.product) + '.');
         const product = { ...applyCommon(card.product, shared), ...(!card.member || input.barcode !== undefined ? { barcode: card.product.barcode.trim() } : {}) };
+        if (wbEdited) {
+          const id = (input.wbCode ?? card.member?.wbExport?.id)?.trim();
+          const barcodes = input.wbBarcodes === undefined ? card.member?.wbExport?.barcodes ?? []
+            : [...new Set(input.wbBarcodes.split(/[,;\s]+/).filter(Boolean))];
+          if (input.wbCode !== undefined && id && !/^\d{3,30}$/.test(id)) throw Error('Проверьте код WB.');
+          if (input.wbBarcodes !== undefined && barcodes.some(value => !/^\d{6,30}$/.test(value))) throw Error('Проверьте дополнительные штрихкоды WB.');
+          product.wbExport = { ...(id !== undefined && { id }), barcodes };
+        } else delete product.wbExport;
         if (input.label?.generatedFor && input.label.generatedFor !== labelInputKey(product)) throw Error('Данные этикетки ' + shopLabel(product) + ' изменены. Сгенерируйте её заново.');
         if (input.label) product.labelSha = (await uploadMedia(input.label.file)).sha256;
         const edit: Edit = { id: card.member?.id, revision: card.member?.editRevision ?? 0, product, ...(!card.member && { create: true }) };
         const routeChanged = card.member && (catalogKey(card.member.machine) !== catalogKey(product.machine) || catalogKey(card.member.printExtension ?? '') !== catalogKey(product.printExtension ?? ''));
-        if (!card.member || input.barcode !== undefined || input.aliases !== undefined || input.label || routeChanged) plan.edits.push(edit);
+        if (!card.member || input.barcode !== undefined || input.aliases !== undefined || wbEdited || input.label || routeChanged) plan.edits.push(edit);
         if (routeChanged && card.member) {
           const preview = await catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', {
             id: card.member.id, expectedRevision: card.member.editRevision ?? 0,
@@ -540,8 +557,12 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     return <section key={card.key} className={'unified-market-card compact unified-market-' + card.product.market.toLowerCase()}>
       <MarketHeader card={card} showShop={shopConflict}/>
       <Field label="Артикул" value={card.product.sku} readOnly/>
-      {detailed && card.member?.wbExport?.id && <Field label="Код WB" readOnly value={card.member.wbExport.id}/>}
-      {detailed && card.member?.wbExport?.barcodes?.length && <Field label="Штрихкоды из выгрузки WB" readOnly value={card.member.wbExport.barcodes.join(', ')}/>}
+      {detailed && card.product.market === 'WB' && <>
+        <Field label="Код WB" value={inputs[card.key]?.wbCode ?? card.member?.wbExport?.id ?? ''} disabled={busy} inputMode="numeric" autoComplete="off"
+          onChange={event => onInput(card.key, { wbCode: event.target.value })}/>
+        <Field label="Дополнительные штрихкоды WB" hint="Через запятую" value={inputs[card.key]?.wbBarcodes ?? card.member?.wbExport?.barcodes.join(', ') ?? ''} disabled={busy} autoComplete="off"
+          onChange={event => onInput(card.key, { wbBarcodes: event.target.value })}/>
+      </>}
       <div className="unified-label-line">{barcodeField(card)}<Button disabled={busy} onClick={() => card.member && !dirty ? setPrinting(card.member) : setTab('Фото и этикетка')}><Printer size={15}/> Этикетка</Button></div>
       {detailed && <Field label="Связанные артикулы" hint="Через запятую" value={inputs[card.key]?.aliases ?? card.product.aliases.filter(alias => alias !== card.product.sku).join(', ')} disabled={busy}
         onChange={event => onInput(card.key, { aliases: event.target.value })}/>}

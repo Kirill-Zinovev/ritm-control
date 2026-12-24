@@ -1,5 +1,5 @@
 import { labelArticle, type LabelMime } from "../shared/labels";
-import { catalogBarcodeMatches, catalogDetail, catalogEntryWithStore, catalogFamilyDetails, catalogLabelTargets, requireCatalog as check, selectableCatalog } from './catalog-store';
+import { catalogBarcodeMatches, catalogDetail, catalogEntryWithStore, catalogFamilyDetails, catalogLabelTargets, catalogReturnIdentifierConflicts, requireCatalog as check, selectableCatalog } from './catalog-store';
 import { catalogKey, digest, photoAllowed, spreadsheetError } from '../shared/catalog';
 import { catalogHandoffBarcode, catalogHandoffStore, emptyCatalogProduct, isCatalogMedia, productFields, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
 import { catalogBaseSku, catalogSharedFields } from '../shared/catalog-family';
@@ -88,8 +88,21 @@ export async function catalogAttachLabelsPlan(store: SqlStore, payload: Record<s
 }
 export interface PendingCatalogMedia { sha256: string; mimeType: LabelMime; bytes: number }
 
+function readWbIdentifiers(value: unknown, before?: ManagedProduct['wbExport']): NonNullable<ManagedProduct['wbExport']> {
+  check(record(value) && (value.id === undefined || typeof value.id === 'string') && Array.isArray(value.barcodes) &&
+    value.barcodes.length <= 100 && value.barcodes.every(barcode => typeof barcode === 'string'),
+    'Проверьте код WB и дополнительные штрихкоды.');
+  const id = typeof value.id === 'string' ? value.id.trim() : before?.id;
+  const barcodes = [...new Set((value.barcodes as string[]).map(barcode => barcode.trim()))].filter(Boolean);
+  // Keep old imported identifiers until the operator explicitly replaces them.
+  check(id === before?.id || !id || /^\d{3,30}$/.test(id), 'Код WB должен содержать от 3 до 30 цифр.');
+  check(barcodes.every(barcode => before?.barcodes.includes(barcode) || /^\d{6,30}$/.test(barcode)),
+    'Дополнительные штрихкоды WB должны содержать от 6 до 30 цифр.');
+  return { ...(id !== undefined && { id }), barcodes };
+}
+
 export async function catalogSavePlan(store: SqlStore, payload: Record<string, unknown>, actor: string, now: string,
-  options: { media?: PendingCatalogMedia[]; auditReason?: string; routeReview?: CatalogRouteReviewServices; familyFields?: ReadonlySet<keyof ManagedProduct>; enforceFamilyShopForCreate?: boolean } = {}) {
+  options: { media?: PendingCatalogMedia[]; auditReason?: string; routeReview?: CatalogRouteReviewServices; familyFields?: ReadonlySet<keyof ManagedProduct>; enforceFamilyShopForCreate?: boolean; editWbIdentifiers?: boolean } = {}) {
   const reviewingRoute = options.routeReview && payload.routeConfirmation !== undefined;
   const [meta] = await store.all<{ activeCatalogId: string | null }>('select active_catalog_id from av2_meta where id=1');
   check(meta?.activeCatalogId && payload.importId === meta.activeCatalogId,
@@ -150,6 +163,26 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
     const existing = await catalogBarcodeMatches(store, meta.activeCatalogId, input.market, shop, fields.barcode);
     check(!existing.length, 'Карточка с таким штрихкодом уже есть в этом магазине. Откройте её для сверки.');
   }
+  let wbExport = identityChanged ? undefined : before?.wbExport;
+  if (options.editWbIdentifiers && changed('wbExport') && Object.hasOwn(input, 'wbExport')) {
+    check(input.market === 'WB', 'Код и дополнительные штрихкоды WB относятся только к карточке WB.');
+    wbExport = readWbIdentifiers(input.wbExport, before?.wbExport);
+    const newBarcodes = wbExport.barcodes.filter(barcode => !before?.wbExport?.barcodes.includes(barcode));
+    // The marketplace code triggers counterpart lookup, whereas a scanned
+    // barcode identifies a specific product. New values must not blur those.
+    if (wbExport.id && wbExport.id !== before?.wbExport?.id)
+      check(wbExport.id !== fields.barcode && !wbExport.barcodes.includes(wbExport.id),
+        'Код WB должен отличаться от штрихкода товара.');
+    check(!wbExport.id || !newBarcodes.includes(wbExport.id), 'Код WB должен отличаться от штрихкода товара.');
+    const newIdentifiers = [
+      ...(wbExport.id && wbExport.id !== before?.wbExport?.id ? [wbExport.id] : []),
+      ...newBarcodes,
+    ];
+    if (newIdentifiers.length) {
+      const conflicts = await catalogReturnIdentifierConflicts(store, meta.activeCatalogId, entryId, newIdentifiers);
+      check(!conflicts.length, `Код или штрихкод ${conflicts[0] ?? ''} уже связан с другим товаром.`);
+    }
+  }
   if (changed('printExtension')) check(/^[\p{L}\p{N}._-]*$/u.test(fields.printExtension), 'Проверьте расширение печати.');
   if (changed('name')) check(fields.name || assigningStore && !before?.name, 'Укажите название товара.');
   const units = changed('unitsPerBox') ? input.unitsPerBox : before!.unitsPerBox;
@@ -201,7 +234,7 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
   }, actor, now) : null;
   const product: ManagedProduct = {
     ...before, ...fields, id: entryId, market: input.market, store: shop, sku, aliases,
-    wbExport: identityChanged ? undefined : before?.wbExport,
+    wbExport,
     unitsPerBox: units, capacitySource: assigned && units === assigned.unitsPerBox ? assigned.capacitySource : units === null ? 'review' : 'user',
     photoId: before?.photoId || null, photoUrl, labelSha, workNorms,
     issues: assigned?.issues ?? (units === null ? ['Вместимость короба не задана'] : []),
@@ -278,7 +311,7 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
       and exists(select 1 from av2_warehouse_cartons c where c.id=r.carton_id
         and coalesce(r.market,c.market)=? and coalesce(r.store,c.store)=?)`,
     product.name, search, JSON.stringify(aliases), input.market, shop));
-  else if (['name','barcode','aliases','kind','machine'].some(key => changed(key as keyof ManagedProduct))) {
+  else if (['name','barcode','aliases','kind','machine','wbExport'].some(key => changed(key as keyof ManagedProduct))) {
     statements.push(q(`update av2_warehouse_receipts as r set ${changed('name') ? 'name=?,' : ''}search=?
       where r.voided_at is null and upper(r.sku) in(${uniqueAliases})
         and exists(select 1 from av2_warehouse_cartons c where c.id=r.carton_id
@@ -296,7 +329,7 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
 const familyCommonKeys = new Set<keyof ManagedProduct>([
   ...catalogSharedFields.map(([key]) => key), 'workNorms',
 ]);
-const familyMemberKeys = ['barcode', 'aliases', 'labelSha'] as const;
+const familyMemberKeys = ['barcode', 'aliases', 'labelSha', 'wbExport'] as const;
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -405,13 +438,34 @@ export async function catalogFamilySavePlan(store: SqlStore, payload: Record<str
   const entryIds = [...actual.keys()];
   let updatedPositions = 0;
   let updatedCards = 0;
+  // A single family command plans all writes against the same snapshot. Check
+  // newly supplied identifiers against other writes in that command as well as
+  // the existing catalog checked by catalogSavePlan.
+  const identifierClaims = new Map<string, { entryId: string; wb: boolean }[]>();
+  function claimIdentifier(value: string, entryId: string, wb: boolean) {
+    if (!value) return;
+    const claims = identifierClaims.get(value) ?? [];
+    check(!claims.some(claim => claim.entryId !== entryId && (claim.wb || wb)),
+      `Код или штрихкод ${value} уже указан в другой карточке товара.`);
+    claims.push({ entryId, wb });
+    identifierClaims.set(value, claims);
+  }
   async function planMember(product: ManagedProduct, member: FamilyMemberEdit | undefined, fields?: Set<keyof ManagedProduct>) {
+    const before = member?.id ? actual.get(member.id) : undefined;
+    const entryId = before?.id ?? JSON.stringify([product.market, product.store, product.sku]);
+    if (!before || fields?.has('barcode')) claimIdentifier(clean(product.barcode, 4000), entryId, false);
+    if ((!before || fields?.has('wbExport')) && Object.hasOwn(product, 'wbExport')) {
+      const identifiers = readWbIdentifiers(product.wbExport, before?.wbExport);
+      if (identifiers.id && identifiers.id !== before?.wbExport?.id) claimIdentifier(identifiers.id, entryId, true);
+      for (const barcode of identifiers.barcodes)
+        if (!before?.wbExport?.barcodes.includes(barcode)) claimIdentifier(barcode, entryId, true);
+    }
     const prepared = await catalogSavePlan(store, {
       importId: family.importId, id: member?.id, create: member?.create === true,
       revision: member?.revision ?? product.editRevision ?? 0, product,
       ...(member?.create && { barcodeHandoff: true }),
       ...(member?.routeConfirmation !== undefined && { routeConfirmation: member.routeConfirmation }),
-    }, actor, now, { ...options, familyFields: fields, auditReason: 'Единая карточка товара' });
+    }, actor, now, { ...options, familyFields: fields, auditReason: 'Единая карточка товара', editWbIdentifiers: true });
     statements.push(...prepared.statements);
     updatedPositions += prepared.result.updatedPositions;
     updatedCards++;
@@ -468,6 +522,7 @@ export async function catalogFamilySavePlan(store: SqlStore, payload: Record<str
       ...emptyCatalogProduct(), ...defaults, market: member.product.market,
       store: member.product.store, sku: catalogKey(member.product.sku), barcode: member.product.barcode,
       aliases: member.product.aliases ?? [], labelSha: member.product.labelSha,
+      ...(Object.hasOwn(member.product, 'wbExport') && { wbExport: member.product.wbExport }),
     };
     await planMember(product, member);
   }
