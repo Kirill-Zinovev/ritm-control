@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AlertCircle, Check, Copy, ImagePlus, Link2, Package, Printer, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ArrowLeft, Check, ChevronDown, Clock3, Copy, ImagePlus, Link2, Package, Printer, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { catalogKey, photoAllowed, spreadsheetError, type CatalogListItem } from '../shared/catalog';
 import { catalogHandoffBarcode, catalogHandoffStore, catalogSectionSuggestion, emptyCatalogProduct, isCatalogMedia, productFields, type CatalogPrintSection, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
 import { catalogBaseSku, type CatalogFamilyDetail } from '../shared/catalog-family';
@@ -25,8 +25,7 @@ import { useDirty, useDraftNavigation } from './DraftGuard';
 import { type Workspace } from './useWorkspace';
 import './unified-catalog-editor.css';
 
-const tabs = ['Товар', 'Производство', 'Маркетплейсы', 'Фото и этикетка', 'История'] as const;
-type Tab = typeof tabs[number];
+type SidePanel = { kind: 'parameters'; focus?: 'photo' | 'similar' | 'multiplicity' } | { kind: 'history' } | { kind: 'label'; cardKey: string };
 const markets = ['WB', 'OZON'] as const;
 const operations = ['cut', 'assembly', 'packing'] as const;
 type CommonString = Exclude<typeof productFields[number][0], 'barcode'>;
@@ -186,12 +185,13 @@ function LeftLabelBand({ card, input, importId, onOpen, disabled, showShop }: { 
   const message = input.label ? 'Черновик этикетки' : changed ? 'Обновите этикетку' : lookup.state === 'loading' ? 'Проверяем…' : lookup.state === 'error' ? 'Проверить этикетку' : found ? 'Этикетка есть' : canGenerate ? 'Создать по ШК' : lookup.state === 'ready' ? 'Открыть этикетку' : card.member ? 'Без этикетки' : 'Черновик карточки';
   return <button type="button" className="unified-label-band" disabled={disabled} onClick={onOpen} aria-label={'Этикетка ' + shopLabel(card.product)}>
     <span className="unified-band-market"><span className={'unified-market-badge is-' + card.product.market.toLowerCase()}>{card.product.market}</span>{showShop && <small>{card.product.store ? 'Магазин ' + card.product.store : 'Магазин не указан'}</small>}</span><Barcode value={card.product.barcode}/>
-    <span className={ready ? 'label-found' : ''}>{ready && <Check size={16}/>}{message}</span>
+    <span className={ready ? 'label-found' : ''}>{ready && <Check size={16}/>}{message}<Printer size={15} aria-hidden="true"/></span>
   </button>;
 }
 
-function MarketHeader({ card, showShop }: { card: Card; showShop: boolean }) {
+function MarketHeader({ card, showShop, showArticle = false }: { card: Card; showShop: boolean; showArticle?: boolean }) {
   return <div className="unified-market-heading"><span className={'unified-market-badge is-' + card.product.market.toLowerCase()}>{card.product.market}</span>
+    {showArticle && <strong className="unified-market-article">{card.product.sku}</strong>}
     {showShop && <strong>{card.product.store ? 'Магазин ' + card.product.store : 'Магазин не указан'}</strong>}
     {!card.member && <span className="unified-draft-badge">Черновик</span>}</div>;
 }
@@ -230,7 +230,9 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const [inputs, setInputs] = useState<Record<string, CardInput>>({});
   const [selectedShop, setSelectedShop] = useState(catalogHandoffStore(item?.store) ? item.store : '1');
   const [pendingShop, setPendingShop] = useState<'1' | '2'>();
-  const [tab, setTab] = useState<Tab>(item?.store ? 'Производство' : 'Товар');
+  const [sidePanel, setSidePanel] = useState<SidePanel | null>(null);
+  const [productionAction, setProductionAction] = useState<'sync' | 'route' | null>(null);
+  const [similarOpen, setSimilarOpen] = useState(false);
   const [error, setError] = useState('');
   const [busyLocal, setBusyLocal] = useState(false);
   const [photoLink, setPhotoLink] = useState('');
@@ -246,6 +248,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const [departmentEdited, setDepartmentEdited] = useState(false);
   const [copied, setCopied] = useState('');
   const bodyRef = useRef<HTMLDivElement>(null);
+  const sideBodyRef = useRef<HTMLDivElement>(null);
   const safely = useDraftNavigation();
   const readyFamily = family && family.baseSku === baseSku ? family : null;
   const members = readyFamily?.members ?? [];
@@ -287,10 +290,17 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     load();
     return () => controller.abort();
   }, [access]);
-  useEffect(() => { bodyRef.current?.scrollTo({ top: 0 }); }, [tab]);
+  useEffect(() => {
+    const body = sideBodyRef.current;
+    if (!body) return;
+    const focus = sidePanel?.kind === 'parameters' ? sidePanel.focus : undefined;
+    const target = focus ? body.querySelector<HTMLElement>(`[data-parameter="${focus}"]`) : null;
+    if (target) body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    else body.scrollTop = 0;
+  }, [sidePanel]);
   useEffect(() => { setRetryPlan(undefined); }, [baseSku, common, inputs, photoLink, selectedShop]);
   useEffect(() => {
-    if (tab !== 'История' || !readyFamily) return;
+    if (sidePanel?.kind !== 'history' || !readyFamily) return;
     const controller = new AbortController();
     setHistory(null);
     void Promise.all(readyFamily.members.map(async member => {
@@ -299,7 +309,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     })).then(all => { if (!controller.signal.aborted) setHistory(all.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt))); })
       .catch(failure => { if (!controller.signal.aborted) { setError((failure as Error).message); setHistory([]); } });
     return () => controller.abort();
-  }, [tab, readyFamily, historyRetry]);
+  }, [sidePanel?.kind, readyFamily, historyRetry]);
 
   function values<K extends CommonString>(key: K) { return uniqueValues(members, member => member[key] ?? ''); }
   function textValue<K extends CommonString>(key: K): string {
@@ -384,7 +394,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   function changeArticle(value: string) {
     if (catalogBaseSku(value, 'OZON') === baseSku) { setArticle(value); return; }
     const change = () => {
-      setFamily(null); setInputs({}); setCommon({}); setPhotoLink(''); setReference(undefined);
+      setFamily(null); setInputs({}); setCommon({}); setPhotoLink(''); setReference(undefined); setSidePanel(null); setProductionAction(null); setSimilarOpen(false);
       setDepartmentEdited(false); setError(''); setArticle(value);
     };
     if (Object.keys(common).length || Object.keys(inputs).length || photoLink.trim()) safely(change);
@@ -394,7 +404,6 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     try { await navigator.clipboard.writeText(baseSku); setCopied('Скопировано'); }
     catch { setCopied('Не удалось скопировать'); }
   }
-  const activeTitle = textValue('name') || item?.name || members.find(member => member.market === 'WB' && member.name)?.name || members.find(member => member.name)?.name || baseSku || 'Новый товар';
   const templateCard = members.find(member => member.store === shop) ?? members[0];
   const computed = useMemo(() => effectiveWorkNorms({ ...emptyCatalogProduct(), kind: textValue('kind'), editRevision: 1,
     workNorms: Object.fromEntries(operations.map(operation => [operation, normValue(operation)])) }, options.norms), [family, common, options.norms]);
@@ -555,111 +564,161 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   </Dialog>;
 
   const barcodeField = (card: Card) => <Field label={'Штрихкод ' + card.product.market} value={card.product.barcode} disabled={busy} autoComplete="off" onChange={event => onInput(card.key, { barcode: event.target.value })}/>;
+  const openParameters = (focus?: 'photo' | 'similar' | 'multiplicity') => {
+    if (focus === 'similar') setSimilarOpen(true);
+    setSidePanel({ kind: 'parameters', focus });
+  };
+  const openLabelEditor = (cardKey: string) => setSidePanel({ kind: 'label', cardKey });
+  const focusMain = (missing: string[]) => {
+    setSidePanel(null);
+    const section = missing.includes('штрихкод') ? 'marketplaces' : missing.some(field => field.startsWith('упаковка')) ? 'packaging' : missing.includes('номер магазина') ? (shopConflict ? 'shop-correction' : 'shop') : 'name';
+    requestAnimationFrame(() => {
+      const target = bodyRef.current?.parentElement?.querySelector<HTMLElement>(`[data-main-section="${section}"]`);
+      target?.scrollIntoView({ block: 'nearest' });
+      target?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), button:not([disabled])')?.focus({ preventScroll: true });
+    });
+  };
   const openCardLabel = (card: Card) => {
     if (card.member && !inputs[card.key]?.label && labelInputKey(card.product) === labelInputKey(card.member)) setPrinting(card.member);
-    else setTab('Фото и этикетка');
+    else openLabelEditor(card.key);
   };
-  function miniCard(card: Card, detailed = false) {
+  function miniCard(card: Card) {
     return <section key={card.key} className={'unified-market-card compact unified-market-' + card.product.market.toLowerCase()}>
-      <MarketHeader card={card} showShop={shopConflict}/>
-      <Field label="Артикул" value={card.product.sku} readOnly/>
-      {detailed && card.product.market === 'WB' && <>
+      <MarketHeader card={card} showShop={shopConflict} showArticle/>
+      <div className="unified-market-fields">
+      {card.product.market === 'WB' &&
         <Field label="Код WB" value={inputs[card.key]?.wbCode ?? card.member?.wbExport?.id ?? ''} disabled={busy} inputMode="numeric" autoComplete="off"
-          onChange={event => onInput(card.key, { wbCode: event.target.value })}/>
-        <Field label="Дополнительные штрихкоды WB" hint="Через запятую" value={inputs[card.key]?.wbBarcodes ?? card.member?.wbExport?.barcodes.join(', ') ?? ''} disabled={busy} autoComplete="off"
-          onChange={event => onInput(card.key, { wbBarcodes: event.target.value })}/>
-      </>}
+          onChange={event => onInput(card.key, { wbCode: event.target.value })}/>}
       <div className="unified-label-line">{barcodeField(card)}<Button disabled={busy} onClick={() => openCardLabel(card)}><Printer size={15}/> Этикетка</Button></div>
-      {detailed && <Field label="Связанные артикулы" hint="Через запятую" value={inputs[card.key]?.aliases ?? card.product.aliases.filter(alias => alias !== card.product.sku).join(', ')} disabled={busy}
-        onChange={event => onInput(card.key, { aliases: event.target.value })}/>}
+      </div>
       {!card.member && <p className="muted help">Карточка будет создана после ввода собственного штрихкода.</p>}
     </section>;
   }
-  const sharedFields: ReactNode = <>
-    <div className="unified-grid two"><Field label="Базовый артикул WB" value={article} disabled={!!item || !!members.length || busy} onChange={event => changeArticle(event.target.value)}/>
-      <div className="unified-link-field"><Link2 size={16}/><Field label="Артикул OZON" value={variantSku(baseSku, 'OZON')} readOnly/></div></div>
-    {stringField('name', 'Название товара')}
-    <div className="unified-grid two">{choiceType()}{stringField('category', 'Категория')}</div>
-    <div className="unified-reference-row">{templateCard && <Field label="Связанные артикулы" readOnly value={[...new Set(memberCards.flatMap(card => card.product.aliases))].join(', ')}/>}
-      {templateCard && <Button disabled={busy} onClick={() => setTab('Маркетплейсы')}>Изменить связанные артикулы</Button>}</div>
-  </>;
+  const actualMachine = catalogKey(textValue('machine'));
+  const actualDepartment = catalogKey(textValue('catalogDepartment'));
+  const actualExtension = catalogKey(textValue('printExtension'));
+  const preferredMultiplicity = actualMachine === 'XEROX' || actualExtension === 'X' ? 'xeroxMultiplicity'
+    : actualDepartment.includes('РУЛОН') ? 'rollMultiplicity'
+    : textValue('rollMultiplicity') && !textValue('xeroxMultiplicity') ? 'rollMultiplicity'
+    : textValue('xeroxMultiplicity') && !textValue('rollMultiplicity') ? 'xeroxMultiplicity' : undefined;
+  const selectedLabelCard = sidePanel?.kind === 'label' ? visibleCards.find(card => card.key === sidePanel.cardKey) : undefined;
+  const sideTitle = sidePanel?.kind === 'history' ? 'История' : sidePanel?.kind === 'label' ? `Этикетка ${selectedLabelCard?.product.market ?? ''}` : 'Все параметры';
   const currentHistory = (history ?? []).filter(entry => historyFilter === 'all' || entry.member.market === historyFilter || (historyFilter === 'common' && historyChanges(entry).some(change => commonStrings.some(([field]) => field === change.field) || ['unitsPerBox', 'workNorms', 'photoUrl'].includes(change.field))));
 
-  return <Dialog title={baseSku || 'Новый товар'} className="unified-catalog-editor" busy={busy} onClose={() => safely(onClose)}>
+  return <Dialog title={baseSku || 'Новый товар'} className={'unified-catalog-editor is-compact' + (sidePanel ? ' has-side-panel' : '')} busy={busy} onClose={() => safely(onClose)}>
     <aside className="unified-product-preview">
       {photo('unified-product-image')}
+      <Button className="unified-photo-edit" disabled={busy} onClick={() => openParameters('photo')}><ImagePlus size={16}/> Изменить фото</Button>
       <div className="unified-product-bands">{visibleCards.map(card => <LeftLabelBand key={card.key} card={card} input={inputs[card.key] ?? {}} importId={importId} disabled={busy} showShop={shopConflict}
         onOpen={() => openCardLabel(card)}/>)}</div>
     </aside>
     <div className="unified-content">
-    <div className="unified-catalog-header"><div className="unified-header-info">
-      <div className="unified-header-badges"><span className="unified-market-badge is-wb">WB</span><span className="unified-market-badge is-ozon">OZON</span></div>
-      <div className="unified-header-title"><div className="unified-header-article"><strong>{baseSku || 'Новый товар'}</strong>{baseSku && <button type="button" className="icon-button" aria-label="Скопировать артикул" title="Скопировать артикул" onClick={() => void copyArticle()}><Copy size={17}/></button>}{copied && <small role="status">{copied}</small>}</div><span>{activeTitle !== baseSku ? activeTitle : ''}</span></div></div>
-      {members.length || item ? <div className={'unified-shop' + (shopConflict ? ' is-conflict' : '')} aria-label="Магазин товара">
-        {shopConflict ? <strong><AlertCircle size={16}/> Уточнить магазин</strong> : knownFamilyStore || catalogHandoffStore(item?.store) ? <strong>Магазин {knownFamilyStore ?? item?.store}</strong> : <strong>Магазин не указан</strong>}
-      </div> : <NativeSelect label="Магазин" value={selectedShop} disabled={busy || loading} onChange={event => changeShop(event.target.value)}><option value="1">Магазин 1</option><option value="2">Магазин 2</option></NativeSelect>}
-    </div>
-    <div className="unified-catalog-tabs" role="tablist" aria-label="Разделы карточки">{tabs.map(value => <button key={value} type="button" role="tab" aria-selected={tab === value} disabled={busy} onClick={() => setTab(value)} className={tab === value ? 'active' : ''}>{value}</button>)}</div>
-    <div className="unified-catalog-body" ref={bodyRef}>
-      {error && <p className="status-error" role="alert">{error}</p>}
-      {optionsError && <p className="status-error">{optionsError}</p>}
-      {lookupError && <p className="status-error">{lookupError} <Button disabled={busy} onClick={() => setRetry(n => n + 1)}>Повторить</Button></p>}
-      {!item && !members.length && tab !== 'Товар' && !baseSku && <Field label="Базовый артикул WB" value={article} disabled={busy} onChange={event => changeArticle(event.target.value)}/>}
-      {loading && <p role="status" className="muted">Ищем связанные карточки…</p>}
-      {shopConflict && <div className="unified-shop-conflict"><p className="unified-warning"><AlertCircle size={16}/> У связанных карточек различаются магазины или магазин не указан. Перед созданием новой карточки маркетплейса уточните магазин товара.</p>
-        <div className="unified-shop-corrections">{members.map(member => <div key={member.id}><span>{shopLabel(member)} · {member.sku}</span>{onOpenIndividual && <Button disabled={busy} onClick={() => safely(() => onOpenIndividual(member))}>Уточнить магазин</Button>}</div>)}</div></div>}
-      {fillablesNotice(fillable.length + Number(fillCapacity) + fillNorms.length + Number(fillPhoto), busy, fillAgreed)}
-      {tab === 'Товар' && <div className="unified-detail-grid"><main className="unified-main">
-        <div className="unified-product-fields">{sharedFields}</div>
-        <Button disabled={busy} onClick={() => setTab('Фото и этикетка')}><ImagePlus size={16}/> Изменить фото</Button>
-        <section className="unified-section"><h3><Package size={18}/> Упаковка</h3>{packageFields}</section>
-      </main></div>}
-      {tab === 'Производство' && <div className="unified-detail-grid"><main className="unified-main">
-        <details className="unified-disclosure"><summary><RefreshCw size={17}/> Синхронизация по участкам</summary>
-          {members.filter(member => member.store).map(member => <div key={member.id}><p className="muted">{shopLabel(member)}</p><CatalogDelivery id={member.id} importId={importId} revision={member.editRevision ?? 0} disabled={busy || dirty} expanded={false} onRoute={() => void reviewSaved(member)}/></div>)}
-          {!members.length && <p>Проверка доступна после сохранения карточки.</p>}
-        </details>
-        <details className="unified-disclosure"><summary><Copy size={17}/> Подтянуть данные похожих</summary>
-          <CatalogFamilyPicker sku={baseSku} market={templateCard?.market ?? 'WB'} store={templateCard?.store ?? shop} currentEntryId={templateCard?.id} disabled={busy} onApply={card => selectReference(card.id)}/>
-          {reference && <div className="catalog-fill-hint"><strong>{reference.sku} · {shopLabel(reference)}</strong><Button disabled={busy} onClick={fillReference}>Заполнить пустые поля</Button><Button disabled={busy} onClick={() => setReference(undefined)}>Отмена подстановки</Button></div>}
-        </details>
-        <section className="unified-section"><h3><Printer size={18}/> Печать</h3><div className="unified-grid three">
-          {stringField('printExtension', 'Расширение печати', [...new Set((options.printSections ?? []).map(section => section.extension))])}{choiceMachine()}{stringField('catalogDepartment', 'Участок печати')}
-        </div>{!departmentEdited && (own(common, 'machine') || own(common, 'printExtension')) && <p className="muted help">{catalogSectionSuggestion(textValue('printExtension'), textValue('machine'), options.printSections ?? []).hint}</p>}<div className="unified-grid five">{stringField('printFolder', 'Папка печати')}{stringField('size', 'Размер')}{stringField('sheetsPerUnit', 'Листов на изделие')}{stringField('rollMultiplicity', 'Кратность рулонной печати')}{stringField('xeroxMultiplicity', 'Кратность Xerox')}</div>
-          {options.routeReapply && members.some(member => member.store && member.machine) && <details className="unified-disclosure route"><summary>Изменить задания Печати</summary>{members.filter(member => member.store && member.machine).map(member => <Button key={member.id} disabled={busy || dirty} onClick={() => void reviewSaved(member)}>{shopLabel(member)}</Button>)}{dirty && <p>Сначала сохраните изменения.</p>}</details>}
+      <div className="unified-catalog-header">
+        <div className="unified-header-info">
+          <div className="unified-header-title"><div className="unified-header-article"><strong>{baseSku || 'Новый товар'}</strong>{baseSku && <button type="button" className="icon-button" aria-label="Скопировать артикул" title="Скопировать артикул" onClick={() => void copyArticle()}><Copy size={17}/></button>}{copied && <small role="status">{copied}</small>}</div></div>
+          <div className="unified-header-badges"><span className="unified-market-badge is-wb">WB</span><span className="unified-market-badge is-ozon">OZON</span>
+            <div data-main-section="shop">
+              {members.length || item ? <div className={'unified-shop' + (shopConflict ? ' is-conflict' : '')} aria-label="Магазин товара">
+                {shopConflict ? <strong><AlertCircle size={16}/> Уточнить магазин</strong> : knownFamilyStore || catalogHandoffStore(item?.store) ? <strong>Магазин {knownFamilyStore ?? item?.store}</strong> : <strong>Магазин не указан</strong>}
+              </div> : <NativeSelect label="Магазин" value={selectedShop} disabled={busy || loading} onChange={event => changeShop(event.target.value)}><option value="1">Магазин 1</option><option value="2">Магазин 2</option></NativeSelect>}
+            </div>
+          </div>
+          <div className="unified-name-field" data-main-section="name">{stringField('name', 'Название товара')}</div>
+        </div>
+        <div className="unified-header-actions"><Button disabled={busy} aria-expanded={sidePanel?.kind === 'history'} onClick={() => setSidePanel({ kind: 'history' })}><Clock3 size={16}/> История</Button></div>
+      </div>
+      <div className="unified-catalog-body" ref={bodyRef}>
+        {error && !sidePanel && <p className="status-error" role="alert">{error}</p>}
+        {optionsError && <p className="status-error">{optionsError}</p>}
+        {lookupError && <p className="status-error">{lookupError} <Button disabled={busy} onClick={() => setRetry(n => n + 1)}>Повторить</Button></p>}
+        {loading && <p role="status" className="muted">Ищем связанные карточки…</p>}
+        {!item && <section className="unified-compact-section"><div className="unified-grid two">
+          <Field label="Базовый артикул WB" value={article} disabled={!!members.length || busy} onChange={event => changeArticle(event.target.value)}/>
+          <div className="unified-link-field"><Link2 size={16}/><Field label="Артикул OZON" value={variantSku(baseSku, 'OZON')} readOnly/></div>
+        </div></section>}
+        {shopConflict && <div className="unified-shop-conflict" data-main-section="shop-correction"><p className="unified-warning"><AlertCircle size={16}/> У связанных карточек различаются магазины или магазин не указан. Перед созданием новой карточки маркетплейса уточните магазин товара.</p>
+          <div className="unified-shop-corrections">{members.map(member => <div key={member.id}><span>{shopLabel(member)} · {member.sku}</span>{onOpenIndividual && <Button disabled={busy} onClick={() => safely(() => onOpenIndividual(member))}>Уточнить магазин</Button>}</div>)}</div></div>}
+        {fillablesNotice(fillable.length + Number(fillCapacity) + fillNorms.length + Number(fillPhoto), busy, fillAgreed)}
+        <section className="unified-compact-section" data-main-section="production">
+          <h3><Printer size={18}/> Производство</h3>
+          <div className="unified-operation-bar">
+            <Button disabled={busy} aria-expanded={productionAction === 'sync'} onClick={() => setProductionAction(previous => previous === 'sync' ? null : 'sync')}><RefreshCw size={16}/> Синхронизация по участкам <ChevronDown size={14}/></Button>
+            <Button disabled={busy} onClick={() => openParameters('similar')}><Copy size={16}/> Подтянуть данные</Button>
+          </div>
+          {productionAction === 'sync' && <div className="unified-section-details">
+            {members.filter(member => member.store).map(member => <div key={member.id}><p className="muted">{shopLabel(member)}</p><CatalogDelivery id={member.id} importId={importId} revision={member.editRevision ?? 0} disabled={busy || dirty} expanded={true} onRoute={() => void reviewSaved(member)}/></div>)}
+            {!members.some(member => member.store) && <p className="muted">Проверка доступна после сохранения карточки с магазином.</p>}
+          </div>}
+          <div className="unified-grid three">
+            {stringField('printExtension', 'Расширение печати', [...new Set((options.printSections ?? []).map(section => section.extension))])}{choiceMachine()}{stringField('catalogDepartment', 'Участок печати')}
+          </div>
+          {!departmentEdited && (own(common, 'machine') || own(common, 'printExtension')) && <p className="muted help">{catalogSectionSuggestion(textValue('printExtension'), textValue('machine'), options.printSections ?? []).hint}</p>}
+          <div className="unified-grid three">
+            {stringField('size', 'Размер')}{stringField('sheetsPerUnit', 'Листов на изделие')}
+            {preferredMultiplicity ? stringField(preferredMultiplicity, preferredMultiplicity === 'xeroxMultiplicity' ? 'Кратность Xerox' : 'Кратность рулонной печати') : <div className="unified-field"><span className="label">Кратность</span><Button disabled={busy} onClick={() => openParameters('multiplicity')}>Настроить кратность</Button></div>}
+          </div>
+          <div className="unified-section-actions">
+            <div className="unified-print-folder">{stringField('printFolder', 'Папка печати')}</div>
+            {options.routeReapply && members.some(member => member.store && member.machine) && <Button disabled={busy} aria-expanded={productionAction === 'route'} onClick={() => setProductionAction(previous => previous === 'route' ? null : 'route')}>Изменить задания Печати <ChevronDown size={14}/></Button>}
+          </div>
+          {productionAction === 'route' && <div className="unified-section-details actions">{members.filter(member => member.store && member.machine).map(member => <Button key={member.id} disabled={busy || dirty} onClick={() => void reviewSaved(member)}>{shopLabel(member)}</Button>)}{dirty && <p className="muted">Сначала сохраните изменения.</p>}</div>}
           {routeNotice && <p role="status">{routeNotice}</p>}
         </section>
-        <section className="unified-section"><h3><Package size={18}/> Упаковка</h3>{packageFields}</section>
-        <section className="unified-section"><h3><SlidersHorizontal size={18}/> Нормы за смену</h3><div className="unified-grid four">{choiceType()}{operations.map(operation => <div key={operation} className="unified-field"><Field label={operationLabels[operation]} type="number" min={0.01} step="any" value={normValue(operation) ?? ''} placeholder="По виду товара" hint={'Для новых записей: ' + (computed[operation] ?? '—') + ' шт./смену'} disabled={busy} onChange={event => setNorm(operation, event.target.value)}/>
-          {!own(common.workNorms ?? {}, operation) && <FieldConflict label={operationLabels[operation]} values={normValues(operation)} onChoose={value => setNorm(operation, String(value ?? ''))} disabled={busy}/>}</div>)}</div></section>
-      </main></div>}
-      {tab === 'Маркетплейсы' && <div className="unified-market-tab"><div className="unified-grid two"><Field label="Базовый артикул WB" value={article} disabled={!!item || !!members.length || busy} onChange={event => changeArticle(event.target.value)}/><div className="unified-link-field"><Link2 size={16}/><Field label="Артикул OZON" value={variantSku(baseSku, 'OZON')} readOnly/></div></div>
-        <p className="muted help">Общие параметры меняются во вкладке «Производство». Штрихкоды и этикетки сохраняются отдельно.</p>
-        <div className="unified-market-pair">{visibleCards.map(card => miniCard(card, true))}</div>
-      </div>}
-      {tab === 'Фото и этикетка' && <div className="unified-media-grid"><section className="unified-shared-photo"><h3><ImagePlus size={18}/> Фото товара</h3>
-        <Field label="Загрузить фото" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={event => void uploadPhoto(event.target.files?.[0])}/>
-        <Field label="Ссылка на фото WB" value={photoLink} disabled={busy} onChange={event => setPhotoLink(event.target.value)}/><Button disabled={busy || !photoLink.trim()} onClick={() => void usePhotoLink()}>Подтянуть фото</Button>
-        {uniqueValues(members, member => member.photoUrl ?? member.photo?.primary ?? '').length > 1 && <FieldConflict label="Фото" values={uniqueValues(members, member => member.photoUrl ?? member.photo?.primary ?? '')} disabled={busy} onChoose={value => { setPhotoLink(value); if (isCatalogMedia(value) || photoAllowed(value)) setCommon(previous => ({ ...previous, photoUrl: value })); }} />}
-      </section>{visibleCards.map(card => <MemberLabel key={card.key} card={card} input={inputs[card.key] ?? {}} pending={busy} importId={importId} showShop={shopConflict} onInput={patch => onInput(card.key, patch)} onPrint={() => { if (card.member) setPrinting(card.member); }} onFill={() => setTab('Товар')} onError={setError} onWorking={setBusyLocal}/>)}</div>}
-      {tab === 'История' && <div className="unified-history"><div className="unified-history-controls"><NativeSelect label="Изменения" value={historyFilter} onChange={event => setHistoryFilter(event.target.value)}><option value="all">Все изменения</option><option value="common">Общие данные</option><option value="WB">WB</option><option value="OZON">OZON</option></NativeSelect><Button disabled={busy} onClick={() => setHistoryRetry(n => n + 1)}><RefreshCw size={15}/> Обновить</Button></div>
-        {history === null ? <p role="status">{readyFamily ? 'Загружаем историю…' : 'Сначала сохраните карточку.'}</p> : !currentHistory.length ? <p className="muted">Изменений через редактор пока нет.</p> : <div className="unified-history-table"><div className="unified-history-head"><span>Дата</span><span>Изменение</span><span>Маркетплейс</span><span>Было → Стало</span></div>
-          {currentHistory.map((entry, index) => { const changes = historyChanges(entry); return <details key={entry.member.id + ':' + entry.after.editRevision + ':' + index} className="unified-history-row"><summary><span>{dateTime(entry.createdAt)} МСК</span><strong>{entry.before ? 'Карточка обновлена' : 'Товар добавлен'}</strong><span className={'unified-market-badge is-' + entry.member.market.toLowerCase()}>{entry.member.market}</span><span>{changes.map(change => change.label).join(' · ') || 'Данные карточки'}</span></summary>{changes.map(change => <div className="unified-history-change" key={change.field}><strong>{change.label}</strong><span>{displayHistoryValue(change.field, change.old)}</span><span>→</span><span>{displayHistoryValue(change.field, change.next)}</span></div>)}</details>; })}</div>}
-      </div>}
+        <section className="unified-compact-section" data-main-section="packaging"><h3><Package size={18}/> Упаковка</h3>{packageFields}</section>
+        <section className="unified-compact-section" data-main-section="marketplaces">
+          <h3><Link2 size={18}/> Маркетплейсы</h3>
+          <div className="unified-market-pair">{visibleCards.map(miniCard)}</div>
+          {!visibleCards.length && !loading && <p className="muted">Введите базовый артикул для добавления карточек WB и Ozon.</p>}
+          <div className="unified-section-actions"><Button className="unified-more-button" disabled={busy} aria-expanded={sidePanel?.kind === 'parameters'} onClick={() => openParameters()}><SlidersHorizontal size={16}/> Все параметры <ChevronDown size={14}/></Button></div>
+        </section>
+      </div>
     </div>
+    {sidePanel && <aside className="unified-side-panel" aria-label={sideTitle}>
+      <div className="unified-side-header"><Button disabled={busy} onClick={() => setSidePanel(null)}><ArrowLeft size={16}/> К карточке</Button><h2>{sideTitle}</h2></div>
+      <div className="unified-side-body" ref={sideBodyRef}>
+        {error && <p className="status-error" role="alert">{error}</p>}
+        {sidePanel.kind === 'parameters' && <>
+          <section className="unified-compact-section"><h3><Package size={18}/> Товар</h3><div className="unified-grid two">{choiceType()}{stringField('category', 'Категория')}</div></section>
+          <section className="unified-compact-section" data-parameter="multiplicity"><h3><Printer size={18}/> Кратность печати</h3><div className="unified-grid two">{stringField('rollMultiplicity', 'Кратность рулонной печати')}{stringField('xeroxMultiplicity', 'Кратность Xerox')}</div></section>
+          <section className="unified-compact-section"><h3><SlidersHorizontal size={18}/> Нормы за смену</h3><div className="unified-grid three">{operations.map(operation => <div key={operation} className="unified-field"><Field label={operationLabels[operation]} type="number" min={0.01} step="any" value={normValue(operation) ?? ''} placeholder="По виду товара" hint={'Для новых записей: ' + (computed[operation] ?? '—') + ' шт./смену'} disabled={busy} onChange={event => setNorm(operation, event.target.value)}/>
+            {!own(common.workNorms ?? {}, operation) && <FieldConflict label={operationLabels[operation]} values={normValues(operation)} onChoose={value => setNorm(operation, String(value ?? ''))} disabled={busy}/>}</div>)}</div></section>
+          <section className="unified-compact-section"><h3><Link2 size={18}/> Связанные артикулы</h3>
+            <div className="unified-market-pair">{visibleCards.map(card => <div key={card.key} className={'unified-market-card unified-market-' + card.product.market.toLowerCase()}><MarketHeader card={card} showShop={shopConflict} showArticle/>
+              <Field label={'Связанные артикулы ' + card.product.market} hint="Через запятую" value={inputs[card.key]?.aliases ?? card.product.aliases.filter(alias => alias !== card.product.sku).join(', ')} disabled={busy} onChange={event => onInput(card.key, { aliases: event.target.value })}/>
+              {card.product.market === 'WB' && <Field label="Дополнительные штрихкоды WB" hint="Через запятую" value={inputs[card.key]?.wbBarcodes ?? card.member?.wbExport?.barcodes.join(', ') ?? ''} disabled={busy} autoComplete="off" onChange={event => onInput(card.key, { wbBarcodes: event.target.value })}/>}
+            </div>)}</div>
+          </section>
+          <section className="unified-compact-section" data-parameter="photo"><h3><ImagePlus size={18}/> Фото товара</h3>
+            <Field label="Загрузить фото" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={event => void uploadPhoto(event.target.files?.[0])}/>
+            <div className="unified-label-line"><Field label="Ссылка на фото WB" value={photoLink} disabled={busy} onChange={event => setPhotoLink(event.target.value)}/><Button disabled={busy || !photoLink.trim()} onClick={() => void usePhotoLink()}>Подтянуть фото</Button></div>
+            {uniqueValues(members, member => member.photoUrl ?? member.photo?.primary ?? '').length > 1 && <FieldConflict label="Фото" values={uniqueValues(members, member => member.photoUrl ?? member.photo?.primary ?? '')} disabled={busy} onChoose={value => { setPhotoLink(value); if (isCatalogMedia(value) || photoAllowed(value)) setCommon(previous => ({ ...previous, photoUrl: value })); }} />}
+          </section>
+          <section className="unified-compact-section" data-parameter="similar"><Button disabled={busy} className="unified-section-toggle" aria-expanded={similarOpen} onClick={() => setSimilarOpen(previous => !previous)}><Copy size={18}/> Подтянуть данные похожих <ChevronDown size={14}/></Button>
+            {similarOpen && <>
+            <CatalogFamilyPicker sku={baseSku} market={templateCard?.market ?? 'WB'} store={templateCard?.store ?? shop} currentEntryId={templateCard?.id} disabled={busy} onApply={card => selectReference(card.id)}/>
+            {reference && <div className="catalog-fill-hint"><strong>{reference.sku} · {shopLabel(reference)}</strong><Button disabled={busy} onClick={fillReference}>Заполнить пустые поля</Button><Button disabled={busy} onClick={() => setReference(undefined)}>Отмена подстановки</Button></div>}
+            </>}
+          </section>
+        </>}
+        {sidePanel.kind === 'label' && (selectedLabelCard ? <MemberLabel key={selectedLabelCard.key} card={selectedLabelCard} input={inputs[selectedLabelCard.key] ?? {}} pending={busy} importId={importId} showShop={shopConflict} onInput={patch => onInput(selectedLabelCard.key, patch)} onPrint={() => { if (selectedLabelCard.member) setPrinting(selectedLabelCard.member); }} onFill={() => focusMain(missingLabelFields(selectedLabelCard.product))} onError={setError} onWorking={setBusyLocal}/> : <p className="muted">Выберите этикетку в карточке.</p>)}
+        {sidePanel.kind === 'history' && <div className="unified-history"><div className="unified-history-controls"><NativeSelect label="Изменения" value={historyFilter} onChange={event => setHistoryFilter(event.target.value)}><option value="all">Все изменения</option><option value="common">Общие данные</option><option value="WB">WB</option><option value="OZON">OZON</option></NativeSelect><Button disabled={busy} onClick={() => setHistoryRetry(n => n + 1)}><RefreshCw size={15}/> Обновить</Button></div>
+          {history === null ? <p role="status">{readyFamily ? 'Загружаем историю…' : 'Сначала сохраните карточку.'}</p> : !currentHistory.length ? <p className="muted">Изменений через редактор пока нет.</p> : <div className="unified-history-table"><div className="unified-history-head"><span>Дата</span><span>Изменение</span><span>Маркетплейс</span><span>Было → Стало</span></div>
+            {currentHistory.map((entry, index) => { const changes = historyChanges(entry); return <details key={entry.member.id + ':' + entry.after.editRevision + ':' + index} className="unified-history-row"><summary><span>{dateTime(entry.createdAt)} МСК</span><strong>{entry.before ? 'Карточка обновлена' : 'Товар добавлен'}</strong><span className={'unified-market-badge is-' + entry.member.market.toLowerCase()}>{entry.member.market}</span><span>{changes.map(change => change.label).join(' · ') || 'Данные карточки'}</span></summary>{changes.map(change => <div className="unified-history-change" key={change.field}><strong>{change.label}</strong><span>{displayHistoryValue(change.field, change.old)}</span><span>→</span><span>{displayHistoryValue(change.field, change.next)}</span></div>)}</details>; })}</div>}
+        </div>}
+      </div>
+    </aside>}
     <div className="unified-catalog-footer"><span role="status">{loading ? 'Ищем карточки…' : busy ? 'Сохраняем изменения…' : !workspaceReady ? 'Подключаем рабочее пространство…' : dirty ? 'Есть несохранённые изменения' : 'Общие параметры заполняются один раз.'}</span><div className="actions"><Button disabled={busy} onClick={() => safely(onClose)}>Отмена</Button><Button primary disabled={busy || !workspaceReady || loading || !readyFamily || !dirty || !!lookupError} onClick={() => void save()}><Check size={17}/> Сохранить</Button></div></div>
-    </div>
     {printing && <LabelDialog catalogEntryId={printing.id} catalogImportId={importId} catalogProduct={printing}
       onClose={() => setPrinting(undefined)}
-      onEditLabel={() => { setPrinting(undefined); setTab('Фото и этикетка'); }}
+      onEditLabel={() => { setPrinting(undefined); openLabelEditor(encodeMember(printing)); }}
       onFillData={() => {
         const missing = missingLabelFields(printing);
         setPrinting(undefined);
-        setTab(missing.length === 1 && missing[0] === 'штрихкод' ? 'Маркетплейсы' : 'Товар');
+        focusMain(missing);
       }}
       onGenerated={file => {
         onInput(encodeMember(printing), { label: { file, generatedFor: labelInputKey(printing) } });
-        setPrinting(undefined); setTab('Фото и этикетка');
+        setPrinting(undefined); openLabelEditor(encodeMember(printing));
       }}/>}
     {pendingShop && <Dialog title="Сменить магазин товара" onClose={() => setPendingShop(undefined)}>
       <div className="stack"><p>Штрихкоды, связанные артикулы и черновики этикеток относятся к выбранному магазину. При смене магазина их нужно заполнить заново. Общие параметры товара сохранятся в форме.</p>
