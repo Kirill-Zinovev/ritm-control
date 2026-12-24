@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import type { Work } from "../shared/model";
 import { dateTime, number, operationLabels } from "../shared/model";
@@ -30,8 +30,11 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
     [retry, setRetry] = useState(0);
   const [cancel, setCancel] = useState<Work | null>(null);
   const [expanded,setExpanded]=useState<string|null>(null);
+  const previousQuery = useRef(query);
   useEffect(() => {
     const abort = new AbortController();
+    const typing = previousQuery.current !== query;
+    previousQuery.current = query;
     setLoading(true);
     setError("");
     const url = new URL(location.href);
@@ -45,7 +48,7 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
       else url.searchParams.delete(k);
     }
     history.replaceState(null, "", url);
-    const timer = setTimeout(() => {
+    const load = () => {
       void request<{
         total: number;
         items: (Work & { supply: string; supplyId: string })[];
@@ -53,16 +56,18 @@ export function WorkHistory({ workspace: w }: { workspace: Workspace }) {
         `/api/work-history?employee=${encodeURIComponent(employee)}&supply=${encodeURIComponent(supply)}&q=${encodeURIComponent(query)}&page=${page}`,
         { signal: abort.signal },
       )
-        .then(setData)
+        .then((next) => { if (!abort.signal.aborted) setData(next); })
         .catch((e) => {
           if (!abort.signal.aborted) setError(e.message);
         })
         .finally(() => {
           if (!abort.signal.aborted) setLoading(false);
         });
-    }, 300);
+    };
+    const timer = typing ? setTimeout(load, 300) : undefined;
+    if (timer === undefined) load();
     return () => {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       abort.abort();
     };
   }, [employee, supply, query, page, retry, w.state?.revision]);

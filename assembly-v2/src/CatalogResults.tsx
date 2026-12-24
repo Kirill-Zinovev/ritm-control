@@ -41,6 +41,35 @@ function LabelStatus({ hasLabel }: Pick<Product, "hasLabel">) {
   );
 }
 
+function FamilyStore({ members }: { members: CatalogListItem[] }) {
+  const stores = [...new Set(members.map(member => member.store.trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
+  const incomplete = members.some(member => !member.store.trim());
+  const details = members.map(member =>
+    `${member.market} · ${member.sku}: ${member.store.trim() ? "Магазин " + member.store.trim() : "магазин не указан"}`,
+  ).join("; ");
+  if (!stores.length) return (
+    <span className="catalog-review catalog-family-shop-warning" title={details}>
+      <TriangleAlert size={14} aria-hidden="true"/>Магазин не определён
+    </span>
+  );
+  if (stores.length > 1) return (
+    <span className="catalog-review catalog-family-shop-warning" title={details}>
+      <TriangleAlert size={14} aria-hidden="true"/>Магазины {stores.join(", ")}
+    </span>
+  );
+  return (
+    <div className="catalog-family-shop">
+      <span className="catalog-shop">Магазин {stores[0]}</span>
+      {incomplete && (
+        <span className="catalog-review catalog-family-shop-warning" title={details}>
+          <TriangleAlert size={14} aria-hidden="true"/>Не у всех указан
+        </span>
+      )}
+    </div>
+  );
+}
+
 interface ResultsProps {
   items: Product[];
   layout: Layout;
@@ -91,7 +120,7 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
     const name = <p className="catalog-product-name" title={title}>{title || "Название требует проверки"}</p>;
     const source = members.some(member => member.wbExport) && <small className="muted">Выгрузка с WB</small>;
     const market = (member: CatalogListItem) => <span className={"market-pill " + member.market.toLowerCase()}>{member.market}</span>;
-    const store = (member: CatalogListItem) => <span className="catalog-shop">{member.store ? "Магазин " + member.store : "Магазин не определён"}</span>;
+    const store = <FamilyStore members={members}/>;
     const quantity = shared("unitsPerBox");
     const capacity = conflicts.some(conflict => conflict.field === "unitsPerBox")
       ? <span className="catalog-review">Расхождение</span>
@@ -105,9 +134,12 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
         <LabelStatus hasLabel={member.hasLabel}/>
       </span>
     ))}</div>;
-    const identityStack = <div className="catalog-family-members">{members.map(member =>
-      <div className="catalog-family-member" key={member.id}>{market(member)}{store(member)}</div>
-    )}</div>;
+    const identityStack = <div className="catalog-family-members">
+      <div className="catalog-family-market-pills">{members.map(member =>
+        <div key={member.id}>{market(member)}</div>
+      )}</div>
+      {store}
+    </div>;
     const arrow = <ChevronRight className="catalog-arrow" size={18} aria-hidden="true"/>;
     if (tiles) return (
       <li key={item.family?.baseSku ?? item.id} className={"catalog-tile " + rowClass} onClick={open}>
@@ -129,7 +161,7 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
       <tr key={item.family?.baseSku ?? item.id} className={rowClass} onClick={open}>
         <td><div className="catalog-product">{photo}<div>{identity}{name}{source}</div></div></td>
         <td><div className="catalog-family-column">{members.map(member => <div key={member.id}>{market(member)}</div>)}</div></td>
-        <td><div className="catalog-family-column">{members.map(member => <div key={member.id}>{store(member)}</div>)}</div></td>
+        <td>{store}</td>
         <td>{display("machine")}</td>
         <td>{display("printExtension")}</td>
         <td>{display("packaging")}</td>

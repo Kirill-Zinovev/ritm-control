@@ -1,4 +1,5 @@
 import { useCatalogRefresh } from "./useCatalogRefresh";
+import { invalidateCatalogPages, observeCatalogRevision, readCatalogPage, requestCatalogPage } from "./catalog-page-cache";
 import { Plus, Upload } from "lucide-react";
 import { CatalogResults, useCatalogLayout } from "./CatalogResults";
 import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
@@ -8,7 +9,7 @@ import { CatalogWbPhotos } from "./CatalogWbPhotos";
 import { useAccess } from "./Access";
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
 import {
-  catalogHandoffBarcode, catalogHandoffStore, emptyCatalogProduct,
+  catalogArticleForMarket, catalogHandoffBarcode, catalogHandoffStore, emptyCatalogProduct,
   type CatalogHandoffLookup, type ManagedDetail, type ManagedProduct,
 } from "../shared/catalog-editor";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ComponentProps } from "react";
@@ -40,6 +41,7 @@ import { ProductPhoto } from "./ProductPhoto";
 
 type DisplayCatalogPage = Omit<CatalogGroupedPage, "items"> & { items: WithCatalogThumbnail<CatalogGroupedListItem>[] };
 type DisplayCatalogDetail = WithCatalogThumbnail<ManagedDetail>;
+type NormRepair = NonNullable<ComponentProps<typeof CatalogEditor>["normRequest"]>;
 
 const cardCountRules = new Intl.PluralRules("ru-RU");
 function cardCount(total: number) {
@@ -70,7 +72,8 @@ const labels: Record<string, string> = {
   store: "Магазин",
 };
 export function Catalog({ workspace: w }: { workspace: Workspace }) {
-  const owner = useAccess() === "owner";
+  const access = useAccess();
+  const owner = access === "owner";
   const [initial] = useState(() => new URLSearchParams(location.search));
   const handoffBarcode = initial.get("catalog_barcode");
   const handoffMarket = initial.get("catalog_market");
@@ -85,7 +88,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [handoffError, setHandoffError] = useState("");
   const repairWorkIds = (initial.get("catalog_norm_work") ?? "").split(",")
     .filter(id => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)).slice(0, 50);
-  const normRequest = repairWorkIds.length ? {
+  const initialNormRequest = initial.get("catalog_open") === "1" && repairWorkIds.length ? {
     workIds: repairWorkIds, article: catalogKey(initial.get("catalog_q") ?? ""),
     market: initial.get("catalog_market"), store: initial.get("catalog_store"),
   } : undefined;
@@ -97,21 +100,35 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [review, setReview] = useState(initial.get("catalog_review") === "1");
   const [missingLabel, setMissingLabel] = useState(initial.get("catalog_missingLabel") === "1");
   const [page, setPage] = useState(Number(initial.get("catalog_page")) || 0);
-  const [data, setData] = useState<DisplayCatalogPage | null>(null);
+  const params = new URLSearchParams({ q: query, market, store, machine, printExtension,
+    review: review ? "1" : "", missingLabel: missingLabel ? "1" : "", page: String(page) });
+  const pageUrl = `/api/catalog?grouped=1&${params}`;
+  const [data, setData] = useState<DisplayCatalogPage | null>(() => readCatalogPage(pageUrl, access) ?? null);
+  const [displayedUrl, setDisplayedUrl] = useState(() => data ? pageUrl : "");
   const activeCatalogId = data?.active?.id;
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!data);
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<CatalogListItem | null>(null);
-  const [editor,setEditor]=useState<DisplayCatalogDetail | { draft:ManagedProduct; barcodeImportId?:string } | "new" | null>(null);
+  const [editor,setEditor]=useState<DisplayCatalogDetail | { seed: WithCatalogThumbnail<CatalogListItem> } | { draft:ManagedProduct; barcodeImportId?:string } | "new" | null>(null);
   const [individualEditor, setIndividualEditor] = useState(false);
-  const activeCard = editor && editor!=="new" && !("draft" in editor) ? editor : null;
+  const [activeNormRequest, setActiveNormRequest] = useState<NormRepair>();
+  const [activeNormFocus, setActiveNormFocus] = useState<"kind">();
+  const activeCard = editor && editor!=="new" && !("draft" in editor) && !("seed" in editor) ? editor : null;
+  const listSeed = editor && editor !== "new" && "seed" in editor ? editor.seed : null;
+  const unifiedItem = activeCard ?? listSeed;
   const draftEditor = editor && editor !== "new" && "draft" in editor ? editor : null;
   const initialDraft = draftEditor?.draft;
   const [printingSave, setPrintingSave] = useState<CatalogPrintingSave>();
   const [importing, setImporting] = useState(false);
   const [importingPhotos, setImportingPhotos] = useState(false);
   const [version, setVersion] = useState(0);
-  useCatalogRefresh(() => setVersion(v => v + 1));
+  const refreshCatalog = useCallback(() => {
+    invalidateCatalogPages();
+    setVersion(v => v + 1);
+  }, []);
+  useCatalogRefresh(refreshCatalog, false, observeCatalogRevision);
+  const lastQuery = useRef(query);
+  const options = useRef<{ version: number; access: typeof access; machines: string[]; printExtensions: string[] } | undefined>(undefined);
   const [notice, setNotice] = useState("");
   const [saveWarning, setSaveWarning] = useState("");
   const [opening,setOpening]=useState(false);
@@ -121,22 +138,43 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [lastOpened, setLastOpened] = useState<string>();
   useEffect(()=>()=>editorRequest.current?.abort(),[]);
   useEffect(() => {
-    if (activeCard) setLastOpened(activeCard.id);
-  }, [activeCard]);
-  const openEntry = useCallback(async (params: URLSearchParams, keepPrintingSave = false) => {
+    if (unifiedItem) setLastOpened(unifiedItem.id);
+  }, [unifiedItem]);
+  const openEntry = useCallback(async (params: URLSearchParams, keepPrintingSave = false, repair?: NormRepair, focus?: "kind") => {
     if (!keepPrintingSave) {
       setPrintingSave(undefined);
       setIndividualEditor(false);
+      setActiveNormRequest(undefined);
+      setActiveNormFocus(undefined);
     }
     editorRequest.current?.abort();
     const controller=new AbortController();editorRequest.current=controller;
     setOpening(true);setError('');
-    try {const product=await catalogRequest<DisplayCatalogDetail>(`/api/catalog/entry?${params}`,undefined,controller.signal);if(!controller.signal.aborted)setEditor(product);}
+    try {
+      const product = await catalogRequest<DisplayCatalogDetail>(`/api/catalog/entry?${params}`, undefined, controller.signal);
+      if (!controller.signal.aborted) {
+        if (repair?.market === product.market && (!repair.store || repair.store === product.store) &&
+          (product.sku === repair.article || product.aliases.includes(repair.article) ||
+            catalogArticleForMarket(product.sku, product.market) === catalogArticleForMarket(repair.article, product.market))) {
+          setActiveNormRequest(repair);
+          setActiveNormFocus(focus);
+        }
+        setEditor(product);
+      }
+    }
     catch(e){if(!controller.signal.aborted)setError((e as Error).message);}
     finally{if(!controller.signal.aborted)setOpening(false);}
   }, []);
   function openEditor(item: CatalogListItem) {
-    return openEntry(new URLSearchParams({ import: item.importId, id: item.id }));
+    // The family endpoint loads the full current cards and print parameters.
+    // Open the dialog immediately from the list's lightweight seed.
+    editorRequest.current?.abort();
+    setOpening(false);
+    setPrintingSave(undefined);
+    setActiveNormRequest(undefined);
+    setActiveNormFocus(undefined);
+    setIndividualEditor(false);
+    setEditor({ seed: item });
   }
   const finishHandoff = useCallback(() => {
     setShowHandoff(false);
@@ -152,12 +190,15 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     editorRequest.current = controller;
     setOpening(true);
     setHandoffError("");
+    setPrintingSave(undefined);
+    setActiveNormRequest(undefined);
+    setActiveNormFocus(undefined);
+    setIndividualEditor(false);
     try {
       const params = new URLSearchParams({ market: handoffMarket, store: shop, barcode: handoffBarcode });
       const result = await catalogRequest<CatalogHandoffLookup>(`/api/catalog/entry?${params}`, undefined, controller.signal);
       if (controller.signal.aborted) return;
       if (result.status === "found") {
-        setIndividualEditor(true);
         setEditor(result.entry);
       } else if (result.status === "missing") {
         setEditor({
@@ -181,72 +222,87 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     if (catalogHandoffStore(handoffStore)) void openBarcode(handoffStore);
   }, [handoffStore, openBarcode]);
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
+    const params = initial;
     const sku = params.get("catalog_q");
     const market = params.get("catalog_market");
     if (!params.has("catalog_barcode") && params.get("catalog_open") === "1" && sku && market) {
-      void openEntry(new URLSearchParams({ sku, market, store: params.get("catalog_store") ?? "" }));
+      // Deep-link repair intent belongs to one explicitly opened card. Consume
+      // it once so ordinary table navigation cannot reopen the individual editor.
+      const url = new URL(location.href);
+      for (const key of ["catalog_open", "catalog_norm_work", "catalog_focus"]) url.searchParams.delete(key);
+      history.replaceState(history.state, "", url);
+      void openEntry(new URLSearchParams({ sku, market, store: params.get("catalog_store") ?? "" }), false,
+        initialNormRequest, initial.get("catalog_focus") === "kind" ? "kind" : undefined);
     }
-  }, [openEntry]);
+  }, [openEntry, initial]);
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
     setError("");
+    const url = new URL(location.href);
+    for (const [k, v] of new URL(pageUrl, location.origin).searchParams) {
+      if (k === "grouped") continue;
+      if (v) url.searchParams.set(`catalog_${k}`, v);
+      else url.searchParams.delete(`catalog_${k}`);
+    }
+    history.replaceState(null, "", url);
+    const remember = (result: DisplayCatalogPage) => {
+      if (controller.signal.aborted) return;
+      options.current = { version, access, machines: result.machines, printExtensions: result.printExtensions };
+      setData(result);
+      setDisplayedUrl(pageUrl);
+      if (result.page !== page) setPage(result.page);
+    };
+    const searchChanged = lastQuery.current !== query;
+    lastQuery.current = query;
+    const cached = readCatalogPage(pageUrl, access);
+    if (cached) {
+      remember(cached);
+      setLoading(false);
+      return () => controller.abort();
+    }
+    setLoading(true);
     const timer = setTimeout(() => {
-      const p = new URLSearchParams({
-        q: query,
-        market,
-        store,
-        machine,
-        printExtension,
-        review: review ? "1" : "",
-        missingLabel: missingLabel ? "1" : "",
-        page: String(page),
-      });
-      const url = new URL(location.href);
-      for (const [k, v] of p) {
-        if (v) url.searchParams.set(`catalog_${k}`, v);
-        else url.searchParams.delete(`catalog_${k}`);
-      }
-      history.replaceState(null, "", url);
-      void catalogRequest<DisplayCatalogPage>(
-        `/api/catalog?grouped=1&${p}`,
-        undefined,
-        controller.signal,
-      )
-        .then((result) => {
-          if (controller.signal.aborted) return;
-          setData(result);
-          if (result.page !== page) setPage(result.page);
-        })
+      const previous = options.current;
+      const reusable = previous?.version === version && previous.access === access ? previous : undefined;
+      void requestCatalogPage<DisplayCatalogPage>(reusable ? `${pageUrl}&catalogOptions=0` : pageUrl, {
+        scope: access, signal: controller.signal, cacheKey: pageUrl,
+        transform: result => result.filtersIncluded === false && reusable
+          ? { ...result, machines: reusable.machines, printExtensions: reusable.printExtensions, filtersIncluded: true }
+          : result,
+      })
+        .then(remember)
         .catch((e) => {
-          if (!controller.signal.aborted) setError((e as Error).message);
+          if (!controller.signal.aborted && (e as Error).name !== "AbortError") setError((e as Error).message);
         })
         .finally(() => {
           if (!controller.signal.aborted) setLoading(false);
         });
-    }, 300);
+    }, searchChanged ? 180 : 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, market, store, machine, printExtension, review, missingLabel, page, version]);
+  }, [query, pageUrl, page, version, access]);
   function filter(update: () => void) {
     update();
     setPage(0);
   }
-  const canOpenEditor = !w.busy && !opening;
+  const canOpenEditor = !w.busy && !opening && displayedUrl === pageUrl;
   const printExtensions = data?.printExtensions ?? [];
   const closeEditor = () => {
     editorRequest.current?.abort();
     setOpening(false);
     setPrintingSave(undefined);
     setIndividualEditor(false);
+    setActiveNormRequest(undefined);
+    setActiveNormFocus(undefined);
     setEditor(null);
   };
   const openIndividualEditor = (entry: ManagedDetail) => {
     setIndividualEditor(true);
     setPrintingSave(undefined);
+    setActiveNormRequest(undefined);
+    setActiveNormFocus(undefined);
     setEditor(entry);
   };
   const editorSaved: ComponentProps<typeof CatalogEditor>["onSaved"] = (nextDraft, workNotice, printingNotice, savedPrinting) => {
@@ -261,9 +317,13 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       }), true);
     } else {
       setEditor(nextDraft ? {draft:nextDraft} : null);
-      if (!nextDraft) setIndividualEditor(false);
+      if (!nextDraft) {
+        setIndividualEditor(false);
+        setActiveNormRequest(undefined);
+        setActiveNormFocus(undefined);
+      }
     }
-    setVersion(v=>v+1);
+    refreshCatalog();
     setNotice(workNotice?.pending || printingNotice ? "" : workNotice?.text || (nextDraft ? `Открыт черновик для ${nextDraft.market === "OZON" ? "Ozon" : "WB"}. Введите штрихкод этого маркетплейса.` : "Карточка сохранена. Данные сборки обновлены."));
     setSaveWarning([workNotice?.pending && workNotice.text, printingNotice].filter(Boolean).join(" "));
     void w.refresh();
@@ -385,7 +445,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       {error ? (
         <div className="status-error" role="alert">
           {error}
-          <Button onClick={() => setVersion((v) => v + 1)}>
+          <Button onClick={refreshCatalog}>
             Повторить загрузку
           </Button>
         </div>
@@ -393,12 +453,12 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       <div className="catalog-results" aria-busy={loading}>
         {loading ? (
           <p role="status" className="muted">
-            Загружаем справочник…
+            {data && displayedUrl === pageUrl ? "Обновляем справочник…" : "Загружаем справочник…"}
           </p>
         ) : null}
         {data?.active ? (
           <>
-            <CatalogResults items={data.items} layout={layout} selected={activeCard?.id ?? lastOpened}
+            <CatalogResults items={data.items} layout={layout} selected={unifiedItem?.id ?? lastOpened}
               onOpen={canOpenEditor ? item => safely(() => void openEditor(item)) : undefined}
               onReview={setDetail}/>
             {!data.items.length && !loading ? (
@@ -434,16 +494,16 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         ) : null}
       </div>
       </div>
-      {editor && activeCatalogId ? (individualEditor || initialDraft || normRequest || printingSave ? (
+      {editor && activeCatalogId ? (individualEditor || initialDraft || activeNormRequest || printingSave ? (
         <CatalogEditor key={activeCard?.id ?? (initialDraft ? `draft:${initialDraft.market}:${initialDraft.sku}` : "new")} item={activeCard}
           initialDraft={initialDraft} importId={activeCard?.importId ?? draftEditor?.barcodeImportId ?? activeCatalogId} workspace={w}
           barcodeHandoff={!!draftEditor?.barcodeImportId}
-          normRequest={!initialDraft ? normRequest : undefined}
-          normFocus={initial.get("catalog_focus") === "kind" ? "kind" : undefined}
+          normRequest={!initialDraft ? activeNormRequest : undefined}
+          normFocus={activeNormFocus}
           printingSave={printingSave?.entryId === activeCard?.id ? printingSave : undefined}
           onOpenExisting={setEditor} onClose={closeEditor} onSaved={editorSaved}/>
       ) : (
-        <UnifiedCatalogEditor key={activeCard?.id ?? "new-family"} item={activeCard} importId={activeCard?.importId ?? activeCatalogId}
+        <UnifiedCatalogEditor key={unifiedItem?.id ?? "new-family"} item={unifiedItem} importId={unifiedItem?.importId ?? activeCatalogId}
           workspace={w} onClose={closeEditor} onSaved={editorSaved} onOpenIndividual={openIndividualEditor}/>
       )) : null}
       </div>
@@ -482,7 +542,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           onClose={() => setImporting(false)}
           onSuccess={() => {
             setImporting(false);
-            setVersion((v) => v + 1);
+            refreshCatalog();
             setNotice(
               "Справочник перенесён. История работы и собранные короба сохранены.",
             );
@@ -493,7 +553,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       {owner && importingPhotos && data?.active && (
         <CatalogWbPhotos importId={data.active.id} onClose={() => setImportingPhotos(false)} onSaved={(rows) => {
           setImportingPhotos(false);
-          setVersion(v => v + 1);
+          refreshCatalog();
           const count = (status: string) => rows.filter(row => row.status === status).length;
           setNotice("Новых карточек " + count("created") + " · фото добавлено в карточки " + count("updated") +
             " · уже с фото " + count("already") + " · требуют проверки " + count("review") + ".");

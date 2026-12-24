@@ -280,6 +280,14 @@ test("grouped catalog keeps every marketplace and store identity across filters 
   assert.equal(page.total, 35);
   assert.equal(page.memberTotal, 37);
   assert.equal(page.items.length, 30);
+  assert.equal(page.filtersIncluded, true);
+  const withoutOptions = await grouped({ catalogOptions: "0" });
+  assert.equal(withoutOptions.filtersIncluded, false);
+  assert.deepEqual(withoutOptions.items, page.items);
+  assert.equal(withoutOptions.total, page.total);
+  assert.equal(withoutOptions.memberTotal, page.memberTotal);
+  assert.deepEqual(withoutOptions.machines, []);
+  assert.deepEqual(withoutOptions.printExtensions, []);
   const last = await grouped({ page: "997" });
   assert.equal(last.page, 1);
   assert.equal(last.items.length, 5);
@@ -312,6 +320,31 @@ test("grouped catalog keeps every marketplace and store identity across filters 
   const old = normal.value as unknown as CatalogPage;
   assert.equal(old.total, 1);
   assert.equal(old.items[0].id, oz2.id);
+
+  let layoutRequests = 0;
+  const layoutCatalog = { async fetch(request: Request) {
+    layoutRequests++;
+    const body = await request.json() as { rows: { article: string; extension: string }[] };
+    return Response.json({ ok: true, rows: body.rows.map(row => ({ ...row, rollMultiple: 42 })) });
+  } };
+  const withLayout = async (path: string) => catalogApi(
+    new Request("https://assembly.test/api/catalog" + path),
+    c.db.store, c.db, "owner", c.files, undefined, layoutCatalog,
+  );
+  const groupedWithLayout = await withLayout("?grouped=1&q=MAIN.A1");
+  assert.equal(groupedWithLayout.status, 200);
+  assert.equal(layoutRequests, 0, "group listing does not wait on a remote layout service");
+  const groupedBody = await groupedWithLayout.json() as CatalogGroupedPage;
+  assert.equal(groupedBody.items.find(item => item.family.baseSku === wb.sku)?.family.members[0].rollMultiplicity, "15");
+  const detailedWithLayout = await withLayout("/family?" + new URLSearchParams({ import: b.id, id: oz.id }));
+  assert.equal(detailedWithLayout.status, 200);
+  assert.equal(layoutRequests, 1);
+  const detailedBody = await detailedWithLayout.json() as CatalogFamilyDetail;
+  assert.equal(detailedBody.members[0].rollMultiplicity, "42");
+  assert.equal(detailedBody.members[0].storedLayoutMultiplicities?.rollMultiplicity, "15");
+  const legacyWithLayout = await withLayout("?q=MAIN.A1");
+  assert.equal(legacyWithLayout.status, 200);
+  assert.equal(layoutRequests, 2, "legacy list callers continue to receive layout data");
 });
 
 test("route review is read-only and saves exact current print decisions with the card audit", async t => {

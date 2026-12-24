@@ -49,6 +49,7 @@ export interface CatalogGroupedListItem extends CatalogListItem {
 export type CatalogGroupedPage = Omit<CatalogPage, "items"> & {
   items: CatalogGroupedListItem[];
   memberTotal: number;
+  filtersIncluded?: boolean;
 };
 export interface CatalogFamilyDetail {
   importId: string;

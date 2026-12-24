@@ -232,3 +232,63 @@ test("edited barcode or common label fields never print stale image; original me
   assert.ok(audits.some(row => String(row.before).includes(wb.labelSha!)));
   assert.equal(db.sqlite.prepare("select count(*) n from av2_catalog_media").get()!.n,4);
 });
+
+
+test("one article stays in one shop for both newly created marketplace listings", async t => {
+  const { read, raw, command } = await setup(t,[]);
+  const wb = card("WB",{store:"2",boxType:"M",labelSha:null});
+  const ozon = card("OZON",{boxType:"M",labelSha:null});
+  const drafts = [wb,ozon].map(product=>({create:true,revision:0,product}));
+  await assert.rejects(command({common:{name:"Новый товар"},members:drafts}),/одному магазину/);
+  assert.equal(raw().length,0);
+  const created = await command({common:{name:"Новый товар"},members:[
+    drafts[0],{...drafts[1],product:{...ozon,store:"2"}},
+  ]});
+  assert.equal(created.updatedCards,2);
+  assert.deepEqual((await read()).map(member=>member.store),["2","2"]);
+});
+
+test("existing article allows missing partner in its already established shop only", async t => {
+  const wb = card("WB",{boxType:"M"});
+  const { read, raw, command } = await setup(t,[wb]);
+  const ozon = card("OZON",{labelSha:null,boxType:"M",store:"2"});
+  await assert.rejects(command({common:{},members:[{create:true,revision:0,product:ozon}]}),/одному магазину/);
+  assert.equal(raw().length,1);
+  await command({common:{},members:[{create:true,revision:0,product:{...ozon,store:"1"}}]});
+  assert.deepEqual((await read()).map(member=>member.store),["1","1"]);
+});
+
+test("legacy multiple-shop and missing-shop families retain their existing identities and allow no new listings without correction", async t => {
+  const wb = card("WB");
+  const ozon = card("OZON",{store:"2",id:JSON.stringify(["OZON","2",baseSku+"(OZ)"])});
+  const { read,raw,command } = await setup(t,[wb,ozon]);
+  const before = raw();
+  await assert.rejects(command({common:{},members:[{create:true,revision:0,product:card("OZON",{labelSha:null,boxType:"M"})}]}),/разные или неизвестные магазины/);
+  assert.deepEqual(raw(),before);
+  await command({common:{name:"Общее название"}});
+  const updated = await read();
+  assert.ok(updated.every(member=>member.name==="Общее название"));
+  assert.deepEqual(updated.map(member=>[member.id,member.store]).sort(),[[ozon.id,"2"],[wb.id,"1"]].sort());
+
+  const old = card("WB",{store:"",id:JSON.stringify(["WB","",baseSku])});
+  const other = await setup(t,[old]);
+  await assert.rejects(other.command({common:{},members:[{create:true,revision:0,product:card("OZON",{labelSha:null,boxType:"M"})}]}),/разные или неизвестные магазины/);
+  assert.equal(other.raw().length,1);
+});
+
+
+test("legacy barcode-handoff interactive creation also respects one shop and prevents a duplicate marketplace variant", async t => {
+  const wb = card("WB",{boxType:"M"});
+  const { db,raw,read } = await setup(t,[wb]);
+  const ozon = card("OZON",{boxType:"M",labelSha:null,store:"2"});
+  const save = (product:ManagedProduct, barcodeHandoff:boolean) => db.command("catalog.save",{
+    importId,create:true,revision:0,product,barcodeHandoff,
+  },crypto.randomUUID(),"owner");
+  await assert.rejects(save(ozon,true),/одному магазину/);
+  await assert.rejects(save(ozon,false),/одному магазину/);
+  assert.equal(raw().length,1);
+  await save({...ozon,store:"1"},true);
+  assert.deepEqual((await read()).map(member=>member.store),["1","1"]);
+  await assert.rejects(save({...ozon,store:"1",sku:baseSku},true),/уже есть карточка товара/);
+  assert.equal(raw().length,2);
+});

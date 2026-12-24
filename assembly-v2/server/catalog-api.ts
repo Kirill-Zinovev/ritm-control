@@ -22,7 +22,7 @@ import {
   searchReturnMarkets,
   selectableCatalog,
 } from "./catalog-store";
-import { catalogBaseSku, catalogFamilyConflicts, catalogGroupedItem } from "../shared/catalog-family";
+import { catalogBaseSku, catalogFamilyConflicts } from "../shared/catalog-family";
 import {
   catalogKey,
   catalogVersion,
@@ -317,16 +317,9 @@ export async function catalogApi(
       if (url.searchParams.has("codes")) return returnBatchCatalogApi(store, url);
       if (url.searchParams.get("view") === "returns")
         return json(await searchReturnCatalog(store, url.searchParams.get("q") ?? ""));
-      if (url.searchParams.get("grouped") === "1") {
-        const page = await groupedCatalogList(store, url);
-        const members = await withLayoutMultiplicities(page.items.flatMap(item => item.family.members), layoutCatalog);
-        const byId = new Map(members.map(member => [member.id, member]));
-        return json({
-          ...page,
-          items: page.items.map(({ family }) => catalogGroupedItem(family.baseSku,
-            family.members.map(member => byId.get(member.id) ?? member))),
-        });
-      }
+      // The grouped directory does not show layout multiplicities. Resolve
+      // them when a product is opened (family/entry), not on every page load.
+      if (url.searchParams.get("grouped") === "1") return json(await groupedCatalogList(store, url));
       const page = await catalogList(store, url);
       return json({ ...page, items: await withLayoutMultiplicities(page.items, layoutCatalog) });
     }

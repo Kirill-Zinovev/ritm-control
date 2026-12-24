@@ -513,10 +513,18 @@ export async function groupedCatalogList(store: SqlStore, url: URL): Promise<Cat
   if (needsReview) where.push(`${base} in (select base_sku from review_groups)`);
   const from = missingOnly ? catalogWithLabels : `${selectableCatalog} e`;
   const requested = Math.max(0, Math.min(10000, Number(url.searchParams.get("page")) || 0)) | 0;
+  const filtersIncluded = url.searchParams.get("catalogOptions") !== "0";
+  // Only materialize IDs and grouping keys. The full catalog JSON and label
+  // metadata are loaded for the current page rather than every family.
+  const matched = where.length === 1
+    ? "select distinct base_sku from family_index"
+    : `select distinct ${base} base_sku from ${from} where ${where.join(" and ")}`;
   const rows = await store.readBatch([
     q("select i.id,i.manifest,i.created_at from av2_catalog_imports i join av2_meta m on m.active_catalog_id=i.id where m.id=1"),
-    q(`${managedLabelIndex}, ${reviewCte} matched as materialized (
-        select distinct ${base} base_sku from ${from} where ${where.join(" and ")}
+    q(`${managedLabelIndex}, ${reviewCte} family_index as materialized (
+        select e.entry_id,${base} base_sku from ${selectableCatalog} e where ${active}
+      ), matched as materialized (
+        ${matched}
       ), page_keys as materialized (
         select base_sku from matched order by base_sku
         limit 30 offset min(?,max(0,((select count(*) from matched)-1)/30)*30)
@@ -524,12 +532,11 @@ export async function groupedCatalogList(store: SqlStore, url: URL): Promise<Cat
       select e.import_id,e.entry_id,${base} base_sku,${missingLabel} needs_label,
         json_remove(${effectiveCatalogData()},'$.rows','$.aliases') data,
         (select count(*) from matched) total,
-        (select count(*) from ${selectableCatalog} m where m.import_id=(select active_catalog_id from av2_meta where id=1)
-          and ${familyBaseSql("m")} in (select base_sku from matched)) member_total
+        (select count(*) from family_index where base_sku in (select base_sku from matched)) member_total
       from ${catalogWithLabels}
-      where ${active} and ${base} in (select base_sku from page_keys)
+      where ${active} and e.entry_id in (select entry_id from family_index where base_sku in (select base_sku from page_keys))
       order by base_sku,e.market,e.store,e.sku,e.entry_id`, ...args, requested * 30),
-    q(catalogMachineExtensionsSql),
+    ...(filtersIncluded ? [q(catalogMachineExtensionsSql)] : []),
   ]);
   const total = Number(rows[1][0]?.total ?? 0);
   const memberTotal = Number(rows[1][0]?.memberTotal ?? 0);
@@ -541,7 +548,7 @@ export async function groupedCatalogList(store: SqlStore, url: URL): Promise<Cat
   }
   const current = rows[0][0];
   return {
-    total, memberTotal,
+    total, memberTotal, filtersIncluded,
     page: Math.min(requested, Math.max(0, Math.ceil(total / 30) - 1)),
     items: [...groups].map(([key, members]) => catalogGroupedItem(key, members)),
     active: current ? {
@@ -549,8 +556,8 @@ export async function groupedCatalogList(store: SqlStore, url: URL): Promise<Cat
       createdAt: current.createdAt as string,
       manifest: JSON.parse(current.manifest as string),
     } : null,
-    machines: [...new Set(rows[2].map(row => row.machine as string).filter(Boolean))],
-    printExtensions: [...new Set(rows[2].map(row => row.printExtension as string).filter(Boolean))]
+    machines: [...new Set((rows[2] ?? []).map(row => row.machine as string).filter(Boolean))],
+    printExtensions: [...new Set((rows[2] ?? []).map(row => row.printExtension as string).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b, "ru", { numeric: true })),
   };
 }

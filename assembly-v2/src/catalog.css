@@ -428,8 +428,24 @@
   align-items: center;
   min-height: 27px;
 }
-.is-catalog .catalog-family-members { display: grid; gap: 5px; }
-.is-catalog .catalog-family-member { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.is-catalog .catalog-family-members, .is-catalog .catalog-family-market-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+}
+.is-catalog .catalog-family-shop {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.is-catalog .catalog-family-shop-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.is-catalog .catalog-family-shop-warning svg { flex: 0 0 14px; }
 .is-catalog .catalog-family-labels {
   display: grid;
   justify-items: center;

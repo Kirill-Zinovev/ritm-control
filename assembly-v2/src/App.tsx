@@ -144,6 +144,10 @@ function Application() {
         </Suspense>
       ) : view === "setup" && (managerConnection || w.state) ? (
         <Setup workspace={w} />
+      ) : view === "catalog" ? (
+        <Suspense fallback={<main className="content" role="status">Загружаем справочник…</main>}>
+          <Catalog workspace={w} />
+        </Suspense>
       ) : w.loading && (!w.state || (["cartons","warehouse"].includes(view) && w.state.cartonScope !== "all")) ? (
         <main className="content loading" role="status">
           Загружаем поставки…
@@ -162,16 +166,6 @@ function Application() {
         <WorkHistory workspace={w} />
       ) : view === "warehouse" ? (
         <Warehouse workspace={w} />
-      ) : view === "catalog" ? (
-        <Suspense
-          fallback={
-            <main className="content" role="status">
-              Загружаем справочник…
-            </main>
-          }
-        >
-          <Catalog workspace={w} />
-        </Suspense>
       ) : null}
       <footer>RITM Сборка · управление производством</footer>
     </div>

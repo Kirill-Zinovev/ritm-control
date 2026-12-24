@@ -89,7 +89,7 @@ export async function catalogAttachLabelsPlan(store: SqlStore, payload: Record<s
 export interface PendingCatalogMedia { sha256: string; mimeType: LabelMime; bytes: number }
 
 export async function catalogSavePlan(store: SqlStore, payload: Record<string, unknown>, actor: string, now: string,
-  options: { media?: PendingCatalogMedia[]; auditReason?: string; routeReview?: CatalogRouteReviewServices; familyFields?: ReadonlySet<keyof ManagedProduct> } = {}) {
+  options: { media?: PendingCatalogMedia[]; auditReason?: string; routeReview?: CatalogRouteReviewServices; familyFields?: ReadonlySet<keyof ManagedProduct>; enforceFamilyShopForCreate?: boolean } = {}) {
   const reviewingRoute = options.routeReview && payload.routeConfirmation !== undefined;
   const [meta] = await store.all<{ activeCatalogId: string | null }>('select active_catalog_id from av2_meta where id=1');
   check(meta?.activeCatalogId && payload.importId === meta.activeCatalogId,
@@ -115,6 +115,20 @@ export async function catalogSavePlan(store: SqlStore, payload: Record<string, u
     reviewingRoute ? staleCatalogRouteCard : 'Карточка не найдена. Обновите справочник.');
   check(payload.revision === (before?.editRevision || 0), reviewingRoute ? staleCatalogRouteCard :
     'Карточка изменена в другом окне. Обновите её перед сохранением.');
+  if (options.enforceFamilyShopForCreate && payload.create === true) {
+    // The old barcode-handoff editor remains available. Interactive creation
+    // must obey the same shop identity as the unified card; existing repairs
+    // and imported historical cards still use their original identities.
+    check(catalogHandoffStore(shop), 'Выберите магазин 1 или 2.');
+    const family = await catalogFamilyDetails(store, catalogBaseSku(sku, input.market), meta.activeCatalogId);
+    const existingStores = [...new Set(family.members.map(member => member.store))];
+    check(!existingStores.length || existingStores.length === 1 && catalogHandoffStore(existingStores[0]),
+      'У старых карточек разные или неизвестные магазины. Сначала подтвердите магазин товара.');
+    check(!existingStores.length || existingStores[0] === shop,
+      'WB и OZON одного артикула должны относиться к одному магазину.');
+    check(!family.members.some(member => member.market === input.market && member.store === shop),
+      'В этом магазине уже есть карточка товара. Откройте её для сверки.');
+  }
   const identityChanged = sourceId !== entryId;
   const sameScope = before?.market === input.market && before.store === shop;
   const assigningStore = identityChanged && before?.store === '' && before.market === input.market && before.sku === sku;
@@ -356,6 +370,10 @@ export async function catalogFamilySavePlan(store: SqlStore, payload: Record<str
   const byId = new Map<string, FamilyMemberEdit>();
   const drafts: FamilyMemberEdit[] = [];
   const occupiedScopes = new Set(family.members.map(member => JSON.stringify([member.market, member.store])));
+  const existingStores = [...new Set(family.members.map(member => member.store))];
+  const knownFamilyStore = existingStores.length === 1 && catalogHandoffStore(existingStores[0])
+    ? existingStores[0] : undefined;
+  let draftStore: string | undefined = knownFamilyStore;
   for (const member of members) {
     const { market, store: shop, sku } = member.product;
     check((market === 'WB' || market === 'OZON') && typeof shop === 'string' && typeof sku === 'string' &&
@@ -365,6 +383,11 @@ export async function catalogFamilySavePlan(store: SqlStore, payload: Record<str
       const scope = JSON.stringify([market, shop]);
       check(!member.id && member.revision === 0 && catalogHandoffStore(shop) && catalogKey(sku) === expectedSku &&
         !occupiedScopes.has(scope), 'В этом магазине уже есть карточка товара или артикул не совпадает.');
+      check(!existingStores.length || knownFamilyStore,
+        'У старых карточек разные или неизвестные магазины. Сначала подтвердите магазин товара.');
+      check(draftStore === undefined || draftStore === shop,
+        'WB и OZON одного артикула должны относиться к одному магазину.');
+      draftStore = shop;
       check(catalogHandoffBarcode(member.product.barcode, market), 'Укажите действительный штрихкод нового товара.');
       occupiedScopes.add(scope);
       drafts.push(member);

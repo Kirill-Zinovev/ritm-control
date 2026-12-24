@@ -49,6 +49,7 @@ export function WarehouseStock({
   const [selected,setSelected]=useState<Set<string>>(new Set()),[downloading,setDownloading]=useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const previousQuery = useRef(query);
   const [exportError,setExportError]=useState("");
   const [exportByNumber, setExportByNumber] = useState(false);
   async function downloadSelected(all=false){
@@ -66,9 +67,11 @@ export function WarehouseStock({
   const safely = useDraftNavigation();
   useEffect(() => {
     const abort = new AbortController();
+    const typing = previousQuery.current !== query;
+    previousQuery.current = query;
     setLoading(true);
     setError("");
-    const timer = setTimeout(() => {
+    const load = () => {
       void request<WarehousePage>(
         `/api/warehouse?q=${encodeURIComponent(query)}&page=${page}&market=${encodeURIComponent(market)}&store=${encodeURIComponent(shop)}&state=${status}${manager ? "&summary=1" : ""}`,
         { signal: abort.signal },
@@ -80,9 +83,11 @@ export function WarehouseStock({
         .finally(() => {
           if (!abort.signal.aborted) setLoading(false);
         });
-    }, 300);
+    };
+    const timer = typing ? setTimeout(load, 300) : undefined;
+    if (timer === undefined) load();
     return () => {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       abort.abort();
     };
   }, [query, page, market, shop, status, manager, loadAttempt, w.state?.revision]);
@@ -494,16 +499,19 @@ function ManualReceipt({
   const [stockBox,setStockBox]=useState("");
   const hasPacking = receiptMode === "receipt" || operation === "packing" || (additionalWork && additionalOperation === "packing");
   const quantity = useRef<HTMLInputElement>(null);
+  const previousSku = useRef(sku);
   const safely = useDraftNavigation();
   useDirty(!!((sku && sku !== deskArticle) || qty || comment || additionalWork));
   useEffect(() => {
     const abort = new AbortController();
+    const typing = previousSku.current !== sku;
+    previousSku.current = sku;
     setCatalog(null);
     setChosen("");
     setLoading(false);
     if (!sku.trim() || !store) return;
     setLoading(true);
-    const timer = setTimeout(() => {
+    const load = () => {
       void request<CatalogPage>(
         `/api/catalog?market=${market}&store=${encodeURIComponent(store)}&q=${encodeURIComponent(sku)}`,
         { signal: abort.signal },
@@ -524,9 +532,11 @@ function ManualReceipt({
         .finally(() => {
           if (!abort.signal.aborted) setLoading(false);
         });
-    }, 300);
+    };
+    const timer = typing ? setTimeout(load, 300) : undefined;
+    if (timer === undefined) load();
     return () => {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       abort.abort();
     };
   }, [market, store, sku]);

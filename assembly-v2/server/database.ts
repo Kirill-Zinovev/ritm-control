@@ -282,7 +282,7 @@ export function createDatabase(
       );
       return box;
     };
-    if (action === "catalog.save") return catalogSavePlan(store,payload,actor,now,{routeReview});
+    if (action === "catalog.save") return catalogSavePlan(store,payload,actor,now,{routeReview,enforceFamilyShopForCreate:true});
     if (action === "catalog.save-family") return catalogFamilySavePlan(store,payload,actor,now,{routeReview});
     if (action === arkadyCatalogAction) return arkadyCatalogPlan(store,payload,actor,now);
     if (action === arkadyWbIntakeAction) return arkadyWbIntakePlan(store,payload,actor,now);
