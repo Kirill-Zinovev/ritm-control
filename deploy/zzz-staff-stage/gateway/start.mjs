@@ -9,7 +9,7 @@ import path from "node:path";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { startStaffRuntime } from "../runtime/staff-runtime.mjs";
-import { returnsScannerHandler, staffHandler, versionedClientAssets } from "./proxy.mjs";
+import { createPrintingFrontend, returnsScannerHandler, staffHandler, versionedClientAssets } from "./proxy.mjs";
 
 const stageIp = "192.168.0.35";
 const ports = { main: 8671, assembly: 8672, printing: 8673 };
@@ -236,13 +236,31 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     console.warn("Не удалось подтвердить сертификат сканера возвратов.");
   });
   const legacyContext = scanner && createSecureContext(officeTls);
-  let runtime, ready = false, resolveStop;
+  let runtime, printingFrontend, ready = false, resolveStop;
   const stopped = new Promise(resolve => {resolveStop = resolve;});
   process.once("SIGINT",resolveStop);
   process.once("SIGTERM",resolveStop);
   try {
+    if (printingVersion !== "baseline" && release.printingFrontend?.publicKeyDer) {
+      try {
+        const profileHome = path.dirname(stageRoot);
+        const settings = await json(path.join(profileHome, "autostart", "settings.json")).catch(() => null);
+        const programSource = settings?.packageRoot;
+        printingFrontend = await createPrintingFrontend({
+          release: release.printing,
+          clientRoot: path.join(packageRoot, "printing", "printing-app", "client"),
+          publicKeyDer: release.printingFrontend.publicKeyDer,
+          publicationFile: typeof programSource === "string" && path.isAbsolute(programSource)
+            ? path.join(programSource, "printing-frontend", "current.json") : undefined,
+          cacheRoot: path.join(stageRoot, "printing-frontend", printingVersion),
+          onInvalid: () => console.warn("Пакет фонового обновления Печати отклонён."),
+        });
+      } catch {
+        console.warn("Фоновое обновление интерфейса Печати недоступно. Работает комплект из штатного выпуска.");
+      }
+    }
     for (const [app, port] of Object.entries(ports)) {
-      const handler = staffHandler({app,origin:`https://zzz:${port}`,versionedAssets:versionedAssets[app],
+      const handler = staffHandler({app,origin:`https://zzz:${port}`,versionedAssets:versionedAssets[app],printingFrontend,
         dispatch:(...args) => runtime.dispatch(...args)});
       const mobile = app === "main" && scanner ? returnsScannerHandler({ origin: scanner.origin,
         versionedAssets: versionedAssets.main, dispatch: (...args) => runtime.dispatch(...args) }) : null;
@@ -340,6 +358,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     process.off("SIGINT",resolveStop);
     process.off("SIGTERM",resolveStop);
     await Promise.all(servers.map(stopServer));
+    await printingFrontend?.close();
     await runtime?.close();
   }
 }
