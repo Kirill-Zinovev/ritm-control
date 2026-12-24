@@ -165,6 +165,61 @@ test("the layout list shows an unambiguous catalog code without changing an old 
   assert.equal((await readLayoutEvents(bindings)).length, 1);
 });
 
+test("the approved registry displays a unique known code despite empty aliases, while conflicts and designer guidance remain strict", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", ...assemblyCatalog };
+  const [known, conflict, missing, existing, designer] = ["OLD.A0101", "OLD.A0102", "OLD.A0103", "OLD.A0104", "OLD.A0105"];
+  const actor = { actor: { id: "manager", role: "manager" } };
+  await importLayoutRegistry(bindings, { rows: [known, conflict, missing, existing].map(article => ({
+    article, rollMultiple: 10, ...(article === existing && { extension: "G" }),
+  })) }, actor);
+  await createLayoutRequests(bindings, { requestId: "old-unresolved-task", rows: [{ article: designer, extension: "" }],
+    source: { kind: "standalone", id: "old-task", name: "Без поставки" } }, actor);
+  const before = await readLayoutWorkflow(bindings);
+  const fetcher = async (_url, init) => {
+    const { market, articles } = JSON.parse(init.body);
+    const codes = market === "WB" ? ["cbi", "CBI", "", "CP", "CBI"] : ["", "D", "#N/A", "#VALUE!", ""];
+    const entries = [known, conflict, missing, existing, designer].flatMap((article, index) =>
+      articles.includes(article) ? [{ article, printExtension: codes[index] }] : []);
+    return Response.json({ ok: true, entries });
+  };
+  const url = new URL("https://zzz:8671/api/layout-workflow?view=catalog");
+  const catalog = await readLayoutWorkspace(bindings, url, "reviewer", fetcher);
+  assert.deepEqual(catalog.rows.map(row => [row.article, row.extension, row.catalogExtension, row.rollMultiple]), [
+    [known, "", "CBI", 10], [conflict, "", undefined, 10], [missing, "", undefined, 10], [existing, "G", "CP", 10],
+  ]);
+  url.searchParams.set("view", "tasks");
+  const tasks = await readLayoutWorkspace(bindings, url, "designer", fetcher);
+  const unresolved = tasks.rows.find(row => row.article === designer);
+  assert.ok(unresolved);
+  assert.equal(unresolved.catalogExtension, undefined);
+  assert.deepEqual(await readLayoutWorkflow(bindings), before);
+});
+
+test("a failed marketplace lookup does not erase confirmed codes from complete registry batches", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true", ...assemblyCatalog };
+  const rows = Array.from({ length: 1001 }, (_, index) => ({ article: `REG.A${String(index).padStart(4, "0")}`, rollMultiple: 10 }));
+  await importLayoutRegistry(bindings, { rows }, { actor: { id: "manager", role: "manager" } });
+  const calls = [];
+  const fetcher = async (_url, init) => {
+    const { market, articles } = JSON.parse(init.body);
+    calls.push([market, articles.length]);
+    if (market === "OZON" && articles.includes(rows[500].article)) return Response.json({ error: "fixture timeout" }, { status: 503 });
+    return Response.json({ ok: true, entries: articles.map(article => ({ article, printExtension: market === "WB" ? "CBI" : "" })) });
+  };
+  const result = await readLayoutWorkspace(bindings, new URL("https://zzz:8671/api/layout-workflow?view=catalog"), "reviewer", fetcher);
+  assert.equal(result.rows.length, rows.length);
+  assert.deepEqual(calls, [["OZON", 500], ["WB", 500], ["OZON", 500], ["WB", 500], ["OZON", 1], ["WB", 1]]);
+  assert.ok(result.rows.slice(0, 500).every(row => row.catalogExtension === "CBI"));
+  assert.ok(result.rows.slice(500, 1000).every(row => row.catalogExtension === undefined));
+  assert.equal(result.rows.at(-1).catalogExtension, "CBI");
+});
+
 test("the confirmed sheet seed and role-scoped layout actions work in the local app", async t => {
   const db = new LocalD1();
   t.after(() => db.close());

@@ -178,13 +178,22 @@ function standalonePair(input) {
   return pair;
 }
 
-async function catalogExtensionsFor(bindings, articles, fetcher, options, readCatalog = readAssemblyProductionCatalog) {
+async function catalogExtensionsFor(bindings, articles, fetcher, { allowPartialBatches = false, ...options } = {}, readCatalog = readAssemblyProductionCatalog) {
   const keys = [...new Set(articles)];
   const catalog = new Map();
   for (let offset = 0; offset < keys.length; offset += 500) {
     const batch = keys.slice(offset, offset + 500);
-    const markets = await Promise.all(["OZON", "WB"].map(market =>
-      readCatalog(bindings, market, batch, fetcher, options)));
+    const markets = await Promise.all(["OZON", "WB"].map(async market => {
+      try {
+        return await readCatalog(bindings, market, batch, fetcher, options);
+      } catch (error) {
+        if (!allowPartialBatches) throw error;
+        return null;
+      }
+    }));
+    // Both marketplaces must reply for this batch before its results can
+    // establish a unique code. Other batches can still be displayed.
+    if (markets.some(entries => entries === null)) continue;
     for (const entry of markets.flat()) {
       const article = canonical(entry.article);
       const extensions = catalog.get(article) || new Set();
@@ -197,6 +206,11 @@ async function catalogExtensionsFor(bindings, articles, fetcher, options, readCa
 }
 
 const confirmedCatalogExtension = extensions => extensions?.size === 1 ? [...extensions][0] : "";
+
+function displayCatalogExtension(extensions) {
+  const known = [...(extensions ?? [])].filter(Boolean);
+  return known.length === 1 ? known[0] : "";
+}
 
 export async function followLayoutCatalogChanges(bindings, changes, fetcher, readCatalog) {
   if (!layoutWorkflowEnabled(bindings)) return;
@@ -499,11 +513,16 @@ export async function readLayoutWorkspace(bindings, url, role, fetcher) {
     if (task.status === "review") taskCounts.review++;
   }
   const articles = rows.map(row => row.article).filter(article => article.length <= 120);
-  const extensions = await catalogExtensionsFor(bindings, articles, fetcher, { timeout: 2500 }).catch(() => new Map());
+  const extensions = await catalogExtensionsFor(bindings, articles, fetcher, {
+    timeout: 2500, allowPartialBatches: true,
+  }).catch(() => new Map());
+  // The approved registry can display a known code when another card has no
+  // code. Designer tasks still need the same strict consensus as handoff.
+  const extensionForDisplay = view === "catalog" ? displayCatalogExtension : confirmedCatalogExtension;
   return {
     ok: true, role, taskCounts,
     rows: rows.map(row => {
-      const catalogExtension = confirmedCatalogExtension(extensions.get(row.article));
+      const catalogExtension = extensionForDisplay(extensions.get(row.article));
       return {
         ...row, status: row.status || "approved",
         ...(row.status !== "approved" && keepsStandaloneLayoutCode(row) && { keepStandaloneCode: true }),

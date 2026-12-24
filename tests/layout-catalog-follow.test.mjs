@@ -79,6 +79,9 @@ test("the exact older code follows confirmed Xerox, while competing codes, later
     articles.map(article => ({ article, printExtension: market === "WB" && !stable ? "CBI" : "X" }));
   await followLayoutCatalogChanges(bindings, edits, null, catalog(false));
   assert.deepEqual((await readLayoutWorkflow(bindings)).tasks, before);
+  await followLayoutCatalogChanges(bindings, edits, null, async (_bindings, market, articles) =>
+    articles.map(article => ({ article, printExtension: market === "WB" ? "X" : "" })));
+  assert.deepEqual((await readLayoutWorkflow(bindings)).tasks, before);
   await followLayoutCatalogChanges(bindings, edits, null, catalog(true));
   const { tasks: after } = await readLayoutWorkflow(bindings);
   const updated = after.find(task => task.article === unstarted);
