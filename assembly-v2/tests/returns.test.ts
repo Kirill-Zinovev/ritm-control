@@ -514,6 +514,24 @@ test("Список артикулов возвратов ищет точные �
   assert.deepEqual(returnBatchQueries(" X1_5 (OZ) X1_5(OZ) "), ["X1_5(OZ)"]);
 });
 
+test("Список возвратов находит Ozon с нижним регистром артикула в старом импорте", async (t) => {
+  const { db, wb, oz } = await setup(t);
+  const importedSku = wb.sku.toLowerCase() + "(OZ)";
+  db.sqlite.prepare("update av2_catalog_entries set sku=? where entry_id=?").run(importedSku, oz.id);
+  const archived = { ...oz, id: JSON.stringify(["OZON", "2", oz.sku]), store: "2", retiredIdentity: true };
+  db.sqlite.prepare("insert into av2_catalog_entries values(?,?,?,?,?,?,?,?,?,?)")
+    .run(archived.id, "test", archived.id, "OZON", "2", importedSku, oz.sku, "", 0, JSON.stringify(archived));
+
+  const wbCode = "235004561";
+  const legacy = { [wbCode]: { entryId: wb.id, barcodes: [wb.barcode] } };
+  const result = await searchReturnMarkets(db.store, [wb.sku, oz.sku, wbCode, wb.barcode], legacy);
+  assert.deepEqual(result.results.map(({ itemIds }) => new Set(itemIds)), [
+    new Set([wb.id, oz.id]), new Set([oz.id]), new Set([wb.id, oz.id]), new Set([wb.id]),
+  ]);
+  assert.deepEqual(result.items.filter(card => card.market === "OZON").map(({ id, sku, barcode }) => [id, sku, barcode]),
+    [[oz.id, oz.sku, oz.barcode]]);
+});
+
 test("Личные ссылки возвратов изолируют сотрудниц и закрывают маршруты Сборки", async (t) => {
   const { db, wb } = await setup(t);
   const wbCode = "235004561";

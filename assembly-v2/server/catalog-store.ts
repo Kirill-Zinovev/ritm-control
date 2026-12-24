@@ -477,6 +477,7 @@ export async function searchReturnCatalogBatch(
     const ozon = [base, base + "(OZ)", base + " (OZ)"].map((sku) => [index, "OZON", sku]);
     return base === query ? [...ozon, [index, "WB", base]] : ozon;
   });
+  // Older imports keep the original ASCII SKU casing in the catalog index.
   const rows = await store.all<{ queryIndex: number; importId: string; data: string }>(
     `with requested as materialized (
       select value->>0 query_index,value->>1 market,value->>2 sku from json_each(?)
@@ -485,10 +486,10 @@ export async function searchReturnCatalogBatch(
         json_remove(${effectiveCatalogData()},'$.rows','$.aliases') data
       from ${selectableCatalog} e
       where e.import_id=(select active_catalog_id from av2_meta where id=1)
-        and (e.market,e.sku) in (select market,sku from requested)
+        and (e.market,e.sku collate nocase) in (select market,sku from requested)
     )
     select q.query_index,e.import_id,e.data from requested q
-    join matching e on e.market=q.market and e.sku=q.sku
+    join matching e on e.market=q.market and e.sku collate nocase=q.sku
     order by q.query_index,e.sku,e.market,e.store,e.entry_id`,
     [JSON.stringify(keys)],
   );
