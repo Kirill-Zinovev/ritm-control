@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, Check, ChevronDown, Clock3, Copy, ImagePlus, Link2, Package, Printer, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { catalogKey, photoAllowed, spreadsheetError, type CatalogListItem } from '../shared/catalog';
 import { catalogHandoffBarcode, catalogHandoffStore, catalogSectionSuggestion, emptyCatalogProduct, isCatalogMedia, productFields, type CatalogPrintSection, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
-import { catalogBaseSku, type CatalogFamilyDetail } from '../shared/catalog-family';
+import { catalogBaseSku, catalogNewPeriodMs, type CatalogFamilyDetail } from '../shared/catalog-family';
 import { type Market, type Operation, dateTime, operationLabels } from '../shared/model';
 import { labelInputKey, missingLabelFields } from '../shared/product-label-fields';
 import { type PrintableLabel } from '../shared/labels';
@@ -10,6 +10,7 @@ import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
 import { Button, Dialog, Field, NativeSelect } from './ui';
 import { ProductPhoto } from './ProductPhoto';
 import { CatalogChoiceField } from './CatalogChoiceField';
+import { CatalogNewMark, catalogNewExpiryDelay } from './CatalogResults';
 import { CatalogDelivery } from './CatalogDelivery';
 import { CatalogFamilyPicker } from './CatalogFamilyPicker';
 import { CatalogLabelPreview, type LabelLookup } from './CatalogLabelPreview';
@@ -260,6 +261,18 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const workspaceReady = !!w.state;
   const dirty = Object.keys(common).length > 0 || Object.keys(inputs).length > 0 || !!photoLink.trim() || (!item && !!baseSku && !members.length);
   useDirty(dirty);
+
+  useEffect(() => {
+    if (!readyFamily?.isNew || !readyFamily.firstSeenAt) return;
+    const expires = Date.parse(readyFamily.firstSeenAt) + catalogNewPeriodMs;
+    if (!Number.isFinite(expires)) return;
+    const delay = catalogNewExpiryDelay(new Date(expires).toISOString(), readyFamily.newAsOf);
+    if (delay === undefined) return;
+    const timer = window.setTimeout(() => setFamily(previous =>
+      previous?.baseSku === readyFamily.baseSku && previous.firstSeenAt === readyFamily.firstSeenAt
+        ? { ...previous, isNew: false } : previous), delay);
+    return () => window.clearTimeout(timer);
+  }, [readyFamily?.baseSku, readyFamily?.firstSeenAt, readyFamily?.isNew, readyFamily?.newAsOf]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -617,6 +630,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
         <div className="unified-header-info">
           <div className="unified-header-title"><div className="unified-header-article"><strong>{baseSku || 'Новый товар'}</strong>{baseSku && <button type="button" className="icon-button" aria-label="Скопировать артикул" title="Скопировать артикул" onClick={() => void copyArticle()}><Copy size={17}/></button>}{copied && <small role="status">{copied}</small>}</div></div>
           <div className="unified-header-badges"><span className="unified-market-badge is-wb">WB</span><span className="unified-market-badge is-ozon">OZON</span>
+            <CatalogNewMark isNew={readyFamily?.isNew} firstSeenAt={readyFamily?.firstSeenAt}/>
             <div data-main-section="shop">
               {members.length || item ? <div className={'unified-shop' + (shopConflict ? ' is-conflict' : '')} aria-label="Магазин товара">
                 {shopConflict ? <strong><AlertCircle size={16}/> Уточнить магазин</strong> : knownFamilyStore || catalogHandoffStore(item?.store) ? <strong>Магазин {knownFamilyStore ?? item?.store}</strong> : <strong>Магазин не указан</strong>}

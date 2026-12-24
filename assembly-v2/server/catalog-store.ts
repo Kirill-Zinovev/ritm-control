@@ -9,7 +9,7 @@ import type {
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
 import { catalogArticleForMarket, catalogFamilyKey, type CatalogFamilyCard, type CatalogFamilyMatches } from "../shared/catalog-editor";
 import {
-  catalogBaseSku, catalogFamilyConflicts, catalogGroupedItem, catalogSharedFields,
+  catalogBaseSku, catalogFamilyConflicts, catalogGroupedItem, catalogNewPeriodMs, catalogSharedFields,
   type CatalogFamilyDetail, type CatalogGroupedPage,
 } from "../shared/catalog-family";
 import { returnCard, type ReturnBatchSearch, type ReturnSearchCard, type ReturnSearchPage } from "../shared/returns";
@@ -472,9 +472,17 @@ const familyBaseSql = (alias: string) => {
     then ${base} else ${sku} end`;
 };
 
-export async function groupedCatalogList(store: SqlStore, url: URL): Promise<CatalogGroupedPage> {
+function newProductWindow(asOf: Date) {
+  return { now: asOf.toISOString(), since: new Date(asOf.getTime() - catalogNewPeriodMs).toISOString() };
+}
+function firstSeenMetadata(firstSeenAt: string | null, window: ReturnType<typeof newProductWindow>) {
+  return { firstSeenAt, isNew: firstSeenAt !== null && firstSeenAt > window.since && firstSeenAt <= window.now };
+}
+
+export async function groupedCatalogList(store: SqlStore, url: URL, asOf?: Date): Promise<CatalogGroupedPage> {
   const base = familyBaseSql("e");
   const active = "e.import_id=(select active_catalog_id from av2_meta where id=1)";
+  const newOnly = url.searchParams.get("newOnly") === "1";
   const where = [active];
   const args: (string | number | null)[] = [];
   for (const key of ["market", "store", "machine"]) {
@@ -511,6 +519,7 @@ export async function groupedCatalogList(store: SqlStore, url: URL): Promise<Cat
         `count(distinct nullif(trim(cast(json_extract(data,'$.${field}') as text)),''))>1`).join(" or ")}
     ),` : "";
   if (needsReview) where.push(`${base} in (select base_sku from review_groups)`);
+  if (newOnly) where.push(`${base} in (select base_sku from new_families)`);
   const from = missingOnly ? catalogWithLabels : `${selectableCatalog} e`;
   const requested = Math.max(0, Math.min(10000, Number(url.searchParams.get("page")) || 0)) | 0;
   const filtersIncluded = url.searchParams.get("catalogOptions") !== "0";
@@ -518,11 +527,22 @@ export async function groupedCatalogList(store: SqlStore, url: URL): Promise<Cat
   // metadata are loaded for the current page rather than every family.
   const matched = where.length === 1
     ? "select distinct base_sku from family_index"
+    : newOnly && where.length === 2 ? "select base_sku from new_families"
     : `select distinct ${base} base_sku from ${from} where ${where.join(" and ")}`;
   const rows = await store.readBatch([
     q("select i.id,i.manifest,i.created_at from av2_catalog_imports i join av2_meta m on m.active_catalog_id=i.id where m.id=1"),
-    q(`${managedLabelIndex}, ${reviewCte} family_index as materialized (
+    q(`${managedLabelIndex}, ${reviewCte} clock as materialized (
+        select coalesce(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) new_as_of
+      ), new_candidates as materialized (
+        select base_sku, first_seen_at from av2_catalog_family_seen
+        where first_seen_at>(select strftime('%Y-%m-%dT%H:%M:%fZ',new_as_of,?) from clock)
+          and first_seen_at<=(select new_as_of from clock)
+      ), family_index as materialized (
         select e.entry_id,${base} base_sku from ${selectableCatalog} e where ${active}
+        ${newOnly ? `and exists(select 1 from new_candidates) and ${base} in (select base_sku from new_candidates)` : ""}
+      ), new_families as materialized (
+        select n.base_sku,n.first_seen_at from new_candidates n
+        where exists(select 1 from family_index f where f.base_sku=n.base_sku)
       ), matched as materialized (
         ${matched}
       ), page_keys as materialized (
@@ -531,26 +551,46 @@ export async function groupedCatalogList(store: SqlStore, url: URL): Promise<Cat
       )
       select e.import_id,e.entry_id,${base} base_sku,${missingLabel} needs_label,
         json_remove(${effectiveCatalogData()},'$.rows','$.aliases') data,
-        (select count(*) from matched) total,
-        (select count(*) from family_index where base_sku in (select base_sku from matched)) member_total
+        seen.first_seen_at,
+        NULL total,NULL member_total,NULL new_total,NULL oldest_new,NULL new_as_of
       from ${catalogWithLabels}
-      where ${active} and e.entry_id in (select entry_id from family_index where base_sku in (select base_sku from page_keys))
-      order by base_sku,e.market,e.store,e.sku,e.entry_id`, ...args, requested * 30),
+      left join av2_catalog_family_seen seen on seen.base_sku=${base}
+      where ${active} and exists(select 1 from page_keys)
+        and e.entry_id in (select entry_id from family_index where base_sku in (select base_sku from page_keys))
+      union all
+      select NULL,NULL,NULL,NULL,NULL,NULL,
+        (select count(*) from matched),
+        (select count(*) from family_index where base_sku in (select base_sku from matched)),
+        (select count(*) from new_families),
+        (select min(first_seen_at) from new_families),
+        (select new_as_of from clock)
+      order by base_sku,entry_id`, asOf?.toISOString() ?? null, `-${catalogNewPeriodMs / 1000} seconds`, ...args, requested * 30),
     ...(filtersIncluded ? [q(catalogMachineExtensionsSql)] : []),
   ]);
-  const total = Number(rows[1][0]?.total ?? 0);
-  const memberTotal = Number(rows[1][0]?.memberTotal ?? 0);
-  const groups = new Map<string, CatalogListItem[]>();
+  // Stats have their own row so counts and expiry are available even if the
+  // selected filters found nothing. Use the same family index and read batch.
+  const stats = rows[1].find(row => row.baseSku === null);
+  const window = newProductWindow(new Date(stats?.newAsOf as string));
+  const total = Number(stats?.total ?? 0);
+  const memberTotal = Number(stats?.memberTotal ?? 0);
+  const oldestNew = typeof stats?.oldestNew === 'string' ? stats.oldestNew : null;
+  const groups = new Map<string, { members: CatalogListItem[]; firstSeenAt: string | null }>();
   for (const row of rows[1]) {
+    if (row.baseSku === null) continue;
     const key = row.baseSku as string;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push({ ...JSON.parse(row.data as string), importId: row.importId, hasLabel: row.needsLabel === 0 });
+    if (!groups.has(key)) groups.set(key, { members: [], firstSeenAt: row.firstSeenAt as string | null });
+    groups.get(key)!.members.push({ ...JSON.parse(row.data as string), importId: row.importId, hasLabel: row.needsLabel === 0 });
   }
   const current = rows[0][0];
   return {
     total, memberTotal, filtersIncluded,
+    newTotal: Number(stats?.newTotal ?? 0), newAsOf: window.now,
+    nextNewExpiry: oldestNew ? new Date(Date.parse(oldestNew) + catalogNewPeriodMs).toISOString() : null,
     page: Math.min(requested, Math.max(0, Math.ceil(total / 30) - 1)),
-    items: [...groups].map(([key, members]) => catalogGroupedItem(key, members)),
+    items: [...groups].map(([key, group]) => {
+      const item = catalogGroupedItem(key, group.members);
+      return { ...item, family: { ...item.family, ...firstSeenMetadata(group.firstSeenAt, window) } };
+    }),
     active: current ? {
       id: current.id as string,
       createdAt: current.createdAt as string,
@@ -562,23 +602,27 @@ export async function groupedCatalogList(store: SqlStore, url: URL): Promise<Cat
   };
 }
 
-export async function catalogFamilyDetails(store: SqlStore, baseSku: string, importId?: string): Promise<CatalogFamilyDetail> {
+export async function catalogFamilyDetails(store: SqlStore, baseSku: string, importId?: string, asOf?: Date): Promise<CatalogFamilyDetail> {
   const key = catalogBaseSku(baseSku);
   requireCatalog(key.length > 0 && key.length <= 300, "Проверьте артикул товара.");
   const [active] = await store.all<{ activeCatalogId: string | null }>("select active_catalog_id from av2_meta where id=1");
   requireCatalog(active?.activeCatalogId && (!importId || active.activeCatalogId === importId),
     "Версия справочника изменилась. Обновите страницу.");
   const current = active.activeCatalogId;
-  const rows = await store.all<{ data: string; photo: string | null }>(
+  const rows = await store.all<{ data: string; photo: string | null; firstSeenAt: string | null; newAsOf: string }>(
     `select ${effectiveCatalogData()} data,
-      (select p.data from av2_catalog_photos p where p.import_id=e.import_id and p.photo_id=json_extract(e.data,'$.photoId')) photo
-    from ${selectableCatalog} e where e.import_id=? and ${familyBaseSql("e")}=?
-    order by (e.market<>'WB'),e.store,e.sku,e.entry_id`, [current, key],
+      (select p.data from av2_catalog_photos p where p.import_id=e.import_id and p.photo_id=json_extract(e.data,'$.photoId')) photo,
+      seen.first_seen_at,coalesce(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) new_as_of
+    from ${selectableCatalog} e left join av2_catalog_family_seen seen on seen.base_sku=${familyBaseSql("e")}
+    where e.import_id=? and ${familyBaseSql("e")}=?
+    order by (e.market<>'WB'),e.store,e.sku,e.entry_id`, [asOf?.toISOString() ?? null, current, key],
   );
   const members: CatalogDetail[] = rows.map(row => ({
     ...JSON.parse(row.data), importId: current, photo: row.photo ? JSON.parse(row.photo) : null,
   }));
-  return { importId: current, baseSku: key, members, conflicts: catalogFamilyConflicts(members) };
+  const window = newProductWindow(rows[0] ? new Date(rows[0].newAsOf) : asOf ?? new Date());
+  return { importId: current, baseSku: key, members, conflicts: catalogFamilyConflicts(members), newAsOf: window.now,
+    ...firstSeenMetadata(rows[0]?.firstSeenAt ?? null, window) };
 }
 
 type WbReturnReference = { entryId: string; barcodes: string[] };

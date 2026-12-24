@@ -424,6 +424,10 @@ const warehouseReceipts = sqliteTable(
   ],
 );
 module.exports = {
+  catalogFamilySeen: sqliteTable("av2_catalog_family_seen", {
+    baseSku: text("base_sku").primaryKey(),
+    firstSeenAt: text("first_seen_at"),
+  }, t => [index("av2_catalog_family_seen_at").on(t.firstSeenAt)]),
   catalogProducts: sqliteTable("av2_catalog_products", {
     entryId: text("entry_id").primaryKey(),
     market: text("market").notNull(), store: text("store").notNull(), sku: text("sku").notNull(),

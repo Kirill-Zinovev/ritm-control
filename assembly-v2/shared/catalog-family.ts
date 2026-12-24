@@ -2,6 +2,8 @@ import { catalogKey, type CatalogListItem, type CatalogPage } from "./catalog";
 import { productFields, type ManagedDetail, type ManagedProduct } from "./catalog-editor";
 import type { Market } from "./model";
 
+export const catalogNewPeriodMs = 7 * 24 * 60 * 60 * 1000;
+
 // Use the primary SKU only. An explicit alias (such as a legacy code) is
 // searchable, but cannot establish that two physical products are identical.
 export function catalogBaseSku(sku: string, market?: Market): string {
@@ -44,18 +46,26 @@ export interface CatalogGroupedListItem extends CatalogListItem {
     baseSku: string;
     members: CatalogListItem[];
     conflicts: CatalogFamilyConflict[];
+    isNew?: boolean;
+    firstSeenAt?: string | null;
   };
 }
 export type CatalogGroupedPage = Omit<CatalogPage, "items"> & {
   items: CatalogGroupedListItem[];
   memberTotal: number;
   filtersIncluded?: boolean;
+  newTotal?: number;
+  nextNewExpiry?: string | null;
+  newAsOf?: string;
 };
 export interface CatalogFamilyDetail {
   importId: string;
   baseSku: string;
   members: ManagedDetail[];
   conflicts: CatalogFamilyConflict[];
+  isNew?: boolean;
+  firstSeenAt?: string | null;
+  newAsOf?: string;
 }
 
 export function catalogGroupedItem(baseSku: string, members: CatalogListItem[]): CatalogGroupedListItem {

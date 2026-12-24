@@ -29,8 +29,9 @@ test("catalog table and tiles show a shared shop once and retain each marketplac
     };
   };
   for (const layout of ["table", "tiles"] as const) {
-    const render = (wbStore: string, ozonStore: string) => {
+    const render = (wbStore: string, ozonStore: string, isNew = false) => {
       const item = catalogGroupedItem("PT0001.A0279", [member("WB", wbStore, true), member("OZON", ozonStore, false)]);
+      item.family = { ...item.family, isNew, firstSeenAt: isNew ? "2026-12-24T11:00:00.000Z" : null };
       const markup = renderToStaticMarkup(createElement(CatalogResults, {
         items: [item], layout, onReview: () => undefined,
       }));
@@ -44,6 +45,10 @@ test("catalog table and tiles show a shared shop once and retain each marketplac
     const shared = render("1", "1");
     assert.equal((shared.text.match(/Магазин 1/gu) ?? []).length, 1, layout);
     assert.doesNotMatch(shared.markup, /class="[^"]*catalog-family-shop-warning/u);
+    assert.doesNotMatch(shared.markup, /class="catalog-new-badge"/u);
+    const fresh = render("1", "1", true);
+    assert.equal((fresh.markup.match(/class="catalog-new-badge"/gu) ?? []).length, 1, layout);
+    assert.match(fresh.markup, /Новый товар, добавлен за последние 7 дней/u);
 
     const mismatch = render("1", "2");
     assert.match(mismatch.text, /Магазины 1, 2/u);

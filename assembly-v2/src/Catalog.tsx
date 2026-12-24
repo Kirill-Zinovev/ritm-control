@@ -1,7 +1,7 @@
 import { useCatalogRefresh } from "./useCatalogRefresh";
 import { invalidateCatalogPages, observeCatalogRevision, readCatalogPage, requestCatalogPage } from "./catalog-page-cache";
-import { Plus, Upload } from "lucide-react";
-import { CatalogResults, useCatalogLayout } from "./CatalogResults";
+import { Plus, Upload, X } from "lucide-react";
+import { CatalogResults, catalogNewExpiryDelay, useCatalogLayout } from "./CatalogResults";
 import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
 import { UnifiedCatalogEditor } from "./UnifiedCatalogEditor";
 import type { CatalogGroupedPage, CatalogGroupedListItem } from "../shared/catalog-family";
@@ -99,9 +99,10 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [printExtension, setPrintExtension] = useState(initial.get("catalog_printExtension") ?? "");
   const [review, setReview] = useState(initial.get("catalog_review") === "1");
   const [missingLabel, setMissingLabel] = useState(initial.get("catalog_missingLabel") === "1");
+  const [newOnly, setNewOnly] = useState(initial.get("catalog_newOnly") === "1");
   const [page, setPage] = useState(Number(initial.get("catalog_page")) || 0);
   const params = new URLSearchParams({ q: query, market, store, machine, printExtension,
-    review: review ? "1" : "", missingLabel: missingLabel ? "1" : "", page: String(page) });
+    review: review ? "1" : "", missingLabel: missingLabel ? "1" : "", newOnly: newOnly ? "1" : "", page: String(page) });
   const pageUrl = `/api/catalog?grouped=1&${params}`;
   const [data, setData] = useState<DisplayCatalogPage | null>(() => readCatalogPage(pageUrl, access) ?? null);
   const [displayedUrl, setDisplayedUrl] = useState(() => data ? pageUrl : "");
@@ -127,6 +128,12 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     setVersion(v => v + 1);
   }, []);
   useCatalogRefresh(refreshCatalog, false, observeCatalogRevision);
+  useEffect(() => {
+    const delay = catalogNewExpiryDelay(data?.nextNewExpiry, data?.newAsOf);
+    if (delay === undefined) return;
+    const timer = window.setTimeout(refreshCatalog, delay);
+    return () => window.clearTimeout(timer);
+  }, [data?.nextNewExpiry, data?.newAsOf, refreshCatalog]);
   const lastQuery = useRef(query);
   const options = useRef<{ version: number; access: typeof access; machines: string[]; printExtensions: string[] } | undefined>(undefined);
   const [notice, setNotice] = useState("");
@@ -250,6 +257,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       options.current = { version, access, machines: result.machines, printExtensions: result.printExtensions };
       setData(result);
       setDisplayedUrl(pageUrl);
+      if (newOnly && result.newTotal === undefined) setNewOnly(false);
       if (result.page !== page) setPage(result.page);
     };
     const searchChanged = lastQuery.current !== query;
@@ -282,7 +290,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, pageUrl, page, version, access]);
+  }, [query, pageUrl, page, version, access, newOnly]);
   function filter(update: () => void) {
     update();
     setPage(0);
@@ -439,6 +447,12 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
             />
             Без этикетки
           </label>
+          {data?.newTotal !== undefined && <button type="button" className="catalog-new-filter" aria-pressed={newOnly} title="Новые уникальные артикулы во всём справочнике за семь дней"
+            onClick={() => filter(() => setNewOnly(previous => !previous))}>
+            <span className="catalog-new-badge" aria-hidden="true">NEW</span>
+            Новые за 7 дней <span className="catalog-new-total">({number(data.newTotal)})</span>
+            {newOnly && <X size={15} aria-hidden="true"/>}
+          </button>}
           {switcher}
         </div>
       </div>
@@ -472,6 +486,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
                     setPrintExtension("");
                     setReview(false);
                     setMissingLabel(false);
+                    setNewOnly(false);
                     setPage(0);
                   }}
                 >

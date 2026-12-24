@@ -9,6 +9,28 @@ import { ProductPhoto } from "./ProductPhoto";
 type Layout = "table" | "tiles";
 type Product = WithCatalogThumbnail<CatalogListItem> & Partial<Pick<CatalogGroupedListItem, "family">>;
 const preference = "ritm.assembly.catalog.view";
+const addedDay = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", timeZone: "Europe/Moscow" });
+
+export function catalogNewExpiryDelay(expiresAt: string | null | undefined, asOf?: string) {
+  if (!expiresAt) return undefined;
+  const expires = Date.parse(expiresAt);
+  if (!Number.isFinite(expires)) return undefined;
+  // A fresh server timestamp also lets the timer work if the local Windows clock is off.
+  const now = Date.now();
+  const serverTime = Date.parse(asOf ?? "");
+  const comparedTime = Number.isFinite(serverTime) && Math.abs(serverTime - now) > 60_000 ? serverTime : now;
+  return Math.max(1000, expires - comparedTime + 100);
+}
+
+export function CatalogNewMark({ isNew, firstSeenAt, showDate = false }: { isNew?: boolean; firstSeenAt?: string | null; showDate?: boolean }) {
+  if (!isNew) return null;
+  const date = firstSeenAt ? new Date(firstSeenAt) : null;
+  const day = date && Number.isFinite(date.getTime()) ? addedDay.format(date) : "";
+  return <>
+    <span className="catalog-new-badge" aria-label="Новый товар, добавлен за последние 7 дней" title={day ? `Добавлен ${day} (МСК)` : "Новый товар, добавлен за последние 7 дней"}>NEW</span>
+    {showDate && day && <small className="catalog-new-date">Добавлен {day}</small>}
+  </>;
+}
 
 export function useCatalogLayout() {
   const [layout, setLayout] = useState<Layout>(() => {
@@ -96,6 +118,7 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
         <button type="button" className="catalog-link" disabled={!open} title={item.barcode || "Штрихкод не указан"}>
           {baseSku}
         </button>
+        <CatalogNewMark isNew={item.family?.isNew} firstSeenAt={item.family?.firstSeenAt} showDate={!tiles}/>
         {conflicts.length > 0 && (
           <button type="button" className="catalog-review text-action" disabled={!open} onClick={event => {
             event.stopPropagation();
