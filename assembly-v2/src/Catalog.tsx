@@ -1,5 +1,5 @@
 import { useCatalogRefresh } from "./useCatalogRefresh";
-import { invalidateCatalogPages, observeCatalogRevision, readCatalogPage, requestCatalogPage } from "./catalog-page-cache";
+import { cancelUnusedCatalogPage, catalogSearchInput, invalidateCatalogPages, observeCatalogRevision, readCatalogPage, requestCatalogPage } from "./catalog-page-cache";
 import { Plus, Upload, X } from "lucide-react";
 import { CatalogResults, catalogNewExpiryDelay, useCatalogLayout } from "./CatalogResults";
 import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
@@ -101,7 +101,8 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [missingLabel, setMissingLabel] = useState(initial.get("catalog_missingLabel") === "1");
   const [newOnly, setNewOnly] = useState(initial.get("catalog_newOnly") === "1");
   const [page, setPage] = useState(Number(initial.get("catalog_page")) || 0);
-  const params = new URLSearchParams({ q: query, market, store, machine, printExtension,
+  const { query: requestQuery, delayMs: searchDelayMs } = catalogSearchInput(query);
+  const params = new URLSearchParams({ q: requestQuery, market, store, machine, printExtension,
     review: review ? "1" : "", missingLabel: missingLabel ? "1" : "", newOnly: newOnly ? "1" : "", page: String(page) });
   const pageUrl = `/api/catalog?grouped=1&${params}`;
   const [data, setData] = useState<DisplayCatalogPage | null>(() => readCatalogPage(pageUrl, access) ?? null);
@@ -134,7 +135,8 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     const timer = window.setTimeout(refreshCatalog, delay);
     return () => window.clearTimeout(timer);
   }, [data?.nextNewExpiry, data?.newAsOf, refreshCatalog]);
-  const lastQuery = useRef(query);
+  const lastQuery = useRef(requestQuery);
+  const lastPage = useRef({ url: pageUrl, access });
   const options = useRef<{ version: number; access: typeof access; machines: string[]; printExtensions: string[] } | undefined>(undefined);
   const [notice, setNotice] = useState("");
   const [saveWarning, setSaveWarning] = useState("");
@@ -260,8 +262,15 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       if (newOnly && result.newTotal === undefined) setNewOnly(false);
       if (result.page !== page) setPage(result.page);
     };
-    const searchChanged = lastQuery.current !== query;
-    lastQuery.current = query;
+    const previousPage = lastPage.current;
+    if (previousPage.url !== pageUrl || previousPage.access !== access) {
+      // Retain requests on ordinary navigation, but do not finish obsolete
+      // searches once a different query is requested in this section.
+      cancelUnusedCatalogPage(previousPage.url, previousPage.access);
+      lastPage.current = { url: pageUrl, access };
+    }
+    const searchChanged = lastQuery.current !== requestQuery;
+    lastQuery.current = requestQuery;
     const cached = readCatalogPage(pageUrl, access);
     if (cached) {
       remember(cached);
@@ -285,17 +294,18 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         .finally(() => {
           if (!controller.signal.aborted) setLoading(false);
         });
-    }, searchChanged ? 180 : 0);
+    }, searchChanged ? searchDelayMs : 0);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, pageUrl, page, version, access, newOnly]);
+  }, [requestQuery, searchDelayMs, pageUrl, page, version, access, newOnly]);
   function filter(update: () => void) {
     update();
     setPage(0);
   }
   const canOpenEditor = !w.busy && !opening && displayedUrl === pageUrl;
+  const staleResults = !!data && displayedUrl !== pageUrl;
   const printExtensions = data?.printExtensions ?? [];
   const closeEditor = () => {
     editorRequest.current?.abort();
@@ -464,18 +474,20 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           </Button>
         </div>
       ) : null}
-      <div className="catalog-results" aria-busy={loading}>
-        {loading ? (
+      <div className="catalog-results" aria-busy={loading || (!error && staleResults)}>
+        {!error && (loading || staleResults) ? (
           <p role="status" className="muted">
-            {data && displayedUrl === pageUrl ? "Обновляем справочник…" : "Загружаем справочник…"}
+            {staleResults ? (requestQuery ? `Ищем «${requestQuery}»…` : "Применяем фильтры…") :
+              data ? "Обновляем справочник…" : "Загружаем справочник…"}
+            {staleResults && " Ниже предыдущие результаты."}
           </p>
-        ) : null}
+        ) : staleResults ? <p className="muted">Предыдущие результаты.</p> : null}
         {data?.active ? (
-          <>
+          <div className="catalog-result-page" data-stale={staleResults} inert={staleResults}>
             <CatalogResults items={data.items} layout={layout} selected={unifiedItem?.id ?? lastOpened}
               onOpen={canOpenEditor ? item => safely(() => void openEditor(item)) : undefined}
               onReview={setDetail}/>
-            {!data.items.length && !loading ? (
+            {!data.items.length && !loading && !staleResults ? (
               <Empty title="По выбранным фильтрам ничего не найдено">
                 <Button
                   onClick={() => {
@@ -500,7 +512,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
               size={30}
               onChange={setPage}
             />
-          </>
+          </div>
         ) : !loading && !error ? (
           <Empty title="Справочник пока не загружен">
             Выберите «Загрузить Excel» и добавьте базу артикулов и файл

@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createCatalogPageCache } from '../src/catalog-page-cache';
+import { catalogSearchInput, createCatalogPageCache } from '../src/catalog-page-cache';
 
 const first = '/api/catalog?grouped=1&q=first';
 const second = '/api/catalog?grouped=1&q=second';
 const third = '/api/catalog?grouped=1&q=third';
+
+test('complete article searches are immediate and case-normalized while free text is debounced', () => {
+  assert.deepEqual(catalogSearchInput(' fd0007.a0235 '), { query: 'FD0007.A0235', delayMs: 0 });
+  assert.deepEqual(catalogSearchInput('fd0007.a0235(oz)'), { query: 'FD0007.A0235(OZ)', delayMs: 0 });
+  assert.deepEqual(catalogSearchInput('fd0007.a023'), { query: 'fd0007.a023', delayMs: 180 });
+  assert.deepEqual(catalogSearchInput('Любовь'), { query: 'Любовь', delayMs: 180 });
+});
 
 test('catalog page cache canonicalizes URLs, isolates scopes, expires and bounds pages', async () => {
   let timestamp = 100;
@@ -78,6 +85,27 @@ test('a short return to the same section reattaches to the still-running request
   assert.equal(calls, 1);
   complete('ready');
   assert.equal(await after, 'ready');
+});
+
+test('switching searches cancels unobserved obsolete requests without cancelling other readers', async () => {
+  let networkSignal!: AbortSignal;
+  const cache = createCatalogPageCache<string>((_url, signal) => {
+    networkSignal = signal;
+    return new Promise(() => {});
+  });
+  const old = new AbortController();
+  const other = new AbortController();
+  const before = cache.request(first, { signal: old.signal });
+  const remaining = cache.request(first, { signal: other.signal });
+  await Promise.resolve();
+  old.abort();
+  await assert.rejects(before, { name: 'AbortError' });
+  cache.cancelUnused(first);
+  assert.equal(networkSignal.aborted, false);
+  other.abort();
+  await assert.rejects(remaining, { name: 'AbortError' });
+  cache.cancelUnused(first);
+  assert.equal(networkSignal.aborted, true);
 });
 
 test('revision invalidation aborts old subscribers and never caches a late old generation', async () => {

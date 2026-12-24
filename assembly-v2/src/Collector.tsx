@@ -85,6 +85,8 @@ export function Collector({
     state.supplies.flatMap(source => source.sources ?? [source]), [state.sourceSupplies, state.supplies]);
   const sourcesById = useMemo(() => new Map(sourceSupplies.map(source => [source.id, source])), [sourceSupplies]);
   const selectedSource = sourcesById.get(state.selectedSupplyId ?? "") ?? direction;
+  const pendingSource = w.pendingSupplyId && w.pendingSupplyId !== state.selectedSupplyId
+    ? sourcesById.get(w.pendingSupplyId) : undefined;
   const workingDirection = selectedSource?.sourceActive !== false && !selectedSource?.packingComplete ? direction : undefined;
   const supply = workingDirection ?? selectedSource;
   const viewSources = useMemo(() => workingDirection ? workingDirectionSources(workingDirection)
@@ -198,8 +200,8 @@ export function Collector({
     .filter(card => matchesShipment(card.supply) || card.sources.some(matchesShipment));
   const activeWork = positions.find(p=>p.id===workId) ?? matches[0];
   useEffect(()=>{
-    if(activeWork && !workId) setWorkId(activeWork.id);
-  },[activeWork,workId]);
+    if(activeWork && !w.selectionPending && !searchTarget && workId !== activeWork.id) setWorkId(activeWork.id);
+  },[activeWork,workId,w.selectionPending,searchTarget]);
   const workSupply=activeWork && (sourcesById.get(activeWork.supplyId)??supply);
   const blocked=activeWork && workSupply && workBlockedReason(activeWork,workSupply);
   function openPanel(id:string|null,tab="Работа"){
@@ -376,6 +378,7 @@ export function Collector({
                   type="button"
                   key={s.id}
                   aria-current={selected ? "true" : undefined}
+                  aria-busy={sources.some(source => source.id === pendingSource?.id) || undefined}
                   disabled={w.busy}
                   onClick={() => selectSupply(selectId)}
                 >
@@ -400,6 +403,7 @@ export function Collector({
                       {deadlines.rank<2?deadlineCaption(deadlines):"По плану"}
                     </span>}
                     <span className="shipment-meta">{shipmentDate(deadlines)}</span>
+                    {sources.some(source => source.id === pendingSource?.id) && <span className="shipment-meta">Открываем…</span>}
                     {selected ? (
                       <><span className="shipment-meta">{packed
                         ? counts.active ? `Осталось в короба · ${counts.active} поз.` : `В коробах · ${counts.ready} поз.`
@@ -428,7 +432,8 @@ export function Collector({
           </div>
         </aside>
         {stockMode ? <StockDesk key={stock.rows[0] ? `${stock.rows[0].batch}:${stock.rows[0].legacy}` : ""} desk={stock} w={w}/> : <>
-        <main className="legacy-main" aria-busy={w.loading}>
+        <main className="legacy-main" aria-busy={w.loading || w.selectionPending}>
+          {pendingSource && <p className="direction-read-status" role="status">Открываем {collectorDirectionTitle(pendingSource)}…</p>}
           <div className="page-head">
             <div className="shipment-title-block">
               <div className="eyebrow">{workingDirection ? "Сборка по направлениям" : "Сборка поставки"}</div>

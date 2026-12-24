@@ -12,7 +12,7 @@ import type {
 } from "../shared/model";
 import type { SqlStore, Statement } from "./database";
 import { effectiveWorkNorms, type ShiftNorm } from "../shared/work-norm";
-import { catalogCartonCapacity, catalogForPositionScope, positionCatalogJoin, positionWorkCatalogSql } from "./catalog-store";
+import { catalogCartonCapacity, catalogForPositionScope, positionCatalogJoin, positionPlacementCatalogSql } from "./catalog-store";
 import { groupDirections } from "../shared/directions";
 import type { RitmSchedule } from "../shared/ritm";
 import type { ManagedProduct } from "../shared/catalog-editor";
@@ -183,7 +183,7 @@ export async function readWorkspaceSnapshot(
       ,case when ${positionNeedsStoreReviewSql} then 1 else 0 end store_needs_review,
       s.store position_store,s.market position_market,
       (urgent_positions.external_id is not null) urgent,
-      ${positionWorkCatalogSql(false, true)} work_catalog
+      ${positionPlacementCatalogSql()} work_catalog
       from av2_positions p join av2_supplies s on s.id=p.supply_id left join av2_position_totals t on t.position_id=p.id
       left join urgent_positions on urgent_positions.supply_id=p.supply_id and urgent_positions.external_id=p.external_id
       ${positionCatalogJoin("p", "pc", true)} where p.supply_id ${positionSelection} and not ${positionRetiredFromPlanSql}

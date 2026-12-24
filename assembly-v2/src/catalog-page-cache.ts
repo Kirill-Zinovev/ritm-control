@@ -7,6 +7,12 @@ type CacheEntry<T> = { value: T; expiresAt: number };
 type Pending<T> = { controller: AbortController; promise: Promise<T>; consumers: number; grace?: ReturnType<typeof setTimeout> };
 const abortError = () => new DOMException('Запрос отменён.', 'AbortError');
 
+export function catalogSearchInput(value: string) {
+  const normalized = value.trim().toUpperCase();
+  const completeArticle = /^[A-Z]{2}\d{4}\.[A-Z]\d{4}(?:\(OZ\))?$/.test(normalized);
+  return { query: completeArticle ? normalized : value, delayMs: completeArticle ? 0 : 180 };
+}
+
 // Small, session-local cache. Individual product details, revisions and writes
 // never use this cache. Cancelling one consumer must not cancel another view's
 // request. Retain a short navigation grace period after the last consumer leaves.
@@ -69,6 +75,11 @@ export function createCatalogPageCache<T>(load: (url: string, signal: AbortSigna
     });
   }
   function read(url: string, scope = '') { return cached(keyOf(url, scope)); }
+  function cancelUnused(url: string, scope = '') {
+    const key = keyOf(url, scope);
+    const pending = requests.get(key);
+    if (pending && !pending.consumers) cancel(key, pending);
+  }
   function request(url: string, { signal, scope = '', force = false, cacheKey = url, transform }: CatalogRequestOptions<T> = {}): Promise<T> {
     if (signal?.aborted) return Promise.reject(abortError());
     const key = keyOf(cacheKey, scope);
@@ -102,7 +113,7 @@ export function createCatalogPageCache<T>(load: (url: string, signal: AbortSigna
     pages.clear();
     for (const [key, request] of requests) cancel(key, request);
   }
-  return { read, request, invalidate };
+  return { read, request, invalidate, cancelUnused };
 }
 
 const groupedPages = createCatalogPageCache<DisplayCatalogPage>((url, signal) => catalogRequest(url, undefined, signal));
@@ -116,6 +127,9 @@ function groupedUrl(url: string) {
 }
 export function readCatalogPage<T extends DisplayCatalogPage = DisplayCatalogPage>(url: string, scope?: string) {
   return groupedPages.read(groupedUrl(url), scope) as T | undefined;
+}
+export function cancelUnusedCatalogPage(url: string, scope?: string) {
+  groupedPages.cancelUnused(groupedUrl(url), scope);
 }
 export function requestCatalogPage<T extends DisplayCatalogPage = DisplayCatalogPage>(url: string, options?: CatalogRequestOptions<T>) {
   if (options?.cacheKey) groupedUrl(options.cacheKey);

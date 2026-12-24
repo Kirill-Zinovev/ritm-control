@@ -1,4 +1,4 @@
-import { catalogCartonCapacity, catalogForPositionScope, positionCatalogJoin, positionWorkCatalogSql } from "./catalog-store";
+import { catalogCartonCapacity, catalogForPositionScope, positionCatalogJoin, positionPlacementCatalogSql, positionWorkCatalogSql } from "./catalog-store";
 import type { ManagedProduct } from "../shared/catalog-editor";
 import { sameCartonScope } from "../shared/carton-scope";
 import { cartonMergeFingerprint, checkCartonMerge, type CartonMergeReceipt } from "../shared/carton-merge";
@@ -897,7 +897,7 @@ export function createDatabase(
         );
         let unitsPerBox = p.unitsPerBox;
         if (unitsPerBox === null) {
-          const currentCatalog = `select ${positionWorkCatalogSql(false, true)}
+          const currentCatalog = `select ${positionPlacementCatalogSql()}
             from av2_positions p join av2_supplies s on s.id=p.supply_id ${positionCatalogJoin("p", "pc", true)}
             where p.id=?`;
           const [row] = await all<{ data: string | null }>(`select (${currentCatalog}) data`, [p.id]);

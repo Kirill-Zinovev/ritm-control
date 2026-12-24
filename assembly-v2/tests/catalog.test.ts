@@ -257,7 +257,7 @@ test("grouped catalog keeps every marketplace and store identity across filters 
     const row = { ...entry(fields.market, fields.store), ...fields, sku };
     return { ...row, id: JSON.stringify([row.market, row.store, sku]), aliases: fields.aliases ?? [sku] };
   }
-  const wb = product("MAIN.A1", { market: "WB", barcode: "1234567890123", wbExport: { id: "987654321", barcodes: [] },
+  const wb = product("MAIN.A1", { market: "WB", barcode: "1234567890123", wbExport: { id: "987654321", barcodes: ["5432109876543"] },
     printExtension: "X", machine: "XEROX" });
   const oz = product("MAIN.A1(OZ)", { barcode: "OZN1234567890", printExtension: undefined, machine: "XEROX" });
   const oz2 = product("MAIN.A1 (OZ)", { store: "2", barcode: "OZN2345678901", printExtension: "X", machine: "2-GO" });
@@ -304,6 +304,10 @@ test("grouped catalog keeps every marketplace and store identity across filters 
   assert.ok(family.conflicts.some(conflict => conflict.field === "machine"));
   assert.ok(!family.conflicts.some(conflict => conflict.field === "printExtension" || conflict.field === "barcode"));
   assert.equal((await grouped({ q: "987654321" })).items[0].family.members.length, 3);
+  assert.equal((await grouped({ q: "5432109876543", missingLabel: "1" })).items[0].family.members.length, 3);
+  assert.deepEqual((await grouped({ q: "main.a1" })).items.map(item => item.family.baseSku), ["MAIN.A1", "OTHER"]);
+  assert.equal((await grouped({ q: "MAIN.A1", market: "OZON", review: "1", missingLabel: "1" })).memberTotal, 3);
+  assert.equal((await grouped({ q: "UNAVAILABLE.ARTICLE", page: "999" })).total, 0);
   assert.equal((await grouped({ review: "1", q: wb.sku, market: "WB" })).items[0].family.baseSku, wb.sku);
 
   const detail = await c.call("/family?" + new URLSearchParams({ import: b.id, id: oz.id }));

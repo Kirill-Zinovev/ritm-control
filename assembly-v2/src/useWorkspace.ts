@@ -108,20 +108,22 @@ export function useWorkspace(view = "all") {
   const supplyRef = useRef(selection.id);
   const busyRef = useRef(false);
   const generation = useRef(0);
-  const activeRead = useRef<number | null>(null);
+  const activeRead = useRef<{ sequence: number; controller: AbortController } | null>(null);
   const pendingCommand = useRef<{ signature: string; command: Command } | null>(
     null,
   );
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const sequence = ++generation.current;
-    activeRead.current = sequence;
+    activeRead.current?.controller.abort();
+    const controller = new AbortController();
+    activeRead.current = { sequence, controller };
     const requested = supplyRef.current;
     const route = scopeRef.current;
     const grouped = directionsRef.current;
     const cartons = cartonScopeRef.current;
     const timeout = AbortSignal.timeout(22000);
-    const readSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const current = () => sequence === generation.current && route === scopeRef.current && !signal?.aborted;
+    const readSignal = AbortSignal.any(signal ? [controller.signal, signal, timeout] : [controller.signal, timeout]);
+    const current = () => sequence === generation.current && route === scopeRef.current && !controller.signal.aborted && !signal?.aborted;
     try {
       let data: Snapshot | undefined;
       const preview = selectedPreview.current;
@@ -156,7 +158,7 @@ export function useWorkspace(view = "all") {
       if (!(e instanceof DOMException && e.name === "AbortError") && current())
         setError(e instanceof Error ? e.message : "Не удалось загрузить данные.");
     } finally {
-      if (activeRead.current === sequence) activeRead.current = null;
+      if (activeRead.current?.sequence === sequence) activeRead.current = null;
       if (current()) setLoading(false);
     }
   }, []);
@@ -218,9 +220,9 @@ export function useWorkspace(view = "all") {
       setNotice("");
       setError("");
       generation.current++;
+      activeRead.current?.controller.abort();
       shipmentPreviews.current.clear();
       const signature = JSON.stringify({ action, payload });
-      let refreshingReceipt = false;
       if (pendingCommand.current?.signature !== signature)
         pendingCommand.current = {
           signature,
@@ -246,7 +248,9 @@ export function useWorkspace(view = "all") {
         });
         pendingCommand.current = null;
         if (data.state) {
+          stateRef.current = data.state;
           setState(data.state);
+          setLoading(false);
           supplyRef.current = data.state.selectedSupplyId;
         }
         setNotice(message);
@@ -254,14 +258,13 @@ export function useWorkspace(view = "all") {
           supplyRef.current = data.result.supplyId;
           setSelection({ id: data.result.supplyId });
         }
-        if (data.receiptOnly) {
-          refreshingReceipt = true;
-          void refresh().finally(() => {
-            busyRef.current = false;
-            setBusy(false);
-          });
-        } else if (!data.state) {
-          setError("Запись сохранена. Не удалось обновить данные на экране.");
+        if (!data.state) {
+          // A receipt confirms the write, but the counters on screen still
+          // belong to the previous snapshot. Permit navigation immediately
+          // while keeping further writes locked until fresh data arrives.
+          selectionUnconfirmed.current = true;
+          setConfirmingSelection(true);
+          if (!data.receiptOnly) setError("Запись сохранена. Не удалось обновить данные на экране.");
           void refresh();
         }
         return data.result;
@@ -270,10 +273,8 @@ export function useWorkspace(view = "all") {
         setError(text);
         throw new Error(text);
       } finally {
-        if (!refreshingReceipt) {
-          busyRef.current = false;
-          setBusy(false);
-        }
+        busyRef.current = false;
+        setBusy(false);
       }
     },
     [refresh],
@@ -351,6 +352,7 @@ export function useWorkspace(view = "all") {
   const selectSupply = (id: string) => {
     if (busyRef.current || (id === supplyRef.current && (!selectionUnconfirmed.current || activeRead.current !== null))) return;
     generation.current++;
+    activeRead.current?.controller.abort();
     selectionUnconfirmed.current = true;
     setConfirmingSelection(true);
     const key = JSON.stringify([scope, id]);
@@ -380,6 +382,7 @@ export function useWorkspace(view = "all") {
     busy,
     loading,
     selectionPending: confirmingSelection || state?.selectedSupplyId !== supplyRef.current,
+    pendingSupplyId: confirmingSelection ? supplyRef.current : null,
     refresh,
     command,
     selectSupply,

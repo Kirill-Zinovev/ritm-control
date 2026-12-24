@@ -241,6 +241,65 @@ export function catalogCartonCapacity(card: Pick<CatalogEntry, "unitsPerBox" | "
   const units = card?.unitsPerBox;
   return card?.boxType?.trim() && units && Number.isSafeInteger(units) && units > 0 ? units : null;
 }
+
+// A common WB/Ozon product may have a confirmed box norm on just one member.
+// Probe the exact primary identities in the active import only, never aliases
+// or similar articles. Keep the recipient's identity, barcode and other data.
+// Existing position norms and historical allocations remain authoritative.
+export function positionPlacementCatalogSql(): string {
+  const own = positionWorkCatalogSql(false, true);
+  return `(with own as materialized (select ${own} data)
+    select case when p.units_per_box is null and p.source_active=1 and s.source_active=1 and s.is_demo=0
+      and json_extract(own.data,'$.unitsPerBox') is null
+      and json_extract(own.data,'$.market')=s.market and json_extract(own.data,'$.store')=s.store
+      and s.store glob '[1-9]*' and s.store not glob '*[^0-9]*'
+    then coalesce((
+      with member as (select json_extract(own.data,'$.sku') sku,json_extract(own.data,'$.market') market),
+      base as materialized (select ${familyBaseSql("member")} sku from member),
+      keys as materialized (select json_array('WB',s.store,sku) id from base
+        union all select json_array('OZON',s.store,sku) from base
+        union all select json_array('OZON',s.store,sku||'(OZ)') from base
+        union all select json_array('OZON',s.store,sku||' (OZ)') from base),
+      pair as materialized (select e.entry_id,e.market,e.data from (
+        select c.entry_id,c.market,c.store,c.sku,c.data from keys k cross join av2_catalog_products c
+        where c.entry_id=k.id and exists(select 1 from av2_meta m join av2_catalog_imports i on i.id=m.active_catalog_id where m.id=1)
+        union all
+        select c.entry_id,c.market,c.store,c.sku,c.data from keys k cross join av2_catalog_entries c
+        where c.import_id=(select active_catalog_id from av2_meta where id=1) and c.entry_id=k.id
+          and not exists(select 1 from av2_catalog_products p where p.entry_id=c.entry_id)
+        union all
+        select r.entry_id,r.market,r.store,r.sku,r.data from keys k cross join av2_catalog_references r
+        where r.import_id=(select active_catalog_id from av2_meta where id=1) and r.entry_id=k.id
+          and not exists(select 1 from av2_catalog_products p where p.entry_id=r.entry_id)
+          and not exists(select 1 from av2_catalog_aliases a where a.import_id=r.import_id and a.market=r.market
+            and a.alias in(select value from json_each(r.data,'$.aliases')))
+      ) e where e.store=s.store and json_extract(e.data,'$.retiredIdentity') is null
+          and ${familyBaseSql("e")}=(select sku from base))
+      select json_set(own.data,'$.boxType',json_extract(donor.data,'$.boxType'),
+        '$.unitsPerBox',json_extract(donor.data,'$.unitsPerBox'),
+        '$.capacitySource',json_extract(donor.data,'$.capacitySource'))
+      from pair donor
+      where donor.market<>s.market
+        and (select count(*) from pair)=2
+        and exists(select 1 from pair recipient where recipient.market=s.market
+          and recipient.entry_id=json_extract(own.data,'$.id')
+          and json_extract(recipient.data,'$.unitsPerBox') is null
+          and json_extract(recipient.data,'$.barcode')=json_extract(own.data,'$.barcode'))
+        and json_extract(donor.data,'$.capacitySource') in ('user','consistent')
+        and json_type(donor.data,'$.unitsPerBox')='integer' and json_extract(donor.data,'$.unitsPerBox')>0
+        and nullif(trim(json_extract(donor.data,'$.boxType')),'') is not null
+        and (nullif(trim(json_extract(own.data,'$.boxType')),'') is null
+          or upper(trim(json_extract(own.data,'$.boxType')))=upper(trim(json_extract(donor.data,'$.boxType'))))
+        and (nullif(trim(json_extract(own.data,'$.packaging')),'') is null
+          or nullif(trim(json_extract(donor.data,'$.packaging')),'') is null
+          or upper(trim(json_extract(own.data,'$.packaging')))=upper(trim(json_extract(donor.data,'$.packaging'))))
+        and not exists(select 1 from json_each(own.data,'$.rows') r
+          where nullif(trim(json_extract(r.value,'$.raw.unitsPerBoxNumber')),'') is not null
+            or nullif(trim(json_extract(r.value,'$.raw.unitsPerBoxText')),'') is not null
+            or (nullif(trim(json_extract(r.value,'$.raw.boxType')),'') is not null
+              and upper(trim(json_extract(r.value,'$.raw.boxType')))<>upper(trim(json_extract(donor.data,'$.boxType')))))
+      ),own.data) else own.data end from own)`;
+}
 export async function resolveCatalogPositions(
   store: SqlStore,
   data: SupplyImport,
@@ -483,7 +542,7 @@ export async function groupedCatalogList(store: SqlStore, url: URL, asOf?: Date)
   const base = familyBaseSql("e");
   const active = "e.import_id=(select active_catalog_id from av2_meta where id=1)";
   const newOnly = url.searchParams.get("newOnly") === "1";
-  const where = [active];
+  const where: string[] = [];
   const args: (string | number | null)[] = [];
   for (const key of ["market", "store", "machine"]) {
     const value = url.searchParams.get(key);
@@ -519,16 +578,13 @@ export async function groupedCatalogList(store: SqlStore, url: URL, asOf?: Date)
         `count(distinct nullif(trim(cast(json_extract(data,'$.${field}') as text)),''))>1`).join(" or ")}
     ),` : "";
   if (needsReview) where.push(`${base} in (select base_sku from review_groups)`);
-  if (newOnly) where.push(`${base} in (select base_sku from new_families)`);
   const from = missingOnly ? catalogWithLabels : `${selectableCatalog} e`;
   const requested = Math.max(0, Math.min(10000, Number(url.searchParams.get("page")) || 0)) | 0;
   const filtersIncluded = url.searchParams.get("catalogOptions") !== "0";
-  // Only materialize IDs and grouping keys. The full catalog JSON and label
-  // metadata are loaded for the current page rather than every family.
-  const matched = where.length === 1
-    ? "select distinct base_sku from family_index"
-    : newOnly && where.length === 2 ? "select base_sku from new_families"
-    : `select distinct ${base} base_sku from ${from} where ${where.join(" and ")}`;
+  // Evaluate the filters during the same catalog scan that resolves families.
+  // Keep the materialized rows narrow, and retain all members of matching
+  // families for the page, including cards that did not individually match.
+  const matches = where.length ? `case when ${where.join(" and ")} then 1 else 0 end` : "1";
   const rows = await store.readBatch([
     q("select i.id,i.manifest,i.created_at from av2_catalog_imports i join av2_meta m on m.active_catalog_id=i.id where m.id=1"),
     q(`${managedLabelIndex}, ${reviewCte} clock as materialized (
@@ -538,13 +594,13 @@ export async function groupedCatalogList(store: SqlStore, url: URL, asOf?: Date)
         where first_seen_at>(select strftime('%Y-%m-%dT%H:%M:%fZ',new_as_of,?) from clock)
           and first_seen_at<=(select new_as_of from clock)
       ), family_index as materialized (
-        select e.entry_id,${base} base_sku from ${selectableCatalog} e where ${active}
+        select e.entry_id,${base} base_sku,${matches} matches from ${from} where ${active}
         ${newOnly ? `and exists(select 1 from new_candidates) and ${base} in (select base_sku from new_candidates)` : ""}
       ), new_families as materialized (
         select n.base_sku,n.first_seen_at from new_candidates n
-        where exists(select 1 from family_index f where f.base_sku=n.base_sku)
+        where n.base_sku in (select base_sku from family_index)
       ), matched as materialized (
-        ${matched}
+        select distinct base_sku from family_index where matches=1
       ), page_keys as materialized (
         select base_sku from matched order by base_sku
         limit 30 offset min(?,max(0,((select count(*) from matched)-1)/30)*30)

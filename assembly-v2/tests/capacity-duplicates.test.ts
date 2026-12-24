@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {duplicateCapacity} from '../shared/catalog';
 import type {CatalogRow} from '../shared/catalog';
 import {openDatabase} from '../server/local-db';
-import {bootstrap} from './fixtures';
-import type { Snapshot } from '../shared/model';
+import {bootstrap, fixture} from './fixtures';
+import type { Market, Snapshot } from '../shared/model';
+import { boxingBlockedReason } from '../shared/assembly';
 
 test('из нового среза справочника подтягивается норма того же магазина и используется при укладке', async t => {
   const db = await openDatabase();
@@ -42,6 +43,105 @@ test('из нового среза справочника подтягивает
   assert.equal(allocation.qty, 5);
   assert.equal(allocation.units_per_box, 108);
   assert.equal((await readProduct()).packing, 5);
+});
+
+const familyBase = 'FD0007.A0235';
+const skuFor = (market: Market) => market === 'WB' ? familyBase : familyBase + '(OZ)';
+function familyCard(market: Market, unitsPerBox: number | null, store = '2', extra = {}) {
+  const sku = skuFor(market);
+  return { id: JSON.stringify([market, store, sku]), market, store, sku,
+    barcode: market === 'WB' ? '10000001' : '10000002', name: 'Тест состава слова', aliases: [sku],
+    boxType: unitsPerBox === null ? '' : 'М', packaging: unitsPerBox === null ? '' : 'П.22x30',
+    unitsPerBox, capacitySource: unitsPerBox === null ? 'review' : 'consistent', rows: [], ...extra };
+}
+async function familyFixture(market: Market, cards: ReturnType<typeof familyCard>[], savedCapacity: number | null = null) {
+  const db = await openDatabase();
+  const c = await bootstrap(db);
+  db.sqlite.prepare("insert into av2_catalog_imports values('family','{}','active','now','test')").run();
+  db.sqlite.prepare("update av2_meta set active_catalog_id='family' where id=1").run();
+  for (const card of cards) {
+    db.sqlite.prepare('insert into av2_catalog_entries values(?,?,?,?,?,?,?,?,?,?)')
+      .run('family' + card.id, 'family', card.id, card.market, card.store, card.sku, card.sku, '', 0, JSON.stringify(card));
+    db.sqlite.prepare('insert into av2_catalog_aliases values(?,?,?,?,?,?,?)')
+      .run('family' + card.id, 'family', card.market, card.store, card.sku, card.id, 1);
+  }
+  const own = familyCard(market, null);
+  await c.cmd('supply.import', { ...fixture, externalId: 'family-supply', market, store: '2', positions: [{
+    ...fixture.positions[0], externalId: 'family-position', sku: own.sku, barcode: own.barcode,
+    unitsPerBox: null, plan: 24,
+  }] });
+  const snapshot = await db.snapshot(null) as Snapshot;
+  const supply = snapshot.supplies.find(s => s.externalId === 'family-supply')!;
+  const read = async () => await db.snapshot(supply.id) as Snapshot;
+  const position = (await read()).positions[0];
+  db.sqlite.prepare('update av2_positions set units_per_box=? where id=?').run(savedCapacity, position.id);
+  return { db, ...c, supply, position, read };
+}
+
+for (const market of ['WB', 'OZON'] as const) test(`Сборка использует общую вместимость WB/Ozon без ручного заполнения (${market})`, async t => {
+  const other = market === 'WB' ? 'OZON' : 'WB';
+  const f = await familyFixture(market, [familyCard(market, null), familyCard(other, 350)]);
+  t.after(() => f.db.sqlite.close());
+  if (market === 'OZON') {
+    // Managed cards override the original import, as in the live unified catalog.
+    const managed = familyCard(other, 350);
+    f.db.sqlite.prepare("update av2_catalog_entries set data=json_set(data,'$.unitsPerBox',400) where entry_id=?").run(managed.id);
+    f.db.sqlite.prepare('insert into av2_catalog_products values(?,?,?,?,?,?,?,?,?,?,?)')
+      .run(managed.id, managed.market, managed.store, managed.sku, managed.sku, '', 0, JSON.stringify(managed), 1, 'test', 'now');
+  }
+  const p = (await f.read()).positions[0];
+  assert.equal(p.unitsPerBox, 350);
+  assert.equal(p.catalog?.boxType, 'М');
+  assert.equal(p.catalog?.unitsPerBox, 350);
+  assert.equal(boxingBlockedReason(p, f.supply), '');
+  assert.equal(f.db.sqlite.prepare('select units_per_box from av2_positions where id=?').get(p.id)?.units_per_box, null);
+  await f.cmd('work.save', { positionId: p.id, employeeId: f.employee.id, operation: 'packing', qty: 24 });
+  const cartonId = market === 'OZON' ? (await f.cmd('carton.create', { supplyId: f.supply.id })).cartonId : undefined;
+  const receipt = await f.cmd('allocation.place', { positionId: p.id, qty: 24, ...(cartonId ? { cartonId } : { newCarton: true }) });
+  assert.equal(receipt.shipmentQty, 24);
+  const allocation = f.db.sqlite.prepare('select qty,units_per_box from av2_allocations where position_id=?').get(p.id)!;
+  assert.equal(allocation.qty, 24);
+  assert.equal(allocation.units_per_box, 350);
+  const result = await f.read();
+  assert.equal(result.positions[0].plan, 24);
+  assert.equal(result.positions[0].packing, 24);
+  assert.equal(result.positions[0].boxed, 24);
+  assert.equal(result.cartons.find(c => c.id === receipt.cartonId)?.fill, 24 / 350);
+  assert.equal(JSON.parse(f.db.sqlite.prepare('select data from av2_catalog_entries where entry_id=?').get(familyCard(market,null).id)!.data as string).unitsPerBox, null);
+});
+
+test('общая вместимость не применяется при разных магазинах, неоднозначности или исходном конфликте', async () => {
+  const own = familyCard('WB', null);
+  const donor = familyCard('OZON', 350);
+  const cases = [
+    [own, familyCard('OZON', 350, '1')],
+    [familyCard('WB', null, '2', { boxType: 'Б' }), donor],
+    [familyCard('WB', null, '2', { rows: [{ raw: { unitsPerBoxNumber: '160' } }] }), donor],
+    [own, donor, familyCard('OZON', 400, '2', { sku: familyBase + ' (OZ)', id: JSON.stringify(['OZON','2',familyBase + ' (OZ)']) })],
+    [own, familyCard('OZON', 350, '2', { capacitySource: 'review' })],
+  ];
+  for (const cards of cases) {
+    const f = await familyFixture('WB', cards);
+    try {
+      const p = (await f.read()).positions[0];
+      assert.equal(p.unitsPerBox, null);
+      assert.match(boxingBlockedReason(p, f.supply), /не задана вместимость/);
+      await f.cmd('work.save', { positionId: p.id, employeeId: f.employee.id, operation: 'packing', qty: 24 });
+      await assert.rejects(f.cmd('allocation.place', { positionId: p.id, qty: 24, newCarton: true }), /Не задана норма вместимости/);
+    } finally { f.db.sqlite.close(); }
+  }
+});
+
+test('существующая норма и сделанное ранее вложение не пересчитываются общей вместимостью', async t => {
+  const f = await familyFixture('WB', [familyCard('WB', null), familyCard('OZON', 350)], 120);
+  t.after(() => f.db.sqlite.close());
+  const p = (await f.read()).positions[0];
+  assert.equal(p.unitsPerBox, 120);
+  await f.cmd('work.save', { positionId: p.id, employeeId: f.employee.id, operation: 'packing', qty: 24 });
+  await f.cmd('allocation.place', { positionId: p.id, qty: 12, newCarton: true });
+  f.db.sqlite.prepare('update av2_positions set units_per_box=null where id=?').run(p.id);
+  await f.cmd('allocation.place', { positionId: p.id, qty: 12, newCarton: true });
+  assert.deepEqual(f.db.sqlite.prepare('select qty,units_per_box from av2_allocations where position_id=? order by units_per_box').all(p.id).map(a => [a.qty,a.units_per_box]), [[12,120],[12,350]]);
 });
 const row=(n:string,t='М',text=n ? n+' '+t : ''):CatalogRow=>({sheet:'OZON',row:1,raw:{article:'KT0072.A0094(OZ)',store:'1',boxType:t,unitsPerBoxNumber:n,unitsPerBoxText:text},refs:{}});
 test('пустой дубль не отменяет норму, реальные конфликты сохраняются',()=>{
