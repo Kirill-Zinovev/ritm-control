@@ -125,6 +125,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const [detailOpen, setDetailOpen] = useState(false);
   const [loaded, setLoaded] = useState(null);
   const [selectedPreview, setSelectedPreview] = useState(null);
+  // Cached rows can only serve as a preview. Editing requires a fresh detail response.
+  const recentSupplies = useRef(new Map());
   const [error, setError] = useState('');
   const [detailError, setDetailError] = useState('');
   const [reload, setReload] = useState(0);
@@ -159,6 +161,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const [previousPending, setPreviousPending] = useState(() => pendingOperation(previousPendingKey));
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
+  useEffect(() => { if (busy) recentSupplies.current.clear(); }, [busy]);
   const workGeneration = useRef(0);
   const lastListRefresh = useRef(0);
   const lastDetailRefresh = useRef(0);
@@ -178,6 +181,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   useEffect(() => {
     const controller = new AbortController();
     setError('');
+    // When the preview API is active, the summary already contains the updated list.
     const fresh = lastListRefresh.current !== reload;
     lastListRefresh.current = reload;
     api(department,'',controller.signal,{fresh}).then(value => {
@@ -191,7 +195,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       else setError(failure.message);
     });
     return () => controller.abort();
-  }, [department,onSessionExpired,reload,summaryReload,catalogReload]);
+  }, [department,onSessionExpired,reload,canLoadSummary ? 0 : summaryReload,catalogReload]);
 
   useEffect(() => {
     if (page !== 'jobs' || metadata?.working !== true) return;
@@ -249,10 +253,13 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   useEffect(() => {
     if (id) setChosenSupplies(current => current[stock] === id ? current : {...current,[stock]:id});
   }, [id,stock]);
+  const remembered = recentSupplies.current.get(JSON.stringify([department,id]));
+  const recent = remembered && Date.now() - remembered.at < 30000 && remembered.revision === catalogReload &&
+    remembered.reload === reload ? remembered.preview : null;
   const needsPreview = !!metadata?.supportsSupplyPreview && !!id && metadata.preview?.id !== id;
 
   useEffect(() => {
-    if (!needsPreview) return;
+    if (!needsPreview || recent) return;
     const controller = new AbortController();
     api(department,id,controller.signal,{preview:true}).then(data => {
       if (!controller.signal.aborted && data.id === id && data.partial && Array.isArray(data.rows)) {
@@ -275,6 +282,13 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     function load(attempt,checkFresh) {
       api(department,id,controller.signal,{fresh:checkFresh}).then(data => {
         if (controller.signal.aborted || revision !== workGeneration.current) return;
+        if (Array.isArray(data.rows) && !data.partial && !data.retryAfterMs) {
+          const key = JSON.stringify([department,id]), cache = recentSupplies.current;
+          cache.delete(key);
+          cache.set(key,{at:Date.now(),revision:catalogReload,reload,
+            preview:{id,rows:data.rows,partial:true,writeReady:false}});
+          if (cache.size > 5) cache.delete(cache.keys().next().value);
+        }
         setLoaded({id,...data});
         if (data.retryAfterMs > 0) {
           if (attempt < 12) next = setTimeout(() => load(attempt+1,data.retryFresh !== false),data.retryAfterMs);
@@ -294,7 +308,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   }, [department,id,onSessionExpired,reload,stockPositionCount,catalogReload]);
 
   const loadedDetails = loaded?.id === id ? loaded : null;
-  const preview = selectedPreview?.id === id ? selectedPreview : metadata?.preview?.id === id ? metadata.preview : null;
+  const preview = recent || (selectedPreview?.id === id ? selectedPreview : metadata?.preview?.id === id ? metadata.preview : null);
   const details = loadedDetails || preview;
   const sourceRows = details?.rows;
   const working = !!metadata?.working;
@@ -1018,6 +1032,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
             onOpenSheets={openSheets} disabled={blocked || savingSheets}/>
           <FbsFboSheets onSessionExpired={onSessionExpired} saving={savingSheets} onSavingChange={setSavingSheets}/>
         </div> : <>
+        {!loadedDetails && recent && <span className="quiet" role="status">Обновляем состав поставки…</span>}
         {(metadata?.stale || !loadedDetails && preview?.stale) && <p className="notice">РИТМ отдаёт предыдущий снимок. Часть данных может быть устаревшей.</p>}
         <div className="workspace-toolbar">
           <button className="outline supply-current" type="button" ref={shipmentButton} aria-expanded={shipmentsOpen}

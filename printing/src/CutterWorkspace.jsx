@@ -273,7 +273,7 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
     mounted.current = true;
     refresh();
     function refreshVisible() {
-      if (document.visibilityState === 'visible') refresh();
+      if (document.visibilityState === 'visible' && !reading.current) void refresh({background:true});
     }
     const timer = setInterval(refreshVisible,refreshInterval);
     document.addEventListener('visibilitychange',refreshVisible);

@@ -1,3 +1,4 @@
+import { watchChanges, connected } from "./changeHints.js";
 import { useEffect, useEffectEvent } from 'react';
 
 const pollInterval = 3000;
@@ -48,7 +49,7 @@ export function useCatalogRevision(url, enabled, onChange) {
       } finally {
         if (active === request) {
           active = undefined;
-          if (!stopped && document.visibilityState === 'visible') timer = setTimeout(check,pollInterval);
+          if (!stopped && document.visibilityState === 'visible') timer = setTimeout(check,connected() ? 12000 : pollInterval);
         }
       }
     }
@@ -58,10 +59,12 @@ export function useCatalogRevision(url, enabled, onChange) {
       else pause();
     }
 
+    const unwatch = watchChanges(["catalog","printing","layouts","main"], check);
     void check();
     document.addEventListener('visibilitychange',onVisibilityChange);
     window.addEventListener('focus',check);
     return () => {
+      unwatch();
       stopped = true;
       pause();
       document.removeEventListener('visibilitychange',onVisibilityChange);

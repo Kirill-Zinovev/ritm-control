@@ -1,3 +1,4 @@
+import { connected } from "./changeHints.js";
 import { useCatalogRevision } from './useCatalogRevision.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ProductPhoto } from './BatchWork.jsx';
@@ -751,13 +752,17 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       }
     };
     void load(false);
-    const timer = setInterval(load,layoutCacheAge);
-    window.addEventListener('focus',load);
+    const timer = setInterval(() => {
+      const last = cache.entries.get(view)?.loadedAt ?? 0;
+      if (!connected() || Date.now() - last >= 90000) void load();
+    },layoutCacheAge);
+    const onFocus = () => void load(false);
+    window.addEventListener('focus',onFocus);
     return () => {
       disposed = true;
       clearTimeout(preload);
       clearInterval(timer);
-      window.removeEventListener('focus',load);
+      window.removeEventListener('focus',onFocus);
     };
   },[cache,view,accessRevision,fromPrintingMenu,linkedTask]);
 

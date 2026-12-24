@@ -25,7 +25,7 @@ export function useLayoutQueueStatuses(department, supplyId, enabled, reload, la
       clearInterval(timer);
       window.removeEventListener('focus',load);
     };
-  },[enabled,department,supplyId,reload,layoutReload]);
+  },[enabled,department,reload,layoutReload]);
 
   return useMemo(() => {
     const rows = (enabled && snapshot?.rows) || empty;
