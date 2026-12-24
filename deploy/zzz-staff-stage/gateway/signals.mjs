@@ -8,19 +8,35 @@ export function invalidate(topic) {
     flush = undefined;
     const frame = 'data: ' + JSON.stringify([...pending]) + '\n\n';
     pending.clear();
-    for (const res of peers) if (!res.write(frame)) res.end();
+    for (const res of peers) send(res, frame);
   }, 350);
 }
 
+function send(res, frame) {
+  if (res.destroyed || res.writableEnded || !peers.has(res)) return;
+  if (!res.write(frame)) res.end();
+}
+
 export function subscribe(res) {
-  if (res.destroyed || peers.size >= 128) { res.writeHead(503); res.end(); return; }
+  if (res.destroyed || res.writableEnded) return;
+  if (peers.size >= 128) { res.writeHead(503); res.end(); return; }
   res.writeHead(200, { 'content-type':'text/event-stream', 'cache-control':'no-store',
     'x-content-type-options':'nosniff', 'cross-origin-resource-policy':'same-origin' });
-  res.write('retry: 5000\n: connected\n\n');
   peers.add(res);
-  const heartbeat = setInterval(() => { if (!res.write(': alive\n\n')) res.end(); }, 15000);
-  const expiry = setTimeout(() => res.end(), 300000);
-  res.once('close', () => { peers.delete(res); clearTimeout(expiry); clearInterval(heartbeat); });
+  const heartbeat = setInterval(() => send(res, ': alive\n\n'), 15000);
+  const expiry = setTimeout(() => {
+    cleanup();
+    if (!res.destroyed && !res.writableEnded) res.end();
+  }, 300000);
+  function cleanup() {
+    peers.delete(res);
+    clearTimeout(expiry);
+    clearInterval(heartbeat);
+  }
+  res.once('finish', cleanup);
+  res.once('close', cleanup);
+  res.on('error', () => { cleanup(); res.destroy(); });
+  send(res, 'retry: 5000\n: connected\n\n');
 }
 
 const windows = new Map();
