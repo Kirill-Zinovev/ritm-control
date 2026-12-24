@@ -1,47 +1,92 @@
 import { useEffect, useState } from "react";
-import { Printer } from "lucide-react";
+import { FileImage, Printer } from "lucide-react";
 import { labelCopyLimit, labelStatusText, validLabelCopies, type PrintableLabel } from "../shared/labels";
+import { labelInputKey, missingLabelFields, type LabelProduct } from "../shared/product-label-fields";
 import { Button, Dialog, Field } from "./ui";
 import { request } from "./useWorkspace";
-import { printLabelCopies } from "./label-print";
+import { canGenerateLabel, printLabelCopies, type LabelPrintItem } from "./label-print";
 
-type LabelDialogProps = { onClose(): void; labelVersion?: string } & (
+type LabelDialogProps = {
+  onClose(): void;
+  labelVersion?: string;
+  catalogProduct?: LabelProduct;
+  onGenerated?(file: Blob): void;
+  onEditLabel?(): void;
+  onFillData?(): void;
+} & (
   { positionIds: string[]; warehouseReceiptId?: never; catalogEntryId?: never; catalogImportId?: never } |
   { positionIds?: never; warehouseReceiptId: string; catalogEntryId?: never; catalogImportId?: never } |
   { positionIds?: never; warehouseReceiptId?: never; catalogEntryId: string; catalogImportId: string }
 );
 const emptyIds: string[] = [];
-export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, onClose }: LabelDialogProps) {
+export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, catalogProduct, onGenerated, onEditLabel, onFillData, onClose }: LabelDialogProps) {
   const [items, setItems] = useState<PrintableLabel[]>([]);
   const [copies, setCopies] = useState<Record<string, string>>(() => Object.fromEntries(positionIds.map(id => [id, "1"])));
   const [loading, setLoading] = useState(true), [printing, setPrinting] = useState(false);
   const [error, setError] = useState(""), [attempt, setAttempt] = useState(0);
   const [imageError, setImageError] = useState(false);
+  const [generating, setGenerating] = useState(false), [generationError, setGenerationError] = useState("");
+  const [generatedState, setGenerated] = useState<{ file: Blob; url: string; key: string }>();
+  const sourceKey = catalogProduct && catalogEntryId && catalogImportId
+    ? JSON.stringify([catalogImportId, catalogEntryId, labelInputKey(catalogProduct)]) : undefined;
+  const generated = generatedState && generatedState.key === sourceKey ? generatedState : undefined;
   const single = positionIds.length <= 1;
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true); setError(""); setImageError(false);
+    let generatedUrl: string | undefined;
+    setLoading(true); setError(""); setImageError(false); setGenerating(false); setGenerationError(""); setGenerated(undefined); setItems([]);
     const params = new URLSearchParams();
     positionIds.forEach(id => params.append("position", id));
     if (warehouseReceiptId) params.set("receipt", warehouseReceiptId);
     if (catalogEntryId && catalogImportId) { params.set("entry", catalogEntryId); params.set("catalogImport", catalogImportId); }
     void request<{ items: PrintableLabel[] }>(`/api/labels?${params}`, { signal: controller.signal, cache: "no-store" })
-      .then(data => { if (!controller.signal.aborted) { setItems(data.items); setCopies(old => Object.fromEntries(data.items.map(item => [item.positionId, old[item.positionId] ?? "1"]))); } })
+      .then(async data => {
+        if (controller.signal.aborted) return;
+        setItems(data.items);
+        setCopies(old => Object.fromEntries(data.items.map(item => [item.positionId, old[item.positionId] ?? "1"])));
+        const label = data.items.length === 1 ? data.items[0] : undefined;
+        if (!label || !catalogProduct || !sourceKey || label.positionId !== catalogEntryId || label.market !== catalogProduct.market || label.sku !== catalogProduct.sku || !canGenerateLabel(label) || missingLabelFields(catalogProduct).length) return;
+        setGenerating(true);
+        try {
+          const { generateProductLabel } = await import("./generate-product-label");
+          const file = await generateProductLabel(catalogProduct);
+          if (!controller.signal.aborted) {
+            generatedUrl = URL.createObjectURL(file);
+            setGenerated({ file, url: generatedUrl, key: sourceKey });
+          }
+        } catch (reason) {
+          if (!controller.signal.aborted) setGenerationError(reason instanceof Error ? reason.message : "Не удалось сгенерировать этикетку.");
+        } finally { if (!controller.signal.aborted) setGenerating(false); }
+      })
       .catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Не удалось загрузить этикетки."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [attempt, positionIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion]);
-  const found = items.filter(item => item.status === "found");
-  const validCopies = found.length > 0 && found.every(item => validLabelCopies(copies[item.positionId] || ""));
-  const total = found.reduce((n, item) => n + (Number(copies[item.positionId]) || 0), 0);
-  const previewReady = !imageError && !loading && !error;
-  const valid = validCopies && total <= labelCopyLimit && previewReady;
-  const current = single ? items[0] : undefined;
+    return () => { controller.abort(); if (generatedUrl) URL.revokeObjectURL(generatedUrl); };
+  }, [attempt, positionIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion,
+    catalogProduct?.market, catalogProduct?.sku, catalogProduct?.name, catalogProduct?.barcode, catalogProduct?.store, catalogProduct?.packaging]);
+  const current = single && (!catalogEntryId || items[0]?.positionId === catalogEntryId) ? items[0] : undefined;
   const currentId = current?.positionId ?? positionIds[0] ?? "";
+  const found = items.filter(item => item.status === "found" && (!catalogEntryId || item.positionId === catalogEntryId));
+  const printItems: LabelPrintItem[] = generated && current
+    ? [{ label: current, copies: Number(copies[currentId]), generated: generated.file }]
+    : found.map(label => ({ label, copies: Number(copies[label.positionId]) }));
+  const validCopies = printItems.length > 0 && printItems.every(({ label }) => validLabelCopies(copies[label.positionId] || ""));
+  const total = printItems.reduce((n, item) => n + (item.copies || 0), 0);
+  const previewReady = !imageError && !loading && !generating && !error && !generationError;
+  const valid = validCopies && total <= labelCopyLimit && previewReady;
+  const printable = !!generated || current?.status === "found";
+  const showPrintControls = !catalogProduct || printable || loading || generating;
+  const missing = current && catalogProduct && canGenerateLabel(current) ? missingLabelFields(catalogProduct) : [];
+  const previewUrl = generated?.url ?? current?.imageUrl;
+  let labelStatus = current ? labelStatusText[current.status] : "";
+  if (imageError) labelStatus = "Изображение не загрузилось. Печать недоступна.";
+  else if (generationError) labelStatus = generationError;
+  else if (generating) labelStatus = "Генерируем этикетку…";
+  else if (generated) labelStatus = "Этикетка сгенерирована из данных товара";
+  else if (missing.length) labelStatus = `Для генерации заполните: ${missing.join(", ")}.`;
   async function print() {
     if (!valid || printing) return;
     setPrinting(true); setError("");
-    try { await printLabelCopies(found.map(label => ({ label, copies: Number(copies[label.positionId]) }))); }
+    try { await printLabelCopies(printItems); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Не удалось открыть печать."); }
     finally { setPrinting(false); }
   }
@@ -52,31 +97,38 @@ export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalo
       className="label-modal" onClose={onClose} busy={printing}>
       <div className="label-modal-body">
         {single ? <>
-          <div className="label-preview" aria-busy={loading}>
-            {loading ? <span role="status">Загружаю оригинал…</span> : current?.imageUrl && !imageError ?
-              <img key={`${attempt}:${current.imageUrl}`} src={current.imageUrl} referrerPolicy="no-referrer" alt={`Оригинал этикетки ${current.sku}`} onError={() => setImageError(true)} /> :
-              <span className="subhead">{imageError ? "Оригинал не загрузился. Повторите попытку." : current ? labelStatusText[current.status] : "Не удалось загрузить оригинал."}</span>}
+          <div className="label-preview" aria-busy={loading || generating}>
+            {generating || loading ? <span role="status">{generating ? "Генерируем этикетку…" : "Загружаем этикетку…"}</span> : previewUrl && current && !imageError ?
+              <img key={`${attempt}:${previewUrl}`} src={previewUrl} referrerPolicy="no-referrer" alt={`Этикетка ${current.sku}`} onError={() => setImageError(true)} /> :
+              <div className="label-preview-empty"><FileImage size={34} aria-hidden="true"/><span>Предпросмотр недоступен</span></div>}
           </div>
           <div className="label-details">
             {current ? <>
-              <span className="label-market-badge">{current.market}</span>
+              <span className={`label-market-badge is-${current.market.toLowerCase()}`}>{current.market}</span>
               <div><strong className="sku">{current.sku}</strong><div className="subhead">{current.name}</div></div>
-              <div className={`label-state ${current.status !== "found" || imageError ? "is-error" : ""}`} role="status">
-                {imageError ? "Оригинал не загрузился. Печать недоступна." : labelStatusText[current.status]}
+              <div className={`label-state ${imageError || generationError || (!printable && !canGenerateLabel(current)) ? "is-error" : !printable ? "is-warning" : ""}`} role="status">
+                {labelStatus}
               </div>
             </> : <p className="subhead" role="status">{loading ? "Ищу этикетку в базе…" : ""}</p>}
-            <Field label="Количество копий" type="number" inputMode="numeric" min={1} max={999} step={1}
-              value={copies[currentId] || ""} disabled={loading || printing || current?.status !== "found"}
-              onChange={e => amount(currentId, e.target.value)}
-              error={current?.status === "found" && !validLabelCopies(copies[currentId] || "") ? "Введите целое число от 1 до 999." : undefined} />
-            <div className="label-quick-count" aria-label="Быстрый выбор копий">
-              {[1, 10, 50, 100].map(n => <Button key={n} disabled={loading || printing || current?.status !== "found"} onClick={() => amount(currentId, String(n))}>{n}</Button>)}
-            </div>
-            <div className="label-modal-actions">
-              {previewReady && current?.status === "found" && current.imageUrl ? <a className="button" href={`${current.imageUrl}&download=1&name=${encodeURIComponent(current.sku)}`} download>Скачать этикетку</a> : null}
-              {previewReady && current?.originalUrl ? <a className="button" href={current.originalUrl} target="_blank" rel="noopener noreferrer">Открыть оригинал</a> : null}
-              <Button primary disabled={!valid || printing} onClick={() => void print()}><Printer size={16} aria-hidden="true" />{printing ? "Готовим печать…" : `Печать ${validCopies ? total : 1} шт.`}</Button>
-            </div>
+            {showPrintControls && <>
+              <Field label="Количество копий" type="number" inputMode="numeric" min={1} max={999} step={1}
+                value={copies[currentId] || ""} disabled={loading || generating || printing || !printable}
+                onChange={e => amount(currentId, e.target.value)}
+                error={printable && !validLabelCopies(copies[currentId] || "") ? "Введите целое число от 1 до 999." : undefined} />
+              <div className="label-quick-count" aria-label="Быстрый выбор копий">
+                {[1, 10, 50, 100].map(n => <Button key={n} disabled={loading || generating || printing || !printable} onClick={() => amount(currentId, String(n))}>{n}</Button>)}
+              </div>
+              <div className="label-modal-actions">
+                {previewReady && generated && current ? <a className="button" href={generated.url} download={`${current.sku}-${current.market}.png`}>Скачать этикетку</a> : previewReady && current?.status === "found" && current.imageUrl ? <a className="button" href={`${current.imageUrl}&download=1&name=${encodeURIComponent(current.sku)}`} download>Скачать этикетку</a> : null}
+                {previewReady && current?.originalUrl ? <a className="button" href={current.originalUrl} target="_blank" rel="noopener noreferrer">Открыть оригинал</a> : null}
+                <Button primary disabled={!valid || printing} onClick={() => void print()}><Printer size={16} aria-hidden="true" />{printing ? "Готовим печать…" : `Печать ${validCopies ? total : 1} шт.`}</Button>
+              </div>
+            </>}
+            {catalogProduct && (onEditLabel || onFillData && missing.length > 0 || onGenerated && generated && previewReady) && <div className="label-generated-actions">
+              {onGenerated && generated && previewReady && <Button disabled={printing} onClick={() => onGenerated(generated.file)}>Добавить в карточку</Button>}
+              {onFillData && missing.length > 0 && <Button disabled={printing || loading || generating} onClick={onFillData}>Заполнить данные</Button>}
+              {onEditLabel && <Button disabled={printing || loading || generating} onClick={onEditLabel}>Изменить этикетку</Button>}
+            </div>}
           </div>
         </> : <>
           <div className="label-batch-list" aria-busy={loading}>
@@ -98,7 +150,7 @@ export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalo
           <span>{error || "Оригинал не загрузился."}</span>
           <Button disabled={printing} onClick={() => setAttempt(n => n + 1)}>Повторить загрузку</Button>
         </div> : null}
-        <p className="readonly-note label-print-note">Размер этикетки задаётся в настройках принтера. Одна копия — одна страница.</p>
+        {(!single || showPrintControls) && <p className="readonly-note label-print-note">Размер этикетки задаётся в настройках принтера. Одна копия — одна страница.</p>}
       </div>
     </Dialog>
   );

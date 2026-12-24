@@ -1,13 +1,24 @@
 import { labelBatchLimit, labelCopyLimit, type PrintableLabel } from "../shared/labels";
 
-export interface LabelPrintItem { label: PrintableLabel; copies: number }
+export interface LabelPrintItem { label: PrintableLabel; copies: number; generated?: Blob }
+
+export function canGenerateLabel(label: PrintableLabel): boolean {
+  return label.status === "barcode_only" || label.status === "missing" || label.status === "not_configured";
+}
+
 export function validateLabelPrint(items: LabelPrintItem[], origin: string): void {
   if (!items.length || items.length > labelBatchLimit) throw new Error("Выберите от 1 до 150 этикеток.");
   let total = 0;
-  for (const { label, copies } of items) {
-    if (label.status !== "found" || !Number.isSafeInteger(copies) || copies < 1 || copies > 999) throw new Error("Проверьте оригиналы и количество копий.");
-    const url = new URL(label.imageUrl || "", origin);
-    if (url.origin !== origin || !(url.pathname === "/api/catalog/media" || (url.pathname === "/api/labels/image" && /^labels:[a-f0-9]{64}$/.test(url.searchParams.get("import") || ""))) || url.username || url.password || url.hash || !/^[a-f0-9]{64}$/.test(url.searchParams.get("sha256") || "")) throw new Error("Неверная ссылка на оригинал этикетки.");
+  for (const { label, copies, generated } of items) {
+    if (!Number.isSafeInteger(copies) || copies < 1 || copies > 999) throw new Error("Проверьте количество копий.");
+    if (generated !== undefined) {
+      if (items.length !== 1 || !canGenerateLabel(label) || !(generated instanceof Blob) || generated.type !== "image/png" || generated.size <= 0 || generated.size > 8 * 1024 * 1024)
+        throw new Error("Проверьте сгенерированную этикетку.");
+    } else {
+      if (label.status !== "found") throw new Error("Проверьте оригиналы этикеток.");
+      const url = new URL(label.imageUrl || "", origin);
+      if (url.origin !== origin || !(url.pathname === "/api/catalog/media" || (url.pathname === "/api/labels/image" && /^labels:[a-f0-9]{64}$/.test(url.searchParams.get("import") || ""))) || url.username || url.password || url.hash || !/^[a-f0-9]{64}$/.test(url.searchParams.get("sha256") || "")) throw new Error("Неверная ссылка на оригинал этикетки.");
+    }
     total += copies;
   }
   if (total > labelCopyLimit) throw new Error("Для одной печати выберите не более 1 000 копий.");
@@ -19,6 +30,8 @@ export async function printLabelCopies(items: LabelPrintItem[]): Promise<void> {
   validateLabelPrint(items, location.origin);
   const popup = window.open("", "_blank");
   if (!popup) throw new Error("Разрешите всплывающее окно для диалога печати и повторите попытку.");
+  const generatedUrls: string[] = [];
+  const releaseGenerated = () => generatedUrls.splice(0).forEach(url => URL.revokeObjectURL(url));
   try {
     popup.opener = null;
     const doc = popup.document;
@@ -28,10 +41,15 @@ export async function printLabelCopies(items: LabelPrintItem[]): Promise<void> {
     const style = doc.createElement("style");
     style.textContent = printCss;
     doc.head.append(style);
-    const originals = await Promise.all(items.map(async ({ label }) => {
+    popup.addEventListener("pagehide", releaseGenerated, { once: true });
+    const originals = await Promise.all(items.map(async ({ label, generated }) => {
       const image = doc.createElement("img");
       image.alt = label.sku;
-      image.src = new URL(label.imageUrl!, location.origin).href;
+      if (generated) {
+        const url = URL.createObjectURL(generated);
+        generatedUrls.push(url);
+        image.src = url;
+      } else image.src = new URL(label.imageUrl!, location.origin).href;
       image.referrerPolicy = "no-referrer";
       let timer = 0;
       try {
@@ -55,7 +73,8 @@ export async function printLabelCopies(items: LabelPrintItem[]): Promise<void> {
     popup.focus();
     popup.print();
   } catch {
+    releaseGenerated();
     popup.close();
-    throw new Error("Не удалось подготовить оригиналы этикеток. Повторите попытку.");
+    throw new Error("Не удалось подготовить этикетки. Повторите попытку.");
   }
 }

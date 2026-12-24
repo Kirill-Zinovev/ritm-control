@@ -5,7 +5,7 @@ import { catalogHandoffBarcode, catalogHandoffStore, catalogSectionSuggestion, e
 import { catalogBaseSku, type CatalogFamilyDetail } from '../shared/catalog-family';
 import { type Market, type Operation, dateTime, operationLabels } from '../shared/model';
 import { labelInputKey, missingLabelFields } from '../shared/product-label-fields';
-import { labelStatusText, type PrintableLabel } from '../shared/labels';
+import { type PrintableLabel } from '../shared/labels';
 import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
 import { Button, Dialog, Field, NativeSelect } from './ui';
 import { ProductPhoto } from './ProductPhoto';
@@ -16,6 +16,7 @@ import { CatalogLabelPreview, type LabelLookup } from './CatalogLabelPreview';
 import { Barcode } from './CatalogProductPreview';
 import { CatalogRouteReview, automaticRoute, blockedReasons, type CatalogRouteConfirmation, type CatalogRoutePreview } from './CatalogRouteReview';
 import { LabelDialog } from './LabelDialog';
+import { canGenerateLabel } from './label-print';
 import { catalogRequest, fetchOfficeCatalogPhoto, type WithCatalogThumbnail } from './catalog-client';
 import { requestCatalogOptions } from './catalog-page-cache';
 import { useAccess } from './Access';
@@ -165,7 +166,7 @@ function MemberLabel({ card, input, pending, importId, showShop, onInput, onPrin
   </section>;
 }
 
-function LeftLabelBand({ card, input, importId, onOpen, disabled, showShop }: { card: Card; input: CardInput; importId: string; onOpen(available: boolean): void; disabled: boolean; showShop: boolean }) {
+function LeftLabelBand({ card, input, importId, onOpen, disabled, showShop }: { card: Card; input: CardInput; importId: string; onOpen(): void; disabled: boolean; showShop: boolean }) {
   const [lookup, setLookup] = useState<LabelLookup>({ state: card.member ? 'loading' : 'new' });
   const id = card.member?.id;
   useEffect(() => {
@@ -181,8 +182,9 @@ function LeftLabelBand({ card, input, importId, onOpen, disabled, showShop }: { 
   const found = lookup.state === 'ready' && lookup.label.status === 'found' && !!lookup.label.imageUrl;
   const changed = !!card.member && labelInputKey(card.product) !== labelInputKey(card.member);
   const ready = found && !input.label && !changed;
-  const message = input.label ? 'Черновик этикетки' : changed ? 'Обновите этикетку' : lookup.state === 'loading' ? 'Проверяем…' : lookup.state === 'error' ? 'Проверить этикетку' : found ? 'Этикетка есть' : lookup.state === 'ready' ? labelStatusText[lookup.label.status] : card.member ? 'Без этикетки' : 'Черновик карточки';
-  return <button type="button" className="unified-label-band" disabled={disabled} onClick={() => onOpen(ready)} aria-label={'Этикетка ' + shopLabel(card.product)}>
+  const canGenerate = lookup.state === 'ready' && canGenerateLabel(lookup.label) && !missingLabelFields(card.product).length;
+  const message = input.label ? 'Черновик этикетки' : changed ? 'Обновите этикетку' : lookup.state === 'loading' ? 'Проверяем…' : lookup.state === 'error' ? 'Проверить этикетку' : found ? 'Этикетка есть' : canGenerate ? 'Создать по ШК' : lookup.state === 'ready' ? 'Открыть этикетку' : card.member ? 'Без этикетки' : 'Черновик карточки';
+  return <button type="button" className="unified-label-band" disabled={disabled} onClick={onOpen} aria-label={'Этикетка ' + shopLabel(card.product)}>
     <span className="unified-band-market"><span className={'unified-market-badge is-' + card.product.market.toLowerCase()}>{card.product.market}</span>{showShop && <small>{card.product.store ? 'Магазин ' + card.product.store : 'Магазин не указан'}</small>}</span><Barcode value={card.product.barcode}/>
     <span className={ready ? 'label-found' : ''}>{ready && <Check size={16}/>}{message}</span>
   </button>;
@@ -553,6 +555,10 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   </Dialog>;
 
   const barcodeField = (card: Card) => <Field label={'Штрихкод ' + card.product.market} value={card.product.barcode} disabled={busy} autoComplete="off" onChange={event => onInput(card.key, { barcode: event.target.value })}/>;
+  const openCardLabel = (card: Card) => {
+    if (card.member && !inputs[card.key]?.label && labelInputKey(card.product) === labelInputKey(card.member)) setPrinting(card.member);
+    else setTab('Фото и этикетка');
+  };
   function miniCard(card: Card, detailed = false) {
     return <section key={card.key} className={'unified-market-card compact unified-market-' + card.product.market.toLowerCase()}>
       <MarketHeader card={card} showShop={shopConflict}/>
@@ -563,7 +569,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
         <Field label="Дополнительные штрихкоды WB" hint="Через запятую" value={inputs[card.key]?.wbBarcodes ?? card.member?.wbExport?.barcodes.join(', ') ?? ''} disabled={busy} autoComplete="off"
           onChange={event => onInput(card.key, { wbBarcodes: event.target.value })}/>
       </>}
-      <div className="unified-label-line">{barcodeField(card)}<Button disabled={busy} onClick={() => card.member && !dirty ? setPrinting(card.member) : setTab('Фото и этикетка')}><Printer size={15}/> Этикетка</Button></div>
+      <div className="unified-label-line">{barcodeField(card)}<Button disabled={busy} onClick={() => openCardLabel(card)}><Printer size={15}/> Этикетка</Button></div>
       {detailed && <Field label="Связанные артикулы" hint="Через запятую" value={inputs[card.key]?.aliases ?? card.product.aliases.filter(alias => alias !== card.product.sku).join(', ')} disabled={busy}
         onChange={event => onInput(card.key, { aliases: event.target.value })}/>}
       {!card.member && <p className="muted help">Карточка будет создана после ввода собственного штрихкода.</p>}
@@ -583,7 +589,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     <aside className="unified-product-preview">
       {photo('unified-product-image')}
       <div className="unified-product-bands">{visibleCards.map(card => <LeftLabelBand key={card.key} card={card} input={inputs[card.key] ?? {}} importId={importId} disabled={busy} showShop={shopConflict}
-        onOpen={available => { if (available && card.member) setPrinting(card.member); else setTab('Фото и этикетка'); }}/>)}</div>
+        onOpen={() => openCardLabel(card)}/>)}</div>
     </aside>
     <div className="unified-content">
     <div className="unified-catalog-header"><div className="unified-header-info">
@@ -643,7 +649,18 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     </div>
     <div className="unified-catalog-footer"><span role="status">{loading ? 'Ищем карточки…' : busy ? 'Сохраняем изменения…' : !workspaceReady ? 'Подключаем рабочее пространство…' : dirty ? 'Есть несохранённые изменения' : 'Общие параметры заполняются один раз.'}</span><div className="actions"><Button disabled={busy} onClick={() => safely(onClose)}>Отмена</Button><Button primary disabled={busy || !workspaceReady || loading || !readyFamily || !dirty || !!lookupError} onClick={() => void save()}><Check size={17}/> Сохранить</Button></div></div>
     </div>
-    {printing && <LabelDialog catalogEntryId={printing.id} catalogImportId={importId} onClose={() => setPrinting(undefined)}/>}
+    {printing && <LabelDialog catalogEntryId={printing.id} catalogImportId={importId} catalogProduct={printing}
+      onClose={() => setPrinting(undefined)}
+      onEditLabel={() => { setPrinting(undefined); setTab('Фото и этикетка'); }}
+      onFillData={() => {
+        const missing = missingLabelFields(printing);
+        setPrinting(undefined);
+        setTab(missing.length === 1 && missing[0] === 'штрихкод' ? 'Маркетплейсы' : 'Товар');
+      }}
+      onGenerated={file => {
+        onInput(encodeMember(printing), { label: { file, generatedFor: labelInputKey(printing) } });
+        setPrinting(undefined); setTab('Фото и этикетка');
+      }}/>}
     {pendingShop && <Dialog title="Сменить магазин товара" onClose={() => setPendingShop(undefined)}>
       <div className="stack"><p>Штрихкоды, связанные артикулы и черновики этикеток относятся к выбранному магазину. При смене магазина их нужно заполнить заново. Общие параметры товара сохранятся в форме.</p>
       <div className="actions"><Button onClick={() => setPendingShop(undefined)}>Отмена</Button><Button primary onClick={() => { setSelectedShop(pendingShop); setInputs({}); setPendingShop(undefined); }}>Сменить магазин</Button></div></div>

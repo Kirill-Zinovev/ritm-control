@@ -175,3 +175,113 @@
 @media(max-width:900px){.manager-app .setup-grid>.panel.setup-manager-access:not(.setup-employees):not(.setup-connection){grid-row:auto;grid-column:1;order:3;}}
 .manager-app .setup-manager-access .catalog-edit-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}
 @media(max-width:540px){.manager-app .setup-manager-access .catalog-edit-grid{grid-template-columns:1fr;}}
+
+/* Catalog and warehouse print dialogs use the manager layout independently of the collector. */
+.manager-app .label-modal {
+  width: min(840px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  border: 1px solid #dce5f0;
+  border-radius: 16px;
+  box-shadow: 0 16px 48px #132f5826;
+}
+.manager-app .label-modal > .dialog-header { padding: 18px 24px; border-color: #e3eaf4; }
+.manager-app .label-modal > .dialog-header h2 { font-size: 21px; line-height: 1.3; letter-spacing: -.3px; }
+.manager-app .label-modal .modal-kicker { color: #647895; font-size: 12px; margin: 0 0 5px; }
+.manager-app .label-modal > .dialog-body { padding: 0; }
+.manager-app .label-modal .label-modal-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, .95fr);
+  align-items: start;
+  gap: 20px 24px;
+  padding: 24px;
+  min-width: 0;
+}
+.manager-app .label-modal .label-preview {
+  align-self: stretch;
+  min-width: 0;
+  min-height: 240px;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  border: 1px solid #dce5f0;
+  border-radius: 12px;
+  background: #f5f8fc;
+  text-align: center;
+  color: #647895;
+}
+.manager-app .label-modal .label-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: min(52dvh, 360px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  box-shadow: 0 3px 14px #19304b12;
+}
+.manager-app .label-modal .label-preview > :not(img) { max-width: 28ch; line-height: 1.5; }
+.manager-app .label-modal .label-preview-empty { display: grid; justify-items: center; gap: 10px; }
+.manager-app .label-modal .label-preview-empty svg { color: #8da3c3; }
+.manager-app .label-modal .label-details { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.manager-app .label-modal .label-details .sku { font-size: 17px; overflow-wrap: anywhere; }
+.manager-app .label-modal .label-details .subhead { margin-top: 4px; color: #647895; font-size: 13px; overflow-wrap: anywhere; }
+.manager-app .label-modal .label-market-badge {
+  align-self: flex-start;
+  border-radius: 6px;
+  background: #e5efff;
+  color: #145bd7;
+  font-size: 11px;
+  font-weight: 750;
+  padding: 4px 9px;
+}
+.manager-app .label-modal .label-market-badge.is-wb { background: #f0e5ff; color: #7518b4; }
+.manager-app .label-modal .label-market-badge.is-ozon { background: #e5efff; color: #145bd7; }
+.manager-app .label-modal .label-state {
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: #17684d;
+  background: #edf8f2;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.manager-app .label-modal .label-state.is-error,
+.manager-app .label-modal .label-state.is-warning { color: #80521b; background: #fff6e8; }
+.manager-app .label-modal .field-wrap { margin: 0; }
+.manager-app .label-modal .label-quick-count { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.manager-app .label-modal .label-quick-count .button { min-height: 36px; padding: 7px 8px; }
+.manager-app .label-modal .label-modal-actions,
+.manager-app .label-modal .label-generated-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.manager-app .label-modal .label-modal-actions > .primary { flex: 1 1 150px; }
+.manager-app .label-modal .label-modal-actions .button { min-width: 0; }
+.manager-app .label-modal .label-batch-list { grid-column: 1 / -1; display: grid; gap: 8px; max-height: 40dvh; overflow: auto; }
+.manager-app .label-modal .label-batch-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(110px, 1fr) 110px;
+  gap: 10px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid #dce5f0;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.manager-app .label-modal .label-batch-footer,
+.manager-app .label-modal .label-load-error,
+.manager-app .label-modal .label-print-note { grid-column: 1 / -1; min-width: 0; }
+.manager-app .label-modal .label-load-error { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; color: #a22d36; font-size: 13px; }
+.manager-app .label-modal .label-print-note {
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid #e3eaf4;
+  color: #647895;
+  font-size: 12px;
+  line-height: 1.5;
+}
+@media (max-width: 680px) {
+  .manager-app .label-modal { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .manager-app .label-modal > .dialog-header { padding: 16px; }
+  .manager-app .label-modal .label-modal-body { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px; }
+  .manager-app .label-modal .label-preview { min-height: 160px; padding: 14px; }
+  .manager-app .label-modal .label-preview img { max-height: 32dvh; }
+  .manager-app .label-modal .label-modal-actions > .button { flex: 1 1 140px; }
+  .manager-app .label-modal .label-batch-row { grid-template-columns: minmax(0, 1fr) 86px; }
+  .manager-app .label-modal .label-batch-row > :first-child { grid-column: 1 / -1; overflow-wrap: anywhere; }
+}

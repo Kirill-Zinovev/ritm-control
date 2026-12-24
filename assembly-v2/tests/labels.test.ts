@@ -320,6 +320,21 @@ test("пакет печати допускает только готовые о�
   assert.throws(() => validateLabelPrint([{ label: { ...label, imageUrl: "/api/catalog/photo?id=product" }, copies: 1 }], origin));
 });
 
+test("локальная этикетка доступна для одного товара без готового файла и сохраняет ограничения печати", () => {
+  const missing: PrintableLabel = { positionId: "one", sku: "A001", name: "Товар", market: "WB", status: "barcode_only" };
+  const generated = new Blob(["local generated png"], { type: "image/png" });
+  assert.doesNotThrow(() => validateLabelPrint([{ label: missing, copies: 20, generated }], origin));
+  assert.doesNotThrow(() => validateLabelPrint([{ label: { ...missing, status: "missing" }, copies: 1, generated }], origin));
+  assert.doesNotThrow(() => validateLabelPrint([{ label: { ...missing, status: "not_configured" }, copies: 1, generated }], origin));
+  assert.throws(() => validateLabelPrint([{ label: missing, copies: 20 }], origin));
+  assert.throws(() => validateLabelPrint([{ label: missing, copies: 1000, generated }], origin));
+  assert.throws(() => validateLabelPrint([{ label: missing, copies: 1, generated: new Blob(["text"], { type: "text/plain" }) }], origin));
+  assert.throws(() => validateLabelPrint([{ label: missing, copies: 1, generated: new Blob([], { type: "image/png" }) }], origin));
+  for (const status of ["found", "conflict", "file_unavailable", "unsupported_format"] as const)
+    assert.throws(() => validateLabelPrint([{ label: { ...missing, status }, copies: 1, generated }], origin));
+  assert.throws(() => validateLabelPrint([{ label: missing, copies: 1, generated }, { label: missing, copies: 1, generated }], origin));
+});
+
 test("этикетка складского товара без поставки доступна сборщику из справочника и поступления; скачивается тот же оригинал", async t => {
   const c=await context(t), sku="STOCK-ONLY(OZ)", entryId=JSON.stringify(["OZON","2",sku]);
   const product={id:entryId,market:"OZON",store:"2",sku,name:"Товар только в запас",barcode:"00123456",photoId:null};
