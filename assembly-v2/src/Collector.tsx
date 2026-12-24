@@ -129,7 +129,6 @@ export function Collector({
     const available = new Set(positions.map(p => p.id));
     setLabelSelection(old => [...old].every(id => available.has(id)) ? old : new Set([...old].filter(id => available.has(id))));
   }, [positions]);
-  useEffect(() => setShipmentTab(null), [state.selectedSupplyId, selectedSource?.packingComplete]);
   const supplyLock = directionLockState(viewSources);
   const shipments = useMemo(() => sourceSupplies.filter(supply => supply.sourceActive !== false)
     .map(supply => ({ supply, deadlines: supplyDeadlines(supply, now), title: supply.title })), [sourceSupplies, now]);
@@ -258,27 +257,28 @@ export function Collector({
     showHistory(false);
   }
   function selectSupply(id: string) {
-    if (w.busy || w.selectionPending) return;
-    if (id === state.selectedSupplyId) {
+    if (w.busy) return;
+    if (id === state.selectedSupplyId && !w.selectionPending) {
       setSupplyQuery("");
-      setShipmentTab(null);
       return;
     }
     safely(() => {
+      const completed = sourceSupplies.find(source => source.id === id)?.packingComplete;
       resetPositionActions();
       setSupplyQuery("");
-      changeFilters("", sourceSupplies.find(source => source.id === id)?.packingComplete ? "all" : "active", "", "", "");
+      setShipmentTab(completed ? "completed" : "active");
+      changeFilters("", completed ? "all" : "active", "", "", "");
       w.selectSupply(id);
     });
   }
   function selectSearchResult(hit: SearchDestination) {
-    if (w.busy || w.selectionPending) return;
+    if (w.busy) return;
     safely(() => {
       resetPositionActions();
       changeFilters(hit.sku, "all", "", "", "");
       setSearchTarget(hit);
-      setShipmentTab(null);
-      if (hit.supplyId !== state.selectedSupplyId) {
+      setShipmentTab(sourceSupplies.find(source => source.id === hit.supplyId)?.packingComplete ? "completed" : "active");
+      if (hit.supplyId !== state.selectedSupplyId || w.selectionPending) {
         setSupplyQuery("");
         w.selectSupply(hit.supplyId);
       }
@@ -321,7 +321,7 @@ export function Collector({
           </a>
           <div className="desk-head-tools">
           <UpcomingDeadlines now={now} items={upcoming} selected={state.selectedSupplyId}
-            disabled={w.busy || w.loading || w.selectionPending} onSelect={id => stockMode ? safely(() => { mode(false); selectSupply(id); }) : selectSupply(id)} />
+            disabled={w.busy} onSelect={id => stockMode ? safely(() => { mode(false); selectSupply(id); }) : selectSupply(id)} />
             <div className="head-tools">
               {labelSelection.size ? <Button className="button-quiet" disabled={w.loading || w.selectionPending}
                 onClick={() => setLabelIds([...labelSelection])}>
@@ -376,7 +376,7 @@ export function Collector({
                   type="button"
                   key={s.id}
                   aria-current={selected ? "true" : undefined}
-                  disabled={w.busy || w.loading || w.selectionPending}
+                  disabled={w.busy}
                   onClick={() => selectSupply(selectId)}
                 >
                   <span
@@ -472,11 +472,11 @@ export function Collector({
                 {supply ? (
                   <ProductionTasks sources={viewSources} selectedId={state.selectedSupplyId}
                     departments={[...new Set(positions.map(p => p.department).filter(Boolean))]}
-                    disabled={w.busy || w.loading || w.selectionPending} onSelect={selectSupply} />
+                    disabled={w.busy} onSelect={selectSupply} />
                 ) : null}
 </div>
-          <button type="button" className="desk-start" disabled={!activeWork||w.busy||!!blocked} title={blocked||undefined} onClick={()=>{openPanel(activeWork?.id??null);requestAnimationFrame(()=>document.getElementById("quantityInput")?.focus())}}><Pencil size={15}/>Записать работу</button>
-          <button disabled={!activeWork} onClick={()=>activeWork&&setLabelIds([activeWork.id])}><Printer size={16}/>Этикетка</button>
+          <button type="button" className="desk-start" disabled={!activeWork||w.busy||w.selectionPending||!!blocked} title={blocked||undefined} onClick={()=>{openPanel(activeWork?.id??null);requestAnimationFrame(()=>document.getElementById("quantityInput")?.focus())}}><Pencil size={15}/>Записать работу</button>
+          <button disabled={!activeWork || w.selectionPending} onClick={()=>activeWork&&setLabelIds([activeWork.id])}><Printer size={16}/>Этикетка</button>
           </div>
           {jumpUnavailable && <p className="direction-read-status" role="status">Позиция больше недоступна. Повторите поиск по артикулу.</p>}
           {supply ? (
@@ -509,7 +509,7 @@ export function Collector({
                 query={query}
                 currentId={state.selectedSupplyId}
                 positions={supply?.sourceActive === false ? noActivePositions : positions}
-                disabled={w.busy || w.selectionPending}
+                disabled={w.busy}
                 onQuery={q => changeFilters(q, filter)}
                 onSelect={selectSearchResult}
               />
@@ -586,7 +586,7 @@ export function Collector({
                   </DeskMenu>
                 </div>
                 <span className="shipment-sync">
-                  {w.loading ? "Обновляем данные…" : "Автообновление"}
+                  {w.loading || w.selectionPending ? "Обновляем данные…" : "Автообновление"}
                 </span>
               </div>
               <p hidden={supplyLock==="open"} className={`direction-read-status${supplyLock === "open" ? "" : " is-restricted"}`}>

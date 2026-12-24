@@ -47,6 +47,7 @@ export function WorkDialog({
     draft.current=!!qty;
     return ()=>{draft.current=false;};
   },[draft,qty]);
+  const formLocked = w.busy || w.selectionPending;
   const remaining = Math.max(0, p.plan - p[operation]);
   const value = Number(qty);
   const validQty =
@@ -59,6 +60,7 @@ export function WorkDialog({
   }
   async function save(e: FormEvent) {
     e.preventDefault();
+    if (formLocked) return;
     setError("");
     if (!w.state?.employees.some((x) => x.id === employeeId && x.active)) {
       setError("Выберите сотрудника.");
@@ -114,7 +116,7 @@ export function WorkDialog({
           label="Сотрудник"
           id="employeeSelect"
           value={employeeId}
-          disabled={w.busy}
+          disabled={formLocked}
           onChange={(e) => {
             setEmployeeId(e.target.value);
             try {
@@ -133,7 +135,7 @@ export function WorkDialog({
               </option>
             ))}
         </NativeSelect>
-        <fieldset className="operation-fieldset" disabled={w.busy}>
+        <fieldset className="operation-fieldset" disabled={formLocked}>
           <legend>Операция</legend>
           <div className="operation-choices">
             {workOperations.map((op) => (
@@ -175,7 +177,7 @@ export function WorkDialog({
         </section>
         <div className="form-field">
           <label htmlFor="quantityInput">Выполнено, шт.</label>
-          <div className="desk-step"><button type="button" disabled={w.busy} aria-label="Уменьшить" onClick={()=>setQty(String(Math.max(0,(Number(qty)||0)-1)))}>−</button><input
+          <div className="desk-step"><button type="button" disabled={formLocked} aria-label="Уменьшить" onClick={()=>setQty(String(Math.max(0,(Number(qty)||0)-1)))}>−</button><input
             ref={input}
             id="quantityInput"
             type="text"
@@ -183,18 +185,18 @@ export function WorkDialog({
             autoComplete="off"
             placeholder="0"
             value={qty}
-            readOnly={w.busy}
+            readOnly={formLocked}
             onChange={(e) => setQty(e.target.value)}
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? "work-error" : undefined}
-          /><button type="button" disabled={w.busy} aria-label="Увеличить" onClick={()=>setQty(String((Number(qty)||0)+1))}>+</button></div>
+          /><button type="button" disabled={formLocked} aria-label="Увеличить" onClick={()=>setQty(String((Number(qty)||0)+1))}>+</button></div>
         </div>
         {operation === "packing" && onSavedPacking ? (
           <label className="work-box-shortcut">
             <input
               type="checkbox"
               checked={toCarton}
-              disabled={w.busy}
+              disabled={formLocked}
               onChange={(e) => setToCarton(e.target.checked)}
             />
             После записи перейти к коробам
@@ -232,7 +234,7 @@ export function WorkDialog({
           <Button
             primary
             type="submit"
-            disabled={w.busy || !qty}
+            disabled={formLocked || !qty}
             aria-busy={w.busy}
           >
             {w.busy ? "Сохраняем…" : "Сохранить работу"}

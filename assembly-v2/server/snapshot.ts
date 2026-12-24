@@ -173,16 +173,22 @@ export async function readWorkspaceSnapshot(
     ),
     query(directions ? "select 1 where 0" : rosterSql),
     query(
-      `select p.*,coalesce(t.cut,0) cut,coalesce(t.assembly,0) assembly,coalesce(t.packing,0) packing,coalesce(t.boxed,0) boxed,(select coalesce(sum(r.qty),0) from av2_warehouse_receipts r where r.position_id=p.id) warehouse_qty
+      `with urgent_positions as materialized (
+        select distinct u.id supply_id,cast(json_extract(j.value,'$.externalId') as text) external_id
+        from av2_supplies u join json_each(case when json_valid(u.source_payload) then u.source_payload else '{}' end,'$.positions') j
+        where u.id ${positionSelection} and json_extract(j.value,'$.urgent')=1
+      )
+      select p.*,coalesce(t.cut,0) cut,coalesce(t.assembly,0) assembly,coalesce(t.packing,0) packing,coalesce(t.boxed,0) boxed,(select coalesce(sum(r.qty),0) from av2_warehouse_receipts r where r.position_id=p.id) warehouse_qty
       ,coalesce(json_extract(pc.value,'$.photoUrl'),(select o.url from av2_photo_overrides o where o.sku=upper(p.sku)),(select sp.url from av2_source_photos sp where sp.position_id=p.external_id and sp.sku=p.sku)) photo_url
       ,case when ${positionNeedsStoreReviewSql} then 1 else 0 end store_needs_review,
       s.store position_store,s.market position_market,
-      exists(select 1 from json_each(case when json_valid(s.source_payload) then s.source_payload else '{}' end,'$.positions') j where json_extract(j.value,'$.externalId')=p.external_id and json_extract(j.value,'$.urgent')=1) urgent,
+      (urgent_positions.external_id is not null) urgent,
       ${positionWorkCatalogSql(false, true)} work_catalog
       from av2_positions p join av2_supplies s on s.id=p.supply_id left join av2_position_totals t on t.position_id=p.id
+      left join urgent_positions on urgent_positions.supply_id=p.supply_id and urgent_positions.external_id=p.external_id
       ${positionCatalogJoin("p", "pc", true)} where p.supply_id ${positionSelection} and not ${positionRetiredFromPlanSql}
       order by urgent desc,p.sku,p.id ${directions ? "" : "limit 500"}`,
-      positionArg,
+      positionArg, positionArg,
     ),
     query(
       `select t.position_id,t.employee_id,t.name,t.cut,t.assembly,t.packing from av2_team_totals t join av2_positions p on p.id=t.position_id
