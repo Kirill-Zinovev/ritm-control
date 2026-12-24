@@ -18,6 +18,14 @@ function boxNumber(input: string): string | null {
 
 const nameKey = (name: string) => name.trim().normalize("NFC").toLocaleUpperCase("ru-RU");
 
+function enteredReturnBoxName(box: ReturnBox) {
+  return box.name?.trim() || box.label.split(" · ").slice(1).join(" · ").trim();
+}
+
+export function returnBoxDisplayName(box: ReturnBox) {
+  return enteredReturnBoxName(box) || "Без названия";
+}
+
 export function findReturnBoxes(input: string, all: readonly ReturnBox[]): NumberPreview {
   const boxes: ReturnBox[] = [];
   const issues: NumberIssue[] = [];
@@ -31,10 +39,10 @@ export function findReturnBoxes(input: string, all: readonly ReturnBox[]): Numbe
     map.set(key, matches);
   }
   for (const box of all) {
-    const [label, ...name] = box.label.split(" · ");
+    const [label] = box.label.split(" · ");
     const number = boxNumber(label);
     if (number) index(byNumber, number, box);
-    const internalName = nameKey(box.name || name.join(" · "));
+    const internalName = nameKey(enteredReturnBoxName(box));
     if (internalName) index(byName, internalName, box);
     index(byName, nameKey(box.label), box);
   }
@@ -69,8 +77,8 @@ export function findReturnBoxes(input: string, all: readonly ReturnBox[]): Numbe
 
 export async function returnBoxesWorkbook(boxes: ReturnBox[], day?: string, at = new Date().toISOString()) {
   const { warehouseWorkbook } = await import("../exports/excel");
-  const book = warehouseWorkbook(boxes, at);
-  const labelWidth = boxes.reduce((width, box) => Math.max(width, box.label.length + 4), 18);
+  const book = warehouseWorkbook(boxes.map(box => ({ ...box, label: returnBoxDisplayName(box) })), at);
+  const labelWidth = boxes.reduce((width, box) => Math.max(width, returnBoxDisplayName(box).length + 4), 18);
   for (const name of ["Складские короба", "Состав"]) {
     book.getWorksheet(name)!.getColumn(1).width = labelWidth;
   }
@@ -84,6 +92,23 @@ export async function returnBoxesWorkbook(boxes: ReturnBox[], day?: string, at =
     row.getCell(8).style = { ...row.getCell(7).style };
   }
   summary.getCell("H1").style = { ...summary.getCell("G1").style };
+  // The visible labels are staff-entered names. Preserve a stable identity in
+  // hidden columns, including for duplicate names and unnamed boxes.
+  const composition = book.getWorksheet("Состав")!;
+  for (const [sheet, column] of [[summary, 9], [composition, 10]] as const) {
+    const identity = sheet.getColumn(column);
+    identity.header = "ID короба РИТМ";
+    identity.numFmt = "@";
+    identity.hidden = true;
+  }
+  let itemRow = 2;
+  for (const [index, box] of boxes.entries()) {
+    summary.getCell(index + 2, 9).value = box.id;
+    for (let offset = 0; offset < box.items.length; offset++) {
+      composition.getCell(itemRow + offset, 10).value = box.id;
+    }
+    itemRow += box.items.length;
+  }
   summary.autoFilter = { from: { row: 1, column: 1 }, to: { row: summary.rowCount, column: 8 } };
   const info = book.getWorksheet("Параметры")!;
   info.getCell("B5").value = "Возвраты · Состав выбранных коробов, МСК. Выгрузка не изменяет остатки, выработку или статусы.";
@@ -99,7 +124,7 @@ export async function returnBoxesWorkbook(boxes: ReturnBox[], day?: string, at =
 export async function downloadReturnBoxes(boxes: ReturnBox[], day?: string) {
   const book = await returnBoxesWorkbook(boxes, day);
   const { downloadWorkbook } = await import("../exports/excel");
-  await downloadWorkbook(book, `Возвраты — короба ВОЗ — ${day || "за всё время"}.xlsx`);
+  await downloadWorkbook(book, `Возвраты — короба — ${day || "за всё время"}.xlsx`);
 }
 
 const issueText: Record<NumberIssue["reason"], string> = {
@@ -163,9 +188,9 @@ export function ReturnNumberExport({ onClose }: { onClose(): void }) {
     <Dialog title="Скачать состав по номерам" busy={busy !== null} onClose={onClose} initialFocusId="return-number-list">
       <form className="stack" onSubmit={find}>
         <div className="field-wrap">
-          <label className="label" htmlFor="return-number-list">Номера коробов возвратов</label>
+          <label className="label" htmlFor="return-number-list">Названия или номера коробов возвратов</label>
           <textarea id="return-number-list" className="field" rows={5} spellCheck={false}
-            placeholder={"ВОЗ34\nВОЗ12"} value={numbers} disabled={busy !== null} aria-describedby="return-number-help"
+            placeholder={"Р16\nТубусы 66"} value={numbers} disabled={busy !== null} aria-describedby="return-number-help"
             onChange={event => { setNumbers(event.target.value); setPreview(null); setError(""); }} />
           <span id="return-number-help" className="muted">Номера разделяйте новой строкой, пробелом или запятой. Названия коробов вводите отдельной строкой или через запятую. Поиск за всё время.</span>
         </div>
@@ -175,7 +200,7 @@ export function ReturnNumberExport({ onClose }: { onClose(): void }) {
             <table>
               <thead><tr><th scope="col">Короб</th><th scope="col">Сотрудник</th><th scope="col">Статус</th><th scope="col">Количество, шт.</th></tr></thead>
               <tbody>{preview.boxes.map(box => (
-                <tr key={box.id}><td><strong>{box.label}</strong></td><td>{box.employee}</td>
+                <tr key={box.id}><td><strong>{returnBoxDisplayName(box)}</strong></td><td>{box.employee}</td>
                   <td>{box.closedAt ? "Закрыт" : "Открыт"}</td><td>{box.qty}</td></tr>
               ))}</tbody>
             </table>

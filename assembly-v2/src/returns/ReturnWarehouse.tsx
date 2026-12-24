@@ -8,7 +8,7 @@ import { useReturns } from "./useReturns";
 import { Button, Empty, Field, NativeSelect, Pagination, Search } from "../ui";
 import { WarehouseCompositionPreview, WarehouseOverview, WarehousePageCheck } from "../WarehouseOverview";
 import { catalogRequest } from "../catalog-client";
-import { ReturnNumberExport, downloadReturnBoxes } from "./ReturnNumberExport";
+import { ReturnNumberExport, downloadReturnBoxes, returnBoxDisplayName } from "./ReturnNumberExport";
 import { ProductPhoto } from "../ProductPhoto";
 import "./returns.css";
 
@@ -152,7 +152,7 @@ export default function ReturnWarehouse() {
       (!employee || box.employee === employee) &&
       (!status || box.state === status) &&
       (!market || box.items.some(item => warehouseReceiptScope(item, box).market === market)) &&
-      (!needle || [box.label, box.name ?? "", ...box.items.flatMap(item => [item.sku, item.name])]
+      (!needle || [box.label, returnBoxDisplayName(box), ...box.items.flatMap(item => [item.sku, item.name])]
         .some(value => searchKey(value).includes(needle))),
     ).sort((a, b) => Number(a.state === "closed") - Number(b.state === "closed"));
   }
@@ -254,8 +254,8 @@ export default function ReturnWarehouse() {
                   const isExpanded = expanded === box.id;
                   const toggleDetails = () => setExpanded(isExpanded ? null : box.id);
                   return <Fragment key={box.id}>
-                    <tr className={selected.has(box.id) ? "is-selected" : undefined}>
-                      <td><input type="checkbox" aria-label={"Выбрать короб " + box.label} checked={selected.has(box.id)}
+                    <tr data-return-box-id={box.id} className={selected.has(box.id) ? "is-selected" : undefined}>
+                      <td><input type="checkbox" aria-label={"Выбрать короб " + returnBoxDisplayName(box) + ", номер " + box.id} checked={selected.has(box.id)}
                         onChange={event => {
                           const checked = event.target.checked;
                           setSelected(previous => {
@@ -266,7 +266,7 @@ export default function ReturnWarehouse() {
                           });
                         }} /></td>
                       <td><button className="text-action carton-select" type="button" aria-expanded={isExpanded} onClick={toggleDetails}>
-                        <ChevronDown size={16} aria-hidden="true" />{box.label}
+                        <ChevronDown size={16} aria-hidden="true" />{returnBoxDisplayName(box)}
                       </button></td>
                       <td>{box.mixed ? <strong>Смешанный короб</strong> : <><strong>{box.market}</strong><small>Магазин {box.store}</small></>}</td>
                       <td>{box.employee}</td>
