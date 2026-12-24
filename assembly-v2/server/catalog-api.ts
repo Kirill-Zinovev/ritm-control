@@ -337,6 +337,7 @@ export async function catalogApi(
         if (!member) return json({ error: "Карточка не найдена." }, 404);
         baseSku = catalogBaseSku(member.sku, member.market);
       }
+      const lookupStart = Date.now();
       let family = await catalogFamilyDetails(store, baseSku, active.activeCatalogId);
       // The exact primary key wins. Only interpret an entered OZ suffix
       // as the counterpart if no family with that literal base exists.
@@ -345,7 +346,7 @@ export async function catalogApi(
         if (alternative !== baseSku) family = await catalogFamilyDetails(store, alternative, active.activeCatalogId);
       }
       const members = await withLayoutMultiplicities(family.members, layoutCatalog, true);
-      return json({ ...family, members, conflicts: catalogFamilyConflicts(members) });
+      return json({ ...family, members, lookupMs: Date.now() - lookupStart, conflicts: catalogFamilyConflicts(members) });
     }
     if (request.method === "GET" && url.pathname === "/api/catalog/entry") {
       const barcode = url.searchParams.get("barcode");

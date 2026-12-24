@@ -694,8 +694,10 @@ export async function catalogFamilyDetails(store: SqlStore, baseSku: string, imp
       (select p.data from av2_catalog_photos p where p.import_id=e.import_id and p.photo_id=json_extract(e.data,'$.photoId')) photo,
       seen.first_seen_at,coalesce(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) new_as_of
     from ${selectableCatalog} e left join av2_catalog_family_seen seen on seen.base_sku=${familyBaseSql("e")}
-    where e.import_id=? and ${familyBaseSql("e")}=?
-    order by (e.market<>'WB'),e.store,e.sku,e.entry_id`, [asOf?.toISOString() ?? null, current, key],
+    where e.import_id=? and e.entry_id in (
+      select entry_id from av2_search where base_sku=? and (import_id is null or import_id=?)
+    ) and ${familyBaseSql("e")}=?
+    order by (e.market<>'WB'),e.store,e.sku,e.entry_id`, [asOf?.toISOString() ?? null, current, key, current, key],
   );
   const members: CatalogDetail[] = rows.map(row => ({
     ...JSON.parse(row.data), importId: current, photo: row.photo ? JSON.parse(row.photo) : null,

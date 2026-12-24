@@ -41,8 +41,10 @@ type ReviewItem = { editIndex: number; member: ManagedDetail; preview: ReadyPrev
 type SaveReview = { common: CommonPatch; edits: Edit[]; queue: ReviewItem[]; blocked: string[] };
 type HistoryItem = { before: ManagedProduct | null; after: ManagedProduct; createdAt: string; member: ManagedDetail };
 
+type ListPreview = CatalogListItem & Partial<Pick<import('../shared/catalog-family').CatalogGroupedListItem, 'family'>>;
+
 export type UnifiedCatalogEditorProps = {
-  item: WithCatalogThumbnail<ManagedDetail | CatalogListItem> | null;
+  item: WithCatalogThumbnail<ListPreview> | null;
   importId: string;
   workspace: Workspace;
   onClose(): void;
@@ -253,11 +255,18 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const safely = useDraftNavigation();
   const readyFamily = family && family.baseSku === baseSku ? family : null;
   const members = readyFamily?.members ?? [];
+  // List values are display-only until the full, current family has arrived.
+  const preview = item && !readyFamily && item.importId === importId ? item.family?.members ?? [item] : [];
+  function previewValue<K extends CommonString | 'unitsPerBox'>(key: K) {
+    const values = new Set(preview.map(row => row[key]).filter(meaningful));
+    return values.size === 1 ? [...values][0] : undefined;
+  }
   const existingStores = [...new Set(members.map(member => member.store))];
   const knownFamilyStore = existingStores.length === 1 && catalogHandoffStore(existingStores[0]) ? existingStores[0] : undefined;
   const shopConflict = existingStores.length > 0 && !knownFamilyStore;
   const shop = knownFamilyStore ?? selectedShop;
-  const busy = w.busy || busyLocal;
+  const saving = w.busy || busyLocal;
+  const busy = saving || (!!item && !readyFamily);
   const workspaceReady = !!w.state;
   const dirty = Object.keys(common).length > 0 || Object.keys(inputs).length > 0 || !!photoLink.trim() || (!item && !!baseSku && !members.length);
   useDirty(dirty);
@@ -327,11 +336,12 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   function values<K extends CommonString>(key: K) { return uniqueValues(members, member => member[key] ?? ''); }
   function textValue<K extends CommonString>(key: K): string {
     if (own(common, key)) return String(common[key] ?? '');
+    if (preview.length) return String(previewValue(key) ?? '');
     const list = values(key);
     return list.length === 1 ? String(list[0].value) : '';
   }
   const capacityValues = uniqueValues(members, member => member.unitsPerBox);
-  const capacityValue = own(common, 'unitsPerBox') ? common.unitsPerBox ?? null : capacityValues.length === 1 ? capacityValues[0].value : null;
+  const capacityValue = own(common, 'unitsPerBox') ? common.unitsPerBox ?? null : capacityValues.length === 1 ? capacityValues[0].value : previewValue('unitsPerBox') ?? null;
   const normValues = (operation: Operation) => uniqueValues(members, member => member.workNorms?.[operation] ?? null);
   const normValue = (operation: Operation) => {
     if (own(common.workNorms ?? {}, operation)) return common.workNorms?.[operation] ?? null;
@@ -341,6 +351,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const commonPhoto = own(common, 'photoUrl') ? common.photoUrl ?? null : undefined;
   const photoMember = item && members.find(member => member.id === item.id && (member.photoId || member.photoUrl)) || members.find(member => member.photoId || member.photoUrl) || item;
   const photo = (className?: string) => <ProductPhoto className={className} importId={importId} id={photoMember?.photoId ?? null} sku={baseSku || 'товара'}
+    thumbnailUrl={preview.length ? item?.thumbnailUrl : undefined}
     sourceUrl={commonPhoto !== undefined ? commonPhoto : photoMember?.photoUrl} exactSource={commonPhoto !== undefined}/>;
 
   function setText(key: CommonString, value: string) {
@@ -618,7 +629,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const sideTitle = sidePanel?.kind === 'history' ? 'История' : sidePanel?.kind === 'label' ? `Этикетка ${selectedLabelCard?.product.market ?? ''}` : 'Все параметры';
   const currentHistory = (history ?? []).filter(entry => historyFilter === 'all' || entry.member.market === historyFilter || (historyFilter === 'common' && historyChanges(entry).some(change => commonStrings.some(([field]) => field === change.field) || ['unitsPerBox', 'workNorms', 'photoUrl'].includes(change.field))));
 
-  return <Dialog title={baseSku || 'Новый товар'} className={'unified-catalog-editor is-compact' + (sidePanel ? ' has-side-panel' : '')} busy={busy} onClose={() => safely(onClose)}>
+  return <Dialog title={baseSku || 'Новый товар'} className={'unified-catalog-editor is-compact' + (sidePanel ? ' has-side-panel' : '')} busy={saving} onClose={() => safely(onClose)}>
     <aside className="unified-product-preview">
       {photo('unified-product-image')}
       <Button className="unified-photo-edit" disabled={busy} onClick={() => openParameters('photo')}><ImagePlus size={16}/> Изменить фото</Button>
@@ -644,8 +655,8 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
       <div className="unified-catalog-body" ref={bodyRef}>
         {error && !sidePanel && <p className="status-error" role="alert">{error}</p>}
         {optionsError && <p className="status-error">{optionsError}</p>}
-        {lookupError && <p className="status-error">{lookupError} <Button disabled={busy} onClick={() => setRetry(n => n + 1)}>Повторить</Button></p>}
-        {loading && <p role="status" className="muted">Ищем связанные карточки…</p>}
+        {lookupError && <p className="status-error">{lookupError} <Button disabled={saving} onClick={() => setRetry(n => n + 1)}>Повторить</Button></p>}
+        {loading && <p role="status" className="muted">{item ? 'Обновляем данные WB и Ozon…' : 'Ищем связанные карточки…'}</p>}
         {!item && <section className="unified-compact-section"><div className="unified-grid two">
           <Field label="Базовый артикул WB" value={article} disabled={!!members.length || busy} onChange={event => changeArticle(event.target.value)}/>
           <div className="unified-link-field"><Link2 size={16}/><Field label="Артикул OZON" value={variantSku(baseSku, 'OZON')} readOnly/></div>
@@ -721,7 +732,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
         </div>}
       </div>
     </aside>}
-    <div className="unified-catalog-footer"><span role="status">{loading ? 'Ищем карточки…' : busy ? 'Сохраняем изменения…' : !workspaceReady ? 'Подключаем рабочее пространство…' : dirty ? 'Есть несохранённые изменения' : 'Общие параметры заполняются один раз.'}</span><div className="actions"><Button disabled={busy} onClick={() => safely(onClose)}>Отмена</Button><Button primary disabled={busy || !workspaceReady || loading || !readyFamily || !dirty || !!lookupError} onClick={() => void save()}><Check size={17}/> Сохранить</Button></div></div>
+    <div className="unified-catalog-footer"><span role="status">{loading ? 'Сверяем параметры…' : saving ? 'Сохраняем изменения…' : !workspaceReady ? 'Подключаем рабочее пространство…' : dirty ? 'Есть несохранённые изменения' : 'Общие параметры заполняются один раз.'}</span><div className="actions"><Button disabled={saving} onClick={() => safely(onClose)}>Отмена</Button><Button primary disabled={busy || !workspaceReady || loading || !readyFamily || !dirty || !!lookupError} onClick={() => void save()}><Check size={17}/> Сохранить</Button></div></div>
     {printing && <LabelDialog catalogEntryId={printing.id} catalogImportId={importId} catalogProduct={printing}
       onClose={() => setPrinting(undefined)}
       onEditLabel={() => { setPrinting(undefined); openLabelEditor(encodeMember(printing)); }}
