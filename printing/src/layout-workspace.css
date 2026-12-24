@@ -544,3 +544,5 @@
 }
 
 .catalog-export { display:flex; justify-content:flex-end; }
+
+.layout-refresh-status { margin: 0; padding: 6px 12px; font-size: .85rem; }

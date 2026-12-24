@@ -11,6 +11,8 @@ import {
 import { RegisterApprovedLayout } from './RegisterApprovedLayout.jsx';
 import './layout-workspace.css';
 
+const layoutCacheAge = 30_000;
+
 const symbols = {
   table: 'M3 5h18v14H3zM3 10h18M3 15h18M9 5v14',
   gallery:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
@@ -670,8 +672,10 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
     cache.entries.clear();
   },[cache]);
   const cached = cache.entries.get(view);
-  const currentSnapshot = snapshot?.accessRevision === accessRevision && snapshot?.view === view
-    ? snapshot : cached && Date.now() - cached.loadedAt < 30_000 ? cached : null;
+  const activeSnapshot = snapshot?.accessRevision === accessRevision && snapshot?.view === view
+    && snapshot?.fromPrintingMenu === fromPrintingMenu ? snapshot : null;
+  const currentSnapshot = activeSnapshot ?? cached;
+  const refreshing = !activeSnapshot && Boolean(cached && Date.now() - cached.loadedAt >= layoutCacheAge);
   const data = currentSnapshot?.data ?? null;
   const rows = data?.rows || empty;
   const tab = tabChoice ?? (linkedTask ? rows.find(row => keyFor(row) === linkedTask)?.status : undefined) ?? 'designer';
@@ -699,7 +703,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
         }
         signal.throwIfAborted();
         const loadedAt = Date.now();
-        const entry = {view:target,data,printingEntry,accessRevision,loadedAt,photoRevision:loadedAt};
+        const entry = {view:target,data,printingEntry,accessRevision,fromPrintingMenu,loadedAt,photoRevision:loadedAt};
         const other = cache.entries.get(target === 'tasks' ? 'catalog' : 'tasks');
         if (other && (other.data.role !== data.role || other.printingEntry !== printingEntry)) {
           cache.entries.clear();
@@ -718,7 +722,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       setApprovalDay(today);
       try {
         const saved = cache.entries.get(view);
-        const entry = !force && saved && Date.now() - saved.loadedAt < 30_000 ? saved : await read(view);
+        const entry = !force && saved && Date.now() - saved.loadedAt < layoutCacheAge ? saved : await read(view);
         if (disposed) return;
         if (view === 'tasks' && linkedTask) {
           const task = entry.data.rows?.find(row => keyFor(row) === linkedTask);
@@ -747,7 +751,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       }
     };
     void load(false);
-    const timer = setInterval(load,30_000);
+    const timer = setInterval(load,layoutCacheAge);
     window.addEventListener('focus',load);
     return () => {
       disposed = true;
@@ -759,7 +763,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
 
   const taskCounts = useMemo(() => {
     if (!data || view === 'catalog') {
-      const counts = data?.taskCounts ?? snapshot?.data?.taskCounts;
+      const prior = snapshot?.accessRevision === accessRevision && snapshot?.fromPrintingMenu === fromPrintingMenu ? snapshot : null;
+      const counts = data?.taskCounts ?? prior?.data?.taskCounts;
       return counts && {designer:counts.new + counts.designer,review:counts.review};
     }
     const counts = {designer:0,review:0};
@@ -767,7 +772,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       if (status === 'designer' || status === 'review') counts[status]++;
     }
     return counts;
-  },[data,rows,snapshot,view]);
+  },[data,rows,snapshot,view,accessRevision,fromPrintingMenu]);
   const extensions = useMemo(() => {
     const options = new Map(rows.map(row => [extensionChoice(row),displayExtension(row) || 'Расширение не указано']));
     if (extension && !options.has(extension)) options.set(extension,extension === 'unspecified' ? 'Расширение не указано' : extension.slice(5));
@@ -802,6 +807,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   const detail = useRef(null);
   const current = matching.find(row => keyFor(row) === selected) || visible[0];
   const login = error?.status === 401 || Boolean(fromPrintingMenu && data && !currentSnapshot.printingEntry);
+  const writesBlocked = busy || refreshing || Boolean(error);
   const creating = standaloneDraft !== null;
   const registering = registrationOptions !== null && data?.canRegisterApproved !== false;
   const detailKey = current && keyFor(current);
@@ -863,7 +869,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   }
 
   async function runBatch(mode, body) {
-    if (busy || error || !batchRows.length) return;
+    if (writesBlocked || !batchRows.length) return;
     setBusy(true);
     setFeedback(null);
     setBatchOutcome(null);
@@ -917,6 +923,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   }
 
   function openStandalone(articles = '') {
+    if (writesBlocked) return;
     setStandaloneResult(null);
     setStandaloneDraft(draft => ({articles,revision:(draft?.revision ?? 0) + 1}));
   }
@@ -937,7 +944,8 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   }
 
   async function registerApproved(fields) {
-    if (busy || !registering || !canRegister) throw new Error('Войдите в Бокс, чтобы добавить готовый макет.');
+    if (refreshing) throw new Error('Дождитесь обновления макетов.');
+    if (writesBlocked || !registering || !canRegister) throw new Error('Войдите в Бокс, чтобы добавить готовый макет.');
     setBusy(true);
     try {
       const {task} = await layoutRequest({body:{action:'register-approved',...fields}});
@@ -989,7 +997,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
   }
 
   async function update(row, action, changes = {}) {
-    if (busy) return;
+    if (writesBlocked) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -1103,13 +1111,13 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           <h1 id="layout-title">Макеты{view === 'catalog' && data && <small className="catalog-count" role="status">{matching.length.toLocaleString('ru-RU')}</small>}</h1>
           {(data?.canCreate === true || canRegister) && <div className="layout-heading-actions">
             {data?.canCreate === true && <button className={canRegister ? 'outline' : 'primary'} type="button" aria-expanded={creating}
-              aria-controls="layout-create" disabled={creating || registering || busy} onClick={() => openStandalone()}>Создать задание</button>}
+              aria-controls="layout-create" disabled={creating || registering || writesBlocked} onClick={() => openStandalone()}>Создать задание</button>}
             {canRegister && <button className="primary" type="button" aria-expanded={registering} aria-controls="layout-detail"
-              disabled={creating || registering || busy} onClick={() => setRegistrationOptions(Array.isArray(data.registerApprovedOptions)
+              disabled={creating || registering || writesBlocked} onClick={() => setRegistrationOptions(Array.isArray(data.registerApprovedOptions)
                 ? data.registerApprovedOptions : empty)}><Icon name="plus"/>Добавить готовый макет</button>}
           </div>}
         </div>
-        {creating && data?.canCreate === true && <StandaloneLayoutForm key={standaloneDraft.revision} initialArticles={standaloneDraft.articles}
+        {creating && !refreshing && data?.canCreate === true && <StandaloneLayoutForm key={standaloneDraft.revision} initialArticles={standaloneDraft.articles}
           onResult={showStandaloneResult} onCancel={() => {
           setStandaloneResult(null);
           setStandaloneDraft(null);
@@ -1146,7 +1154,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           </button></div>}
         {candidates.length > 0 && (!chooseDisable || batchRows.length > 0) && <div className="layout-batch-bar" aria-label={chooseDisable ? 'Выбранные макеты' : 'Выбранные задания'} role="group">
           {(chooseHandoff || batchDisableReason === null) && <button type="button" className="primary"
-            disabled={busy || Boolean(error) || !batchRows.length} onClick={chooseDisable ? () => setBatchDisableReason(defaultLayoutDisableReason) : handoffBatch}>
+            disabled={writesBlocked || !batchRows.length} onClick={chooseDisable ? () => setBatchDisableReason(defaultLayoutDisableReason) : handoffBatch}>
             {chooseDisable ? 'Отключить выбранные' : busy ? 'Подождите…' : 'Передать выбранные на проверку'}
           </button>}
           <small className="quiet" role="status">Выбрано {batchRows.length} из {candidates.length} {chooseDisable ? 'доступных' : 'показанных'}
@@ -1157,7 +1165,7 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           <label>Причина отключения выбранных макетов<input autoFocus required maxLength={240} value={batchDisableReason} disabled={busy}
             onChange={event => setBatchDisableReason(event.target.value)}/></label>
           <div className="layout-create-actions">
-            <button type="submit" className="primary" disabled={busy || Boolean(error) || !batchDisableReason.trim()}>
+            <button type="submit" className="primary" disabled={writesBlocked || !batchDisableReason.trim()}>
               {busy ? 'Отключаем…' : `Отключить макеты (${batchRows.length})`}
             </button>
             <button type="button" className="outline" disabled={busy} onClick={() => setBatchDisableReason(null)}>Отмена</button>
@@ -1168,11 +1176,12 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
           tabIndex={visible.length ? 0 : undefined}>
           {error && <p className="notice error" role="alert">{error.message} <button type="button" className="link" onClick={refresh}>Повторить</button></p>}
           {!error && !data && <p className="notice" role="status">Загружаем макеты…</p>}
+          {!error && refreshing && <p className="quiet layout-refresh-status" role="status">Обновляем макеты…</p>}
           {data && !matching.length && <p className="notice">{search || extension || (view === 'catalog' ? availability : sourceKind)
             ? 'По этому запросу макетов нет.' : tab === 'approved' ? 'Сегодня макеты ещё не подтверждали.' : 'В этом списке пока нет макетов.'}</p>}
           {visible.length > 0 && <LayoutRegistry gallery={mode === 'gallery'} rows={visible} selected={current && keyFor(current)} catalog={view === 'catalog'}
             photoRevision={currentSnapshot.photoRevision} batch={candidates.length > 0 ? {keys:batchKeys,count:batchRows.length,
-              eligible:new Set(candidates.map(keyFor)),disabled:busy || Boolean(error),
+              eligible:new Set(candidates.map(keyFor)),disabled:writesBlocked,
               onToggle:toggleBatch,onSelectAll:selectAllCandidates} : null}
             onSelect={key => { setSelected(key); setFeedback(null); }}/>}
           {moreCatalogRows && autoLoadCatalog && <div ref={nextCatalogRows} style={{height:1}} aria-hidden="true"/>}
@@ -1181,11 +1190,11 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
         </div>
       </section>
       <section ref={detail} className="layout-detail" id="layout-detail" aria-label="Карточка макета">
-        {registering ? <RegisterApprovedLayout options={registrationOptions} isValidArticle={validFilePart} busy={busy}
+        {registering ? <RegisterApprovedLayout options={registrationOptions} isValidArticle={validFilePart} busy={writesBlocked}
           onSave={registerApproved} onCancel={() => setRegistrationOptions(null)}/> : <>
         {feedback && <p className={'notice ' + (feedback.error ? 'error' : 'success')}
           role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
-        {current && <fieldset className="layout-detail-fields" disabled={busy || Boolean(error)}>
+        {current && <fieldset className="layout-detail-fields" disabled={writesBlocked}>
           <LayoutDetail catalog={view === 'catalog'} key={keyFor(current)+':'+current.status} row={current} role={data.role} onUpdate={update} photoRevision={currentSnapshot.photoRevision}
             batchActive={chooseHandoff && batchRows.length > 0} fileExtension={fileExtensions.get(revisionKey(current)) || ''}
             onFileExtension={value => setFileExtensions(previous => new Map(previous).set(revisionKey(current),value))}
