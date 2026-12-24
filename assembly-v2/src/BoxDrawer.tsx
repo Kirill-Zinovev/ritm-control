@@ -262,6 +262,7 @@ export function BoxDrawer({
         warehouseQty > 0
           ? `В направление: ${number(shipmentQty)} шт. На склад: ${number(warehouseQty)} шт.`
           : `Товар добавлен в короб · ${number(value)} шт.`,
+        true,
       );
       if (typeof result.warehouseCartonId === "string")
         setStockBox(result.warehouseCartonId);

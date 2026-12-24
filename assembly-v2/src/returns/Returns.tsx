@@ -386,7 +386,7 @@ function Intake({
           });
         }
       }
-    }, 220);
+    }, codes.length > 30 ? 50 : 220);
     return () => {
       clearTimeout(timer);
       request.abort();
@@ -441,7 +441,7 @@ function Intake({
       } finally {
         if (!request.signal.aborted) setSearching(false);
       }
-    }, 220);
+    }, /^(?:[A-Z]{2}\d{4}\.A\d{4}(?:\(OZ\))?|OZN\d{9,}|\d{13})$/i.test(code) ? 0 : 220);
     return () => {
       clearTimeout(timer);
       request.abort();

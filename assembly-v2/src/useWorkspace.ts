@@ -1,3 +1,4 @@
+import { watchChanges, connected } from "./changeHints";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Command, Snapshot } from "../shared/model";
 import type { RitmStatus } from "../shared/ritm";
@@ -44,9 +45,9 @@ export function useWorkspace(view = "all") {
   const role = useAccess();
   const statusOnly = role === "manager" && view === "setup";
   const operational = view !== "learning" && view !== "returns" && !statusOnly;
+  const pollInterval = role === "collector" || view === "assembly" ? 5000 : 30000;
   const cartonScope =
     role === "collector" || view === "assembly" ? "supply" : ["catalog","setup","work"].includes(view) ? "directory" : "all";
-  const pollInterval = role === "collector" || view === "assembly" ? 5000 : 30000;
   const directionsRef = useRef(view === "assembly");
   directionsRef.current = view === "assembly";
   const cartonScopeRef = useRef<"supply" | "all" | "directory">(cartonScope);
@@ -191,19 +192,26 @@ export function useWorkspace(view = "all") {
         checking = false;
       }
     };
-    const timer = setInterval(() => void check(), Math.min(3000, pollInterval));
+    const unwatch = watchChanges(["assembly", "catalog", "main", "printing"], check);
+    let last = Date.now();
+    const timer = window.setInterval(() => {
+      if (connected() && Date.now() - last < 9000) return;
+      last = Date.now();
+      void check();
+    }, 3000);
     const onVisible = () => {
       if (document.visibilityState === "visible") void check();
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onVisible);
     return () => {
+      unwatch();
       clearInterval(timer);
       abort.abort();
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onVisible);
     };
-  }, [operational, refresh, pollInterval]);
+  }, [operational, refresh]);
   const command = useCallback(
     async (
       action: string,
@@ -336,8 +344,11 @@ export function useWorkspace(view = "all") {
         if (value.configured) void syncFromRitm();
       })
       .catch(() => {});
+    let lastSync = Date.now();
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void syncFromRitm();
+      if (document.hidden || (connected() && Date.now() - lastSync < 30000)) return;
+      lastSync = Date.now();
+      void syncFromRitm();
     }, pollInterval);
     const visible = () => {
       if (document.visibilityState === "visible") void syncFromRitm();

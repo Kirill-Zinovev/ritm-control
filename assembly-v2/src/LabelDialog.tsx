@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { FileImage, Printer } from "lucide-react";
-import { labelCopyLimit, labelStatusText, validLabelCopies, type PrintableLabel } from "../shared/labels";
+import { catalogArticleForMarket } from "../shared/catalog-editor";
+import { labelArticle, labelCopyLimit, labelStatusText, validLabelCopies, type PrintableLabel } from "../shared/labels";
 import { labelInputKey, missingLabelFields, type LabelProduct } from "../shared/product-label-fields";
 import { Button, Dialog, Field } from "./ui";
 import { request } from "./useWorkspace";
@@ -9,6 +10,7 @@ import { canGenerateLabel, printLabelCopies, type LabelPrintItem } from "./label
 type LabelDialogProps = {
   onClose(): void;
   labelVersion?: string;
+  shipment?: Pick<LabelProduct, "market" | "store" | "barcode" | "sku">;
   catalogProduct?: LabelProduct;
   onGenerated?(file: Blob): void;
   onEditLabel?(): void;
@@ -19,7 +21,7 @@ type LabelDialogProps = {
   { positionIds?: never; warehouseReceiptId?: never; catalogEntryId: string; catalogImportId: string }
 );
 const emptyIds: string[] = [];
-export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, catalogProduct, onGenerated, onEditLabel, onFillData, onClose }: LabelDialogProps) {
+export function LabelDialog({ shipment, positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, catalogProduct, onGenerated, onEditLabel, onFillData, onClose }: LabelDialogProps) {
   const [items, setItems] = useState<PrintableLabel[]>([]);
   const [copies, setCopies] = useState<Record<string, string>>(() => Object.fromEntries(positionIds.map(id => [id, "1"])));
   const [loading, setLoading] = useState(true), [printing, setPrinting] = useState(false);
@@ -28,7 +30,7 @@ export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalo
   const [generating, setGenerating] = useState(false), [generationError, setGenerationError] = useState("");
   const [generatedState, setGenerated] = useState<{ file: Blob; url: string; key: string }>();
   const sourceKey = catalogProduct && catalogEntryId && catalogImportId
-    ? JSON.stringify([catalogImportId, catalogEntryId, labelInputKey(catalogProduct)]) : undefined;
+    ? JSON.stringify([catalogImportId, catalogEntryId, labelInputKey(catalogProduct)]) : JSON.stringify([positionIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, shipment]);
   const generated = generatedState && generatedState.key === sourceKey ? generatedState : undefined;
   const single = positionIds.length <= 1;
   useEffect(() => {
@@ -42,14 +44,36 @@ export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalo
     void request<{ items: PrintableLabel[] }>(`/api/labels?${params}`, { signal: controller.signal, cache: "no-store" })
       .then(async data => {
         if (controller.signal.aborted) return;
+        // Old gateways return the file status only. Resolve the exact active
+        // marketplace product without bypassing a newer server's negative check.
+        const first = data.items.length === 1 ? data.items[0] : undefined;
+        if (first && shipment && !("product" in first) && canGenerateLabel(first) &&
+            first.positionId === positionIds[0] && first.market === shipment.market &&
+            first.sku === shipment.sku && /^[1-9]\d*$/.test(shipment.store)) {
+          const { market, store } = shipment;
+          const sku = catalogArticleForMarket(first.sku, market);
+          const query = new URLSearchParams({ sku, market, store });
+          const card = await request<LabelProduct & { retiredIdentity?: boolean }>(
+            `/api/catalog/entry?${query}`, { signal: controller.signal, cache: "no-store" });
+          if (controller.signal.aborted) return;
+          const base = labelArticle(first.sku, market);
+          if (card && !card.retiredIdentity && card.market === market && card.store === store &&
+              base && labelArticle(card.sku, market) === base && labelArticle(sku, market) === base &&
+              card.barcode && (!shipment.barcode || shipment.barcode === card.barcode)) {
+            first.sku = sku;
+            first.product = { market, store, sku, barcode: card.barcode, name: card.name || first.name || "", packaging: card.packaging || "" };
+          }
+        }
         setItems(data.items);
         setCopies(old => Object.fromEntries(data.items.map(item => [item.positionId, old[item.positionId] ?? "1"])));
         const label = data.items.length === 1 ? data.items[0] : undefined;
-        if (!label || !catalogProduct || !sourceKey || label.positionId !== catalogEntryId || label.market !== catalogProduct.market || label.sku !== catalogProduct.sku || !canGenerateLabel(label) || missingLabelFields(catalogProduct).length) return;
+        const product = catalogProduct ?? label?.product;
+        if (!label || !product || label.positionId !== (catalogEntryId ?? warehouseReceiptId ?? positionIds[0]) ||
+            label.market !== product.market || labelArticle(label.sku, label.market) !== labelArticle(product.sku, product.market) || !canGenerateLabel(label) || missingLabelFields(product).length) return;
         setGenerating(true);
         try {
           const { generateProductLabel } = await import("./generate-product-label");
-          const file = await generateProductLabel(catalogProduct);
+          const file = await generateProductLabel(product);
           if (!controller.signal.aborted) {
             generatedUrl = URL.createObjectURL(file);
             setGenerated({ file, url: generatedUrl, key: sourceKey });
@@ -62,6 +86,7 @@ export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalo
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => { controller.abort(); if (generatedUrl) URL.revokeObjectURL(generatedUrl); };
   }, [attempt, positionIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion,
+    shipment?.market, shipment?.store, shipment?.sku, shipment?.barcode,
     catalogProduct?.market, catalogProduct?.sku, catalogProduct?.name, catalogProduct?.barcode, catalogProduct?.store, catalogProduct?.packaging]);
   const current = single && (!catalogEntryId || items[0]?.positionId === catalogEntryId) ? items[0] : undefined;
   const currentId = current?.positionId ?? positionIds[0] ?? "";
@@ -74,8 +99,9 @@ export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalo
   const previewReady = !imageError && !loading && !generating && !error && !generationError;
   const valid = validCopies && total <= labelCopyLimit && previewReady;
   const printable = !!generated || current?.status === "found";
-  const showPrintControls = !catalogProduct || printable || loading || generating;
-  const missing = current && catalogProduct && canGenerateLabel(current) ? missingLabelFields(catalogProduct) : [];
+  const showPrintControls = printable || loading || generating;
+  const product = catalogProduct ?? current?.product;
+  const missing = current && product && canGenerateLabel(current) ? missingLabelFields(product) : [];
   const previewUrl = generated?.url ?? current?.imageUrl;
   let labelStatus = current ? labelStatusText[current.status] : "";
   if (imageError) labelStatus = "Изображение не загрузилось. Печать недоступна.";
@@ -83,6 +109,7 @@ export function LabelDialog({ positionIds = emptyIds, warehouseReceiptId, catalo
   else if (generating) labelStatus = "Генерируем этикетку…";
   else if (generated) labelStatus = "Этикетка сгенерирована из данных товара";
   else if (missing.length) labelStatus = `Для генерации заполните: ${missing.join(", ")}.`;
+  else if (current && !product && canGenerateLabel(current)) labelStatus = "Нет подтверждённых данных этикетки. Проверьте магазин, артикул и штрихкод в справочнике.";
   async function print() {
     if (!valid || printing) return;
     setPrinting(true); setError("");

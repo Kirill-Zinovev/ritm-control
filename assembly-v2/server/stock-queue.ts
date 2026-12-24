@@ -24,6 +24,19 @@ function keys(row: StockSource) {
 }
 
 // Only server-generated command results link work to a request. Manual receipts never count.
+export async function activeStockCount(store: SqlStore, source: StockSource[]) {
+  const active = source.filter(row => !row.legacy);
+  if (!active.length) return 0;
+  const totals = await store.all<{ requestId: string; qty: number }>(`
+    select json_extract(c.result,'$.stockRequestId') request_id, sum(json_extract(c.result,'$.qty')) qty
+    from av2_commands c left join av2_warehouse_work w on w.id=json_extract(c.result,'$.workId')
+    left join av2_stock_cut_work k on k.id=json_extract(c.result,'$.workId')
+    where c.action='warehouse.receive' and json_extract(c.result,'$.operation')='packing'
+    and w.canceled_at is null and k.canceled_at is null group by 1`);
+  const packed = new Map(totals.map(row => [row.requestId, row.qty]));
+  return new Set(active.filter(row => (packed.get(row.id) ?? 0) < row.plan).map(row => row.batch)).size;
+}
+
 export async function stockPage(
   store: SqlStore,
   source: StockSource[],

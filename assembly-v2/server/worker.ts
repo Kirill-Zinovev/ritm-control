@@ -1,5 +1,5 @@
 import { stockSource } from "./ritm-api";
-import { stockPage } from "./stock-queue";
+import { activeStockCount, stockPage } from "./stock-queue";
 import { catalogDeliveryApi } from "./catalog-delivery";
 import { api, json } from "./api";
 import { returnsApi } from "./returns";
@@ -234,7 +234,11 @@ export default {
       }
       if (principal.role==="service") return json({error:"Служебный маршрут не разрешён."},403);
       if (url.pathname === "/api/stock-queue" && request.method === "GET") {
-        try { return json(await stockPage(store,await stockSource(env))); }
+        try {
+          const rows = await stockSource(env);
+          return json(url.searchParams.get("summary") === "1"
+            ? { count: await activeStockCount(store, rows) } : await stockPage(store, rows));
+        }
         catch { return json({error:"Не удалось сверить заявки с Печатью. Обновите список."},503); }
       }
       if (url.pathname === "/api/returns") return returnsApi(request, store, principal.role, actor);

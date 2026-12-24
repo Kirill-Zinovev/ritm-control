@@ -1,3 +1,4 @@
+import { watchChanges, connected } from "./changeHints";
 import { useEffect, useRef } from "react";
 
 // Only ZZZ has a cross-application catalog revision. Keep drafts intact on refresh.
@@ -25,9 +26,16 @@ export function useCatalogRefresh(refresh: () => void, paused = false, observeRe
       finally { pending = false; }
     }
     void check();
-    const timer = window.setInterval(check, 3000);
+    const unwatch = watchChanges(["catalog"], check);
+    let last = Date.now();
+    const timer = window.setInterval(() => {
+      if (connected() && Date.now() - last < 15000) return;
+      last = Date.now();
+      void check();
+    }, 3000);
     document.addEventListener("visibilitychange", check);
     return () => {
+      unwatch();
       controller.abort();
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", check);

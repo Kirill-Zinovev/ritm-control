@@ -207,7 +207,7 @@ export async function api(
         command.key,
         actor,
       );
-      if (command.receiptOnly === true && command.action === "work.save" && !command.payload.cartonId)
+      if (command.receiptOnly === true && ((command.action === "work.save" && !command.payload.cartonId) || command.action === "allocation.place"))
         return json({ result, state: null, refreshRequired: true, receiptOnly: true });
       if (["legacy.restore", "legacy.adoptCarton", "catalog.attachLabels", "catalog.importWbPhotos"].includes(command.action))
         return json({ result, state: null, refreshRequired: true });
@@ -240,9 +240,16 @@ export async function api(
     return json({ error: "Страница не найдена." }, 404);
   } catch (error) {
     const raw = error instanceof Error ? error.message : "";
-    const message = /[А-Яа-яЁё]/.test(raw)
-      ? raw
-      : "Не удалось сохранить. Проверьте данные и повторите операцию.";
-    return json({ error: message, code: "VALIDATION" }, 409);
+    if (!/[А-Яа-яЁё]/.test(raw)) {
+      const kind = /expression tree is too large/i.test(raw) ? "query-depth"
+        : /SQLITE_BUSY|database is locked|ASSEMBLY_REVISION_CONFLICT/i.test(raw) ? "busy"
+        : /constraint|ASSEMBLY_/i.test(raw) ? "constraint" : /timeout/i.test(raw) ? "timeout" : "unknown";
+      const trace = crypto.randomUUID().slice(0, 8);
+      console.warn("assembly-command", { trace, kind, path: new URL(request.url).pathname === "/api/command" ? "command" : "read" });
+      const reason = kind === "busy" ? "База занята." : kind === "constraint" ? "Данные не прошли проверку." :
+        kind === "timeout" ? "Сервер не ответил вовремя." : "Результат операции не подтверждён.";
+      return json({ error: `${reason} Обновите данные и проверьте результат. Код ${trace}.`, code: kind, trace }, 409);
+    }
+    return json({ error: raw, code: "VALIDATION" }, 409);
   }
 }

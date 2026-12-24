@@ -45,6 +45,43 @@ test('из нового среза справочника подтягивает
   assert.equal((await readProduct()).packing, 5);
 });
 
+import { labelsApi } from '../server/labels-api';
+import { missingLabelFields } from '../shared/product-label-fields';
+
+test('Одиночная этикетка в Сборке использует только штрихкод своей карточки WB', async t => {
+  const wb = familyCard('WB', 350), oz = familyCard('OZON', 350);
+  const f = await familyFixture('WB', [wb, oz]);
+  t.after(() => f.db.sqlite.close());
+  const get = async () => {
+    const response = await labelsApi(new Request('https://assembly.test/api/labels?position=' + f.position.id), f.db.store, undefined, 'collector', 'test');
+    const data = await response.json() as {items: import('../shared/labels').PrintableLabel[]};
+    return data.items[0].product;
+  };
+  const product = await get();
+  assert.equal(product?.barcode, wb.barcode);
+  assert.deepEqual(missingLabelFields(product!), []);
+  f.db.sqlite.prepare("update av2_positions set barcode=? where id=?").run(oz.barcode, f.position.id);
+  assert.equal(await get(), null);
+});
+test('Этикетка Ozon по базовому артикулу берёт только ШК своего магазина, даже без связанного ID', async t => {
+  const oz = familyCard('OZON', null, '2', { barcode: 'OZN1234567890' });
+  const f = await familyFixture('OZON', [familyCard('WB', 350), oz, familyCard('OZON', 350, '1')]);
+  t.after(() => f.db.sqlite.close());
+  f.db.sqlite.prepare("update av2_positions set sku=?,barcode=?,catalog_entry_id=null,catalog_import_id=null where id=?")
+    .run(familyBase, oz.barcode, f.position.id);
+  const get = async () => {
+    const response = await labelsApi(new Request('https://assembly.test/api/labels?position=' + f.position.id), f.db.store, undefined, 'collector', 'test');
+    const data = await response.json() as {items: import('../shared/labels').PrintableLabel[]};
+    return data.items[0];
+  };
+  const label = await get();
+  assert.equal(label.sku, oz.sku);
+  assert.equal(label.product?.barcode, oz.barcode);
+  assert.equal(label.product?.store, '2');
+  assert.deepEqual(missingLabelFields(label.product!), []);
+  f.db.sqlite.prepare("update av2_positions set barcode='wrong' where id=?").run(f.position.id);
+  assert.equal((await get()).product, null);
+});
 const familyBase = 'FD0007.A0235';
 const skuFor = (market: Market) => market === 'WB' ? familyBase : familyBase + '(OZ)';
 function familyCard(market: Market, unitsPerBox: number | null, store = '2', extra = {}) {

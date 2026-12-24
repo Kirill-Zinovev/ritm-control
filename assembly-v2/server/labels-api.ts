@@ -1,4 +1,4 @@
-import { mediaPath, type ManagedProduct } from "../shared/catalog-editor";
+import { catalogArticleForMarket, mediaPath, type ManagedProduct } from "../shared/catalog-editor";
 import { json } from "./api";
 import type { SqlStore, Statement } from "./database";
 import { boundedBody, type FileStore } from "./catalog-api";
@@ -9,7 +9,7 @@ import {
   type LabelEntry, type LabelManifest, type PrintableLabel,
 } from "../shared/labels";
 import type { Market } from "../shared/model";
-import { effectiveCatalogData, positionCatalogJoin, positionWorkCatalogSql, selectableCatalog } from "./catalog-store";
+import { catalogForPositionScope, effectiveCatalogData, positionCatalogJoin, positionWorkCatalogSql, selectableCatalog } from "./catalog-store";
 
 const shaPattern = /^[a-f0-9]{64}$/;
 const importPattern = /^labels:[a-f0-9]{64}$/;
@@ -111,6 +111,31 @@ async function readLabels(store: SqlStore, url: URL) {
       } : {}),
     };
   });
+  // Single preview only. Never infer a barcode from another store or marketplace.
+  if (items.length === 1 && ["barcode_only", "not_configured", "missing"].includes(items[0].status)) {
+    const p = positions[0];
+    items[0].product = null;
+    const base = labelArticle(p.sku, p.market);
+    const sku = catalogArticleForMarket(base, p.market);
+    let card = (p.catalog ? JSON.parse(p.catalog) : entryId ? p : null) as ManagedProduct | null;
+    // A shipment may contain the base SKU while the Ozon primary key ends in (OZ).
+    if (!card && !p.catalogEntryId && base && /^[1-9]\d*$/.test(p.store)) {
+      const variants = [base, sku, base + (p.market === "OZON" ? " (OZ)" : " (WB)"), catalogKey(p.sku)];
+      const keys = [...new Set(variants)].map(article => JSON.stringify([p.market, p.store, article]));
+      const matches = await store.all<{data:string}>(`select data from ${selectableCatalog}
+        where import_id=(select active_catalog_id from av2_meta where id=1)
+          and entry_id in (select value from json_each(?)) and market=? and store=? limit 2`,
+        [JSON.stringify(keys), p.market, p.store]);
+      if (matches.length === 1) card = JSON.parse(matches[0].data) as ManagedProduct;
+    }
+    const match = catalogForPositionScope(card, p, p.barcode);
+    if (match?.barcode && base && labelArticle(match.sku, p.market) === base &&
+        labelArticle(sku, p.market) === base) {
+      const { market, store, barcode, name, packaging } = match;
+      items[0].sku = sku;
+      items[0].product = { market, store, sku, barcode, name: name || p.name || "", packaging: packaging ?? "" };
+    }
+  }
   return { items };
 }
 export async function labelsApi(

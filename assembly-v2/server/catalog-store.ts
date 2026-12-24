@@ -584,18 +584,42 @@ export async function groupedCatalogList(store: SqlStore, url: URL, asOf?: Date)
   // Evaluate the filters during the same catalog scan that resolves families.
   // Keep the materialized rows narrow, and retain all members of matching
   // families for the page, including cards that did not individually match.
+  // Mirror the imported/managed precedence, including shadowed references.
+  // Review, label and extension filters still use the full view.
+  const compact = !needsReview && !missingOnly && !extension;
+  const compactCte = compact ? `
+    imported as materialized (
+      select * from av2_search where src='e' and import_id=(select active_catalog_id from av2_meta where id=1)
+      union all
+      select r.* from av2_search r where r.src='r' and r.import_id=(select active_catalog_id from av2_meta where id=1)
+        and not exists(select 1 from av2_catalog_aliases a where a.import_id=r.import_id and a.market=r.market
+          and a.alias in (select value from json_each(r.aliases)))
+    ), slim as (
+      select b.entry_id,b.base_sku,b.market,b.store,coalesce(p.search,b.search) search,coalesce(p.machine,b.machine) machine,
+        case when p.entry_id is null then b.barcode else p.barcode end barcode,
+        case when p.entry_id is null then b.wb_id else p.wb_id end wb_id,
+        case when p.entry_id is null then b.barcodes else p.barcodes end barcodes
+      from imported b left join av2_search p on p.src='p' and p.source_id=b.entry_id where coalesce(p.retired,b.retired)=0
+      union all
+      select p.entry_id,p.base_sku,p.market,p.store,p.search,p.machine,p.barcode,p.wb_id,p.barcodes from av2_search p
+      where p.src='p' and p.retired=0 and exists(select 1 from av2_catalog_imports where id=(select active_catalog_id from av2_meta where id=1))
+        and not exists(select 1 from imported b where b.entry_id=p.entry_id)
+    ),` : "";
+  if (compact && search) where[where.length - 1] = `(instr(e.search,?)>0 or e.wb_id=? or e.barcode=?
+    or exists(select 1 from json_each(e.barcodes) b where b.value=?))`;
+  const indexBase = compact ? "e.base_sku" : base;
   const matches = where.length ? `case when ${where.join(" and ")} then 1 else 0 end` : "1";
   const rows = await store.readBatch([
     q("select i.id,i.manifest,i.created_at from av2_catalog_imports i join av2_meta m on m.active_catalog_id=i.id where m.id=1"),
-    q(`${managedLabelIndex}, ${reviewCte} clock as materialized (
+    q(`${managedLabelIndex}, ${reviewCte} ${compactCte} clock as materialized (
         select coalesce(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) new_as_of
       ), new_candidates as materialized (
         select base_sku, first_seen_at from av2_catalog_family_seen
         where first_seen_at>(select strftime('%Y-%m-%dT%H:%M:%fZ',new_as_of,?) from clock)
           and first_seen_at<=(select new_as_of from clock)
       ), family_index as materialized (
-        select e.entry_id,${base} base_sku,${matches} matches from ${from} where ${active}
-        ${newOnly ? `and exists(select 1 from new_candidates) and ${base} in (select base_sku from new_candidates)` : ""}
+        select e.entry_id,${indexBase} base_sku,${matches} matches from ${compact ? "slim e" : from} where ${compact ? "1" : active}
+        ${newOnly ? `and exists(select 1 from new_candidates) and ${indexBase} in (select base_sku from new_candidates)` : ""}
       ), new_families as materialized (
         select n.base_sku,n.first_seen_at from new_candidates n
         where n.base_sku in (select base_sku from family_index)

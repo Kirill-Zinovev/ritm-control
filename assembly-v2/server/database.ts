@@ -897,10 +897,11 @@ export function createDatabase(
         );
         let unitsPerBox = p.unitsPerBox;
         if (unitsPerBox === null) {
-          const currentCatalog = `select ${positionPlacementCatalogSql()}
+          // Keep the catalog expression at top level. D1 limits nested expression depth to 100.
+          const currentCatalog = `select ${positionPlacementCatalogSql()} data
             from av2_positions p join av2_supplies s on s.id=p.supply_id ${positionCatalogJoin("p", "pc", true)}
             where p.id=?`;
-          const [row] = await all<{ data: string | null }>(`select (${currentCatalog}) data`, [p.id]);
+          const [row] = await all<{ data: string | null }>(currentCatalog, [p.id]);
           const card: (ManagedProduct & { lookupImportId?: string }) | null = row?.data ? JSON.parse(row.data) : null;
           const matched = catalogForPositionScope(card, supply, p.barcode);
           const catalogUnits = catalogCartonCapacity(matched);
@@ -908,12 +909,13 @@ export function createDatabase(
             unitsPerBox = catalogUnits;
             // Materialize a missing norm together with the allocation. Recheck the
             // selected card even for commands that use the per-row commit guards.
-            add(`update av2_positions set units_per_box=?,
+            add(`with verified_card as materialized (${currentCatalog})
+              update av2_positions set units_per_box=?,
               barcode=coalesce(nullif(barcode,''),?),
               catalog_import_id=case when catalog_entry_id is null then ? else catalog_import_id end,
               catalog_entry_id=coalesce(catalog_entry_id,?)
-              where id=? and units_per_box is null and (${currentCatalog})=?`,
-              unitsPerBox, matched.barcode || "", matched.lookupImportId, matched.id, p.id, p.id, row.data);
+              where id=? and units_per_box is null and (select data from verified_card)=?`,
+              p.id, unitsPerBox, matched.barcode || "", matched.lookupImportId, matched.id, p.id, row.data);
           }
         }
         assert(

@@ -106,8 +106,8 @@ export function Collector({
   const [supplyQuery, setSupplyQuery] = useState("");
   const [shipmentTab, setShipmentTab] = useState<ShipmentTab | null>(null);
   const workDraft=useRef(false);
-  const stock=useStockDesk();
   const [stockMode,mode]=useState(false);
+  const stock=useStockDesk(stockMode);
   const [historyOpen,showHistory]=useState(false);
   const fx=useFeedback();
   const [workId, setWorkId] = useState<string | null>(null);
@@ -221,6 +221,8 @@ export function Collector({
   const shipping=schedule?.stages[3].at;
   const drawerTarget = typeof boxesFor === "string" ? state.positions.find(p => p.id === boxesFor) : undefined;
   const drawerPositions = drawerTarget && !positions.some(p => p.id === drawerTarget.id) ? [...positions, drawerTarget] : positions;
+  const labelRow = labelIds?.length === 1 ? state.positions.find(p => p.id === labelIds[0]) : undefined;
+  const labelSupply = labelRow && sourcesById.get(labelRow.supplyId);
   const labelVersion = labelIds?.map(id => state.positions.find(p => p.id === id)?.catalog?.labelSha ?? "").join(":");
   function changeFilters(
     q: string,
@@ -741,7 +743,9 @@ export function Collector({
       ) : null}
         </div></aside></>}
       </div>
-      {labelIds ? <LabelDialog positionIds={labelIds} labelVersion={labelVersion} onClose={() => setLabelIds(null)} /> : null}
+      {labelIds ? <LabelDialog positionIds={labelIds}
+        shipment={labelRow && labelSupply ? { store: labelSupply.store, market: labelSupply.market, barcode: labelRow.barcode, sku: labelRow.sku } : undefined}
+        labelVersion={labelVersion} onClose={() => setLabelIds(null)} /> : null}
     </div>
   );
 }

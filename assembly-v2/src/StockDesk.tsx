@@ -29,7 +29,8 @@ const group = (r: StockRow) =>
           ? "К резке"
           : "Ожидают";
 const groups = ["К упаковке", "К резке", "Ожидают", "Готовые"];
-export function useStockDesk() {
+export function useStockDesk(open: boolean) {
+  const [summary, setSummary] = useState<number>();
   const [page, setPage] = useState<StockPage>(),
     [error, setError] = useState("");
   const [selected, setSelected] = useState(""),
@@ -39,16 +40,23 @@ export function useStockDesk() {
   const refresh = useCallback(async () => {
     const token = ++serial.current;
     try {
+      if (!open) {
+        const data = await request<{ count: number }>("/api/stock-queue?summary=1");
+        if (token === serial.current) { setSummary(data.count); setError(""); }
+        return;
+      }
       const data = await request<StockPage>("/api/stock-queue");
       if (token === serial.current) {
         setPage(data);
+        setSummary(undefined);
         setError("");
       }
     } catch (e) {
       if (token === serial.current) setError((e as Error).message);
     }
-  }, []);
+  }, [open]);
   useEffect(() => {
+    if (!open) setPage(undefined);
     void refresh();
     const tick = () => {
       if (!document.hidden) void refresh();
@@ -147,7 +155,7 @@ export function useStockDesk() {
     sidebar,
     error,
     refresh,
-    count: page && !error ? count("В работе") : "—",
+    count: error ? "—" : page ? count("В работе") : summary ?? "—",
     section,
     finish: (id: string) => {
       setSelected(id);
