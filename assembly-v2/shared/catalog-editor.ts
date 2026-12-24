@@ -7,6 +7,8 @@ export type ManagedProduct = CatalogEntry & {
   updatedAt?: string;
   workNorms?: Partial<Record<Operation, number | null>>;
   labelSha?: string | null;
+  /** Keep original label media, but never print it for changed label inputs. */
+  labelNeedsRefresh?: true;
   retiredIdentity?: true;
   sheetCountSourceError?: true;
 };

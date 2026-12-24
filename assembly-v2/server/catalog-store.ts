@@ -4,9 +4,14 @@ import type {
   CatalogPhoto,
   CatalogPage,
   CatalogDetail,
+  CatalogListItem,
 } from "../shared/catalog";
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
 import { catalogArticleForMarket, catalogFamilyKey, type CatalogFamilyCard, type CatalogFamilyMatches } from "../shared/catalog-editor";
+import {
+  catalogBaseSku, catalogFamilyConflicts, catalogGroupedItem, catalogSharedFields,
+  type CatalogFamilyDetail, type CatalogGroupedPage,
+} from "../shared/catalog-family";
 import { returnCard, type ReturnBatchSearch, type ReturnSearchCard, type ReturnSearchPage } from "../shared/returns";
 import type { Scope, SupplyImport } from "../shared/model";
 import type { SqlStore, Statement } from "./database";
@@ -352,7 +357,7 @@ const managedLabelIndex = `with managed_label_keys as (
       json_extract(p.data,'$.labelSha') label_sha,f.sha256 is not null available
     from av2_catalog_products p join json_each(p.data,'$.aliases') a
     left join av2_catalog_media f on f.sha256=json_extract(p.data,'$.labelSha')
-    where json_extract(p.data,'$.labelSha') is not null
+    where json_extract(p.data,'$.labelSha') is not null and coalesce(json_extract(p.data,'$.labelNeedsRefresh'),0)<>1
   )
   group by market,store,article
 )`;
@@ -360,6 +365,7 @@ const catalogLabelKey = labelArticleSql("json_extract(e.entry_id,'$[2]')", "e.ma
 const catalogWithLabels = `${selectableCatalog} e
   left join managed_label_keys k on k.market=e.market and k.store=e.store and k.article=${catalogLabelKey}`;
 const missingLabel = `case
+  when json_extract(e.data,'$.labelNeedsRefresh')=1 then 1
   when json_extract(e.data,'$.labelSha') is not null then not exists(
     select 1 from av2_catalog_media f where f.sha256=json_extract(e.data,'$.labelSha')
   )
@@ -455,6 +461,117 @@ export async function catalogList(
     printExtensions: [...new Set(rows[3].map((r) => r.printExtension as string).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b, "ru", { numeric: true })),
   };
+}
+
+// The primary SKU is canonical on new imports and saves; upper also handles
+// older ASCII indices. A literal WB "(OZ)" suffix is never stripped as an alias.
+const familyBaseSql = (alias: string) => {
+  const sku = `upper(trim(${alias}.sku))`;
+  const base = `rtrim(substr(${sku},1,length(${sku})-4))`;
+  return `case when ${alias}.market='OZON' and substr(${sku},-4)='(OZ)' and length(${base})>0
+    then ${base} else ${sku} end`;
+};
+
+export async function groupedCatalogList(store: SqlStore, url: URL): Promise<CatalogGroupedPage> {
+  const base = familyBaseSql("e");
+  const active = "e.import_id=(select active_catalog_id from av2_meta where id=1)";
+  const where = [active];
+  const args: (string | number | null)[] = [];
+  for (const key of ["market", "store", "machine"]) {
+    const value = url.searchParams.get(key);
+    if (value) {
+      where.push(`e.${key}=?`);
+      args.push(value.slice(0, 300));
+    }
+  }
+  const extension = url.searchParams.get("printExtension")?.trim();
+  if (extension) {
+    where.push(`trim(${effectiveCatalogPrintExtension("e")})=?`);
+    args.push(extension === missingPrintExtension ? "" : extension.slice(0, 300));
+  }
+  const search = catalogKey(url.searchParams.get("q") ?? "").slice(0, 150);
+  if (search) {
+    where.push(`(instr(e.search,?)>0 or json_extract(e.data,'$.wbExport.id')=?
+      or json_extract(e.data,'$.barcode')=? or exists(select 1 from json_each(e.data,'$.wbExport.barcodes') b where b.value=?))`);
+    args.push(search, search, search, search);
+  }
+  const missingOnly = url.searchParams.get("missingLabel") === "1";
+  if (missingOnly) where.push(missingLabel);
+  // Review applies to the whole family, including conflicts between two
+  // otherwise valid cards. Compute effective values just once in review mode.
+  const needsReview = url.searchParams.get("review") === "1";
+  const reviewFields = [...catalogSharedFields.map(([field]) => field),
+    "workNorms.cut", "workNorms.assembly", "workNorms.packing"];
+  const reviewCte = needsReview ? `review_data as materialized (
+      select ${base} base_sku,e.review,${effectiveCatalogData()} data
+      from ${selectableCatalog} e where ${active}
+    ), review_groups as (
+      select base_sku from review_data group by base_sku
+      having max(review)=1 or ${reviewFields.map(field =>
+        `count(distinct nullif(trim(cast(json_extract(data,'$.${field}') as text)),''))>1`).join(" or ")}
+    ),` : "";
+  if (needsReview) where.push(`${base} in (select base_sku from review_groups)`);
+  const from = missingOnly ? catalogWithLabels : `${selectableCatalog} e`;
+  const requested = Math.max(0, Math.min(10000, Number(url.searchParams.get("page")) || 0)) | 0;
+  const rows = await store.readBatch([
+    q("select i.id,i.manifest,i.created_at from av2_catalog_imports i join av2_meta m on m.active_catalog_id=i.id where m.id=1"),
+    q(`${managedLabelIndex}, ${reviewCte} matched as materialized (
+        select distinct ${base} base_sku from ${from} where ${where.join(" and ")}
+      ), page_keys as materialized (
+        select base_sku from matched order by base_sku
+        limit 30 offset min(?,max(0,((select count(*) from matched)-1)/30)*30)
+      )
+      select e.import_id,e.entry_id,${base} base_sku,${missingLabel} needs_label,
+        json_remove(${effectiveCatalogData()},'$.rows','$.aliases') data,
+        (select count(*) from matched) total,
+        (select count(*) from ${selectableCatalog} m where m.import_id=(select active_catalog_id from av2_meta where id=1)
+          and ${familyBaseSql("m")} in (select base_sku from matched)) member_total
+      from ${catalogWithLabels}
+      where ${active} and ${base} in (select base_sku from page_keys)
+      order by base_sku,e.market,e.store,e.sku,e.entry_id`, ...args, requested * 30),
+    q(catalogMachineExtensionsSql),
+  ]);
+  const total = Number(rows[1][0]?.total ?? 0);
+  const memberTotal = Number(rows[1][0]?.memberTotal ?? 0);
+  const groups = new Map<string, CatalogListItem[]>();
+  for (const row of rows[1]) {
+    const key = row.baseSku as string;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push({ ...JSON.parse(row.data as string), importId: row.importId, hasLabel: row.needsLabel === 0 });
+  }
+  const current = rows[0][0];
+  return {
+    total, memberTotal,
+    page: Math.min(requested, Math.max(0, Math.ceil(total / 30) - 1)),
+    items: [...groups].map(([key, members]) => catalogGroupedItem(key, members)),
+    active: current ? {
+      id: current.id as string,
+      createdAt: current.createdAt as string,
+      manifest: JSON.parse(current.manifest as string),
+    } : null,
+    machines: [...new Set(rows[2].map(row => row.machine as string).filter(Boolean))],
+    printExtensions: [...new Set(rows[2].map(row => row.printExtension as string).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, "ru", { numeric: true })),
+  };
+}
+
+export async function catalogFamilyDetails(store: SqlStore, baseSku: string, importId?: string): Promise<CatalogFamilyDetail> {
+  const key = catalogBaseSku(baseSku);
+  requireCatalog(key.length > 0 && key.length <= 300, "Проверьте артикул товара.");
+  const [active] = await store.all<{ activeCatalogId: string | null }>("select active_catalog_id from av2_meta where id=1");
+  requireCatalog(active?.activeCatalogId && (!importId || active.activeCatalogId === importId),
+    "Версия справочника изменилась. Обновите страницу.");
+  const current = active.activeCatalogId;
+  const rows = await store.all<{ data: string; photo: string | null }>(
+    `select ${effectiveCatalogData()} data,
+      (select p.data from av2_catalog_photos p where p.import_id=e.import_id and p.photo_id=json_extract(e.data,'$.photoId')) photo
+    from ${selectableCatalog} e where e.import_id=? and ${familyBaseSql("e")}=?
+    order by (e.market<>'WB'),e.store,e.sku,e.entry_id`, [current, key],
+  );
+  const members: CatalogDetail[] = rows.map(row => ({
+    ...JSON.parse(row.data), importId: current, photo: row.photo ? JSON.parse(row.photo) : null,
+  }));
+  return { importId: current, baseSku: key, members, conflicts: catalogFamilyConflicts(members) };
 }
 
 type WbReturnReference = { entryId: string; barcodes: string[] };

@@ -79,7 +79,7 @@ async function readLabels(store: SqlStore, url: URL) {
     [active.id, JSON.stringify(positions.map(p => [p.market, labelArticle(p.sku, p.market)]))]) : [];
   const byKey = new Map(records.map(r => [JSON.stringify([r.market, r.sku]), JSON.parse(r.data) as LabelEntry]));
   const managed=await store.all<{data:string}>(`select data from av2_catalog_products
-    where json_extract(data,'$.labelSha') is not null and (market,store) in
+    where (json_extract(data,'$.labelSha') is not null or json_extract(data,'$.labelNeedsRefresh')=1) and (market,store) in
     (select json_extract(value,'$[0]'),json_extract(value,'$[1]') from json_each(?))`,[JSON.stringify(positions.map(p=>[p.market,p.store]))]);
   const managedLabels=managed.map(r=>JSON.parse(r.data) as ManagedProduct);
   const byId = new Map(positions.map(p => [p.id, p]));
@@ -90,6 +90,7 @@ async function readLabels(store: SqlStore, url: URL) {
       (card.store === p.store || (p.store === "Не подтверждён" && /^[1-9]\d*$/.test(card.store) &&
         (!p.barcode || card.barcode === p.barcode))) ? card : null;
     const target = { positionId: p.id, sku: p.sku, name: currentCard?.name || p.name, market: p.market };
+    if (currentCard?.labelNeedsRefresh) return { ...target, status: currentCard.barcode || p.barcode ? "barcode_only" : "missing" };
     if (currentCard?.labelSha && shaPattern.test(currentCard.labelSha))
       return { ...target, status: "found", imageUrl: mediaPath(currentCard.labelSha) };
     const entry = byKey.get(JSON.stringify([p.market, labelArticle(p.sku, p.market)]));
@@ -97,6 +98,7 @@ async function readLabels(store: SqlStore, url: URL) {
     const exact = candidates.find(m => m.id === p.catalogEntryId) ?? candidates.find(m => catalogKey(m.sku) === catalogKey(p.sku));
     const aliases = exact ? [exact] : candidates.filter(m =>
       m.aliases.some(a => labelArticle(a, m.market) === labelArticle(p.sku, p.market)));
+    if (aliases.some(m => m.labelNeedsRefresh)) return { ...target, status: p.barcode || aliases.some(m => m.barcode) ? "barcode_only" : "missing" };
     const hashes = [...new Set(aliases.flatMap(m => m.labelSha ? [m.labelSha] : []))];
     if (hashes.length === 1) return { ...target, status: 'found', imageUrl: mediaPath(hashes[0]) };
     if (hashes.length > 1) return { ...target, status: 'conflict' };

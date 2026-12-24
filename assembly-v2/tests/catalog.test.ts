@@ -36,6 +36,7 @@ import { cellText, parseCatalog } from "../shared/catalog-excel";
 import type { Snapshot, SupplyImport } from "../shared/model";
 import { fixture } from "./fixtures";
 import { effectiveWorkNorms } from "../shared/work-norm";
+import type { CatalogFamilyDetail, CatalogGroupedPage } from "../shared/catalog-family";
 
 const fakeFiles = (): FileStore => {
   const files = new Map<
@@ -247,6 +248,70 @@ test("catalog filters effective print extensions before pagination and respects 
   const scoped = await list({ printExtension: "U3", machine: "XEROX", store: "2", q: "EXPLICIT", missingLabel: "1" });
   assert.deepEqual(scoped.items.map((row) => row.sku), ["SKU-EXPLICIT"]);
   assert.deepEqual((await list({ printExtension: missingPrintExtension })).items.map((row) => row.sku), ["SKU-EMPTY"]);
+});
+
+test("grouped catalog keeps every marketplace and store identity across filters and pages", async t => {
+  const c = await context();
+  t.after(() => c.db.sqlite.close());
+  function product(sku: string, fields: Partial<CatalogEntry> = {}): CatalogEntry {
+    const row = { ...entry(fields.market, fields.store), ...fields, sku };
+    return { ...row, id: JSON.stringify([row.market, row.store, sku]), aliases: fields.aliases ?? [sku] };
+  }
+  const wb = product("MAIN.A1", { market: "WB", barcode: "1234567890123", wbExport: { id: "987654321", barcodes: [] },
+    printExtension: "X", machine: "XEROX" });
+  const oz = product("MAIN.A1(OZ)", { barcode: "OZN1234567890", printExtension: undefined, machine: "XEROX" });
+  const oz2 = product("MAIN.A1 (OZ)", { store: "2", barcode: "OZN2345678901", printExtension: "X", machine: "2-GO" });
+  const literalWb = product("LITERAL(OZ)", { market: "WB" });
+  const literalOz = product("LITERAL(OZ)", { market: "OZON" });
+  const sameAliasNotSameProduct = product("OTHER", { market: "WB", aliases: ["MAIN.A1", "OTHER"] });
+  const b = await bundle([
+    ...Array.from({ length: 31 }, (_, i) => product(`A-${String(i).padStart(2, "0")}`)),
+    wb, oz, oz2, literalWb, literalOz, sameAliasNotSameProduct,
+  ]);
+  await c.upload(b);
+  c.db.sqlite.prepare("insert into av2_print_extensions (sku,extension) values (?,?)").run(oz.sku, "X");
+
+  async function grouped(params: Record<string, string> = {}) {
+    const r = await c.call("?" + new URLSearchParams({ grouped: "1", ...params }));
+    assert.equal(r.status, 200, JSON.stringify(r.value));
+    return r.value as unknown as CatalogGroupedPage;
+  }
+  const page = await grouped();
+  assert.equal(page.total, 35);
+  assert.equal(page.memberTotal, 37);
+  assert.equal(page.items.length, 30);
+  const last = await grouped({ page: "997" });
+  assert.equal(last.page, 1);
+  assert.equal(last.items.length, 5);
+  assert.equal(new Set([...page.items, ...last.items].map(r => r.family.baseSku)).size, 35);
+
+  const scoped = await grouped({ q: oz2.barcode, market: "OZON", store: "2", printExtension: "X" });
+  assert.equal(scoped.total, 1);
+  assert.equal(scoped.memberTotal, 3);
+  const family = scoped.items[0].family;
+  assert.equal(family.baseSku, wb.sku);
+  assert.deepEqual(family.members.map(member => [member.market, member.store]), [["WB", "1"], ["OZON", "1"], ["OZON", "2"]]);
+  assert.deepEqual(new Set(family.members.map(member => member.id)), new Set([wb.id, oz.id, oz2.id]));
+  assert.equal(family.members.find(member => member.id === oz.id)?.printExtension, "X");
+  assert.ok(family.conflicts.some(conflict => conflict.field === "machine"));
+  assert.ok(!family.conflicts.some(conflict => conflict.field === "printExtension" || conflict.field === "barcode"));
+  assert.equal((await grouped({ q: "987654321" })).items[0].family.members.length, 3);
+  assert.equal((await grouped({ review: "1", q: wb.sku, market: "WB" })).items[0].family.baseSku, wb.sku);
+
+  const detail = await c.call("/family?" + new URLSearchParams({ import: b.id, id: oz.id }));
+  assert.equal(detail.status, 200, JSON.stringify(detail.value));
+  const familyDetail = detail.value as unknown as CatalogFamilyDetail;
+  assert.equal(familyDetail.members.length, 3);
+  assert.deepEqual(new Set(familyDetail.members.map(member => member.id)), new Set([wb.id, oz.id, oz2.id]));
+  assert.equal(familyDetail.members.find(member => member.id === oz.id)?.barcode, oz.barcode);
+  const literal = await c.call("/family?" + new URLSearchParams({ import: b.id, id: literalWb.id }));
+  assert.equal(literal.status, 200);
+  assert.deepEqual((literal.value as unknown as CatalogFamilyDetail).members.map(member => member.id), [literalWb.id]);
+  const normal = await c.call("?" + new URLSearchParams({ market: "OZON", store: "2", q: oz2.barcode }));
+  assert.equal(normal.status, 200);
+  const old = normal.value as unknown as CatalogPage;
+  assert.equal(old.total, 1);
+  assert.equal(old.items[0].id, oz2.id);
 });
 
 test("route review is read-only and saves exact current print decisions with the card audit", async t => {

@@ -1,12 +1,13 @@
 import { ChevronRight, CircleCheck, LayoutGrid, List, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import type { CatalogListItem } from "../shared/catalog";
+import type { CatalogGroupedListItem } from "../shared/catalog-family";
 import { number } from "../shared/model";
 import type { WithCatalogThumbnail } from "./catalog-client";
 import { ProductPhoto } from "./ProductPhoto";
 
 type Layout = "table" | "tiles";
-type Product = WithCatalogThumbnail<CatalogListItem>;
+type Product = WithCatalogThumbnail<CatalogListItem> & Partial<Pick<CatalogGroupedListItem, "family">>;
 const preference = "ritm.assembly.catalog.view";
 
 export function useCatalogLayout() {
@@ -52,42 +53,72 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
   const tiles = layout === "tiles";
   const results = items.map(item => {
     const open = onOpen && (() => onOpen(item));
-    const rowClass = [open && "is-clickable", item.id === selected && "is-selected"].filter(Boolean).join(" ");
-    const photo = <ProductPhoto importId={item.importId} id={item.photoId}
-      sourceUrl={item.photoUrl} thumbnailUrl={item.thumbnailUrl} sku={item.sku}/>;
+    const members = item.family?.members ?? [item];
+    const conflicts = item.family?.conflicts ?? [];
+    const groupIssueCount = new Set(members.flatMap(member => member.issues)).size;
+    const rowClass = [open && "is-clickable", members.some(member => member.id === selected) && "is-selected"].filter(Boolean).join(" ");
+    const photoMember = item.photoId || item.photoUrl || item.thumbnailUrl ? item :
+      members.find(member => member.photoId || member.photoUrl) ?? item;
+    const photo = <ProductPhoto importId={photoMember.importId} id={photoMember.photoId}
+      sourceUrl={photoMember.photoUrl} thumbnailUrl={photoMember.id === item.id ? item.thumbnailUrl : undefined} sku={photoMember.sku}/>;
+    const baseSku = item.family?.baseSku ?? item.sku;
     const identity = (
       <div className="catalog-sku">
         <button type="button" className="catalog-link" disabled={!open} title={item.barcode || "Штрихкод не указан"}>
-          {item.sku}
+          {baseSku}
         </button>
-        {item.issues.length > 0 && (
+        {conflicts.length > 0 && (
+          <button type="button" className="catalog-review text-action" disabled={!open} onClick={event => {
+            event.stopPropagation();
+            open?.();
+          }}>{conflicts.length} расх.</button>
+        )}
+        {groupIssueCount > 0 && (
           <button type="button" className="catalog-review text-action" onClick={event => {
             event.stopPropagation();
-            onReview(item);
-          }}>{item.issues.length} замеч.</button>
+            if (item.family && open) open();
+            else onReview(item);
+          }}>{groupIssueCount} замеч.</button>
         )}
       </div>
     );
-    const name = <p className="catalog-product-name" title={item.name}>{item.name || "Название требует проверки"}</p>;
-    const source = item.wbExport && <small className="muted">Выгрузка с WB</small>;
-    const market = <span className={"market-pill " + item.market.toLowerCase()}>{item.market}</span>;
-    const store = <span className="catalog-shop">{item.store ? "Магазин " + item.store : "Магазин не определён"}</span>;
-    const capacity = item.unitsPerBox
+    const shared = <K extends "name" | "machine" | "printExtension" | "packaging" | "unitsPerBox">(field: K): CatalogListItem[K] =>
+      (members.find(member => member[field] !== undefined && member[field] !== null && member[field] !== "") ?? item)[field];
+    const display = (field: "machine" | "printExtension" | "packaging") =>
+      conflicts.some(conflict => conflict.field === field)
+        ? <span className="catalog-review">Расхождение</span> : shared(field) || "—";
+    const title = shared("name");
+    const name = <p className="catalog-product-name" title={title}>{title || "Название требует проверки"}</p>;
+    const source = members.some(member => member.wbExport) && <small className="muted">Выгрузка с WB</small>;
+    const market = (member: CatalogListItem) => <span className={"market-pill " + member.market.toLowerCase()}>{member.market}</span>;
+    const store = (member: CatalogListItem) => <span className="catalog-shop">{member.store ? "Магазин " + member.store : "Магазин не определён"}</span>;
+    const quantity = shared("unitsPerBox");
+    const capacity = conflicts.some(conflict => conflict.field === "unitsPerBox")
+      ? <span className="catalog-review">Расхождение</span>
+      : quantity
       ? <span title={[item.boxType && "Короб " + item.boxType, item.capacitySource === "user" && "Подтверждено вами"].filter(Boolean).join(" · ")}>
-          {number(item.unitsPerBox)} шт.
+          {number(quantity)} шт.
         </span>
       : <span className="catalog-review">Нужна проверка</span>;
-    const status = <LabelStatus hasLabel={item.hasLabel}/>;
+    const status = <div className="catalog-family-labels">{members.map(member => (
+      <span key={member.id} title={member.market + (member.store ? " · Магазин " + member.store : "")}>
+        <LabelStatus hasLabel={member.hasLabel}/>
+      </span>
+    ))}</div>;
+    const identityStack = <div className="catalog-family-members">{members.map(member =>
+      <div className="catalog-family-member" key={member.id}>{market(member)}{store(member)}</div>
+    )}</div>;
     const arrow = <ChevronRight className="catalog-arrow" size={18} aria-hidden="true"/>;
     if (tiles) return (
-      <li key={item.id} className={"catalog-tile " + rowClass} onClick={open}>
+      <li key={item.family?.baseSku ?? item.id} className={"catalog-tile " + rowClass} onClick={open}>
         {photo}
         <div className="catalog-tile-body">
-          <div className="catalog-tile-title">{identity}{market}{store}</div>
+          <div className="catalog-tile-title">{identity}</div>
+          {identityStack}
           {name}{source}
           <dl>
-            <div><dt>Станок</dt><dd>{[item.machine, item.printExtension].filter(Boolean).join(" · ") || "—"}</dd></div>
-            <div><dt>Упаковка</dt><dd>{item.packaging || "—"}</dd></div>
+            <div><dt>Станок</dt><dd>{display("machine")} · {display("printExtension")}</dd></div>
+            <div><dt>Упаковка</dt><dd>{display("packaging")}</dd></div>
             <div><dt>В коробке</dt><dd>{capacity}</dd></div>
           </dl>
         </div>
@@ -95,13 +126,13 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
       </li>
     );
     return (
-      <tr key={item.id} className={rowClass} onClick={open}>
+      <tr key={item.family?.baseSku ?? item.id} className={rowClass} onClick={open}>
         <td><div className="catalog-product">{photo}<div>{identity}{name}{source}</div></div></td>
-        <td>{market}</td>
-        <td>{store}</td>
-        <td>{item.machine || "—"}</td>
-        <td>{item.printExtension || "—"}</td>
-        <td>{item.packaging || "—"}</td>
+        <td><div className="catalog-family-column">{members.map(member => <div key={member.id}>{market(member)}</div>)}</div></td>
+        <td><div className="catalog-family-column">{members.map(member => <div key={member.id}>{store(member)}</div>)}</div></td>
+        <td>{display("machine")}</td>
+        <td>{display("printExtension")}</td>
+        <td>{display("packaging")}</td>
         <td>{capacity}</td>
         <td>{status}{arrow}</td>
       </tr>

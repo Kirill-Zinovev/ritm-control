@@ -3,7 +3,7 @@ import type { ManagedProduct } from "../shared/catalog-editor";
 import { sameCartonScope } from "../shared/carton-scope";
 import { cartonMergeFingerprint, checkCartonMerge, type CartonMergeReceipt } from "../shared/carton-merge";
 import { planCartonTransfers, type MergeAllocation } from "./carton-merge";
-import { catalogAttachLabelsPlan, catalogSavePlan } from "./catalog-editor";
+import { catalogAttachLabelsPlan, catalogFamilySavePlan, catalogSavePlan } from "./catalog-editor";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
 import type { PrintingCatalogSyncResult } from "../shared/printing-catalog-report";
 import type { PrintingCatalogChange } from "./printing-catalog-sync";
@@ -208,7 +208,7 @@ export function createDatabase(
     actor: string,
     rev: number,
     fitConfirmation?: unknown,
-  ): Promise<{ statements: Statement[]; result: Record<string, unknown>; printingCatalogChange?: PrintingCatalogChange }> {
+  ): Promise<{ statements: Statement[]; result: Record<string, unknown>; printingCatalogChange?: PrintingCatalogChange; printingCatalogChanges?: PrintingCatalogChange[] }> {
     const sql: Statement[] = [];
     const now = new Date().toISOString();
     if (action === "ozon.prepare" || action === "ozon.assign")
@@ -283,6 +283,7 @@ export function createDatabase(
       return box;
     };
     if (action === "catalog.save") return catalogSavePlan(store,payload,actor,now,{routeReview});
+    if (action === "catalog.save-family") return catalogFamilySavePlan(store,payload,actor,now,{routeReview});
     if (action === arkadyCatalogAction) return arkadyCatalogPlan(store,payload,actor,now);
     if (action === arkadyWbIntakeAction) return arkadyWbIntakePlan(store,payload,actor,now);
     if (action === "catalog.attachLabels") return catalogAttachLabelsPlan(store,payload,actor,now);
@@ -1337,6 +1338,23 @@ export function createDatabase(
           }).find(([code]) => message.includes(code));
           if (translated) throw new Error(translated[1]);
           throw error;
+        }
+        if (onCatalogCommit && action === "catalog.save-family") {
+          const changes = prepared.printingCatalogChanges ?? [];
+          if (!changes.length) {
+            try { await onCatalogCommit(); } catch { }
+          } else {
+            const results = [];
+            for (const change of changes) {
+              let printing: PrintingCatalogSyncResult | undefined;
+              try { const response = await onCatalogCommit(change); if (response) printing = response; } catch { }
+              results.push({ article: change.article, market: change.market, store: change.store,
+                status: printing?.status ?? "pending", ...(printing?.report && { report: printing.report }) });
+            }
+            const status = results.some(result => result.status === "pending") ? "pending" :
+              results.some(result => result.status === "incomplete") ? "incomplete" : "applied";
+            return { ...prepared.result, printingCatalogSync: status, printingCatalogResults: results };
+          }
         }
         if (onCatalogCommit && (action === "catalog.save" || action === arkadyCatalogAction ||
           action === arkadyWbIntakeAction || action === "catalog.activate" || action === "photo.assign")) {

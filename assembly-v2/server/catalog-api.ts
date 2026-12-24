@@ -9,6 +9,8 @@ import {
 import {
   catalogBarcodeMatches,
   catalogDetail,
+  catalogFamilyDetails,
+  groupedCatalogList,
   catalogList,
   catalogMachineExtensionsSql,
   findCatalogAliases,
@@ -20,6 +22,7 @@ import {
   searchReturnMarkets,
   selectableCatalog,
 } from "./catalog-store";
+import { catalogBaseSku, catalogFamilyConflicts, catalogGroupedItem } from "../shared/catalog-family";
 import {
   catalogKey,
   catalogVersion,
@@ -314,8 +317,42 @@ export async function catalogApi(
       if (url.searchParams.has("codes")) return returnBatchCatalogApi(store, url);
       if (url.searchParams.get("view") === "returns")
         return json(await searchReturnCatalog(store, url.searchParams.get("q") ?? ""));
+      if (url.searchParams.get("grouped") === "1") {
+        const page = await groupedCatalogList(store, url);
+        const members = await withLayoutMultiplicities(page.items.flatMap(item => item.family.members), layoutCatalog);
+        const byId = new Map(members.map(member => [member.id, member]));
+        return json({
+          ...page,
+          items: page.items.map(({ family }) => catalogGroupedItem(family.baseSku,
+            family.members.map(member => byId.get(member.id) ?? member))),
+        });
+      }
       const page = await catalogList(store, url);
       return json({ ...page, items: await withLayoutMultiplicities(page.items, layoutCatalog) });
+    }
+    if (request.method === "GET" && url.pathname === "/api/catalog/family") {
+      const id = url.searchParams.get("id"), article = url.searchParams.get("base");
+      const requestedImport = url.searchParams.get("import") || undefined;
+      check(!!id !== !!article, "Укажите артикул или карточку товара.");
+      const [active] = await store.all<{ activeCatalogId: string | null }>("select active_catalog_id from av2_meta where id=1");
+      check(active?.activeCatalogId && (!requestedImport || requestedImport === active.activeCatalogId),
+        "Версия справочника изменилась. Обновите страницу.");
+      let baseSku = catalogBaseSku(article ?? "");
+      if (id) {
+        check(id.length <= 1500, "Проверьте карточку товара.");
+        const member = await catalogDetail(store, active.activeCatalogId, id);
+        if (!member) return json({ error: "Карточка не найдена." }, 404);
+        baseSku = catalogBaseSku(member.sku, member.market);
+      }
+      let family = await catalogFamilyDetails(store, baseSku, active.activeCatalogId);
+      // The exact primary key wins. Only interpret an entered OZ suffix
+      // as the counterpart if no family with that literal base exists.
+      if (!id && !family.members.length) {
+        const alternative = catalogBaseSku(baseSku, "OZON");
+        if (alternative !== baseSku) family = await catalogFamilyDetails(store, alternative, active.activeCatalogId);
+      }
+      const members = await withLayoutMultiplicities(family.members, layoutCatalog, true);
+      return json({ ...family, members, conflicts: catalogFamilyConflicts(members) });
     }
     if (request.method === "GET" && url.pathname === "/api/catalog/entry") {
       const barcode = url.searchParams.get("barcode");

@@ -419,6 +419,24 @@
 .is-catalog :is(.catalog-results,.catalog-product-title) .market-pill { padding: 3px 10px; font-size: .94em; font-weight: 750; }
 .is-catalog .catalog-label-state { color: #048137; display: inline-flex; vertical-align: middle; }
 .is-catalog .catalog-label-state .lucide-triangle-alert { color: #ed8500; }
+.is-catalog .catalog-family-column {
+  display: grid;
+  gap: 5px;
+}
+.is-catalog .catalog-family-column > div {
+  display: flex;
+  align-items: center;
+  min-height: 27px;
+}
+.is-catalog .catalog-family-members { display: grid; gap: 5px; }
+.is-catalog .catalog-family-member { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.is-catalog .catalog-family-labels {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+}
+.is-catalog .catalog-family-labels > span { min-height: 27px; display: flex; align-items: center; }
+.is-catalog .catalog-family-labels .catalog-label-state svg { width: 20px; height: 20px; }
 .is-catalog .catalog-arrow { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: #37507b; }
 .is-catalog .catalog-tiles { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px 18px; }
 .is-catalog .catalog-tile {
@@ -437,6 +455,14 @@
 .is-catalog .catalog-tile:is(.is-selected,:focus-within,:hover) { border-color: var(--catalog-blue); box-shadow: inset 0 0 0 1px var(--catalog-blue); }
 .is-catalog .catalog-tile .catalog-photo { width: 100%; height: clamp(148px,10vw,190px); object-fit: contain; border-radius: 12px; background: #f2f6fc; }
 .is-catalog .catalog-tile .catalog-label-state { position: absolute; right: 15px; top: 16px; }
+.is-catalog .catalog-tile .catalog-family-labels {
+  position: absolute;
+  right: 15px;
+  top: 16px;
+  grid-auto-flow: column;
+  gap: 4px;
+}
+.is-catalog .catalog-tile .catalog-family-labels .catalog-label-state { position: static; }
 .is-catalog .catalog-tile-title { font-size: clamp(14px,1vw,18px); }
 .is-catalog .catalog-tile .catalog-link { font-size: clamp(18px,1.46vw,27px); }
 .is-catalog .catalog-tile .catalog-product-name { margin-block: 6px 15px; font-size: clamp(15px,1.13vw,21px); }

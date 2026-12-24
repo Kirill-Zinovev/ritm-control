@@ -2,6 +2,8 @@ import { useCatalogRefresh } from "./useCatalogRefresh";
 import { Plus, Upload } from "lucide-react";
 import { CatalogResults, useCatalogLayout } from "./CatalogResults";
 import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
+import { UnifiedCatalogEditor } from "./UnifiedCatalogEditor";
+import type { CatalogGroupedPage, CatalogGroupedListItem } from "../shared/catalog-family";
 import { CatalogWbPhotos } from "./CatalogWbPhotos";
 import { useAccess } from "./Access";
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
@@ -9,12 +11,11 @@ import {
   catalogHandoffBarcode, catalogHandoffStore, emptyCatalogProduct,
   type CatalogHandoffLookup, type ManagedDetail, type ManagedProduct,
 } from "../shared/catalog-editor";
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ComponentProps } from "react";
 import type {
   CatalogBundle,
   CatalogDetail,
   CatalogListItem,
-  CatalogPage,
 } from "../shared/catalog";
 import { dateTime, number } from "../shared/model";
 import {
@@ -37,13 +38,13 @@ import type { Workspace } from "./useWorkspace";
 import "./catalog.css";
 import { ProductPhoto } from "./ProductPhoto";
 
-type DisplayCatalogPage = Omit<CatalogPage, "items"> & { items: WithCatalogThumbnail<CatalogListItem>[] };
+type DisplayCatalogPage = Omit<CatalogGroupedPage, "items"> & { items: WithCatalogThumbnail<CatalogGroupedListItem>[] };
 type DisplayCatalogDetail = WithCatalogThumbnail<ManagedDetail>;
 
 const cardCountRules = new Intl.PluralRules("ru-RU");
 function cardCount(total: number) {
   const form = cardCountRules.select(total);
-  return number(total) + " " + (form === "one" ? "карточка" : form === "few" ? "карточки" : "карточек");
+  return number(total) + " " + (form === "one" ? "артикул" : form === "few" ? "артикула" : "артикулов");
 }
 
 const labels: Record<string, string> = {
@@ -102,6 +103,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<CatalogListItem | null>(null);
   const [editor,setEditor]=useState<DisplayCatalogDetail | { draft:ManagedProduct; barcodeImportId?:string } | "new" | null>(null);
+  const [individualEditor, setIndividualEditor] = useState(false);
   const activeCard = editor && editor!=="new" && !("draft" in editor) ? editor : null;
   const draftEditor = editor && editor !== "new" && "draft" in editor ? editor : null;
   const initialDraft = draftEditor?.draft;
@@ -122,7 +124,10 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     if (activeCard) setLastOpened(activeCard.id);
   }, [activeCard]);
   const openEntry = useCallback(async (params: URLSearchParams, keepPrintingSave = false) => {
-    if (!keepPrintingSave) setPrintingSave(undefined);
+    if (!keepPrintingSave) {
+      setPrintingSave(undefined);
+      setIndividualEditor(false);
+    }
     editorRequest.current?.abort();
     const controller=new AbortController();editorRequest.current=controller;
     setOpening(true);setError('');
@@ -152,6 +157,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       const result = await catalogRequest<CatalogHandoffLookup>(`/api/catalog/entry?${params}`, undefined, controller.signal);
       if (controller.signal.aborted) return;
       if (result.status === "found") {
+        setIndividualEditor(true);
         setEditor(result.entry);
       } else if (result.status === "missing") {
         setEditor({
@@ -204,7 +210,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
       }
       history.replaceState(null, "", url);
       void catalogRequest<DisplayCatalogPage>(
-        `/api/catalog?${p}`,
+        `/api/catalog?grouped=1&${p}`,
         undefined,
         controller.signal,
       )
@@ -231,6 +237,37 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   }
   const canOpenEditor = !w.busy && !opening;
   const printExtensions = data?.printExtensions ?? [];
+  const closeEditor = () => {
+    editorRequest.current?.abort();
+    setOpening(false);
+    setPrintingSave(undefined);
+    setIndividualEditor(false);
+    setEditor(null);
+  };
+  const openIndividualEditor = (entry: ManagedDetail) => {
+    setIndividualEditor(true);
+    setPrintingSave(undefined);
+    setEditor(entry);
+  };
+  const editorSaved: ComponentProps<typeof CatalogEditor>["onSaved"] = (nextDraft, workNotice, printingNotice, savedPrinting) => {
+    setPrintingSave(savedPrinting);
+    if (savedPrinting && !nextDraft && activeCatalogId) {
+      setIndividualEditor(true);
+      if (activeCard?.id === savedPrinting.entryId) {
+        setEditor({...activeCard, ...savedPrinting.product, editRevision: savedPrinting.revision});
+      }
+      void openEntry(new URLSearchParams({
+        import: activeCard?.importId ?? activeCatalogId, id: savedPrinting.entryId,
+      }), true);
+    } else {
+      setEditor(nextDraft ? {draft:nextDraft} : null);
+      if (!nextDraft) setIndividualEditor(false);
+    }
+    setVersion(v=>v+1);
+    setNotice(workNotice?.pending || printingNotice ? "" : workNotice?.text || (nextDraft ? `Открыт черновик для ${nextDraft.market === "OZON" ? "Ozon" : "WB"}. Введите штрихкод этого маркетплейса.` : "Карточка сохранена. Данные сборки обновлены."));
+    setSaveWarning([workNotice?.pending && workNotice.text, printingNotice].filter(Boolean).join(" "));
+    void w.refresh();
+  };
   return (
     <main className="content catalog-page">
       <div className="catalog-workspace">
@@ -243,7 +280,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         <div className="catalog-heading-actions">
           {owner && <Button disabled={!data?.active} onClick={() => safely(() => setImportingPhotos(true))}>Загрузить фото WB</Button>}
           <Button onClick={() => safely(() => setImporting(true))}><Upload size={18}/>Загрузить Excel</Button>
-          <Button primary disabled={!data?.active || !canOpenEditor} onClick={() => safely(() => {editorRequest.current?.abort();setOpening(false);setEditor("new");})}><Plus size={19}/>Добавить товар</Button>
+          <Button primary disabled={!data?.active || !canOpenEditor} onClick={() => safely(() => {editorRequest.current?.abort();setOpening(false);setIndividualEditor(false);setEditor("new");})}><Plus size={19}/>Добавить товар</Button>
         </div>
       </div>
       {saveWarning && <p className="catalog-route-message is-warning" role="alert">{saveWarning}</p>}
@@ -397,30 +434,18 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         ) : null}
       </div>
       </div>
-      {editor && activeCatalogId ? <CatalogEditor key={activeCard?.id ?? (initialDraft ? `draft:${initialDraft.market}:${initialDraft.sku}` : "new")} item={activeCard}
-        initialDraft={initialDraft} importId={activeCard?.importId ?? draftEditor?.barcodeImportId ?? activeCatalogId} workspace={w}
-        barcodeHandoff={!!draftEditor?.barcodeImportId}
-        normRequest={!initialDraft ? normRequest : undefined}
-        normFocus={initial.get("catalog_focus") === "kind" ? "kind" : undefined}
-        printingSave={printingSave?.entryId === activeCard?.id ? printingSave : undefined}
-        onOpenExisting={setEditor} onClose={()=>{editorRequest.current?.abort();setOpening(false);setPrintingSave(undefined);setEditor(null)}}
-        onSaved={(nextDraft, workNotice, printingNotice, savedPrinting)=>{
-          setPrintingSave(savedPrinting);
-          if (savedPrinting && !nextDraft) {
-            if (activeCard?.id === savedPrinting.entryId) {
-              setEditor({...activeCard, ...savedPrinting.product, editRevision: savedPrinting.revision});
-            }
-            void openEntry(new URLSearchParams({
-              import: activeCard?.importId ?? activeCatalogId, id: savedPrinting.entryId,
-            }), true);
-          } else {
-            setEditor(nextDraft ? {draft:nextDraft} : null);
-          }
-          setVersion(v=>v+1);
-          setNotice(workNotice?.pending || printingNotice ? "" : workNotice?.text || (nextDraft ? `Открыт черновик для ${nextDraft.market === "OZON" ? "Ozon" : "WB"}. Введите штрихкод этого маркетплейса.` : "Карточка сохранена. Данные сборки обновлены."));
-          setSaveWarning([workNotice?.pending && workNotice.text, printingNotice].filter(Boolean).join(" "));
-          void w.refresh();
-        }}/>:null}
+      {editor && activeCatalogId ? (individualEditor || initialDraft || normRequest || printingSave ? (
+        <CatalogEditor key={activeCard?.id ?? (initialDraft ? `draft:${initialDraft.market}:${initialDraft.sku}` : "new")} item={activeCard}
+          initialDraft={initialDraft} importId={activeCard?.importId ?? draftEditor?.barcodeImportId ?? activeCatalogId} workspace={w}
+          barcodeHandoff={!!draftEditor?.barcodeImportId}
+          normRequest={!initialDraft ? normRequest : undefined}
+          normFocus={initial.get("catalog_focus") === "kind" ? "kind" : undefined}
+          printingSave={printingSave?.entryId === activeCard?.id ? printingSave : undefined}
+          onOpenExisting={setEditor} onClose={closeEditor} onSaved={editorSaved}/>
+      ) : (
+        <UnifiedCatalogEditor key={activeCard?.id ?? "new-family"} item={activeCard} importId={activeCard?.importId ?? activeCatalogId}
+          workspace={w} onClose={closeEditor} onSaved={editorSaved} onOpenIndividual={openIndividualEditor}/>
+      )) : null}
       </div>
       {opening && <p role="status">Открываем карточку…</p>}
       {data?.active ? (
@@ -450,7 +475,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
         </details>
       ) : null}
       {detail ? (
-        <CatalogCard item={detail} onClose={() => setDetail(null)} onEdit={d=>safely(()=>{editorRequest.current?.abort();setOpening(false);setDetail(null);setEditor(d)})} />
+        <CatalogCard item={detail} onClose={() => setDetail(null)} onEdit={d=>safely(()=>{editorRequest.current?.abort();setOpening(false);setDetail(null);setIndividualEditor(false);setEditor(d)})} />
       ) : null}
       {importing ? (
         <CatalogImport
