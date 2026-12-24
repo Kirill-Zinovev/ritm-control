@@ -1,3 +1,4 @@
+import { watchChanges, connected } from "./changeHints";
 import { BoxPrintingStats } from "./BoxPrintingStats";
 import { BoxFbsFboStats } from "./BoxFbsFboStats";
 import { TelegramMiniApp } from "./TelegramMiniApp";
@@ -373,9 +374,16 @@ function AppShell() {
       finally { pending = false; }
     }
     void checkCatalog();
-    const timer = window.setInterval(checkCatalog, 3000);
+    const unwatch = watchChanges(["catalog"], checkCatalog);
+    let last = Date.now();
+    const timer = window.setInterval(() => {
+      if (connected() && Date.now() - last < 15000) return;
+      last = Date.now();
+      void checkCatalog();
+    }, 3000);
     document.addEventListener("visibilitychange", checkCatalog);
     return () => {
+      unwatch();
       controller.abort();
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", checkCatalog);

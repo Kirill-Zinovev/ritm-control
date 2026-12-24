@@ -273,7 +273,10 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       // RITM links continue to receive the original zzz certificate.
       const tls = mobile ? { ...scanner.tls, SNICallback: (_name, callback) => callback(null, legacyContext) } : officeTls;
       const listener = createServer({...tls,headersTimeout:20_000,requestTimeout:90_000}, (req,res) => {
-        if (ready) return mobile && req.headers.host === `${stageIp}:${port}` ? mobile(req,res) : handler(req,res);
+        if (ready) {
+          const serveRequest = mobile && req.headers.host === `${stageIp}:${port}` ? mobile : handler;
+          return runtime.withHttpRequest(serveRequest)(req,res);
+        }
         res.writeHead(503,{"content-type":"application/json; charset=utf-8","retry-after":"5","cache-control":"no-store"});
         res.end(JSON.stringify({ok:false,message:"Запускаем проверочную копию РИТМа."}));
       });
@@ -294,7 +297,17 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     let layoutApprovalRecipientNames;
     try { layoutApprovalRecipientNames = openLayoutApprovalRecipients(release.layoutApprovalRecipientsEnvelope); }
     catch { console.warn("Не удалось открыть список получателей готовых макетов."); }
-    runtime = await startStaffRuntime({stageRoot,kit,programRoot:path.join(stageRoot,"program"),officeConfig, layoutDesignerPin,
+    // Opt in only with a locally provisioned verification key. No signing key on the server.
+    const backendRoot = path.join(stageRoot, "backend");
+    const publicKeyDer = await readFile(path.join(backendRoot,"public-key.txt"), "utf8")
+      .then(value => value.trim()).catch(error => { if (error.code !== "ENOENT") throw error; });
+    const hotUpdate = publicKeyDer ? {
+      publicKeyDer, releaseRoot:path.join(backendRoot,"releases"), pointerRoot:path.join(backendRoot,"publication"),
+      cacheRoot:path.join(backendRoot,"verified"),
+      initialVersions:{main:mainVersion,assembly:assemblyVersion,printing:printingVersion},
+      onResult:result => console.info("ritm-backend",JSON.stringify(result))
+    } : undefined;
+    runtime = await startStaffRuntime({stageRoot,kit,hotUpdate,programRoot:path.join(stageRoot,"program"),officeConfig, layoutDesignerPin,
       layoutApprovalRecipientNames, printingReviewerBootstrap,
       retiredAssemblyShipmentIds:release.retiredAssemblyShipmentIds,
       assemblyReleaseRoot:assemblyManagerToken ? path.join(packageRoot,"assembly") : undefined,assemblyManagerToken,

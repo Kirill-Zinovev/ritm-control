@@ -1,3 +1,4 @@
+import { watchChanges } from "./changeHints";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type CartonItem = { article: string; shipmentId?: string; shipment?: string; market?: string; positionId: string; quantity: number; store: string; storeStatus: string; productName: string; photoUrl: string; barcode?:string };
@@ -39,10 +40,17 @@ export function useLiveWarehouse(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     void reload();
+    let pending: number | undefined;
+    const unwatch = watchChanges(["assembly", "returns"], () => {
+      pending ??= window.setTimeout(() => {
+        pending = undefined;
+        if (!document.hidden && !active.current) void reload();
+      }, 5000);
+    });
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void reload(); }, 300000);
     const onVisible = () => { if (document.visibilityState === "visible") void reload(); };
     document.addEventListener("visibilitychange", onVisible);
-    return () => { sequence.current++; active.current?.abort(); active.current = null; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+    return () => { unwatch(); window.clearTimeout(pending); sequence.current++; active.current?.abort(); active.current = null; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [enabled, reload]);
   return { value, loading, error, reload };
 }

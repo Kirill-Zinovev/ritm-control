@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync } from "node:crypto";
-import { lstat, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { unlink, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -13,6 +13,9 @@ import {
   projectSupplementalAssemblyRoute, readConfirmedCurrentPrintingMove,
 } from "./current-supply.mjs";
 import { pathToFileURL } from "node:url";
+import { createBackendSwap } from "./backend-swap.mjs";
+import { verifyBackendCandidate } from "./backend-candidate.mjs";
+import { watchBackendPublication } from "./backend-publication.mjs";
 
 // The pinned clients sign requests to these canonical origins. They are virtual
 // addresses here: each permitted call goes straight to another local worker.
@@ -408,6 +411,303 @@ export async function ensureWarehouseReceiptScope(filename, stageRoot) {
       db.exec("ROLLBACK");
       throw error;
     }
+  } finally { db.close(); }
+}
+
+
+// Match the Assembly application migration 0038 exactly. The office database
+// is restored local SQLite; it is not managed by the deployment migrator.
+const catalogFamilySeenMigration = String.raw`-- A null first-seen date denotes an article known before tracking started.
+-- Keep this registry independent of replaceable imports and managed card edits.
+CREATE TABLE av2_catalog_family_seen (
+  base_sku text primary key not null,
+  first_seen_at text
+);
+--> statement-breakpoint
+CREATE INDEX av2_catalog_family_seen_at ON av2_catalog_family_seen(first_seen_at);
+--> statement-breakpoint
+-- Baseline existing and historical published cards, including retired managed
+-- identities. A staging import has not introduced its products yet.
+INSERT OR IGNORE INTO av2_catalog_family_seen(base_sku,first_seen_at)
+SELECT CASE WHEN market='OZON' AND substr(sku,-4)='(OZ)' AND length(rtrim(substr(sku,1,length(sku)-4)))>0
+  THEN rtrim(substr(sku,1,length(sku)-4)) ELSE sku END, NULL
+FROM (
+  SELECT e.market,upper(trim(e.sku)) sku FROM av2_catalog_entries e
+  JOIN av2_catalog_imports i ON i.id=e.import_id
+  WHERE i.state<>'staging' OR i.id=(SELECT active_catalog_id FROM av2_meta WHERE id=1)
+  UNION ALL
+  SELECT market,upper(trim(sku)) FROM av2_catalog_products
+  UNION ALL
+  SELECT r.market,upper(trim(r.sku)) FROM av2_catalog_references r
+  JOIN av2_catalog_imports i ON i.id=r.import_id
+  WHERE i.state<>'staging' OR i.id=(SELECT active_catalog_id FROM av2_meta WHERE id=1)
+) WHERE length(sku)>0;
+--> statement-breakpoint
+-- Managed creations are transactional with the catalog save. The explicit
+-- UPSERT conflict clause is needed inside triggers on existing UPSERT writers.
+-- also covers auto-created marketplace counterparts and older worker writers.
+CREATE TRIGGER av2_catalog_family_seen_product_insert AFTER INSERT ON av2_catalog_products
+WHEN length(trim(NEW.sku))>0
+BEGIN
+  INSERT INTO av2_catalog_family_seen(base_sku,first_seen_at)
+  SELECT CASE WHEN NEW.market='OZON' AND substr(sku,-4)='(OZ)' AND length(rtrim(substr(sku,1,length(sku)-4)))>0
+    THEN rtrim(substr(sku,1,length(sku)-4)) ELSE sku END,
+    strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  FROM (SELECT upper(trim(NEW.sku)) sku) WHERE 1
+  ON CONFLICT(base_sku) DO NOTHING;
+END;
+--> statement-breakpoint
+-- Record the moment of activation, not the staging upload time. This also
+-- works for activation performed by a previously loaded worker version.
+CREATE TRIGGER av2_catalog_family_seen_activate_insert AFTER INSERT ON av2_meta
+WHEN NEW.id=1 AND NEW.active_catalog_id IS NOT NULL
+BEGIN
+  INSERT INTO av2_catalog_family_seen(base_sku,first_seen_at)
+  SELECT CASE WHEN market='OZON' AND substr(sku,-4)='(OZ)' AND length(rtrim(substr(sku,1,length(sku)-4)))>0
+    THEN rtrim(substr(sku,1,length(sku)-4)) ELSE sku END,
+    strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  FROM (SELECT market,upper(trim(sku)) sku FROM av2_catalog_entries WHERE import_id=NEW.active_catalog_id)
+  WHERE length(sku)>0 ON CONFLICT(base_sku) DO NOTHING;
+END;
+--> statement-breakpoint
+CREATE TRIGGER av2_catalog_family_seen_activate_update AFTER UPDATE OF active_catalog_id ON av2_meta
+WHEN NEW.id=1 AND NEW.active_catalog_id IS NOT NULL AND NEW.active_catalog_id IS NOT OLD.active_catalog_id
+BEGIN
+  INSERT INTO av2_catalog_family_seen(base_sku,first_seen_at)
+  SELECT CASE WHEN market='OZON' AND substr(sku,-4)='(OZ)' AND length(rtrim(substr(sku,1,length(sku)-4)))>0
+    THEN rtrim(substr(sku,1,length(sku)-4)) ELSE sku END,
+    strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  FROM (SELECT market,upper(trim(sku)) sku FROM av2_catalog_entries WHERE import_id=NEW.active_catalog_id)
+  WHERE length(sku)>0 ON CONFLICT(base_sku) DO NOTHING;
+END;
+--> statement-breakpoint
+-- Direct additions to the already active import (including maintenance tools)
+-- are also actual catalog introductions. Normal staging uploads are excluded.
+CREATE TRIGGER av2_catalog_family_seen_entry_insert AFTER INSERT ON av2_catalog_entries
+WHEN NEW.import_id=(SELECT active_catalog_id FROM av2_meta WHERE id=1) AND length(trim(NEW.sku))>0
+BEGIN
+  INSERT INTO av2_catalog_family_seen(base_sku,first_seen_at)
+  SELECT CASE WHEN NEW.market='OZON' AND substr(sku,-4)='(OZ)' AND length(rtrim(substr(sku,1,length(sku)-4)))>0
+    THEN rtrim(substr(sku,1,length(sku)-4)) ELSE sku END,
+    strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  FROM (SELECT upper(trim(NEW.sku)) sku) WHERE 1
+  ON CONFLICT(base_sku) DO NOTHING;
+END;
+--> statement-breakpoint
+-- A quality reference represents a restored or inferred identity, not a new
+-- product. Do not mask an already known first-seen date.
+CREATE TRIGGER av2_catalog_family_seen_reference_insert AFTER INSERT ON av2_catalog_references
+WHEN length(trim(NEW.sku))>0
+BEGIN
+  INSERT INTO av2_catalog_family_seen(base_sku,first_seen_at)
+  SELECT CASE WHEN NEW.market='OZON' AND substr(sku,-4)='(OZ)' AND length(rtrim(substr(sku,1,length(sku)-4)))>0
+    THEN rtrim(substr(sku,1,length(sku)-4)) ELSE sku END,NULL
+  FROM (SELECT upper(trim(NEW.sku)) sku) WHERE 1
+  ON CONFLICT(base_sku) DO NOTHING;
+END;
+--> statement-breakpoint
+-- Existing rename/correction workflow creates a new managed identity and then
+-- appends the previous/next snapshots. Inherit the earliest known date in the
+-- same command, even when an older worker is running during rollback.
+CREATE TRIGGER av2_catalog_family_seen_identity_correction AFTER INSERT ON av2_quality_repairs
+WHEN NEW.kind='catalog.edit' AND json_type(NEW."before",'$.sku')='text' AND json_type(NEW."after",'$.sku')='text'
+BEGIN
+  INSERT INTO av2_catalog_family_seen(base_sku,first_seen_at)
+  SELECT new_base,seen.first_seen_at FROM (
+    SELECT CASE WHEN old_market='OZON' AND substr(old_sku,-4)='(OZ)' AND length(rtrim(substr(old_sku,1,length(old_sku)-4)))>0
+      THEN rtrim(substr(old_sku,1,length(old_sku)-4)) ELSE old_sku END old_base,
+      CASE WHEN new_market='OZON' AND substr(new_sku,-4)='(OZ)' AND length(rtrim(substr(new_sku,1,length(new_sku)-4)))>0
+      THEN rtrim(substr(new_sku,1,length(new_sku)-4)) ELSE new_sku END new_base
+    FROM (
+      SELECT upper(trim(json_extract(NEW."before",'$.sku'))) old_sku,json_extract(NEW."before",'$.market') old_market,
+        upper(trim(json_extract(NEW."after",'$.sku'))) new_sku,json_extract(NEW."after",'$.market') new_market
+    )
+  ) identities LEFT JOIN av2_catalog_family_seen seen ON seen.base_sku=identities.old_base
+  WHERE length(old_base)>0 AND length(new_base)>0 AND old_base<>new_base
+  ON CONFLICT(base_sku) DO UPDATE SET first_seen_at=CASE
+    WHEN first_seen_at IS NULL OR excluded.first_seen_at IS NULL THEN NULL
+    ELSE min(first_seen_at,excluded.first_seen_at) END;
+END;
+`;
+
+function catalogFamilySeenInstalled(db) {
+  const normalize = sql => sql.trim().replace(/;$/, "").replace(/\r\n/g, "\n");
+  const expected = new Map();
+  for (const statement of catalogFamilySeenMigration.split("\n--> statement-breakpoint\n")) {
+    const creation = statement.match(/(?:^|\n)(CREATE (TABLE|INDEX|TRIGGER) (av2_catalog_family_seen(?:_[a-z_]+)?)[\s\S]*)$/u);
+    if (creation) expected.set(creation[3], { type: creation[2].toLowerCase(), sql: normalize(creation[1]) });
+  }
+  required(expected.size === 8, "Не подтверждён состав миграции справочника 0038.");
+  const actual = db.prepare("SELECT name,type,sql FROM sqlite_schema WHERE name='av2_catalog_family_seen' OR name GLOB 'av2_catalog_family_seen_*'").all();
+  if (!actual.length) return false;
+  required(actual.length === expected.size && actual.every(({ name, type, sql }) =>
+    expected.get(name)?.type === type && typeof sql === "string" && expected.get(name).sql === normalize(sql)),
+  "Миграция 0038 установлена частично или изменена. Сборка не запущена для защиты справочника.");
+  return true;
+}
+
+export async function ensureCatalogFamilySeen(filename, stageRoot) {
+  const relative = path.relative(stageRoot, filename);
+  required(relative && !relative.startsWith("..") && !path.isAbsolute(relative) &&
+    path.relative(stageRoot, await realpath(filename)) === relative,
+  "Не подтверждён путь рабочей базы Сборки.");
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec("PRAGMA busy_timeout=10000");
+    if (catalogFamilySeenInstalled(db)) return;
+    const backupFolder = await mkdtemp(path.join(stageRoot, "catalog-family-seen-backup-"));
+    const saved = path.join(backupFolder, "assembly.sqlite");
+    await backup(db, saved);
+    const check = new DatabaseSync(saved, { readOnly: true });
+    try { required(check.prepare("PRAGMA quick_check").get().quick_check === "ok", "Не подтверждена резервная копия Сборки."); }
+    finally { check.close(); }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      required(!catalogFamilySeenInstalled(db), "Структура справочника изменилась во время резервного копирования.");
+      db.exec(catalogFamilySeenMigration);
+      required(catalogFamilySeenInstalled(db), "Не удалось подтвердить миграцию справочника 0038.");
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    console.log("Миграция справочника 0038 подтверждена.");
+  } finally { db.close(); }
+}
+
+const searchIndexMigration = String.raw`-- Slim transactional projection for grouped search. Original JSON stays authoritative.
+CREATE TABLE av2_search (
+ src text not null, source_id text not null, import_id text, entry_id text not null,
+ market text, store text, base_sku text, search text, machine text,
+ retired integer, barcode, wb_id, barcodes text, aliases text,
+ primary key(src,source_id)
+) WITHOUT ROWID;
+--> statement-breakpoint
+CREATE INDEX av2_search_scope ON av2_search(src,import_id,entry_id);
+--> statement-breakpoint
+INSERT INTO av2_search SELECT 'e',e.id,e.import_id,e.entry_id,e.market,e.store,
+  CASE WHEN e.market='OZON' AND substr(upper(trim(e.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(e.sku)),1,length(upper(trim(e.sku)))-4)))>0 THEN rtrim(substr(upper(trim(e.sku)),1,length(upper(trim(e.sku)))-4)) ELSE upper(trim(e.sku)) END,
+  e.search,e.machine,json_extract(e.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(e.data,'$.barcode'),json_extract(e.data,'$.wbExport.id'),json_extract(e.data,'$.wbExport.barcodes'),NULL FROM av2_catalog_entries e;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_entries_insert AFTER INSERT ON av2_catalog_entries
+BEGIN
+  INSERT INTO av2_search VALUES('e',NEW.id,NEW.import_id,NEW.entry_id,NEW.market,NEW.store,
+  CASE WHEN NEW.market='OZON' AND substr(upper(trim(NEW.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)))>0 THEN rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)) ELSE upper(trim(NEW.sku)) END,
+  NEW.search,NEW.machine,json_extract(NEW.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(NEW.data,'$.barcode'),json_extract(NEW.data,'$.wbExport.id'),json_extract(NEW.data,'$.wbExport.barcodes'),NULL);
+END;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_entries_update AFTER UPDATE ON av2_catalog_entries
+BEGIN
+  DELETE FROM av2_search WHERE src='e' AND source_id=OLD.id;
+  INSERT INTO av2_search VALUES('e',NEW.id,NEW.import_id,NEW.entry_id,NEW.market,NEW.store,
+  CASE WHEN NEW.market='OZON' AND substr(upper(trim(NEW.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)))>0 THEN rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)) ELSE upper(trim(NEW.sku)) END,
+  NEW.search,NEW.machine,json_extract(NEW.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(NEW.data,'$.barcode'),json_extract(NEW.data,'$.wbExport.id'),json_extract(NEW.data,'$.wbExport.barcodes'),NULL);
+END;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_entries_delete AFTER DELETE ON av2_catalog_entries
+BEGIN
+  DELETE FROM av2_search WHERE src='e' AND source_id=OLD.id;
+END;
+--> statement-breakpoint
+INSERT INTO av2_search SELECT 'r',e.id,e.import_id,e.entry_id,e.market,e.store,
+  CASE WHEN e.market='OZON' AND substr(upper(trim(e.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(e.sku)),1,length(upper(trim(e.sku)))-4)))>0 THEN rtrim(substr(upper(trim(e.sku)),1,length(upper(trim(e.sku)))-4)) ELSE upper(trim(e.sku)) END,
+  e.search,e.machine,json_extract(e.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(e.data,'$.barcode'),json_extract(e.data,'$.wbExport.id'),json_extract(e.data,'$.wbExport.barcodes'),json_extract(e.data,'$.aliases') FROM av2_catalog_references e;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_references_insert AFTER INSERT ON av2_catalog_references
+BEGIN
+  INSERT INTO av2_search VALUES('r',NEW.id,NEW.import_id,NEW.entry_id,NEW.market,NEW.store,
+  CASE WHEN NEW.market='OZON' AND substr(upper(trim(NEW.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)))>0 THEN rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)) ELSE upper(trim(NEW.sku)) END,
+  NEW.search,NEW.machine,json_extract(NEW.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(NEW.data,'$.barcode'),json_extract(NEW.data,'$.wbExport.id'),json_extract(NEW.data,'$.wbExport.barcodes'),json_extract(NEW.data,'$.aliases'));
+END;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_references_update AFTER UPDATE ON av2_catalog_references
+BEGIN
+  DELETE FROM av2_search WHERE src='r' AND source_id=OLD.id;
+  INSERT INTO av2_search VALUES('r',NEW.id,NEW.import_id,NEW.entry_id,NEW.market,NEW.store,
+  CASE WHEN NEW.market='OZON' AND substr(upper(trim(NEW.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)))>0 THEN rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)) ELSE upper(trim(NEW.sku)) END,
+  NEW.search,NEW.machine,json_extract(NEW.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(NEW.data,'$.barcode'),json_extract(NEW.data,'$.wbExport.id'),json_extract(NEW.data,'$.wbExport.barcodes'),json_extract(NEW.data,'$.aliases'));
+END;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_references_delete AFTER DELETE ON av2_catalog_references
+BEGIN
+  DELETE FROM av2_search WHERE src='r' AND source_id=OLD.id;
+END;
+--> statement-breakpoint
+INSERT INTO av2_search SELECT 'p',e.entry_id,NULL,e.entry_id,e.market,e.store,
+  CASE WHEN e.market='OZON' AND substr(upper(trim(e.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(e.sku)),1,length(upper(trim(e.sku)))-4)))>0 THEN rtrim(substr(upper(trim(e.sku)),1,length(upper(trim(e.sku)))-4)) ELSE upper(trim(e.sku)) END,
+  e.search,e.machine,json_extract(e.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(e.data,'$.barcode'),json_extract(e.data,'$.wbExport.id'),json_extract(e.data,'$.wbExport.barcodes'),NULL FROM av2_catalog_products e;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_products_insert AFTER INSERT ON av2_catalog_products
+BEGIN
+  INSERT INTO av2_search VALUES('p',NEW.entry_id,NULL,NEW.entry_id,NEW.market,NEW.store,
+  CASE WHEN NEW.market='OZON' AND substr(upper(trim(NEW.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)))>0 THEN rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)) ELSE upper(trim(NEW.sku)) END,
+  NEW.search,NEW.machine,json_extract(NEW.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(NEW.data,'$.barcode'),json_extract(NEW.data,'$.wbExport.id'),json_extract(NEW.data,'$.wbExport.barcodes'),NULL);
+END;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_products_update AFTER UPDATE ON av2_catalog_products
+BEGIN
+  DELETE FROM av2_search WHERE src='p' AND source_id=OLD.entry_id;
+  INSERT INTO av2_search VALUES('p',NEW.entry_id,NULL,NEW.entry_id,NEW.market,NEW.store,
+  CASE WHEN NEW.market='OZON' AND substr(upper(trim(NEW.sku)),-4)='(OZ)' AND length(rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)))>0 THEN rtrim(substr(upper(trim(NEW.sku)),1,length(upper(trim(NEW.sku)))-4)) ELSE upper(trim(NEW.sku)) END,
+  NEW.search,NEW.machine,json_extract(NEW.data,'$.retiredIdentity') IS NOT NULL,
+  json_extract(NEW.data,'$.barcode'),json_extract(NEW.data,'$.wbExport.id'),json_extract(NEW.data,'$.wbExport.barcodes'),NULL);
+END;
+--> statement-breakpoint
+CREATE TRIGGER av2_search_products_delete AFTER DELETE ON av2_catalog_products
+BEGIN
+  DELETE FROM av2_search WHERE src='p' AND source_id=OLD.entry_id;
+END;
+`;
+function searchIndexInstalled(db) {
+  const normalize = sql => sql.trim().replace(/;$/, "").replace(/\r\n/g, "\n");
+  const expected = new Map();
+  for (const statement of searchIndexMigration.split("\n--> statement-breakpoint\n")) {
+    const creation = statement.match(/(?:^|\n)(CREATE (TABLE|INDEX|TRIGGER) (av2_search(?:_[a-z_]+)?)[\s\S]*)$/u);
+    if (creation) expected.set(creation[3], { type: creation[2].toLowerCase(), sql: normalize(creation[1]) });
+  }
+  required(expected.size === 11, "Не подтверждён состав миграции справочника 0039.");
+  const actual = db.prepare("SELECT name,type,sql FROM sqlite_schema WHERE name='av2_search' OR name GLOB 'av2_search_*'").all();
+  if (!actual.length) return false;
+  required(actual.length === expected.size && actual.every(({ name, type, sql }) =>
+    expected.get(name)?.type === type && typeof sql === "string" && expected.get(name).sql === normalize(sql)),
+  "Миграция 0039 установлена частично или изменена. Сборка не запущена для защиты справочника.");
+  return true;
+}
+
+export async function ensureSearchIndex(filename, stageRoot) {
+  const relative = path.relative(stageRoot, filename);
+  required(relative && !relative.startsWith("..") && !path.isAbsolute(relative) &&
+    path.relative(stageRoot, await realpath(filename)) === relative,
+  "Не подтверждён путь рабочей базы Сборки.");
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec("PRAGMA busy_timeout=10000");
+    if (searchIndexInstalled(db)) return;
+    const backupFolder = await mkdtemp(path.join(stageRoot, "search-index-backup-"));
+    const saved = path.join(backupFolder, "assembly.sqlite");
+    await backup(db, saved);
+    const check = new DatabaseSync(saved, { readOnly: true });
+    try { required(check.prepare("PRAGMA quick_check").get().quick_check === "ok", "Не подтверждена резервная копия Сборки."); }
+    finally { check.close(); }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      required(!searchIndexInstalled(db), "Структура справочника изменилась во время резервного копирования.");
+      db.exec(searchIndexMigration);
+      required(searchIndexInstalled(db), "Не удалось подтвердить миграцию справочника 0039.");
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    console.log("Миграция справочника 0039 подтверждена.");
   } finally { db.close(); }
 }
 
@@ -841,7 +1141,7 @@ export async function readPrintingStateSnapshot(db, request) {
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
   assemblyReleaseRoot, assemblyManagerToken, stockSeed,
   retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin,
-  layoutApprovalRecipientNames, printingReviewerBootstrap, returnsScannerOrigin, returnsScannerCertificate, intervalMs = 30_000 }) {
+  layoutApprovalRecipientNames, printingReviewerBootstrap, returnsScannerOrigin, returnsScannerCertificate, intervalMs = 30_000, hotUpdate, isolated = false }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -857,6 +1157,20 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     (!assemblyManagerToken || (hexKey.test(assemblyManagerToken) && assemblyManagerToken !== officeConfig?.collectorToken)),
   "Не подтверждена ссылка менеджера Сборки.");
   stageRoot = await realpath(stageRoot);
+  function inStage(filename) {
+    const relative = path.relative(stageRoot, filename);
+    return relative !== "" && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+  }
+  if (hotUpdate) {
+    for (const folder of [hotUpdate.releaseRoot, hotUpdate.cacheRoot]) {
+      required(path.isAbsolute(folder) && inStage(path.resolve(folder)), "Каталог тестовых выпусков должен находиться в папке РИТМа.");
+      await mkdir(folder, { recursive: true });
+      required(inStage(await realpath(folder)), "Каталог тестовых выпусков находится вне папке РИТМа.");
+    }
+    required(["main", "printing", "assembly"].every(app => hexKey.test(hotUpdate.initialVersions?.[app] || "")) &&
+      typeof hotUpdate.publicKeyDer === "string",
+    "Нужны версии запуска, проверенный ключ и проверка на отдельной копии.");
+  }
   const stageAccess = checkOffice(officeConfig, cutterEmployee);
   const { Miniflare, Response: LocalResponse } = createRequire(path.join(kit, "package.json"))("miniflare");
   const { d1Options, compatibilityDate } = await import(pathToFileURL(path.join(kit, "local-schema.mjs")));
@@ -864,7 +1178,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   const settings = Object.fromEntries(["ritm", "printing", "assembly"].map(name => [name, d1Options(name, stageRoot)]));
   const filenames = {};
   for (const [name, config] of Object.entries(settings)) filenames[name] = await seededDatabase(config.d1Persist, stageRoot);
-  if (assemblyReleaseRoot) await ensureWarehouseReceiptScope(filenames.assembly, stageRoot);
+  if (assemblyReleaseRoot) {
+    await ensureWarehouseReceiptScope(filenames.assembly, stageRoot);
+    await ensureCatalogFamilySeen(filenames.assembly, stageRoot);
+    await ensureSearchIndex(filenames.assembly, stageRoot);
+  }
   const printFolder = printingReleaseRoot ? path.join(printingReleaseRoot, "printing-app") : path.join(programRoot, "printing");
   const { layoutWorkflowSeed, boxArchiveFacts, ...printingBindings } = await printingReleaseBindings(printingReleaseRoot);
   const printSyncFolder = printingReleaseRoot ?? path.join(programRoot, "office");
@@ -913,21 +1231,46 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
   printingReviewerBootstrap = undefined;
 
   const apps = new Map();
+  const definitions = new Map();
+  const internal = new Set();
+  const publishers = [];
+  let backend;
   const denied = { main: 0, printing: 0, assembly: 0 };
   let printingDb, assemblyDb, media, returns, timer, running, arkadyRunning, catalogRouteRunning, closing, closed = false;
   let catalogRevision = Date.now();
+  const background = operation => backend ? backend.withBackground(operation) : Promise.resolve().then(operation);
+  const paused = () => backend?.status().paused === true;
+  const workEvents = createWorkEvents(() => background(async () => {
+    await Promise.resolve(running).catch(() => undefined);
+    if (!closed) await assemblyService("/api/ritm/sync", JSON.stringify({force:true}));
+  }));
   const catalogFeedGate = createCatalogFeedGate();
   const printingDatabase = createPrintingDatabaseAccess();
   let assemblyFeedFailure;
   let catalogRouteFailure;
-  function start(app, folder, module, dbSettings, config) {
-    const worker = new Miniflare({
+  function trackInternal(operation) {
+    const task = Promise.resolve().then(operation);
+    internal.add(task);
+    const release = () => internal.delete(task);
+    task.then(release, release);
+    return task;
+  }
+  function makeWorker(app, folder, module, dbSettings, config) {
+    const serviceBindings = Object.fromEntries(Object.entries(config.serviceBindings ?? {})
+      .map(([binding, handler]) => [binding, request => trackInternal(() => handler(request))]));
+    return new Miniflare({
       host: "127.0.0.1", port: 0, modules: true, compatibilityDate, compatibilityFlags: ["nodejs_compat"],
       assets: { binding: "ASSETS", directory: path.join(folder,"client"),
         routerConfig: { has_user_worker: true, invoke_user_worker_ahead_of_assets: true } },
-      ...module, ...dbSettings, ...config, outboundService: req => outbound(app, req),
+      ...module, ...dbSettings, ...config, serviceBindings,
+      outboundService: req => trackInternal(() => outbound(app, req)),
     });
+  }
+  function start(app, folder, module, dbSettings, config) {
+    const worker = makeWorker(app, folder, module, dbSettings, config);
     apps.set(app, worker);
+    definitions.set(app, { folder, dbSettings, config });
+    if (backend) backend.register(app, { app, root: folder, version: hotUpdate.initialVersions[app], databasePolicy: "compatible" }, worker);
     return worker;
   }
 
@@ -936,7 +1279,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     if (!worker) return new LocalResponse(null, { status: 503 });
     const body = ["GET", "HEAD"].includes(req.method) ? undefined : await req.arrayBuffer();
     const readSignal = body === undefined ? req.signal : undefined;
-    return worker.dispatchFetch(req.url, { method: req.method, headers, body, redirect: "manual", signal: readSignal });
+    return trackInternal(() => worker.dispatchFetch(req.url, { method: req.method, headers, body, redirect: "manual", signal: readSignal }));
   }
 
   function asLocal(response) {
@@ -1144,15 +1487,17 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       notifyCatalogSave();
       return new LocalResponse('{"ok":true}', {headers:{"content-type":"application/json"}});
     }
-    if (from === "assembly" && url.origin === mainOrigin && route === "POST /api/assembly-v2/events")
+    if (from === "assembly" && url.origin === mainOrigin && (route === "POST /api/assembly-v2/events" || route === "POST /api/assembly-v2/stock-queue"))
       return asLocal(await fetchWorker("main", req));
     if (from === "assembly" && url.href === mainOrigin + assemblyFeed && req.method === "GET")
       return catalogFeedGate.read(req.signal, () => officeAssemblyFeed(req), () => new LocalResponse(JSON.stringify({
         ok: false, error: "assembly_v2_source_busy",
         message: "РИТМ заканчивает фоновую сверку справочника. Сборка повторит чтение поставок.",
       }), { status: 409, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } }));
-    const bitrix = await forwardStaffBitrixRequest(from, req);
-    if (bitrix) return asLocal(bitrix);
+    if (!isolated) {
+      const bitrix = await forwardStaffBitrixRequest(from, req);
+      if (bitrix) return asLocal(bitrix);
+    }
     denied[from]++;
     return new LocalResponse(null, { status: 502 });
   }
@@ -1393,7 +1738,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     writePrinting: printingDatabase.run,
     fetcher: createPrintingFeedFetcher(catalogFeedGate, req => fetchWorker("main", req)) });
   function scheduleArkady() {
-    if (closed || arkadyRunning) return;
+    if (closed || paused() || arkadyRunning) return;
     arkadyRunning = fetchWorker("main", new Request(mainOrigin + arkadyTickPath, {
       method: "POST",
       headers: { authorization: "Bearer " + arkadyKey, "content-type": "application/json" },
@@ -1425,7 +1770,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     catalogTimer.unref();
   }
   function scheduleCatalogRouting() {
-    if (closed || catalogRouteRunning || !printingRoute) return;
+    if (closed || paused() || catalogRouteRunning || !printingRoute) return;
     const work = catalogFeedGate.schedule(async () => {
       const afterSave = catalogDirty;
       catalogDirty = false;
@@ -1447,7 +1792,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
           // Deliver the final projection after the feed gate has released readers.
           if (afterSave || result.applied || result.stockApplied) {
             void Promise.resolve(running).catch(() => undefined).then(() => {
-              if (!closed) return assemblyService("/api/ritm/sync", JSON.stringify({ force: true }));
+              if (!closed) return background(() => assemblyService("/api/ritm/sync", JSON.stringify({ force: true })));
             }).catch(() => undefined);
           }
         }
@@ -1529,10 +1874,145 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       scheduleArkady();
       scheduleCatalogRouting();
       await reconcilePrintingLayoutFormats().catch(() => undefined);
+      workEvents.imported(printing.value);
       return { assembly, printing, delivery };
     }).finally(() => { running = undefined; });
     return running;
   }
+
+  async function drainInternal(timeoutMs = 30_000) {
+    const deadline = Date.now() + timeoutMs;
+    // The browser gate includes relay completion, and these tracked promises
+    // cover the gateway's timers and worker-to-worker calls. Arbitrary future
+    // worker-local waitUntil tasks still need a separately tested drain contract.
+    while (true) {
+      const current = [running, arkadyRunning, catalogRouteRunning, ...internal].filter(Boolean);
+      if (!current.length) {
+        await printingDatabase.run(() => undefined);
+        if (!running && !arkadyRunning && !catalogRouteRunning && !internal.size) return;
+      }
+      const remaining = deadline - Date.now();
+      required(remaining > 0, "Не завершились межсервисные операции.");
+      let timeout;
+      try {
+        await Promise.race([Promise.allSettled(current), new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Не завершились межсервисные операции.")), remaining);
+        })]);
+      } finally { clearTimeout(timeout); }
+    }
+  }
+
+  // The candidate gets a separate SQLite copy, no production secrets, network or service bindings.
+  async function checkWorker(app, worker) {
+      const routes = { main: "/api/runtime", printing: "/api/printing-access", assembly: "/api/access" };
+      const ports = { main: 8671, assembly: 8672, printing: 8673 };
+      const response = await worker.dispatchFetch(`https://zzz:${ports[app]}${routes[app]}`);
+      required(response.ok && response.headers.get("content-type")?.includes("application/json"), "Не отвечает штатный вход.");
+      const state = await response.json();
+      if (app === "main") required(state.mode === "cloud" && state.authorized === false, "Не подтверждён вход РИТМа.");
+    }
+
+  async function warmupOnCopy(app, descriptor) {
+    const name = app === "main" ? "ritm" : app;
+    const copy = await mkdtemp(path.join(stageRoot, "worker-check-"));
+    const opts = d1Options(name, copy);
+    const dest = path.join(opts.d1Persist, path.relative(settings[name].d1Persist, filenames[name]));
+    required(inStage(dest) && path.resolve(dest).startsWith(copy + path.sep), "Не подтверждён путь проверки.");
+    await mkdir(path.dirname(dest), {recursive:true});
+    const source = new DatabaseSync(filenames[name], {readOnly:true});
+    try { await backup(source,dest); } finally {source.close();}
+    const worker = new Miniflare({
+      host:"127.0.0.1",port:0,modules:true,compatibilityDate,compatibilityFlags:["nodejs_compat"],...opts,
+      modulesRoot:path.join(descriptor.root,"server"),
+      scriptPath:path.join(descriptor.root,"server",app==="main"?"index.js":"index.mjs"),
+      assets:{binding:"ASSETS",directory:path.join(definitions.get(app).folder,"client"),routerConfig:{has_user_worker:true,invoke_user_worker_ahead_of_assets:true}},
+      bindings:{RITM_LOCAL_D1_PRODUCTION:"true",AV2_COLLECTOR_ACCESS_TOKEN:randomBytes(32).toString("hex"),
+        PRINTING_PINS:JSON.stringify({version:1,pins:Object.fromEntries(["box","roll"].map(key=>
+          [key,{salt:randomBytes(16).toString("hex"),hash:randomBytes(32).toString("hex")}]))})},
+      outboundService:()=>new LocalResponse(null,{status:502})
+    });
+    try {
+      await worker.ready;
+      await checkWorker(app,worker);
+      return true;
+    } finally {
+      await worker.dispose();
+      await unlink(dest).catch(()=>{});
+    }
+  }
+
+  async function snapshotWorker(app) {
+    await drainInternal();
+    const folder = await mkdtemp(path.join(stageRoot, "backend-swap-backup-"));
+    const database = filenames[app === "main" ? "ritm" : app];
+    const saved = path.join(folder, "database.sqlite");
+    const source = new DatabaseSync(database, { readOnly: true, timeout: 5000 });
+    try { await backup(source, saved); }
+    finally { source.close(); }
+    const check = new DatabaseSync(saved, { readOnly: true });
+    try { required(check.prepare("PRAGMA quick_check").get()?.quick_check === "ok", "Не проверена копия базы."); }
+    finally { check.close(); }
+    const savedMedia = app === "assembly" ? path.join(folder, "storage") : undefined;
+    if (savedMedia) await cp(r2Folder, savedMedia, { recursive: true, errorOnExist: true, force: false });
+    return { folder, database, saved, savedMedia };
+  }
+
+  async function restoreWorker(_app, state) {
+    required(state && inStage(state.database) && inStage(state.saved), "Копия вне локальной папки РИТМа.");
+    const source = new DatabaseSync(state.saved, { readOnly: true });
+    try { await backup(source, state.database); }
+    finally { source.close(); }
+    if (state.savedMedia) {
+      // Move the failed candidate's media aside instead of deleting it.
+      required(inStage(await realpath(r2Folder)) && inStage(await realpath(state.savedMedia)), "Медиа вне локальной папки РИТМа.");
+      await rename(r2Folder, path.join(state.folder, "failed-candidate-storage"));
+      await cp(state.savedMedia, r2Folder, { recursive: true, errorOnExist: true, force: false });
+    }
+  }
+
+  if (hotUpdate) backend = createBackendSwap({
+    async prepareCandidate(app, candidate, previous) {
+      required(path.isAbsolute(candidate?.root || "") && inStage(await realpath(candidate.root)), "Кандидат вне локальной папки РИТМа.");
+      const descriptor = await verifyBackendCandidate({ ...candidate, app, publicKeyDer: hotUpdate.publicKeyDer,
+        // Each signed package is complete and pinned to the installed release.
+        // Reloading the latest pointer also works after a cold gateway restart.
+        currentVersion: hotUpdate.initialVersions[app], cacheRoot: hotUpdate.cacheRoot });
+      required(descriptor.databasePolicy === "compatible" && descriptor.version !== previous.version,
+        "Для фонового обновления нужна новая совместимая версия без миграций.");
+      required(await warmupOnCopy(app, descriptor) === true, "Кандидат не проверен на отдельной копии.");
+      return descriptor;
+    },
+    beforeStop: snapshotWorker,
+    restoreState: restoreWorker,
+    async startWorker(app, descriptor) {
+      const definition = definitions.get(app);
+      const folder = descriptor.root;
+      const module = app === "main" ? { modulesRoot: folder, modules: [{ type: "ESModule",
+        path: path.join(folder, "server", "index.mjs"), contents: await readFile(path.join(folder, "server", "index.js"), "utf8") }] }
+        : { modulesRoot: path.join(folder, "server"), scriptPath: path.join(folder, "server", "index.mjs") };
+      let worker;
+      try {
+        worker = makeWorker(app, definition.folder, module, definition.dbSettings, definition.config);
+        await worker.ready;
+        return worker;
+      } catch (error) {
+        await worker?.dispose();
+        throw error;
+      }
+    },
+    stopWorker: (_app, worker) => worker.dispose(),
+    verifyWorker: checkWorker,
+    async onExchange(app, worker) {
+      if (app === "printing") printingDb = printingDatabase.connect(await worker.getD1Database("DB"));
+      if (app === "assembly") assemblyDb = await worker.getD1Database("DB");
+      apps.set(app, worker);
+      media?.invalidateCatalog();
+      catalogRevision = Math.max(Date.now(), catalogRevision + 1);
+    },
+    afterResume() {
+      if (!closed) void background(() => sync(true)).catch(() => undefined);
+    },
+  });
 
   async function close() {
     if (closing) return closing;
@@ -1540,7 +2020,9 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     clearInterval(timer);
     clearTimeout(catalogTimer);
     closing = (async () => {
-      await Promise.allSettled([running, arkadyRunning, catalogRouteRunning]);
+      await Promise.allSettled(publishers.map(publisher => publisher.close()));
+      await backend?.close();
+      await Promise.allSettled([running, arkadyRunning, catalogRouteRunning, workEvents.close()]);
       await Promise.allSettled([...apps.values()].map(worker => worker.dispose()));
       apps.clear();
       returns?.close();
@@ -1720,10 +2202,11 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     printingDb = printingDatabase.connect(printingD1);
     assemblyDb = assemblyD1;
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
+      fetchSource: async () => { throw new Error("В изолированном тесте внешние медиа недоступны."); },
       getBucket:() => apps.get("assembly").getR2Bucket("BUCKET")});
     returns = createReturnsApi({
       file: path.join(stageRoot, "returns.sqlite"),
-      catalog: createReturnsCatalog({ assemblyDb, media }),
+      catalog: createReturnsCatalog({ assemblyDb: { prepare: (...args) => assemblyDb.prepare(...args) }, media }),
       scannerOrigin: returnsScannerOrigin,
       scannerCertificate: returnsScannerCertificate,
       async authorize(req) {
@@ -1739,7 +2222,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     });
     if (retired.size) await sync(true);
     else void sync();
-    timer = setInterval(() => void sync(), intervalMs);
+    timer = setInterval(() => { void background(() => sync()); }, intervalMs);
     timer.unref();
     async function dispatch(app, req, remoteAddress, layoutPrintingCookie) {
       if (closed || !apps.has(app)) return new Response(null, { status: 503 });
@@ -1770,12 +2253,15 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         if (!["box", "roll", "cutter"].includes(department) || current?.department !== department)
           return new Response(null, { status: 401 });
         const titleRevision = media.catalogTitleRevision();
-        return Response.json({ catalogRevision: `${catalogRevision}:${titleRevision}` });
+        const {production, layoutRevision} = workEvents.signals(department);
+        return Response.json({ catalogRevision: `${catalogRevision}:${titleRevision}:${production}`, layoutRevision }, {headers:{"cache-control":"no-store"}});
       }
       if (app === "printing" && url.pathname === "/api/printing-layouts") {
-        return layoutWorkflowSeed ? forwardPrintingLayouts(req, safe, layoutPrintingCookie, {
-          fetchWorker, layoutService, media, reconcilePrintingLayoutFormats, catalogRevision,
+        const result = layoutWorkflowSeed ? await forwardPrintingLayouts(req, safe, layoutPrintingCookie, {
+          fetchWorker, layoutService, media, reconcilePrintingLayoutFormats, catalogRevision: catalogRevision + ":" + workEvents.signals().layoutRevision,
         }) : Response.json({ message: "Реестр макетов пока недоступен." }, { status: 503 });
+        if (req.method === "POST" && result.ok) workEvents.saved(app, url.pathname, url.searchParams.get("view"));
+        return result;
       }
       if (app === "printing" && url.pathname === "/api/printing-write" && req.method === "POST") {
         const guarded = await guardPrintingLayout(req, safe, url);
@@ -1797,6 +2283,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const command = app === "assembly" && req.method === "POST" && url.pathname === "/api/command"
         ? await req.clone().json().catch(() => null) : null;
       const response = await fetchWorker(app,req,safe);
+      if (req.method === "POST" && response.ok) workEvents.saved(app, url.pathname);
       if (app === "assembly" && req.method === "POST" && response.ok &&
           (["catalog.save", "catalog.activate", "catalog.importWbPhotos", "catalog.attachLabels", "photo.assign"].includes(command?.action) ||
            ["/api/catalog/route-reapply", "/api/catalog/import/activate"].includes(url.pathname))) notifyCatalogSave();
@@ -1804,7 +2291,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
           response.ok && response.headers.get("x-ritm-supply-started") === "1") {
         // A poll already in progress may have read the former snapshot before the launch committed.
         void Promise.resolve(running).catch(() => undefined)
-          .then(() => !closed && sync(true)).catch(() => undefined);
+          .then(() => !closed && background(() => sync(true))).catch(() => undefined);
       }
       const prepared = app === "printing" ? await withPrintingSupplyDeadlines(req, response, readPrintingDeadlines) : response;
       return media.decorate(app,req,prepared);
@@ -1836,11 +2323,88 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       const stillActive=results.filter(row => row.active === 1 || row.visiblePositions === 1).length;
       return { expected:retired.size, archived:results.length-stillActive, stillActive, absent:retired.size-results.length };
     }
-    return { dispatch, sync, close, importStatus, assemblyArchiveStatus, replayCatalogRoute, repairImportedCatalogRoute, ownerPinConfigured, designerPinConfigured, returnsScannerOrigin,
+    if (backend && hotUpdate.pointerRoot) {
+      required(path.isAbsolute(hotUpdate.pointerRoot) && inStage(path.resolve(hotUpdate.pointerRoot)), "Указатель должен находиться в папке РИТМа.");
+      await mkdir(hotUpdate.pointerRoot, { recursive: true });
+      required(inStage(await realpath(hotUpdate.pointerRoot)), "Указатель находится вне локальной папки РИТМа.");
+      for (const app of apps.keys()) publishers.push(watchBackendPublication({ app,
+        releaseRoot: hotUpdate.releaseRoot, pointerFile: path.join(hotUpdate.pointerRoot, app, "current.json"),
+        coordinator: backend, onResult: hotUpdate.onResult }));
+    }
+    // Apply this wrapper to the whole staffHandler, not just dispatch(): the
+    // handler drains the worker response stream, even after a browser closes.
+    function withHttpRequest(handler) {
+      if (!backend) return handler;
+      return async (req, res) => {
+        const abort = new AbortController();
+        const disconnect = () => abort.abort(new Error("Клиент закрыл запрос до обработки."));
+        req.once("aborted", disconnect);
+        try { await backend.withRequest(() => handler(req, res), { signal: abort.signal }); }
+        catch {
+          if (!res.destroyed && !res.headersSent) {
+            res.writeHead(503, { "content-type": "application/json", "cache-control": "no-store" });
+            res.end('{"ok":false,"message":"Сервер временно недоступен."}');
+          }
+        } finally { req.off("aborted", disconnect); }
+      };
+    }
+    const external = operation => (...args) => backend ? backend.withRequest(() => operation(...args)) : operation(...args);
+    return { dispatch, sync: external(sync), close, importStatus: external(importStatus), assemblyArchiveStatus: external(assemblyArchiveStatus), replayCatalogRoute: external(replayCatalogRoute), repairImportedCatalogRoute: external(repairImportedCatalogRoute), ownerPinConfigured, designerPinConfigured, returnsScannerOrigin,
+      withHttpRequest, swapBackend: backend?.swap, backendStatus: backend?.status,
       layoutApprovalRecipients, reviewerConfigured: Boolean(reviewerBootstrap), cutterConfigured: Boolean(stageAccess.cutter), photoCacheInfo:media.cacheInfo,
       blockedRequests: () => ({ ...denied }) };
   } catch (error) {
     await close();
     throw error;
   }
+}
+
+function createWorkEvents(syncAssembly) {
+  let layouts = 0, production = 0, nextSync = 0;
+  let timer, pending, dirty = false, stopped = false;
+  function schedule() {
+    if (timer || pending || stopped) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      dirty = false;
+      nextSync = Date.now() + 3000;
+      // Regular reconciliation remains the fallback if a service is unavailable.
+      pending = Promise.resolve().then(syncAssembly).catch(() => undefined).finally(() => {
+        pending = undefined;
+        if (dirty) schedule();
+      });
+    }, Math.max(750, nextSync - Date.now()));
+    timer.unref();
+  }
+  return {
+    signals(department) {
+      return {
+        production,
+        ...(department !== 'cutter' && {layoutRevision:String(layouts)}),
+      };
+    },
+    saved(app, path, view) {
+      if (stopped) return;
+      if ((app === 'printing' && path === '/api/printing-layouts' && !view?.startsWith('employee-')) ||
+          (app === 'main' && path === '/api/layout-workflow')) layouts++;
+      if (app === 'main' && path === '/api/roll-supplies') {
+        layouts++;
+        production++;
+      }
+      if (app === 'printing' && ['/api/printing-write','/api/printing-cutter/work','/api/printing-cutter'].includes(path)) {
+        production++;
+        dirty = true;
+        schedule();
+      }
+    },
+    imported(result) {
+      if ([result?.box,result?.roll,result?.stocks?.box,result?.stocks?.roll]
+        .some(entry => entry?.value?.supplies > 0 || entry?.value?.changed > 0)) production++;
+    },
+    close() {
+      stopped = true;
+      clearTimeout(timer);
+      return pending;
+    },
+  };
 }

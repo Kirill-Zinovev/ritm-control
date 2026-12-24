@@ -1,3 +1,4 @@
+import { invalidate, observe, subscribe } from "./signals.mjs";
 import { createHash, createPublicKey, randomUUID, verify as verifySignature } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -345,6 +346,21 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       if (url.pathname === "/signin-with-chatgpt") return error(res, 403, "На ZZZ используйте штатную форму входа по PIN.");
       const assemblySync = app === "assembly" && req.method === "POST" && url.pathname === "/api/ritm/sync";
       const assemblyOperatorAction = assemblySync || (app === "assembly" && req.method === "GET" && url.pathname === "/api/ritm/status");
+      if (url.pathname === "/api/ritm-events") {
+        if (req.method !== "GET" || req.headers["sec-fetch-site"] !== "same-origin" ||
+            (req.headers.origin && req.headers.origin !== origin)) return error(res,403,"Недоступно.");
+        const cookie = requestCookies(app, req.headers.cookie);
+        if (!cookie) return error(res,401,"Войдите в РИТМ.");
+        const route = {main:"/api/runtime",assembly:"/api/access",printing:"/api/printing-access"}[app];
+        const auth = await dispatch(app,new Request(new URL(route, origin),{headers:{cookie}}),req.socket.remoteAddress);
+        const info = auth.ok ? await auth.json() : null;
+        if (!auth.ok) await drainBody(auth.body);
+        const valid = app === "main" ? info?.authorized && !info.mustChangePin :
+          app === "assembly" ? ["collector","owner","manager"].includes(info?.role) : !!info?.department;
+        if (!valid) return error(res,401,"Войдите в РИТМ.");
+        return subscribe(res);
+      }
+      if (url.pathname.startsWith("/api/")) observe(app, url.pathname, req, res);
       const stageImage = read && /^\/api\/staff-media\/(?:images|media)\/[a-f0-9]{64}\/[a-f0-9]{64}$/.test(url.pathname);
       if (/^\/(?:_office\/|rehearsal-browser\.js$|ritm-r2-backup\.js$)/.test(url.pathname) ||
           (app === "main" && internalMain.test(url.pathname)) ||
@@ -391,6 +407,12 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       }
       const upstream = frontend?.response ?? await dispatch(app, new Request(url, {method:req.method,headers,body,redirect:"manual"}),
         req.socket.remoteAddress, layoutPrintingCookie);
+      if (!read && upstream.ok && url.pathname.startsWith("/api/") &&
+          !/^\/api\/(?:auth|access|printing-access|ritm\/sync)/.test(url.pathname)) {
+        const topic = url.pathname.startsWith("/api/catalog") ? "catalog" :
+          url.pathname === "/api/returns" ? "returns" : url.pathname === "/api/printing-layouts" ? "layouts" : app;
+        invalidate(topic);
+      }
       if (res.destroyed) { await drainBody(upstream.body); return; }
       const scanner = app === "main" && (/^\/returns\/scan\/?$/u.test(url.pathname) ||
         /^\/assets\/worker\.min-[A-Za-z0-9_-]+\.js$/u.test(url.pathname));
