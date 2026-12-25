@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { CaretDown, CaretRight } from "./icons";
 import { countWord } from "./machineWorkloadData";
 import { num, periodStart, type Period } from "./model";
@@ -38,14 +38,30 @@ type ReportState = {
   failed: boolean;
 };
 
-function useReport(from: string, to: string, refreshVersion: number) {
+const reportRefreshMs = 15_000;
+
+export function useBoxFbsFboReport(enabled: boolean, active: boolean, date: string, period: Period, refreshVersion: number) {
+  const from = periodStart(date, period);
+  const to = date;
   const key = `${from}:${to}`;
-  const [report, setReport] = useState<ReportState | null>(null);
+  const cache = useRef(new Map<string, { report: ReportState; receivedAt: number; refreshVersion: number }>());
+  const [, setRevision] = useState(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const refresh = useRef<(() => void) | null>(null);
+
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ view: "fbs-fbo", from, to });
     let timer: number | undefined;
     let pending = false;
+    function remember(report: ReportState) {
+      cache.current.delete(key);
+      cache.current.set(key, { report, receivedAt: Date.now(), refreshVersion });
+      if (cache.current.size > 12) cache.current.delete(cache.current.keys().next().value!);
+      setRevision(value => value + 1);
+    }
     async function read() {
       if (pending || controller.signal.aborted) return;
       pending = true;
@@ -53,47 +69,50 @@ function useReport(from: string, to: string, refreshVersion: number) {
       try {
         const response = await fetch(`/api/printing?${params}`, {
           cache: "no-store",
-          signal: AbortSignal.any([
-            controller.signal,
-            AbortSignal.timeout(8000),
-          ]),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
         });
         if (!response.ok) throw new Error("FBS/FBO report unavailable");
         const value = await response.json();
         if (!Array.isArray(value?.entries))
           throw new Error("FBS/FBO report invalid");
         if (!controller.signal.aborted)
-          setReport({ key, entries: value.entries, supplyReport: value.supplyReport ?? null, failed: false });
+          remember({ key, entries: value.entries, supplyReport: value.supplyReport ?? null, failed: false });
       } catch {
-        if (!controller.signal.aborted)
-          setReport((previous) => ({
-            key,
-            entries: previous?.key === key ? previous.entries : null,
-            supplyReport: previous?.key === key ? previous.supplyReport : null,
-            failed: true,
-          }));
+        if (!controller.signal.aborted) {
+          const previous = cache.current.get(key)?.report;
+          remember({ key, entries: previous?.entries ?? null, supplyReport: previous?.supplyReport ?? null, failed: true });
+        }
       } finally {
         pending = false;
-        if (!controller.signal.aborted)
-          timer = window.setTimeout(whenVisible, 15000);
+        if (!controller.signal.aborted && activeRef.current)
+          timer = window.setTimeout(whenVisible, reportRefreshMs);
       }
     }
     function whenVisible() {
-      if (document.visibilityState === "visible") void read();
+      if (pending || controller.signal.aborted || document.visibilityState !== "visible") return;
+      const saved = cache.current.get(key);
+      const remaining = saved && !saved.report.failed && saved.refreshVersion === refreshVersion
+        ? reportRefreshMs - (Date.now() - saved.receivedAt) : 0;
+      window.clearTimeout(timer);
+      if (!activeRef.current && saved) return;
+      if (remaining > 0) timer = window.setTimeout(whenVisible, remaining);
+      else void read();
     }
-    void read();
+    refresh.current = whenVisible;
+    whenVisible();
     document.addEventListener("visibilitychange", whenVisible);
     window.addEventListener("focus", whenVisible);
     return () => {
       controller.abort();
+      refresh.current = null;
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", whenVisible);
       window.removeEventListener("focus", whenVisible);
     };
-  }, [from, to, key, refreshVersion]);
-  return report?.key === key ? report : null;
+  }, [enabled, from, to, key, refreshVersion]);
+  useEffect(() => refresh.current?.(), [active]);
+  return active ? cache.current.get(key)?.report ?? null : null;
 }
-
 const sheetCount = (value: number) =>
   `${num(value)} ${countWord(value, "лист", "листа", "листов")}`;
 const printPieces = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
@@ -352,15 +371,14 @@ export function BoxFboSupplyOverview({ entries, supplyReport, period, failed = f
 export function BoxFbsFboStats({
   date,
   period,
-  refreshVersion,
+  report,
 }: {
   date: string;
   period: Period;
-  refreshVersion: number;
+  report: ReportState | null;
 }) {
   const from = periodStart(date, period);
   const exportRange = { from, to: date };
-  const report = useReport(from, date, refreshVersion);
   if (report?.entries && report.supplyReport) {
     return <BoxFboSupplyOverview entries={report.entries} supplyReport={report.supplyReport} period={period}
       failed={report.failed} exportRange={exportRange} />;

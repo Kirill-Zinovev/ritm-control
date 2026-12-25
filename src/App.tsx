@@ -1,6 +1,6 @@
 import { watchChanges, connected } from "./changeHints";
 import { BoxPrintingStats } from "./BoxPrintingStats";
-import { BoxFbsFboStats } from "./BoxFbsFboStats";
+import { BoxFbsFboStats, useBoxFbsFboReport } from "./BoxFbsFboStats";
 import { TelegramMiniApp } from "./TelegramMiniApp";
 import { Undo2, PanelsTopLeft } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -192,6 +192,15 @@ function download(name: string, text: string, type = "text/csv;charset=utf-8") {
   a.click();
   URL.revokeObjectURL(url);
 }
+function groupBySheet<T extends { sheetId: number }>(rows: T[]) {
+  const groups = new Map<number, T[]>();
+  for (const row of rows) {
+    const group = groups.get(row.sheetId);
+    if (group) group.push(row);
+    else groups.set(row.sheetId, [row]);
+  }
+  return groups;
+}
 function AppShell() {
   const cloudAuth = useCloudAuth();
   const [layoutPhotoRefresh, setLayoutPhotoRefresh] = useState<{ busy: boolean; message: string }>({ busy: false, message: "" });
@@ -252,14 +261,18 @@ function AppShell() {
     readStorage("ritm-real-v1", emptyDataset()),
   );
   const live = useLivePrinting(page !== "intelligence" && page !== "help" && page !== "control" && page !== "printing-parameters", {
-    refreshOnOpen: page === "overview" && mode === "imported",
-    localReportPage: cloudAuth.localProduction && (page === "overview" || page === "machines" || page === "production") ? page : undefined,
+    refreshOnOpen: !cloudAuth.localProduction && page === "overview" && mode === "imported",
+    localReportPage: cloudAuth.localProduction && (page === "overview" || page === "machines" || page === "production" || page === "printing") ? page : undefined,
   });
   const d1PrintingWork = useD1PrintingWork((page === "printing" || page === "overview") && mode === "imported", date, period, {
     overview: page === "overview",
     revision: live.value?.productionRevision,
     refreshVersion: overviewRefresh,
   });
+  const fbsFboReport = useBoxFbsFboReport(
+    cloudAuth.localProduction && mode === "imported" && (page === "printing" || (page === "overview" && Boolean(live.value))),
+    page === "printing", date, period, fbsFboRefresh,
+  );
   const printingReport = useMemo(() => printingWorkView(live.value, d1PrintingWork), [live.value, d1PrintingWork]);
   const refreshLivePrinting = useCallback(() => live.reload(true), [live.reload]);
   const assemblyOnly = cloudAuth.mode === "cloud";
@@ -450,7 +463,10 @@ function AppShell() {
     }
     if (mode === "imported") {
       void live.reload(true);
-      if (page === "printing" && cloudAuth.localProduction) setFbsFboRefresh(value => value + 1);
+      if (page === "printing") {
+        setOverviewRefresh(value => value + 1);
+        if (cloudAuth.localProduction) setFbsFboRefresh(value => value + 1);
+      }
       if (page === "overview") {
         setOverviewRefresh(value => value + 1);
         void assemblyLive.reload(true);
@@ -468,9 +484,11 @@ function AppShell() {
       );
     }, 450);
   };
-  const printingKnown = mode === "demo" || !!printingReport;
+  const printingJournalPending = cloudAuth.localProduction && mode === "imported" &&
+    (!d1PrintingWork || (d1PrintingWork.state !== "disabled" && !d1PrintingWork.checkedAt));
+  const printingKnown = mode === "demo" || (!!printingReport && !printingJournalPending);
   const localFbsFbo = page === "printing" && cloudAuth.localProduction && mode === "imported" && printingDepartment !== "roll"
-    ? <BoxFbsFboStats date={date} period={period} refreshVersion={fbsFboRefresh} /> : null;
+    ? <BoxFbsFboStats date={date} period={period} report={fbsFboReport} /> : null;
   const activeSourceLoading = page === "stock" && stockView !== "stock" ? warehouse.loading : live.loading || (page === "overview" && mode === "imported" && assemblyLive.loading);
   const contains = (value: string) =>
     value.toLocaleLowerCase("ru").includes(query.toLocaleLowerCase("ru"));
@@ -491,7 +509,7 @@ function AppShell() {
   const selectedScore = activeEmployee
     ? employeeResult(data, activeEmployee.id, date, period)
     : null;
-  const rolls = data.rolls.filter(
+  const rolls = useMemo(() => data.rolls.filter(
     (r) =>
       inPeriod(r.date, date, period) &&
       (site === "Все участки" || r.site === site) &&
@@ -500,8 +518,8 @@ function AppShell() {
         (r.sourceId && r.sheetId
           ? `${r.sourceId}::${r.sheetId}` === supplyFilter
           : r.source === supplyFilter)),
-  );
-  const cuttingEvents = (printingReport?.cutEvents || []).filter(
+  ), [data.rolls, date, period, site, mode, supplyFilter]);
+  const cuttingEvents = useMemo(() => (printingReport?.cutEvents || []).filter(
     (event) =>
       inPeriod(event.date, date, period) &&
       (site === "Все участки" || event.site === site) &&
@@ -509,7 +527,7 @@ function AppShell() {
         (event.sourceId && event.sheetId
           ? `${event.sourceId}::${event.sheetId}` === supplyFilter
           : event.sheetName === supplyFilter)),
-  );
+  ), [printingReport, date, period, site, supplyFilter]);
   const cuttingByEmployee = new Map<
     string,
     { quantity: number; area: number; records: number }
@@ -561,35 +579,37 @@ function AppShell() {
             supply: record.source,
           }))
     : [];
-  const supplyPrintingRows = useMemo(() => (live.value?.sheets || []).map((sheet) => {
-    const orders = live.value!.supplies.filter(
-      (o) =>
-        o.sheetId === sheet.sheetId &&
-        (!o.sourceId || !sheet.sourceId || o.sourceId === sheet.sourceId),
-    );
-    const facts = live.value!.events.filter(
-      (e) =>
-        e.sheetId === sheet.sheetId &&
-        (!e.sourceId || !sheet.sourceId || e.sourceId === sheet.sourceId),
-    );
-    const plannedArea = plannedAreaTotal(orders);
-    return {
-      ...sheet,
-      orders: orders.length,
-      plan: orders.reduce((n, o) => n + o.quantity, 0),
-      plannedArea: plannedArea.total ?? 0,
-      areaKnown: plannedArea.observed > 0 && plannedArea.missing === 0,
-      areaObservedOrders: plannedArea.observed,
-      areaMissingOrders: plannedArea.missing,
-      quantity: facts.reduce((n, e) => n + e.quantity, 0),
-      area: facts.reduce((n, e) => n + e.area, 0),
-      printed: completeTotal(orders.map(rollPrinted)),
-      cut: completeTotal(orders.map(rollCut)),
-      packed: completeTotal(
-        orders.map((o) => (typeof o.packed === "number" ? o.packed : null)),
-      ),
-    };
-  }), [live.value]);
+  const supplyPrintingRows = useMemo(() => {
+    const ordersBySheet = groupBySheet(live.value?.supplies || []);
+    const eventsBySheet = groupBySheet(live.value?.events || []);
+    return (live.value?.sheets || []).map((sheet) => {
+      const orders = (ordersBySheet.get(sheet.sheetId) || []).filter(
+        (o) =>
+          (!o.sourceId || !sheet.sourceId || o.sourceId === sheet.sourceId),
+      );
+      const facts = (eventsBySheet.get(sheet.sheetId) || []).filter(
+        (e) =>
+          (!e.sourceId || !sheet.sourceId || e.sourceId === sheet.sourceId),
+      );
+      const plannedArea = plannedAreaTotal(orders);
+      return {
+        ...sheet,
+        orders: orders.length,
+        plan: orders.reduce((n, o) => n + o.quantity, 0),
+        plannedArea: plannedArea.total ?? 0,
+        areaKnown: plannedArea.observed > 0 && plannedArea.missing === 0,
+        areaObservedOrders: plannedArea.observed,
+        areaMissingOrders: plannedArea.missing,
+        quantity: facts.reduce((n, e) => n + e.quantity, 0),
+        area: facts.reduce((n, e) => n + e.area, 0),
+        printed: completeTotal(orders.map(rollPrinted)),
+        cut: completeTotal(orders.map(rollCut)),
+        packed: completeTotal(
+          orders.map((o) => (typeof o.packed === "number" ? o.packed : null)),
+        ),
+      };
+    });
+  }, [live.value]);
   const totals = data.supplies.reduce(
     (s, v) => {
       const t = lineTotals(v);
@@ -1178,7 +1198,7 @@ function AppShell() {
                 ) : (
                   <>
                     {live.loading
-                      ? "Читаю рабочую таблицу…"
+                      ? live.value ? "Обновляю данные в фоне…" : cloudAuth.localProduction ? "Загружаю данные РИТМ Печати…" : "Читаю рабочую таблицу…"
                       : live.error
                         ? live.value
                           ? "Обновление не удалось · показаны последние полученные данные"
@@ -1365,8 +1385,9 @@ function AppShell() {
           />
         ) : page === "printing" ? (
           <>
+            {printingJournalPending && !d1PrintingWork && <Notice>Загружаю журнал выпуска. Показатели появятся после чтения.</Notice>}
             {d1PrintingWork?.state === "stale" && (
-              <Notice tone="warning">Журнал «RITM Печать» временно недоступен. Показана последняя подтверждённая выработка.</Notice>
+              <Notice tone="warning">Журнал «RITM Печать» временно недоступен. {d1PrintingWork.checkedAt ? "Показана последняя подтверждённая выработка." : "Итоги пока не подтверждены."}</Notice>
             )}
             {d1PrintingWork?.state === "syncing" && (
               <Notice tone="warning">Журнал «RITM Печать» обновляется. Итоги пока частичные.</Notice>
@@ -1510,14 +1531,14 @@ function AppShell() {
                             <span className="avatar">{e.name[0]}</span>
                             <strong>{e.name}</strong>
                             <div>
-                              <b>{num(value, 2)} м²</b>
+                              <b>{printingKnown ? num(value, 2) + " м²" : "—"}</b>
                               <Progress
                                 value={value}
                                 plan={area}
                                 showValue={false}
                               />
                             </div>
-                            <small>{own.length} записей</small>
+                            <small>{printingKnown ? own.length + " записей" : "Загрузка…"}</small>
                             <CaretRight size={18} />
                           </button>
                         );
@@ -1539,7 +1560,7 @@ function AppShell() {
                         return (
                           <div key={s}>
                             <strong>{s}</strong>
-                            <b>{num(value, 2)} м²</b>
+                            <b>{printingKnown ? num(value, 2) + " м²" : "—"}</b>
                             <Progress
                               value={value}
                               plan={area}
@@ -1548,20 +1569,22 @@ function AppShell() {
                           </div>
                         );
                       })}
-                      {!rolls.length && <Empty />}
+                      {!rolls.length && <Empty title={printingKnown ? "Нет данных" : "Загружаю журнал выпуска"} />}
                       <div className="site-total">
                         <strong>Итого</strong>
-                        <b>{num(area, 2)} м²</b>
+                        <b>{printingKnown ? num(area, 2) + " м²" : "—"}</b>
                       </div>
                     </div>
                   </section>
                 </div>
                 </div>
-                {printingDepartment!=='roll'&&<BoxPrintingStats value={printingReport} date={date} period={period}
-                  supplyFilter={supplyFilter} liveSheetReport={mode === "imported" && cloudAuth.mode === "cloud"}
-                  localProduction={cloudAuth.localProduction} localFbsFbo={localFbsFbo} />}
+                {printingDepartment !== "roll" && (printingJournalPending
+                  ? <section className="panel printing-department">{localFbsFbo}<Notice>Ожидаем подтверждение журнала выпуска Бокса.</Notice></section>
+                  : <BoxPrintingStats value={printingReport} date={date} period={period}
+                    supplyFilter={supplyFilter} liveSheetReport={mode === "imported" && cloudAuth.mode === "cloud"}
+                    localProduction={cloudAuth.localProduction} localFbsFbo={localFbsFbo} />)}
                 <div hidden={printingDepartment === "box"}>
-                {mode === "imported" && live.value && (
+                {mode === "imported" && live.value && !printingJournalPending && (
                   <section className="panel">
                     <div className="panel-heading">
                       <h2>Порезка по журналу</h2>

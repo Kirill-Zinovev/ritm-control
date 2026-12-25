@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dataset, Period, Roll } from "./model";
 import { printingRefreshDelay } from "./printingSnapshotRefresh";
 import { syncLocalPrintingRevision } from "./localPrintingRevision";
@@ -204,21 +204,19 @@ export function useD1PrintingWork(
   weekStart.setUTCDate(weekStart.getUTCDate() - (weekStart.getUTCDay() + 6) % 7);
   const previousMonth = period === "week" && Number.isFinite(weekStart.getTime())
     ? weekStart.toISOString().slice(0, 7) : month;
-  const [work, setWork] = useState<{ key: string; value: D1PrintingWork } | null>(null);
-  const key = previousMonth + "/" + month;
-  const overviewRef = useRef(overview);
-  overviewRef.current = overview;
+  const months = useMemo(() => [...new Set([previousMonth, month])], [previousMonth, month]);
+  const cache = useRef(new Map<string, { value: D1PrintingWork; receivedAt: number }>());
+  const [cacheRevision, setCacheRevision] = useState(0);
   const refresh = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!enabled) return;
-    const months = [...new Set([previousMonth, month])];
     const abort = new AbortController();
     let timer: number | undefined;
     let checking = false;
     let lastStarted = -Infinity;
     const empty = { checkedAt: null, rollPrint: [], rollCut: [], boxPrint: [], boxCut: [], corrections: 0 };
-    const pages = new Map<string, D1PrintingWork>();
     const read = async (month: string) => {
+      let value: D1PrintingWork;
       try {
         const params = new URLSearchParams({ view: "work", month });
         const response = await fetch("/api/printing?" + params, {
@@ -226,74 +224,87 @@ export function useD1PrintingWork(
           signal: AbortSignal.any([abort.signal, AbortSignal.timeout(16000)]),
         });
         if (!response.ok) throw new Error("Printing work unavailable");
-        const value: D1PrintingWork = await response.json();
+        value = await response.json();
         if (!["disabled", "ready", "syncing", "stale"].includes(value?.state) ||
           ![value.rollPrint, value.rollCut, value.boxPrint, value.boxCut].every(Array.isArray))
           throw new Error("Invalid printing work");
-        pages.set(month, value);
+        const previous = cache.current.get(month)?.value;
+        if (!value.checkedAt && previous?.checkedAt && value.state !== "disabled")
+          value = { ...previous, state: value.state === "syncing" ? "syncing" : "stale" };
       } catch {
-        pages.set(month, { ...(pages.get(month) ?? empty), state: "stale" });
+        value = { ...(cache.current.get(month)?.value ?? empty), state: "stale" };
       }
+      if (abort.signal.aborted) return;
+      cache.current.delete(month);
+      cache.current.set(month, { value, receivedAt: Date.now() });
+      if (cache.current.size > 8) cache.current.delete(cache.current.keys().next().value!);
     };
     const check = async () => {
       if (checking || abort.signal.aborted || document.visibilityState !== "visible") return;
       window.clearTimeout(timer);
       checking = true;
       lastStarted = performance.now();
-      let poll = true;
       try {
-        await Promise.all(months.map(read));
-        if (abort.signal.aborted) return;
-        const values = [...pages.values()];
-        const state = values.every(value => value.state === "disabled") ? "disabled"
-          : values.some(value => value.state === "stale") ? "stale"
-          : overviewRef.current && values.some(value => value.state === "disabled") ? "stale"
-          : values.some(value => value.state === "syncing") ? "syncing" : "ready";
-        poll = state !== "disabled";
-        setWork({
-          key, value: {
-            state, checkedAt: values.map(value => value.checkedAt).filter(Boolean).sort().at(0) ?? null,
-            rollPrint: values.flatMap(value => value.rollPrint), rollCut: values.flatMap(value => value.rollCut),
-            boxPrint: values.flatMap(value => value.boxPrint), boxCut: values.flatMap(value => value.boxCut),
-            corrections: values.reduce((sum, value) => sum + value.corrections, 0),
-          },
+        // A day, week and month share the same journal month. Reuse its last
+        // response on navigation and read only expired or missing months.
+        const now = Date.now();
+        const needed = months.filter(month => {
+          const saved = cache.current.get(month);
+          return !saved || now - saved.receivedAt >= journalRefreshMs || saved.value.state === "stale";
         });
+        if (needed.length) {
+          await Promise.all(needed.map(read));
+          if (!abort.signal.aborted) setCacheRevision(value => value + 1);
+        }
       } finally {
         checking = false;
-        if (poll && !abort.signal.aborted) timer = window.setTimeout(check, journalPollMs);
+        if (!abort.signal.aborted && !months.every(month => cache.current.get(month)?.value.state === "disabled"))
+          timer = window.setTimeout(check, journalPollMs);
       }
     };
     const revalidate = () => {
-      if (!overviewRef.current || checking || abort.signal.aborted || document.visibilityState !== "visible") return;
+      if (checking || abort.signal.aborted || document.visibilityState !== "visible") return;
       const delay = journalRefreshMs - (performance.now() - lastStarted);
+      window.clearTimeout(timer);
       if (delay <= 0) void check();
-      else {
-        window.clearTimeout(timer);
-        timer = window.setTimeout(check, delay);
-      }
-    };
-    const visibilityChanged = () => {
-      if (overviewRef.current) revalidate();
-      else void check();
+      else timer = window.setTimeout(check, delay);
     };
     refresh.current = revalidate;
     void check();
-    document.addEventListener("visibilitychange", visibilityChanged);
+    document.addEventListener("visibilitychange", revalidate);
     window.addEventListener("focus", revalidate);
     window.addEventListener("online", revalidate);
     return () => {
       abort.abort();
       window.clearTimeout(timer);
       refresh.current = null;
-      document.removeEventListener("visibilitychange", visibilityChanged);
+      document.removeEventListener("visibilitychange", revalidate);
       window.removeEventListener("focus", revalidate);
       window.removeEventListener("online", revalidate);
     };
-  }, [enabled, key, month, previousMonth]);
-  useEffect(() => { if (overview) refresh.current?.(); }, [overview, revision, refreshVersion]);
-  return enabled && work?.key === key ? work.value : null;
-}
+  }, [enabled, months]);
+  useEffect(() => refresh.current?.(), [revision, refreshVersion]);
 
+  return useMemo(() => {
+    if (!enabled) return null;
+    const values = months.map(month => cache.current.get(month)?.value).filter((value): value is D1PrintingWork => !!value);
+    if (!values.length) return null;
+    const incomplete = values.length < months.length;
+    const state = values.some(value => value.state === "stale") ? "stale"
+      : incomplete ? "syncing"
+      : values.every(value => value.state === "disabled") ? "disabled"
+      : overview && values.some(value => value.state === "disabled") ? "stale"
+      : values.some(value => value.state === "syncing") ? "syncing" : "ready";
+    const checkedAt = !incomplete && values.every(value => value.checkedAt || value.state === "disabled")
+      ? values.map(value => value.checkedAt).filter(Boolean).sort().at(0) ?? null : null;
+    return {
+      state, checkedAt,
+      rollPrint: values.flatMap(value => value.rollPrint), rollCut: values.flatMap(value => value.rollCut),
+      boxPrint: values.flatMap(value => value.boxPrint), boxCut: values.flatMap(value => value.boxCut),
+      corrections: values.reduce((sum, value) => sum + value.corrections, 0),
+    } satisfies D1PrintingWork;
+  }, [enabled, months, cacheRevision, overview]);
+}
 function mergeWork<T extends LiveEvent | BoxPrintingEvent>(legacy: T[], additions: T[]) {
   const identity = (event: T, receipt: string) => JSON.stringify([
     "receipt", event.spreadsheetId, event.sheetId, receipt, event.date, event.article,
@@ -390,7 +401,7 @@ export function printingDataset(
     rolls,
   };
 }
-type PrintingRefreshOptions = { refreshOnOpen?: boolean; localReportPage?: "overview" | "production" | "machines" };
+type PrintingRefreshOptions = { refreshOnOpen?: boolean; localReportPage?: "overview" | "production" | "machines" | "printing" };
 
 export function useLivePrinting(enabled = true, { refreshOnOpen = false, localReportPage }: PrintingRefreshOptions = {}) {
   const [general, setGeneral] = useState<LivePrinting | null>(null),
@@ -610,7 +621,7 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
     let checking = false, observed: string | null = null, delay = 5000;
     let timer: number | undefined;
     const unavailable = () => {
-      if (localReportPage && !abort.signal.aborted) {
+      if (productionView && !abort.signal.aborted) {
         setRevisionError("Не удалось проверить обновления на ZZZ. Повторяю проверку.");
       }
     };
@@ -624,7 +635,7 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
         const data = await response.json();
         if (abort.signal.aborted) return;
         if (typeof data.revision !== "string" || !data.revision) { unavailable(); return; }
-        if (localReportPage) {
+        if (productionView) {
           setRevisionError("");
           if (!active.current) {
             observed = await syncLocalPrintingRevision(data.revision, observed,
@@ -647,7 +658,7 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
     const visible = () => {if(document.visibilityState === "visible") void check();};
     document.addEventListener("visibilitychange",visible);
     window.addEventListener("online",visible);
-    if (localReportPage) window.addEventListener("focus",visible);
+    if (productionView) window.addEventListener("focus",visible);
     return () => {
       abort.abort();
       window.clearTimeout(timer);
@@ -655,6 +666,6 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
       window.removeEventListener("online",visible);
       window.removeEventListener("focus",visible);
     };
-  },[enabled,reload,refreshOnOpen,localReportPage]);
-  return { value, loading, error: error || (localReportPage ? revisionError : ""), reload };
+  },[enabled,reload,refreshOnOpen,productionView]);
+  return { value, loading, error: error || (productionView ? revisionError : ""), reload };
 }
