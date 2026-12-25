@@ -350,8 +350,13 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   };
   const commonPhoto = own(common, 'photoUrl') ? common.photoUrl ?? null : undefined;
   const photoMember = item && members.find(member => member.id === item.id && (member.photoId || member.photoUrl)) || members.find(member => member.photoId || member.photoUrl) || item;
+  // The list provides a cached office photo. Keep it when the full family
+  // confirms the same photo, including after the loading state has finished.
+  const cachedPhoto = item && item.importId === importId && commonPhoto === undefined &&
+    photoMember?.id === item.id && photoMember.photoId === item.photoId && photoMember.photoUrl === item.photoUrl &&
+    isCatalogMedia(item.thumbnailUrl ?? '') ? item.thumbnailUrl : undefined;
   const photo = (className?: string) => <ProductPhoto className={className} importId={importId} id={photoMember?.photoId ?? null} sku={baseSku || 'товара'}
-    thumbnailUrl={preview.length ? item?.thumbnailUrl : undefined}
+    thumbnailUrl={cachedPhoto}
     sourceUrl={commonPhoto !== undefined ? commonPhoto : photoMember?.photoUrl} exactSource={commonPhoto !== undefined}/>;
 
   function setText(key: CommonString, value: string) {
