@@ -10,6 +10,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { startStaffRuntime } from "../runtime/staff-runtime.mjs";
 import { createStaffFrontend, returnsScannerHandler, staffHandler, versionedClientAssets } from "./proxy.mjs";
+import { isCityAtlasRequest, startCityAtlas } from "./city-atlas-service.mjs";
 
 const stageIp = "192.168.0.35";
 const ports = { main: 8671, assembly: 8672, printing: 8673 };
@@ -237,7 +238,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
   });
   const legacyContext = scanner && createSecureContext(officeTls);
   const frontends = new Map();
-  let runtime, ready = false, resolveStop;
+  let runtime, cityAtlas, ready = false, resolveStop;
   const stopped = new Promise(resolve => {resolveStop = resolve;});
   process.once("SIGINT",resolveStop);
   process.once("SIGTERM",resolveStop);
@@ -274,6 +275,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       const tls = mobile ? { ...scanner.tls, SNICallback: (_name, callback) => callback(null, legacyContext) } : officeTls;
       const listener = createServer({...tls,headersTimeout:20_000,requestTimeout:90_000}, (req,res) => {
         if (ready) {
+          if (app === "main" && cityAtlas && isCityAtlasRequest(req)) return cityAtlas.handle(req, res);
           const serveRequest = mobile && req.headers.host === `${stageIp}:${port}` ? mobile : handler;
           return runtime.withHttpRequest(serveRequest)(req,res);
         }
@@ -360,6 +362,9 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       }
     }
     ready = true;
+    cityAtlas = await startCityAtlas({ directory: path.join(path.dirname(stageRoot), "city-atlas") }).catch(() => {
+      console.warn("Факты о городах временно недоступны. Работает сохранённая подборка.");
+    });
     await recordStartup(stageRoot,runtime,manifestSha256,mainVersion,printingVersion,assemblyVersion,assemblyManagerLink,assemblyLinksSaved,catalogPhotos,catalogRouteReplay,importedCatalogRepair);
     console.log("Проверочный стенд запущен. Все операции сохраняются в отдельных копиях.");
     for (const [app,port] of Object.entries(ports)) console.log(`${names[app]}  https://zzz:${port}/`);
@@ -373,6 +378,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
     if (cause instanceof Error) throw cause;
   } finally {
     ready = false;
+    cityAtlas?.close();
     process.off("SIGINT",resolveStop);
     process.off("SIGTERM",resolveStop);
     await Promise.all(servers.map(stopServer));

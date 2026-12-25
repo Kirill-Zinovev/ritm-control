@@ -101,6 +101,8 @@ function Copy-AutoPackage([string]$Source, [string]$Target) {
     $optional = @('runtime/owner-recovery.mjs', 'runtime/current-supply.mjs')
     $returnsRuntime = @('runtime/returns.mjs', 'runtime/returns-catalog.mjs')
     if (@($returnsRuntime | Where-Object { $_ -cin $manifest.files.path }).Count) { $mandatory += $returnsRuntime }
+    $cityAtlas = @('gateway/city-atlas-service.mjs','gateway/city-atlas-update.mjs','gateway/city-atlas-seed.json')
+    if (@($cityAtlas | Where-Object { $_ -cin $manifest.files.path }).Count) { $mandatory += $cityAtlas }
     $seen = @()
     if ($manifest.format -ne 1) { throw 'Неизвестный формат пакета РИТМа.' }
     foreach ($entry in $manifest.files) {

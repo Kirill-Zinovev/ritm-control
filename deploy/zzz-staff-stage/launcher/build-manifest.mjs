@@ -7,7 +7,12 @@ import { parseArgs } from 'node:util';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const paths = ['gateway/proxy.mjs', 'gateway/start.mjs', 'runtime/staff-runtime.mjs', 'runtime/staff-media.mjs',
-  'runtime/owner-recovery.mjs', 'runtime/current-supply.mjs'];
+  'runtime/owner-recovery.mjs', 'runtime/current-supply.mjs',
+  'gateway/city-atlas-service.mjs', 'gateway/city-atlas-update.mjs', 'gateway/city-atlas-seed.json'];
+// The published seed is verified by the gateway manifest. Its durable history
+// is subsequently maintained in the private ZZZ data folder.
+await writeFile(path.join(root, 'gateway/city-atlas-seed.json'),
+  await readFile(new URL('../../../src/cityAtlasData.json', import.meta.url)));
 const returnsRuntime = ['runtime/returns.mjs', 'runtime/returns-catalog.mjs'];
 const returnsModels = new Set(['client/returns-ocr/tessdata-best-int-v1/eng.traineddata.gz',
   'client/returns-ocr/tessdata-best-int-v1/rus.traineddata.gz']);

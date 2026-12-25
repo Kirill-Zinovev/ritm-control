@@ -449,6 +449,8 @@ function Install-PrivateRelease([string]$Package, [string]$StageHome) {
     if ($paths -ccontains 'runtime/current-supply.mjs') { $allowed = @($allowed + 'runtime/current-supply.mjs' | Sort-Object) }
     $returnsRuntime = @('runtime/returns.mjs','runtime/returns-catalog.mjs')
     if (@($returnsRuntime | Where-Object { $_ -cin $paths }).Count) { $allowed = @($allowed + $returnsRuntime | Sort-Object) }
+    $cityAtlas = @('gateway/city-atlas-service.mjs','gateway/city-atlas-update.mjs','gateway/city-atlas-seed.json')
+    if (@($cityAtlas | Where-Object { $_ -cin $paths }).Count) { $allowed = @($allowed + $cityAtlas | Sort-Object) }
     if ($manifest.format -ne 1 -or $paths.Count -ne $allowed.Count -or ($paths -join '|') -cne ($allowed -join '|')) { throw 'Unexpected staff program release file list.' }
     $programs = @{}
     foreach ($kind in @('main','printing','assembly')) {

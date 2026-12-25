@@ -210,6 +210,16 @@ export function ShipmentBrowser({
   );
   useEffect(() => {
     const controller = new AbortController();
+    if (window.location.origin === "https://zzz:8671") {
+      void fetch("/api/city-atlas", {
+        cache: "no-store", credentials: "same-origin",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      }).then(async response => {
+        if (!response.ok) return;
+        const data = await response.text();
+        if (!controller.signal.aborted) setAtlasHistory(previous => extendCityAtlas(previous, data));
+      }).catch(() => { /* An offline content service cannot block the working interface. */ });
+    }
     void fetch("/index.html", { cache: "no-store", signal: controller.signal })
       .then(async response => {
         if (!response.ok) return;
