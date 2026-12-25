@@ -170,7 +170,9 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const shipmentButton = useRef(null);
   const detailButton = useRef(null);
   const keyword = normalize(query);
-  const canLoadSummary = !!metadata?.supportsSupplyPreview && page === 'jobs';
+  const supportsSummary = !!metadata?.supportsSupplyPreview;
+  const canLoadSummary = supportsSummary && page === 'jobs';
+  const lastSummary = useRef(null);
   useCatalogRevision('/api/printing-workspace?' + new URLSearchParams({department,catalogRevision:'1'}),
     page === 'jobs' && metadata?.working === true, ({workspace,layouts}) => {
       if (writing.current) return false;
@@ -195,7 +197,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       else setError(failure.message);
     });
     return () => controller.abort();
-  }, [department,onSessionExpired,reload,canLoadSummary ? 0 : summaryReload,catalogReload]);
+  }, [department,onSessionExpired,reload,supportsSummary ? 0 : summaryReload,catalogReload]);
 
   useEffect(() => {
     if (page !== 'jobs' || metadata?.working !== true) return;
@@ -215,10 +217,15 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       setSummaryLoading(false);
       return;
     }
+    const summaryKey = JSON.stringify([department,reload,summaryReload,catalogReload]);
+    if (lastSummary.current?.key === summaryKey && Date.now() - lastSummary.current.at < 45000) return;
     const controller = new AbortController();
     setSummaryLoading(true);
     api(department,'',controller.signal,{summary:true}).then(value=>{
-      if (!controller.signal.aborted) setMetadata(current=>({...current,...value,summaryLoaded:true}));
+      if (!controller.signal.aborted) {
+        lastSummary.current = {key:summaryKey,at:Date.now()};
+        setMetadata(current=>({...current,...value,summaryLoaded:true}));
+      }
     }).catch(failure => {
       if (controller.signal.aborted) return;
       if (failure.status === 401) onSessionExpired();
@@ -1026,7 +1033,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       {accessError && <p className="notice error" role="alert">{accessError}</p>}
       {pendingWork && <p className="notice" role="status">{busy ? 'Ждём подтверждение из журнала.' : 'Нужно проверить результат предыдущей записи.'}{' '}
         <button className="outline" disabled={busy || !working} onClick={retryWork}>Повторить тот же запрос</button></p>}
-      {page === 'journal' ? <PrintingJournal department={department} onSessionExpired={onSessionExpired}/> : page === 'sheets' ?
+      {(!readOnly || page === 'journal') && <div hidden={page !== 'journal'}>
+        <PrintingJournal department={department} onSessionExpired={onSessionExpired}
+          active={page === 'journal'} prefetch={!!loadedDetails && working && !busy} refreshVersion={reload}/>
+      </div>}
+      {page === 'journal' ? null : page === 'sheets' ?
         <div className="fbs-workspace">
           <JobSourceTabs stock={stock} sheets stockTakeCount={stockTakeCount} onChange={chooseJobSource}
             onOpenSheets={openSheets} disabled={blocked || savingSheets}/>

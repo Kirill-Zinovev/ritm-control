@@ -1,16 +1,17 @@
 import { watchChanges, connected } from "./changeHints.js";
-import { useEffect, useEffectEvent } from 'react';
+import { useEffect, useEffectEvent, useRef } from 'react';
 
 const pollInterval = 3000;
 
 export function useCatalogRevision(url, enabled, onChange) {
   const notify = useEffectEvent(onChange);
+  const observed = useRef(null);
   useEffect(() => {
     if (!enabled) return;
     let active;
     let timer;
-    let revision;
-    let layouts;
+    let revision = observed.current?.url === url ? observed.current.revision : undefined;
+    let layouts = observed.current?.url === url ? observed.current.layouts : undefined;
     let stopped = false;
 
     function pause() {
@@ -43,6 +44,7 @@ export function useCatalogRevision(url, enabled, onChange) {
             notify({workspace:next !== revision, layouts:layouts !== nextLayouts}) !== false) {
           revision = next;
           layouts = nextLayouts;
+          observed.current = {url, revision, layouts};
         }
       } catch {
         // The last loaded workspace stays usable while polling is unavailable.

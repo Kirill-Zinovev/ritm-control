@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { showAmount } from './BatchWork.jsx';
 import { operationNames } from './printing-workflow.mjs';
 
@@ -20,16 +20,25 @@ async function loadJournal(department, {filters,before}, signal) {
   return data;
 }
 
-export function PrintingJournal({department,onSessionExpired}) {
+export function PrintingJournal({department,onSessionExpired,active = true,prefetch = false,refreshVersion = 0}) {
   const [request,setRequest] = useState({filters:emptyFilters,before:null});
   const [page,setPage] = useState(emptyPage);
+  const confirmed = useRef(null);
   const filtered = Object.values(request.filters).some(Boolean);
   useEffect(() => {
+    if (!active && (!prefetch || confirmed.current)) return;
+    if (confirmed.current?.request === request && confirmed.current.refreshVersion === refreshVersion &&
+        Date.now() - confirmed.current.at < 30000) return;
+    if (request.before && confirmed.current?.refreshVersion !== refreshVersion) {
+      setRequest(current=>({...current,before:null}));
+      return;
+    }
     const controller = new AbortController();
     loadJournal(department,request,controller.signal).then(result => {
       if (controller.signal.aborted) return;
+      confirmed.current = {request,refreshVersion,at:Date.now()};
       setPage(current => ({
-        work:request.before ? [...current.work,...result.work] : result.work,
+        work:request.before ? [...new Map([...current.work,...result.work].map(entry=>[entry.id,entry])).values()] : result.work,
         next:result.next,error:'',loading:false,
       }));
     }).catch(error => {
@@ -38,7 +47,7 @@ export function PrintingJournal({department,onSessionExpired}) {
       else setPage(current => ({...current,error:error.message,loading:false}));
     });
     return () => controller.abort();
-  },[department,onSessionExpired,request]);
+  },[department,onSessionExpired,request,active,prefetch,refreshVersion]);
 
   function apply(filters) {
     setPage(emptyPage);
