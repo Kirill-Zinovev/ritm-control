@@ -50,6 +50,25 @@ export function dispatchExportRows(rows: DispatchControlRow[], shipped: boolean)
   );
 }
 
+// The Ozon planner receives the same confirmed unsent rows as the Excel
+// export, without cartons, employee facts or other marketplaces.
+export function plannerExportRows(positions: DispatchPosition[], facts: DispatchFact[]) {
+  const rows = dispatchExportRows(buildDispatchRows(positions, facts), false);
+  return rows.filter(row => row.market === 'OZON' && /^ozon\b/i.test(row.supplyName.trim()) &&
+    ['Магазин 1', 'Магазин 2'].includes(row.store)).map(row => {
+      const { supplyId, supplyName, direction, store, article, plan, sent, remaining,
+        workQty, plannedQty, printQty, cutQty, packQty, readyQty } = row;
+      if (row.issue || sent === null || remaining === null ||
+        ![plan, sent, remaining, workQty, plannedQty, printQty, cutQty, packQty, readyQty]
+          .every(value => Number.isSafeInteger(value) && value >= 0) || plan - sent !== remaining ||
+        workQty !== plannedQty + printQty + cutQty + packQty || remaining !== workQty + readyQty) {
+        throw new Error('Не удалось подтвердить количество по этапам РИТМ');
+      }
+      return { supplyId, supplyName, direction, store, article, plan, sent, remaining,
+        plannedQty, printQty, cutQty, packQty, readyQty };
+    });
+}
+
 export type DispatchFact = {
   supplyId: string;
   supplyTitle?: string;

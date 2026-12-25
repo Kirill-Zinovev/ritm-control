@@ -1141,7 +1141,7 @@ export async function readPrintingStateSnapshot(db, request) {
 export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgramRoot = path.join(programRoot, "main"), printingReleaseRoot,
   assemblyReleaseRoot, assemblyManagerToken, stockSeed,
   retiredAssemblyShipmentIds = [], officeConfig, cutterEmployee, keys, activatedAt, ownerPinKey, layoutDesignerPin,
-  layoutApprovalRecipientNames, printingReviewerBootstrap, returnsScannerOrigin, returnsScannerCertificate, intervalMs = 30_000, hotUpdate, isolated = false }) {
+  layoutApprovalRecipientNames, printingReviewerBootstrap, returnsScannerOrigin, returnsScannerCertificate, plannerTokenHash, intervalMs = 30_000, hotUpdate, isolated = false }) {
   required([stageRoot, kit, programRoot].every(p => typeof p === "string" && path.isAbsolute(p)) &&
     Number.isSafeInteger(activatedAt) && activatedAt > 0 && activatedAt <= Date.now() &&
     Number.isSafeInteger(intervalMs) && intervalMs >= 5000 && intervalMs <= 3_600_000,
@@ -2169,6 +2169,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
       path: path.join(mainFolder, "server", "index.mjs"), contents: await readFile(mainScript, "utf8") }] };
     start("main", mainFolder, mainEntry, settings.ritm, { bindings: {
       RITM_LOCAL_D1_PRODUCTION: "true",
+      ...(/^[a-f0-9]{64}$/.test(plannerTokenHash || "") && { RITM_PLANNER_TOKEN_SHA256: plannerTokenHash }),
       RITM_LOCAL_ARKADY_KEY: arkadyKey,
       ...(layoutWorkflowSeed && { RITM_LOCAL_LAYOUTS: "true", RITM_LOCAL_LAYOUT_KEY: layoutKey }),
       ...(printingRoute?.supportsStockRoutes === true && { RITM_LOCAL_STOCK_ROUTING: "true" }),
@@ -2234,6 +2235,8 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
         (app === "printing" && url.pathname.startsWith("/api/reporting/"))) return new Response(null, { status: 404 });
       const safe = new Headers();
       for (const [key, value] of req.headers) if (browserHeaders.has(key)) safe.set(key, value);
+      if (app === "main" && req.method === "GET" && url.pathname === "/api/ozon-planner-work" && req.headers.has("authorization"))
+        safe.set("authorization", req.headers.get("authorization"));
       if (typeof remoteAddress === "string" && isIP(remoteAddress)) safe.set("cf-connecting-ip", remoteAddress);
       if (app === "main" && url.pathname.startsWith("/api/returns/")) {
         for (const name of ["origin", "x-ritm-return-device"]) {

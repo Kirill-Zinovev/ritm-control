@@ -5,6 +5,7 @@ import {
   buildDispatchRows,
   buildSentDispatchRows,
   dispatchExportRows,
+  plannerExportRows,
   dispatchSupplyIds,
   matchesDispatchStages,
   type DispatchFact,
@@ -321,4 +322,27 @@ test("builds the source-feed identity for roll and standalone box legacy positio
       "RITM-BOX-55|box:55|row:8|AB0001.A0042",
     ],
   );
+});
+
+
+test("planner exports only confirmed unfinished Ozon work in both stores", () => {
+  const make = (store: string, market: "OZON" | "WB", suffix: string) => {
+    const pos = { ...position, supplyId: suffix, positionId: `${suffix}|uid:11`, store, market,
+      supplyName: `${market} Москва`, printed: 120, cut: 85 };
+    return { pos, fact: { ...fact, supplyId: suffix, positionId: pos.positionId, store, market,
+      cartons: [{id: "carton", label: "test", qty: 15, state: "closed" as const, prepared: true}] } };
+  };
+  const input = [make("1", "OZON", "one"), make("2", "OZON", "two"), make("1", "WB", "three")];
+  const positions = input.map(x => x.pos), facts = input.map(x => x.fact);
+  const rows = plannerExportRows(positions, facts);
+  assert.deepEqual(rows.map(row => row.store).sort(), ["Магазин 1", "Магазин 2"]);
+  for (const row of rows) {
+    assert.equal(row.remaining, 70);
+    assert.equal(row.readyQty, 15);
+    assert.equal(row.plannedQty + row.printQty + row.cutQty + row.packQty + row.readyQty, 70);
+    assert.equal("cartons" in row, false);
+  }
+  assert.equal(plannerExportRows([positions[0]], [{...facts[0], sent:120}]).length, 0);
+  assert.equal(plannerExportRows([positions[0]], []).length, 0);
+  assert.throws(() => plannerExportRows([{...positions[0], printed:null, cut:null}], [{...facts[0], packed:50, cartons:[]}]));
 });

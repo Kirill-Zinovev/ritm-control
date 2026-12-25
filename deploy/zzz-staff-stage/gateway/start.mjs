@@ -310,6 +310,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
       onResult:result => console.info("ritm-backend",JSON.stringify(result))
     } : undefined;
     runtime = await startStaffRuntime({stageRoot,kit,hotUpdate,programRoot:path.join(stageRoot,"program"),officeConfig, layoutDesignerPin,
+      plannerTokenHash:release.plannerTokenHash,
       layoutApprovalRecipientNames, printingReviewerBootstrap,
       retiredAssemblyShipmentIds:release.retiredAssemblyShipmentIds,
       assemblyReleaseRoot:assemblyManagerToken ? path.join(packageRoot,"assembly") : undefined,assemblyManagerToken,

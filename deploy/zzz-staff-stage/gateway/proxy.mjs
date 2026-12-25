@@ -370,6 +370,8 @@ export function staffHandler({app, origin, dispatch, versionedAssets = new Map()
       }
       const headers = new Headers();
       for (const name of requestHeaders) if (typeof req.headers[name] === "string") headers.set(name, req.headers[name]);
+      if (app === "main" && req.method === "GET" && url.pathname === "/api/ozon-planner-work" && typeof req.headers.authorization === "string")
+        headers.set("authorization", req.headers.authorization);
       const returnsApi = app === "main" && url.pathname.startsWith("/api/returns/");
       if (returnsApi && typeof req.headers["x-ritm-return-device"] === "string")
         headers.set("x-ritm-return-device", req.headers["x-ritm-return-device"]);

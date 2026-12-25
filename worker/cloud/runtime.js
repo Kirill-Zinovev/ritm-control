@@ -6,6 +6,7 @@ import { refreshAssemblyV2Source, verifyAssemblyV2EmptyCommand } from './assembl
 import {receiveAssemblyV2Events,readAssemblyV2Events,overlayPrintingV2} from './assemblyV2Events.js';
 import {readAssemblyV2Report} from './assemblyV2Report.js';
 import { readAssemblyDispatchReport } from './assemblyDispatchReport.js';
+import { authorizePlannerWork, readPlannerWork } from './plannerWork.js';
 import {drainAssemblyV2,queueSnapshotDelivery,supplyDeliveryStatus} from './assemblyV2Delivery.js';
 import {readAssemblyV2Warehouse,readLocalAssemblyWarehouse,mergeAssemblyWarehouses,reconcileArchivedWarehouse,warehouseForSelection,dispatchAssemblyV2} from './assemblyV2Warehouse.js';
 import {prepareWarehouseExport,readWarehouseExports} from './warehouseExports.js';
@@ -661,6 +662,11 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
   const localProduction = localProductionEnabled(bindings);
   const localRouteUnavailable = () => new CloudError("local_production_route_unavailable", "Этот раздел пока не подключён к локальным данным.", 503);
   try {
+    if (path === "/api/ozon-planner-work") {
+      if (!localProduction) throw localRouteUnavailable();
+      await authorizePlannerWork(request, bindings.RITM_PLANNER_TOKEN_SHA256);
+      return json(await readPlannerWork(bindings, new CloudStore(bindings.DB), fetcher));
+    }
     if (path === "/api/layout-workflow-internal") {
       if (!layoutWorkflowEnabled(bindings)) throw localRouteUnavailable();
       requireMaintenance(request, bindings, "RITM_LOCAL_LAYOUT_KEY");
