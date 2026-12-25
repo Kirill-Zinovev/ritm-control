@@ -1,4 +1,4 @@
-import type { Carton, Command, PreparedDispatch } from "../shared/model";
+import type { Carton, Command, PreparedDispatch, DeskDetails, DeskSnapshotReply } from "../shared/model";
 import type { PositionSearchPage } from "../shared/position-search";
 import type { DispatchHistoryDetail, DispatchHistoryPage } from "../shared/dispatch-history";
 import type { OzonBatch, OzonBatchSummary, OzonPreview } from "../shared/ozon-shipment";
@@ -31,6 +31,7 @@ export interface Database {
     directions?: boolean,
     directory?: boolean,
   ): Promise<unknown>;
+  deskSnapshot?(supplyId: string | null, details: DeskDetails, knownRevision?: number): Promise<DeskSnapshotReply>;
   revision(): Promise<number>;
   command(
     action: string,
@@ -120,6 +121,15 @@ export async function api(
       }
     }
     if (request.method === "GET" && url.pathname === "/api/state") {
+      const desk = url.searchParams.get("desk");
+      if (desk && db.deskSnapshot && url.searchParams.get("directions") === "1" && url.searchParams.get("cartons") === "supply") {
+        if (desk !== "positions" && desk !== "cartons") return json({error:"Проверьте раздел рабочего места."},400);
+        const known = url.searchParams.get("knownRevision");
+        const revision = known === null ? undefined : Number(known);
+        if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0))
+          return json({error:"Проверьте версию поставки."},400);
+        return json(await db.deskSnapshot(url.searchParams.get("supply"),desk,revision));
+      }
       const state = await db.snapshot(
         url.searchParams.get("supply"),
         role === "collector" || url.searchParams.get("cartons") === "supply",

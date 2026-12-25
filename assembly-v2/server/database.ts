@@ -24,6 +24,7 @@ import type {
 import { sameScope } from "../shared/model";
 import type { Database } from "./api";
 import { readWorkspaceSnapshot, readDirectorySnapshot } from "./snapshot";
+import { readDeskSnapshot } from "./desk-snapshot";
 import {
   catalogActivationPlan,
   resolveCatalogPositions,
@@ -58,6 +59,7 @@ export interface Statement {
   args: (string | number | null)[];
 }
 export interface SqlStore {
+  cacheIdentity?: object;
   all<T>(sql: string, args?: (string | number | null)[]): Promise<T[]>;
   batch(statements: Statement[]): Promise<void>;
   readBatch(statements: Statement[]): Promise<Record<string, unknown>[][]>;
@@ -200,6 +202,8 @@ export function createDatabase(
   }
   const snapshot = (supplyId: string | null, scopeOnly = false, directions = false, directory = false) =>
     directory ? readDirectorySnapshot(store) : readWorkspaceSnapshot(store, supplyId, scopeOnly, directions);
+  const deskSnapshot = (supplyId: string | null, details: import("../shared/model").DeskDetails, knownRevision?: number) =>
+    readDeskSnapshot(store, supplyId, details, knownRevision);
   const ozon = marketplaceShipments(store, (ids) => loadCartons(ids, "OZON"), "OZON");
   const wb = marketplaceShipments(store, (ids) => loadCartons(ids, "WB"), "WB");
   async function plan(
@@ -1248,6 +1252,7 @@ export function createDatabase(
     workHistory: (url: URL) => readWorkHistory(store, url),
     searchPositions: (url: URL) => searchPositions(store, url),
     snapshot,
+    deskSnapshot,
     revision,
     async export(exportId) {
       const row = (

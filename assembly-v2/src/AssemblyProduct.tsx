@@ -280,7 +280,9 @@ export function ProductDetails({
           : p.catalog?.unitsPerBox && boxBlock ? "Вместимость указана в справочнике" : "Норма короба не задана"}{" "}
         · Упаковано без короба: {number(p.packing - p.boxed)} шт.
       </div>
-      {boxes.length ? (
+      {w.state?.deskDetails === "positions" && p.boxed > 0 ? (
+        <p className="readonly-note" role="status">{w.error || "Загружаем короба по артикулу…"}</p>
+      ) : boxes.length ? (
         <details className="compact-carton-summary">
           <summary>Короба по артикулу · {boxes.length}</summary>
           <div className="inline-box-list">

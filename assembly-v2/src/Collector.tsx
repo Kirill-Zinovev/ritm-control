@@ -85,7 +85,7 @@ export function Collector({
     state.supplies.flatMap(source => source.sources ?? [source]), [state.sourceSupplies, state.supplies]);
   const sourcesById = useMemo(() => new Map(sourceSupplies.map(source => [source.id, source])), [sourceSupplies]);
   const selectedSource = sourcesById.get(state.selectedSupplyId ?? "") ?? direction;
-  const pendingSource = w.pendingSupplyId && w.pendingSupplyId !== state.selectedSupplyId
+  const pendingSource = w.pendingSupplyId && (w.coldSelection || w.pendingSupplyId !== state.selectedSupplyId)
     ? sourcesById.get(w.pendingSupplyId) : undefined;
   const workingDirection = selectedSource?.sourceActive !== false && !selectedSource?.packingComplete ? direction : undefined;
   const supply = workingDirection ?? selectedSource;
@@ -116,6 +116,9 @@ export function Collector({
   const [labelIds, setLabelIds] = useState<string[] | null>(null);
   const [searchTarget, setSearchTarget] = useState<SearchDestination | null>(null);
   const [jumpUnavailable, setJumpUnavailable] = useState(false);
+  useEffect(() => {
+    w.requestDeskDetails(boxesFor !== false || historyOpen);
+  }, [boxesFor,historyOpen,w.requestDeskDetails,w.selectionPending,state.deskDetails]);
   const [now, setNow] = useState(Date.now);
   const previousJump = useRef<SearchDestination | null>(null);
   useEffect(() => {
@@ -382,6 +385,8 @@ export function Collector({
                   aria-current={selected ? "true" : undefined}
                   aria-busy={sources.some(source => source.id === pendingSource?.id) || undefined}
                   disabled={w.busy}
+                  onPointerEnter={() => void w.prefetchSupply(selectId)}
+                  onFocus={() => void w.prefetchSupply(selectId)}
                   onClick={() => selectSupply(selectId)}
                 >
                   <span
@@ -453,7 +458,7 @@ export function Collector({
               {schedule && <DeskMenu className="ship-timing" label={<>{shipmentDate(schedule)}{shipping&&" · "+deadlineClock(shipping)+" МСК"} <span className="assembly-deadline-badge" data-tone={deadlineTone(schedule)}>{schedule.rank<2?deadlineCaption(schedule):"По плану"}</span><ChevronDown size={14}/></>}>
                 {() => <ShipmentSchedule deadlines={schedule} title={selectedSource?.title}/>}
               </DeskMenu>}
-              <div className="shipment-overview" aria-label="Сводка поставки">
+              {!w.coldSelection && <div className="shipment-overview" aria-label="Сводка поставки">
                 {supply && !workingDirection && <span>{shipmentStore(supply.store)}</span>}
                 <span>
                   <strong>{number(positions.length)}</strong> артикулов
@@ -470,7 +475,7 @@ export function Collector({
                     />
                   </span>
                 </span>
-              </div>
+              </div>}
             </div>
           </div>
           <div className="desk-actions">
@@ -644,7 +649,9 @@ export function Collector({
                         })}
                       />
                     ))}
-                    {!matches.length ? (
+                    {w.coldSelection ? <div className="desk-loading-rows" role="status" aria-label="Загружаем товары">
+                      {Array.from({length:5},(_,i)=><div key={i}><span/><span/><span/><span/></div>)}
+                    </div> : !matches.length ? (
                       <Empty title="По выбранным фильтрам ничего не найдено">
                         <Button
                           onClick={() => changeFilters("", "all", "", "", "")}
@@ -726,7 +733,11 @@ export function Collector({
           }}
         />
         }</> : boxesFor===false?<p>Выберите товар</p>:null}
-      {boxesFor !== false && supply ? (
+      {boxesFor !== false && supply && state.deskDetails === "positions" ? (
+        <div className="readonly-note" role="status">{w.error || "Загружаем короба направления…"}
+          {w.error && <Button onClick={()=>void w.refresh()}>Повторить</Button>}
+        </div>
+      ) : boxesFor !== false && supply ? (
         <BoxDrawer inline
           key={String(state.selectedSupplyId)+boxesFor}
           initialPositionId={boxesFor}

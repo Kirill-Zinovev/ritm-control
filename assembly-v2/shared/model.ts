@@ -140,6 +140,7 @@ export interface ExportSnapshot {
 export interface Snapshot {
   sourceSupplies?: Supply[];
   cartonScope?: "supply" | "all" | "directory";
+  deskDetails?: "positions" | "cartons";
   revision: number;
   progress: { plan: number; packed: number };
   supplies: Supply[];
@@ -151,6 +152,10 @@ export interface Snapshot {
   dispatches: Dispatch[];
   exports: Omit<ExportSnapshot, "payload">[];
 }
+export type DeskDetails = NonNullable<Snapshot["deskDetails"]>;
+export type DeskSnapshotReply =
+  | { unchanged: true; revision: number; selectedSupplyId: string; deskDetails: DeskDetails }
+  | { snapshot: Snapshot; baseRevision?: number; positionOrder?: string[] };
 export interface SupplyImport extends Scope {
   titleRevision?:number;
   rebindRevision?:number;

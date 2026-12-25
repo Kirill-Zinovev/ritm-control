@@ -1,8 +1,11 @@
 import { watchChanges, connected } from "./changeHints";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Command, Snapshot } from "../shared/model";
+import type { Command, DeskDetails, DeskSnapshotReply, Snapshot } from "../shared/model";
 import type { RitmStatus } from "../shared/ritm";
 import { useAccess } from "./Access";
+import { applyDeskReply, deskPlaceholder } from "./desk-preview";
+import { workingDirectionSources } from "../shared/directions";
+import { compareSupplyPriority, supplyDeadlines } from "../shared/supply-deadlines";
 // LAN workplaces can use HTTP, where randomUUID may be unavailable.
 function commandId():string {
   if(typeof crypto.randomUUID==="function")return crypto.randomUUID();
@@ -38,7 +41,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data;
 }
 const shipmentPreviewAge = 30_000;
-const shipmentPreviewLimit = 6;
+const shipmentPreviewLimit = 320;
 type ShipmentPreview = { data: Snapshot; storedAt: number };
 
 export function useWorkspace(view = "all") {
@@ -73,9 +76,13 @@ export function useWorkspace(view = "all") {
     }
   });
   const [confirmingSelection, setConfirmingSelection] = useState(false);
+  const [coldSelection, setColdSelection] = useState(false);
   const selectionUnconfirmed = useRef(false);
   const shipmentPreviews = useRef(new Map<string, ShipmentPreview>());
   const selectedPreview = useRef<{ key: string; data: Snapshot } | null>(null);
+  const deskDetails = useRef<DeskDetails>("positions");
+  const prefetchRead = useRef<AbortController | null>(null);
+  const prefetchRetry = useRef(new Map<string, number>());
   const refreshRitmStatus = useCallback(async (signal?: AbortSignal) => {
     setRitmStatusLoading(true);
     setRitmStatusError("");
@@ -114,8 +121,29 @@ export function useWorkspace(view = "all") {
   const pendingCommand = useRef<{ signature: string; command: Command } | null>(
     null,
   );
+  function remember(key: string, data: Snapshot) {
+    const cache = shipmentPreviews.current;
+    if ((cache.get(key)?.data.revision ?? -1) > data.revision) return;
+    cache.delete(key);
+    cache.set(key,{data,storedAt:Date.now()});
+    if (cache.size > shipmentPreviewLimit) cache.delete(cache.keys().next().value!);
+  }
+  async function fetchDesk(id: string | null, details: DeskDetails, route: string, signal: AbortSignal) {
+    const key = JSON.stringify([route,id]);
+    const preview = shipmentPreviews.current.get(key)?.data;
+    const base = preview?.deskDetails === details ? preview : undefined;
+    const url = `/api/state?directions=1&cartons=supply&desk=${details}${id ? `&supply=${encodeURIComponent(id)}` : ""}`;
+    const result = await request<DeskSnapshotReply | Snapshot>(url+(base ? `&knownRevision=${base.revision}` : ""),{signal});
+    try { return applyDeskReply(result,base,id,details); }
+    catch {
+      // If the server's previous snapshot was evicted or changed shape, obtain
+      // a complete copy before enabling writes.
+      return applyDeskReply(await request<DeskSnapshotReply | Snapshot>(url,{signal}),undefined,id,details);
+    }
+  }
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const sequence = ++generation.current;
+    prefetchRead.current?.abort();
     activeRead.current?.controller.abort();
     const controller = new AbortController();
     activeRead.current = { sequence, controller };
@@ -129,7 +157,8 @@ export function useWorkspace(view = "all") {
     try {
       let data: Snapshot | undefined;
       const preview = selectedPreview.current;
-      if (preview?.key === JSON.stringify([route, requested])) {
+      if (grouped && cartons === "supply") data = await fetchDesk(requested,deskDetails.current,route,readSignal);
+      else if (preview?.key === JSON.stringify([route, requested])) {
         const { revision } = await request<{ revision: number }>("/api/revision", { signal: readSignal, cache: "no-store" });
         if (!current()) return;
         if (revision === preview.data.revision) data = preview.data;
@@ -140,14 +169,8 @@ export function useWorkspace(view = "all") {
       );
       if (!current()) return;
       if (data.cartonScope === cartons) {
-        const cache = shipmentPreviews.current;
         const key = JSON.stringify([route, data.selectedSupplyId]);
-        cache.delete(key);
-        cache.set(key, { data, storedAt: Date.now() });
-        if (cache.size > shipmentPreviewLimit) {
-          const oldest = cache.keys().next();
-          if (!oldest.done) cache.delete(oldest.value);
-        }
+        remember(key,data);
       }
       supplyRef.current = data.selectedSupplyId;
       if (data.selectedSupplyId) lastSupplyRef.current = data.selectedSupplyId;
@@ -155,6 +178,7 @@ export function useWorkspace(view = "all") {
       selectedPreview.current = null;
       selectionUnconfirmed.current = false;
       setConfirmingSelection(false);
+      setColdSelection(false);
       setState(data);
       setError("");
     } catch (e) {
@@ -177,8 +201,8 @@ export function useWorkspace(view = "all") {
     // revision, and keep production commands locked until that check succeeds.
     const remembered = shipmentPreviews.current.get(key);
     if (selectedPreview.current?.key !== key &&
-        remembered && Date.now() - remembered.storedAt < shipmentPreviewAge &&
-        remembered.data.revision === stateRef.current?.revision) {
+        remembered && (directionsRef.current || Date.now() - remembered.storedAt < shipmentPreviewAge &&
+        remembered.data.revision === stateRef.current?.revision)) {
       selectedPreview.current = { key, data: remembered.data };
       setState(remembered.data);
     }
@@ -188,6 +212,47 @@ export function useWorkspace(view = "all") {
     void refresh(abort.signal);
     return () => abort.abort();
   }, [operational, selection, scope, refresh]);
+  const prefetchSupply = useCallback(async (id: string) => {
+    if (!directionsRef.current || !id || id === supplyRef.current || busyRef.current || activeRead.current || prefetchRead.current || document.hidden) return;
+    const route = scopeRef.current;
+    const key = JSON.stringify([route,id]);
+    if (shipmentPreviews.current.has(key) || (prefetchRetry.current.get(key) ?? 0) > Date.now()) return;
+    const abort = new AbortController();
+    prefetchRead.current = abort;
+    try {
+      const data = await fetchDesk(id,"positions",route,AbortSignal.any([abort.signal,AbortSignal.timeout(22000)]));
+      if (!abort.signal.aborted && route === scopeRef.current && data.selectedSupplyId === id) remember(key,data);
+    } catch { if (!abort.signal.aborted) prefetchRetry.current.set(key,Date.now()+30_000); }
+    finally { if (prefetchRead.current === abort) prefetchRead.current = null; }
+  }, []);
+  useEffect(() => {
+    if (!operational || view !== "assembly" || confirmingSelection || !state?.selectedSupplyId) return;
+    const route = scope;
+    const now = Date.now();
+    const order = state.supplies.flatMap(group => {
+      const sources = workingDirectionSources(group);
+      const ranked = sources.map(source => ({source,deadline:supplyDeadlines(source,now)}))
+        .sort((a,b) => compareSupplyPriority(a.deadline,b.deadline));
+      return ranked.length ? [{id:ranked[0].source.id,deadline:ranked[0].deadline,ids:sources.map(source=>source.id)}] : [];
+    }).sort((a,b)=>compareSupplyPriority(a.deadline,b.deadline));
+    const center = order.findIndex(group => group.ids.includes(state.selectedSupplyId!));
+    const nearby = order.map((group,index)=>({group,distance:Math.abs(center-index)})).sort((a,b)=>a.distance-b.distance).map(item=>item.group);
+    const ids = [...new Set([...nearby.map(group=>group.id),...nearby.flatMap(group=>group.ids)])];
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const warm = async () => {
+      if (disposed || route !== scopeRef.current) return;
+      if (!document.hidden && !busyRef.current && !activeRead.current && !prefetchRead.current) {
+        const missing = ids.filter(id=>id!==supplyRef.current && !shipmentPreviews.current.has(JSON.stringify([route,id])));
+        if (!missing.length) return;
+        const next = missing.find(id=>(prefetchRetry.current.get(JSON.stringify([route,id])) ?? 0) <= Date.now());
+        if (next) await prefetchSupply(next);
+      }
+      if (!disposed) timer=setTimeout(()=>void warm(),850);
+    };
+    timer=setTimeout(()=>void warm(),450);
+    return () => { disposed=true; clearTimeout(timer); prefetchRead.current?.abort(); };
+  },[operational,view,scope,state?.selectedSupplyId,confirmingSelection,prefetchSupply]);
   useEffect(() => {
     if (!operational) return;
     const abort = new AbortController();
@@ -246,7 +311,7 @@ export function useWorkspace(view = "all") {
       setError("");
       generation.current++;
       activeRead.current?.controller.abort();
-      shipmentPreviews.current.clear();
+      prefetchRead.current?.abort();
       const signature = JSON.stringify({ action, payload });
       if (pendingCommand.current?.signature !== signature)
         pendingCommand.current = {
@@ -277,6 +342,7 @@ export function useWorkspace(view = "all") {
           setState(data.state);
           setLoading(false);
           supplyRef.current = data.state.selectedSupplyId;
+          if (data.state.selectedSupplyId && !directionsRef.current) remember(JSON.stringify([scopeRef.current,data.state.selectedSupplyId]),data.state);
         }
         setNotice(message);
         if (typeof data.result.supplyId === "string") {
@@ -381,14 +447,20 @@ export function useWorkspace(view = "all") {
     if (busyRef.current || (id === supplyRef.current && (!selectionUnconfirmed.current || activeRead.current !== null))) return;
     generation.current++;
     activeRead.current?.controller.abort();
+    prefetchRead.current?.abort();
+    deskDetails.current = "positions";
     selectionUnconfirmed.current = true;
     setConfirmingSelection(true);
     const key = JSON.stringify([scope, id]);
     const preview = directionsRef.current ? shipmentPreviews.current.get(key) : undefined;
-    const usePreview = preview && Date.now() - preview.storedAt < shipmentPreviewAge &&
-      preview.data.revision === stateRef.current?.revision;
-    selectedPreview.current = usePreview ? { key, data: preview.data } : null;
-    if (usePreview) setState(preview.data);
+    const usePreview = Boolean(preview);
+    selectedPreview.current = preview ? { key, data: preview.data } : null;
+    if (preview) setState(preview.data);
+    else if (directionsRef.current && stateRef.current) {
+      const placeholder = deskPlaceholder(stateRef.current,id);
+      if (placeholder) setState(placeholder);
+    }
+    setColdSelection(!usePreview);
     setLoading(!usePreview);
     setNotice("");
     setError("");
@@ -399,6 +471,16 @@ export function useWorkspace(view = "all") {
     lastSupplyRef.current = id;
     setSelection({ id });
   };
+  const requestDeskDetails = useCallback((needed: boolean) => {
+    if (!directionsRef.current) return;
+    const details:DeskDetails = needed ? "cartons" : "positions";
+    deskDetails.current = details;
+    if (needed && stateRef.current?.deskDetails === "positions" && !busyRef.current && !selectionUnconfirmed.current) {
+      selectionUnconfirmed.current=true;
+      setConfirmingSelection(true);
+      void refresh();
+    }
+  },[refresh]);
   return {
     ritm,
     ritmStatusLoading,
@@ -410,6 +492,9 @@ export function useWorkspace(view = "all") {
     notice,
     busy,
     loading,
+    coldSelection,
+    prefetchSupply,
+    requestDeskDetails,
     selectionPending: confirmingSelection || state?.selectedSupplyId !== supplyRef.current,
     pendingSupplyId: confirmingSelection ? supplyRef.current : null,
     refresh,

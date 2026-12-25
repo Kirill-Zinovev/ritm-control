@@ -61,6 +61,7 @@ function catalogFiles(bucket: Env["BUCKET"]): FileStore | undefined {
 function accessStore(binding:D1) {
       const session = binding.withSession?.("first-primary") ?? binding;
       const store = {
+        cacheIdentity: binding,
         async readBatch(statements: import("./database").Statement[]) {
           const results = await session.batch(
             statements.map((s) => session.prepare(s.sql).bind(...s.args)),

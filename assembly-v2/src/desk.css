@@ -624,6 +624,10 @@
 .desk .direction-read-status[hidden] {
   display: none;
 }
+.desk-loading-rows { padding: 8px 12px; }
+.desk-loading-rows > div { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 16px; align-items: center; min-height: 76px; border-bottom: 1px solid currentColor; border-bottom-color: color-mix(in srgb,currentColor 10%,transparent); }
+.desk-loading-rows span { display:block; height:12px; border-radius:5px; background:currentColor; opacity:.09; }
+.desk-loading-rows span:first-child { height:36px; }
 .desk .legacy-main .list-toolbar,
 .desk .legacy-main .list-toolbar-main {
   padding: 0;

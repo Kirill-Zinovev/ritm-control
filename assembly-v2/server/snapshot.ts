@@ -9,6 +9,7 @@ import type {
   Supply,
   TeamRow,
   Work,
+  DeskDetails,
 } from "../shared/model";
 import type { SqlStore, Statement } from "./database";
 import { effectiveWorkNorms, type ShiftNorm } from "../shared/work-norm";
@@ -102,8 +103,11 @@ export async function readWorkspaceSnapshot(
   scopeOnly = false,
   directions = false,
   retry = 0,
+  deskDetails?: DeskDetails,
+  cachedRoster?: { revision: number; supplies: Supply[] },
 ): Promise<Snapshot> {
-  const seed = directions
+  const cached = directions && supplyId && cachedRoster?.supplies.some(s => s.id === supplyId) ? cachedRoster : undefined;
+  const seed = directions && !cached
     ? await store.readBatch([
         {
           sql: `select ${selected} selected_supply_id,coalesce((select revision from av2_meta where id=1),0) revision`,
@@ -112,20 +116,22 @@ export async function readWorkspaceSnapshot(
         { sql: rosterSql, args: [] },
       ])
     : null;
-  const originalSupplies = seed
+  const originalSupplies = cached?.supplies ?? (seed
     ? readRoster(seed[1] as RosterRow[])
-    : [];
+    : []);
+  const chosenId = cached ? supplyId : seed?.[0][0].selectedSupplyId;
+  const rosterRevision = cached?.revision ?? seed?.[0][0].revision;
   const chosenSource = originalSupplies.find(
-    (s) => s.id === seed?.[0][0].selectedSupplyId,
+    (s) => s.id === chosenId,
   );
   const groups = groupDirections(
     originalSupplies,
     chosenSource?.sourceActive === false
       ? null
-      : String(seed?.[0][0].selectedSupplyId || ""),
+      : String(chosenId || ""),
   );
   const group = groups.find((s) =>
-    s.sources?.some((source) => source.id === seed?.[0][0].selectedSupplyId),
+    s.sources?.some((source) => source.id === chosenId),
   );
   const navigationGroups: Supply[] = groups
     .filter((s) => s.sourceActive !== false)
@@ -160,6 +166,8 @@ export async function readWorkspaceSnapshot(
     sql: string,
     ...args: (string | number | null)[]
   ): Statement => ({ sql, args });
+  const skip = query("select 1 where 0");
+  const includeCartons = deskDetails !== "positions";
   // D1 batch is one database transaction. No revision retry loop, and no mixed
   // position/carton snapshots while another collector is saving work.
   const result = await store.readBatch([
@@ -195,7 +203,7 @@ export async function readWorkspaceSnapshot(
       where p.supply_id ${positionSelection} and t.cut+t.assembly+t.packing>0 order by t.name`,
       positionArg,
     ),
-    query(
+    deskDetails ? skip : query(
       `select w.id,w.position_id,w.employee_id,w.employee_name employee,w.operation,w.qty,w.created_at,p.sku,
       case when c.id is null then 0 else 1 end canceled,c.reason cancel_reason
       from (select * from av2_work where supply_id ${positionSelection} order by created_at desc,id desc limit 100) w
@@ -203,24 +211,24 @@ export async function readWorkspaceSnapshot(
       positionArg,
     ),
     query("select id,name,active from av2_employees order by name limit 500"),
-    query(
+    includeCartons ? query(
       `select c.*,d.state dispatch_state from av2_production_cartons c left join av2_dispatches d on d.id=c.dispatch_id
       where (d.state is null or d.state<>'sent') ${scope} order by c.created_at desc,c.id desc limit 500`,
       ...scopeArgs,
-    ),
-    query(`select d.id,d.label,d.market,d.store,d.destination,d.state,d.created_at,d.sent_at,
+    ) : skip,
+    deskDetails ? skip : query(`select d.id,d.label,d.market,d.store,d.destination,d.state,d.created_at,d.sent_at,
       coalesce(d.carton_ids,(select json_group_array(c.id) from av2_cartons c where c.dispatch_id=d.id)) carton_ids,
       coalesce(d.qty,(select coalesce(sum(a.qty),0) from av2_cartons c join av2_all_allocations a on a.carton_id=c.id and a.removed_at is null where c.dispatch_id=d.id)) qty
       from av2_dispatches d order by d.created_at desc,d.id desc limit 100`),
-    query(
+    deskDetails ? skip : query(
       "select id,dispatch_id,kind,created_at from av2_exports where kind in ('account','template') order by created_at desc,id desc limit 100",
     ),
-    query(
+    includeCartons ? query(
       `select a.id,a.carton_id,a.position_id,p.supply_id,s.title supply,coalesce(s.origin_shipment_id,s.external_id) external_supply_id,p.external_id external_position_id,
       p.sku,p.name,p.barcode,p.catalog_import_id,json_extract(pc.value,'$.photoId') photo_id,coalesce(json_extract(pc.value,'$.photoUrl'),(select o.url from av2_photo_overrides o where o.sku=upper(p.sku)),(select sp.url from av2_source_photos sp where sp.position_id=p.external_id and sp.sku=p.sku)) photo_url,a.qty,a.units_per_box from av2_all_allocations a join av2_positions p on p.id=a.position_id join av2_supplies s on s.id=p.supply_id ${positionCatalogJoin()}
       where a.removed_at is null and a.carton_id in (${currentCartons}) order by a.created_at,a.id`,
       ...scopeArgs,
-    ),
+    ) : skip,
     query("select data from av2_shift_norms"),
   ]);
   const rows = <T>(index: number) => result[index] as T[];
@@ -235,7 +243,7 @@ export async function readWorkspaceSnapshot(
   const shiftNorms = rows<{ data: string }>(10).map(
     (n) => JSON.parse(n.data) as ShiftNorm,
   );
-  if (seed && meta.revision !== seed[0][0].revision) {
+  if (directions && (meta.revision !== rosterRevision || meta.selectedSupplyId !== chosenId)) {
     if (retry < 2)
       return readWorkspaceSnapshot(
         store,
@@ -243,6 +251,7 @@ export async function readWorkspaceSnapshot(
         scopeOnly,
         directions,
         retry + 1,
+        deskDetails,
       );
     throw Error("Состав направления обновляется. Повторите загрузку.");
   }
@@ -259,6 +268,7 @@ export async function readWorkspaceSnapshot(
     : { plan: meta.plan, packed: meta.packed };
   return {
     ...(directions ? { sourceSupplies: originalSupplies } : {}),
+    ...(deskDetails ? { deskDetails } : {}),
     cartonScope: scopeOnly ? "supply" : "all",
     revision: meta.revision,
     progress: directions ? positionProgress(positions) : selectedProgress,
