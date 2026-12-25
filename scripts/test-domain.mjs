@@ -4,6 +4,8 @@ import { spawnSync } from "node:child_process";
 
 mkdirSync(".checks/shared", { recursive: true });
 copyFileSync("shared/productionPlanning.js", ".checks/shared/productionPlanning.mjs");
+mkdirSync(".checks/src", { recursive: true });
+copyFileSync("src/cityAtlasData.json", ".checks/src/cityAtlasData.json");
 
 for (const file of [
   "src/productionForecastModel",
@@ -65,7 +67,7 @@ for (const file of [
     ".checks/" + file + ".mjs",
     result.replace(
       /from (["'])(\.[^"']+)\1/g,
-      (_match, quote, path) => `from ${quote}${path}.mjs${quote}`,
+      (match, quote, path) => path.endsWith(".json") ? match : `from ${quote}${path}.mjs${quote}`,
     ),
   );
 }

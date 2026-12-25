@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { build } from "esbuild";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +13,12 @@ const hosting = path.join(root, ".openai", "hosting.json");
 for (const file of [index, worker, hosting]) {
   if (!existsSync(file)) throw new Error("Missing Sites build input: " + file);
 }
+
+// Keep the append-only atlas in the signed entry HTML so already open
+// workstations can receive tomorrow's facts without reloading the application.
+const atlas = JSON.stringify(JSON.parse(readFileSync(path.join(root, "src", "cityAtlasData.json"), "utf8"))).replace(/</g, "\\u003c");
+const html = readFileSync(index, "utf8");
+writeFileSync(index, html.replace("</body>", '<script type="application/json" id="ritm-city-atlas-data">' + atlas + "</script>\n</body>"));
 
 mkdirSync(path.join(dist, "server"), { recursive: true });
 mkdirSync(path.join(dist, ".openai"), { recursive: true });

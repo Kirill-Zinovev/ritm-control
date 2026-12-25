@@ -40,7 +40,7 @@ import {
 } from "./localRitmLinks";
 import { ShipmentChecks } from "./ShipmentChecks";
 import type { ReactNode } from "react";
-import { cityAtlasFor, dailyCityFact, moscowDayNumber } from "./cityAtlas";
+import { cityAtlas, cityAtlasDataId, cityAtlasFor, dailyCityFact, extendCityAtlas, moscowDayNumber } from "./cityAtlas";
 import "./shipmentBrowser.css";
 
 // Original sprite order. The last cell (generic truck) is unused.
@@ -205,6 +205,20 @@ export function ShipmentBrowser({
 }: Props) {
   const groups = useMemo(() => buildSupplyDirections(jobs), [jobs]);
   const [atlasDay, setAtlasDay] = useState(() => moscowDayNumber());
+  const [atlasHistory, setAtlasHistory] = useState(() =>
+    extendCityAtlas(cityAtlas, document.getElementById(cityAtlasDataId)?.textContent || ""),
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/index.html", { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return;
+        const html = new DOMParser().parseFromString(await response.text(), "text/html");
+        const data = html.getElementById(cityAtlasDataId)?.textContent;
+        if (data && !controller.signal.aborted) setAtlasHistory(previous => extendCityAtlas(previous, data));
+      }).catch(() => { /* Keep the locally available history during a network failure. */ });
+    return () => controller.abort();
+  }, [atlasDay]);
   useEffect(() => {
     const updateDay = () => setAtlasDay(moscowDayNumber());
     const timer = window.setInterval(updateDay, 30_000);
@@ -454,7 +468,7 @@ export function ShipmentBrowser({
     setQ([q[0], query, ""]);
     setError("");
   };
-  const cityFact = !job ? dailyCityFact(group.city, atlasDay, group.jobs.map(j => j.name)) : undefined;
+  const cityFact = !job ? dailyCityFact(group.city, atlasDay, group.jobs.map(j => j.name), atlasHistory) : undefined;
   return (
     <section className="sb">
       <div className={"sb-banner sb-destination" + (cityFact ? " sb-destination-atlas" : "")}>
