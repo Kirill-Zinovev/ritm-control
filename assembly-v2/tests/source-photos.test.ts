@@ -7,6 +7,8 @@ import {catalogApi} from "../server/catalog-api";
 import {api} from "../server/api";
 import {catalogList} from "../server/catalog-store";
 import {catalogPhotoUrl, fetchOfficeCatalogPhoto, productPhotoCandidates, sourcePhotoUrl} from "../src/catalog-client";
+import {familyPhotoCandidates, familyPhotoMembers} from "../src/catalog-client";
+import {emptyCatalogProduct, type ManagedDetail} from "../shared/catalog-editor";
 import type {Snapshot} from "../shared/model";
 import type {RitmSupply} from "../shared/ritm";
 const image="https://mow-basket-cdn-18.geobasket.ru/vol15564/part1556466/1556466976/images/c516x688/1.webp?1794577342615";
@@ -26,6 +28,18 @@ test("catalog thumbnail previews use the confirmed local image and preserve lega
   ]);
   assert.deepEqual(productPhotoCandidates({ importId: "import-1", id: null, sourceUrl: local }), [local]);
   assert.deepEqual(productPhotoCandidates({ ...photo, exactSource: true, thumbnailUrl: local }), [sourcePhotoUrl(image), image]);
+});
+
+test("unified catalog prefers verified local photos and restricts fallback to the same shop", () => {
+  const local = `/api/catalog/media?sha256=${"b".repeat(64)}`;
+  const wb = { ...emptyCatalogProduct(), sku:"TEST01.A0001", id:"wb", importId:"active", market:"WB", store:"1", photoId:null, photoUrl:null } as ManagedDetail;
+  const ozon = { ...wb, id:"ozon", sku:"TEST01.A0001(OZ)", market:"OZON", photoUrl:image } as ManagedDetail;
+  const wrongShop = { ...ozon, id:"other-shop", store:"2" };
+  const family = { baseSku:wb.sku, importId:"active", members:[wb,ozon,wrongShop], conflicts:[] };
+  const members = familyPhotoMembers(wb,family);
+  assert.deepEqual(members.map(card=>card.id),["wb","ozon"]);
+  assert.deepEqual(familyPhotoCandidates(members,[local,local,"https://wrong.test/photo"]),[local,sourcePhotoUrl(image),image]);
+  assert.deepEqual(familyPhotoMembers(wb,{...family,members:[wrongShop]}),[]);
 });
 
 test("office image intake reads only the confirmed source and checks the content before upload", async () => {

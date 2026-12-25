@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { productPhotoCandidates } from "./catalog-client";
 import "./product-photo.css";
 export function ProductPhoto({
@@ -8,6 +8,8 @@ export function ProductPhoto({
   sourceUrl,
   thumbnailUrl,
   exactSource,
+  candidateUrls,
+  onPhotoError,
   className = "",
 }: {
   importId: string;
@@ -16,22 +18,38 @@ export function ProductPhoto({
   sourceUrl?: string | null;
   thumbnailUrl?: string;
   exactSource?: boolean;
+  candidateUrls?: readonly string[];
+  onPhotoError?: () => void;
   className?: string;
 }) {
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => setAttempt(0), [id, importId, sourceUrl, thumbnailUrl, exactSource]);
-  const candidates = productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl, exactSource });
-  return candidates[attempt] ? (
+  const candidates = candidateUrls ?? productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl, exactSource });
+  const scope = JSON.stringify([importId, id, sku, sourceUrl, exactSource, candidateUrls ? null : thumbnailUrl]);
+  return <PhotoImage key={scope} candidates={candidates} sku={sku} className={className} onPhotoError={onPhotoError}/>;
+}
+
+function PhotoImage({ candidates, sku, className, onPhotoError }: {
+  candidates: readonly string[];
+  sku: string;
+  className: string;
+  onPhotoError?: () => void;
+}) {
+  const [failed, setFailed] = useState<string[]>([]);
+  const candidate = candidates.find(url => !failed.includes(url));
+  return candidate ? (
     <img
+      key={candidate}
       className={`catalog-photo ${className}`}
-      src={candidates[attempt]}
+      src={candidate}
       alt={`Фото ${sku}`}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
       width={64}
       height={64}
-      onError={() => setAttempt(n => n + 1)}
+      onError={() => {
+        setFailed(previous => previous.includes(candidate) ? previous : [...previous, candidate]);
+        onPhotoError?.();
+      }}
     />
   ) : (
     <span className={`catalog-photo photo-placeholder ${className}`}>

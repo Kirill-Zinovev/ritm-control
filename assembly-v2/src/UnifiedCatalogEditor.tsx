@@ -8,7 +8,7 @@ import { labelInputKey, missingLabelFields } from '../shared/product-label-field
 import { type PrintableLabel } from '../shared/labels';
 import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
 import { Button, Dialog, Field, NativeSelect } from './ui';
-import { ProductPhoto } from './ProductPhoto';
+import { CatalogFamilyPhoto } from './CatalogFamilyPhoto';
 import { CatalogChoiceField } from './CatalogChoiceField';
 import { CatalogNewMark, catalogNewExpiryDelay } from './CatalogResults';
 import { CatalogDelivery } from './CatalogDelivery';
@@ -349,15 +349,8 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     return list.length === 1 ? list[0].value : null;
   };
   const commonPhoto = own(common, 'photoUrl') ? common.photoUrl ?? null : undefined;
-  const photoMember = item && members.find(member => member.id === item.id && (member.photoId || member.photoUrl)) || members.find(member => member.photoId || member.photoUrl) || item;
-  // The list provides a cached office photo. Keep it when the full family
-  // confirms the same photo, including after the loading state has finished.
-  const cachedPhoto = item && item.importId === importId && commonPhoto === undefined &&
-    photoMember?.id === item.id && photoMember.photoId === item.photoId && photoMember.photoUrl === item.photoUrl &&
-    isCatalogMedia(item.thumbnailUrl ?? '') ? item.thumbnailUrl : undefined;
-  const photo = (className?: string) => <ProductPhoto className={className} importId={importId} id={photoMember?.photoId ?? null} sku={baseSku || 'товара'}
-    thumbnailUrl={cachedPhoto}
-    sourceUrl={commonPhoto !== undefined ? commonPhoto : photoMember?.photoUrl} exactSource={commonPhoto !== undefined}/>;
+  const photo = (className?: string) => <CatalogFamilyPhoto item={item} family={readyFamily} importId={importId}
+    sku={baseSku || 'товара'} editedPhoto={commonPhoto} className={className}/>;
 
   function setText(key: CommonString, value: string) {
     setCommon(patch => {

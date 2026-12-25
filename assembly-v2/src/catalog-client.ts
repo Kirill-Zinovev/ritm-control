@@ -1,5 +1,6 @@
-import { photoAllowed, type CatalogBundle } from "../shared/catalog";
+import { photoAllowed, type CatalogBundle, type CatalogListItem } from "../shared/catalog";
 import { isCatalogMedia } from "../shared/catalog-editor";
+import type { CatalogFamilyDetail } from "../shared/catalog-family";
 import { labelMime } from "../shared/labels";
 
 export type WithCatalogThumbnail<T> = T & { thumbnailUrl?: string };
@@ -127,3 +128,31 @@ export function productPhotoCandidates({ importId, id, sourceUrl, thumbnailUrl, 
     id && importId ? catalogPhotoUrl(importId, id, 1) : null,
   ].filter((candidate): candidate is string => !!candidate);
 }
+
+type PhotoCard = Pick<CatalogListItem, 'id' | 'sku' | 'market' | 'store' | 'importId' | 'photoId' | 'photoUrl'>;
+
+export function samePhoto(left: PhotoCard, right: PhotoCard): boolean {
+  return left.id === right.id && left.importId === right.importId &&
+    left.photoId === right.photoId && left.photoUrl === right.photoUrl;
+}
+
+export function familyPhotoMembers(item: PhotoCard | null, family: CatalogFamilyDetail | null): PhotoCard[] {
+  if (!family) return item ? [item] : [];
+  const exact = family.members.find(member => member.id === item?.id);
+  const primary = exact ?? (!item ? family.members[0] : undefined);
+  if (!primary) return [];
+  const knownStores = new Set(family.members.map(member => member.store).filter(Boolean));
+  const others = family.members.filter(member => member.id !== primary.id &&
+    (member.store === primary.store || (knownStores.size <= 1 && (!member.store || !primary.store))));
+  return [primary, ...others];
+}
+
+export function familyPhotoCandidates(cards: PhotoCard[], thumbnails: readonly string[]) {
+  const local = thumbnails.filter(isCatalogMedia);
+  const sourceCandidates = cards.flatMap(card => productPhotoCandidates({
+    importId: card.importId, id: card.photoId, sourceUrl: card.photoUrl,
+  }));
+  return [...new Set([...local, ...sourceCandidates.filter(url => url.startsWith('/api/catalog/')),
+    ...sourceCandidates.filter(url => !url.startsWith('/api/catalog/'))])];
+}
+
