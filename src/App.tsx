@@ -1057,6 +1057,7 @@ function AppShell() {
       </aside>
       <main
         id="main"
+        data-main-page={page}
         className={
           page === "printing" && printerProfileId
             ? "is-printer-profile"

@@ -1,0 +1,193 @@
+:root[data-ritm-theme="arsenal"],
+.main-theme-preview[data-palette="arsenal"] {
+  --palette-canvas: #f5efeb;
+  --palette-nav: #fbf6f1;
+  --palette-paper: #fffaf7;
+  --palette-paper-muted: #f2e9e4;
+  --palette-paper-hover: #f7ede8;
+  --palette-ink: #17172a;
+  --palette-muted: #61575e;
+  --palette-accent: #a20d24;
+  --palette-accent-hover: #81091b;
+  --palette-link: #921125;
+  --palette-selected: #f7e0e1;
+  --palette-line: #e2d2ce;
+  --palette-line-strong: #c9aaa6;
+  --palette-glow: #fffaf5;
+  --arsenal-art: url("./assets/arsenal-header.webp");
+}
+
+.main-theme-preview[data-palette="arsenal"] .main-theme-preview-charts i:first-child {
+  width: 100%;
+  background: #28101b var(--arsenal-art) right 35% / cover no-repeat;
+}
+
+:root[data-ritm-theme="arsenal"] {
+  color-scheme: light;
+  --arsenal-navy: #101026;
+  --arsenal-wine: #4c0918;
+  --arsenal-gold: #e0b35d;
+  --arsenal-hero: linear-gradient(110deg, var(--arsenal-navy), #310c1b 55%, var(--arsenal-wine));
+}
+
+/* Keep the football artwork in the headers and the production workspace calm. */
+:root[data-ritm-theme="arsenal"] .app--atmosphere::after,
+:root[data-ritm-theme="arsenal"] .app--atmosphere .sidebar-footer::before,
+:root[data-ritm-theme="arsenal"] .ritm-backdrop > svg {
+  display: none;
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere .sidebar .wordmark span {
+  color: var(--primary);
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere .sidebar .nav-link {
+  color: var(--text);
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere .sidebar .nav-link.active[aria-current="page"],
+:root[data-ritm-theme="arsenal"] .app--atmosphere .sidebar .nav-link.active[aria-current="page"] :is(svg, span) {
+  color: white;
+  background: var(--primary);
+}
+
+:root[data-ritm-theme="arsenal"] .nav-link.active::before {
+  background: var(--primary);
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere .page-header {
+  padding-inline-end: 0;
+}
+
+/* The existing date, range and theme controls occupy their own row, below the
+   art, so they cannot collide with the title or the player portraits. */
+:root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header > div:first-child {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 132px;
+  padding: 22px clamp(18px, 2.4vw, 36px);
+  padding-inline-end: clamp(260px, 43%, 690px);
+  background: var(--arsenal-hero);
+  border: 1px solid #6d1b2c;
+  border-radius: 17px;
+}
+
+/* Use a masked art layer so the left edge blends into the title background
+   at every width, while the actual heading stays live, selectable text. */
+:root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header > div:first-child,
+:root[data-ritm-theme="arsenal"] .sb .sb-banner:not(.sb-destination) {
+  --arsenal-photo-height: 285px;
+  --arsenal-photo-opacity: 1;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header > div:first-child::before,
+:root[data-ritm-theme="arsenal"] .sb .sb-banner:not(.sb-destination)::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: -1;
+  width: min(100%, calc(var(--arsenal-photo-height) * 3));
+  background: var(--arsenal-art) right 27% / auto var(--arsenal-photo-height) no-repeat;
+  mask-image: linear-gradient(90deg, transparent, #000 29%);
+  opacity: var(--arsenal-photo-opacity);
+  pointer-events: none;
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header .title-line {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header h1 {
+  color: #fffaf6;
+  font-size: clamp(26px, 2.4vw, 40px);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header p {
+  color: #f5e7e0;
+}
+
+:root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header .header-controls {
+  width: 100%;
+  justify-content: flex-end;
+}
+
+/* The direction browser already owns a large hero. Reuse it instead of
+   showing two football banners on the same shipment screen. */
+:root[data-ritm-theme="arsenal"] .sb,
+:root[data-ritm-theme="arsenal"] .live-supply-detail {
+  --sb-tint: var(--arsenal-wine);
+  --sb-link: var(--palette-link);
+  --sb-alert: #a04414;
+}
+
+:root[data-ritm-theme="arsenal"] .sb .sb-banner:not(.sb-destination) {
+  min-height: 140px;
+  background: var(--arsenal-hero) !important;
+}
+
+:root[data-ritm-theme="arsenal"] .sb .sb-banner:not(.sb-destination) > * {
+  max-width: 45%;
+}
+
+:root[data-ritm-theme="arsenal"] .sb-grid .sb-card {
+  border-bottom: 2px solid #b51a2b;
+}
+
+:root[data-ritm-theme="arsenal"] .sb .sb-city-medallion {
+  border-color: #c99f59;
+  color: #57151c;
+  background: #fff5e3;
+}
+
+:root[data-ritm-theme="arsenal"] .sb-destination-atlas {
+  --atlas-gold: var(--arsenal-gold);
+}
+
+:root[data-ritm-theme="arsenal"] .ov-table td:not(.ov-packed) .ov-progress-values b {
+  color: #2257aa;
+}
+
+@media (max-width: 1050px) {
+  :root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header > div:first-child {
+    min-height: 118px;
+    padding-inline-end: 39%;
+    --arsenal-photo-height: 220px;
+  }
+}
+
+@container (max-width: 670px) {
+  :root[data-ritm-theme="arsenal"] .sb .sb-banner:not(.sb-destination) {
+    --arsenal-photo-height: 174px;
+    --arsenal-photo-opacity: .55;
+    min-height: 116px;
+  }
+  :root[data-ritm-theme="arsenal"] .sb .sb-banner:not(.sb-destination) > * {
+    max-width: 70%;
+  }
+}
+
+@media (max-width: 600px) {
+  :root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header > div:first-child {
+    min-height: 110px;
+    padding: 16px;
+    --arsenal-photo-height: 174px;
+    --arsenal-photo-opacity: .36;
+  }
+  :root[data-ritm-theme="arsenal"] .app--atmosphere main:not([data-main-page="supplies"]):not(.is-printer-profile) > .page-header .header-controls {
+    justify-content: flex-start;
+  }
+}

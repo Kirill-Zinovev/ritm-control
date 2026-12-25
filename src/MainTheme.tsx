@@ -4,6 +4,7 @@ import { Palette } from "lucide-react";
 import { Button, Modal, Notice } from "./ui";
 import "./mainTheme.css";
 import "./mainWallpaper.css";
+import "./arsenalTheme.css";
 
 const themeKey = "ritm-main-theme";
 const wallpaperKey = "ritm-main-wallpaper";
@@ -18,6 +19,7 @@ const themes = {
   "dark-pine": "Тёмная хвоя",
   "dark-plum": "Тёмная слива",
   "dark-copper": "Тёмная медь",
+  arsenal: "Арсенал",
 } as const;
 const wallpapers = {
   none: "Без дополнительного фона",
