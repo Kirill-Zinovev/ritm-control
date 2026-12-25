@@ -107,6 +107,7 @@ export function useWorkspace(view = "all") {
   const stateRef = useRef(state);
   stateRef.current = state;
   const supplyRef = useRef(selection.id);
+  const lastSupplyRef = useRef(selection.id);
   const busyRef = useRef(false);
   const generation = useRef(0);
   const activeRead = useRef<{ sequence: number; controller: AbortController } | null>(null);
@@ -138,7 +139,7 @@ export function useWorkspace(view = "all") {
         { signal: readSignal },
       );
       if (!current()) return;
-      if (grouped && cartons === "supply" && data.cartonScope === "supply" && data.selectedSupplyId) {
+      if (data.cartonScope === cartons) {
         const cache = shipmentPreviews.current;
         const key = JSON.stringify([route, data.selectedSupplyId]);
         cache.delete(key);
@@ -149,6 +150,7 @@ export function useWorkspace(view = "all") {
         }
       }
       supplyRef.current = data.selectedSupplyId;
+      if (data.selectedSupplyId) lastSupplyRef.current = data.selectedSupplyId;
       stateRef.current = data;
       selectedPreview.current = null;
       selectionUnconfirmed.current = false;
@@ -166,7 +168,22 @@ export function useWorkspace(view = "all") {
   useEffect(() => {
     if (!operational) return;
     const abort = new AbortController();
+    // Directory snapshots have no selected supply. Keep the last production
+    // selection available for the next operational screen.
+    supplyRef.current = cartonScopeRef.current === "directory" ? null : supplyRef.current || lastSupplyRef.current;
     const key = JSON.stringify([scope, supplyRef.current]);
+    // The full carton workspace and the directory workspace can be revisited
+    // just like a shipment. Display the exact saved scope while checking its
+    // revision, and keep production commands locked until that check succeeds.
+    const remembered = shipmentPreviews.current.get(key);
+    if (selectedPreview.current?.key !== key &&
+        remembered && Date.now() - remembered.storedAt < shipmentPreviewAge &&
+        remembered.data.revision === stateRef.current?.revision) {
+      selectedPreview.current = { key, data: remembered.data };
+      setState(remembered.data);
+    }
+    selectionUnconfirmed.current = true;
+    setConfirmingSelection(true);
     setLoading(selectedPreview.current?.key !== key);
     void refresh(abort.signal);
     return () => abort.abort();
@@ -379,6 +396,7 @@ export function useWorkspace(view = "all") {
     url.searchParams.set("supply", id);
     history.replaceState(null, "", url);
     supplyRef.current = id;
+    lastSupplyRef.current = id;
     setSelection({ id });
   };
   return {
