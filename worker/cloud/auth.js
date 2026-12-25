@@ -3,6 +3,12 @@ import { CloudError, readJson } from "./access.js";
 const COOKIE = "__Host-ritm_session";
 const OWNER_COOKIE = "__Host-ritm_owner_session";
 const SESSION_MS = 12 * 60 * 60 * 1000;
+export const DEVICE_SESSION_DAYS = 30;
+const DEVICE_SESSION_MS = DEVICE_SESSION_DAYS * 24 * 60 * 60 * 1000;
+const DEVICE_RENEWAL_MS = 24 * 60 * 60 * 1000;
+
+const rememberDevice = (bindings) => bindings.RITM_LOCAL_D1_PRODUCTION === "true";
+const sessionDuration = (bindings) => rememberDevice(bindings) ? DEVICE_SESSION_MS : SESSION_MS;
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 const OWNER_ATTEMPT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const LOCK_MS = 15 * 60 * 1000;
@@ -101,9 +107,10 @@ function parseCookie(request, name = COOKIE) {
   return null;
 }
 
-function parseSessionToken(request) {
+function parseSessionToken(request, preferCookie = false) {
   const bearer = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{40,50})$/i)?.[1];
-  return bearer || parseCookie(request);
+  const cookie = parseCookie(request);
+  return preferCookie ? cookie || bearer : bearer || cookie;
 }
 
 function sessionCookie(token, maxAge = SESSION_MS / 1000, name = COOKIE) {
@@ -184,8 +191,8 @@ function setCookie(response, value) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-export async function getManagerSession(request, db, now = Date.now()) {
-  const token = parseSessionToken(request);
+export async function getManagerSession(request, db, now = Date.now(), persistent = false) {
+  const token = parseSessionToken(request, persistent);
   if (!token) return null;
   await ensureAuthSchema(db);
   const tokenHash = await sha256(token);
@@ -196,8 +203,9 @@ export async function getManagerSession(request, db, now = Date.now()) {
     await db.prepare("DELETE FROM ritm_manager_sessions WHERE token_hash=?").bind(tokenHash).run();
     return null;
   }
-  const expiresAt = now + SESSION_MS;
-  await db.prepare("UPDATE ritm_manager_sessions SET last_seen_at=?,expires_at=? WHERE token_hash=?").bind(now, expiresAt, tokenHash).run();
+  const expiresAt = persistent ? Math.max(row.expires_at, now + SESSION_MS) : now + SESSION_MS;
+  await db.prepare("UPDATE ritm_manager_sessions SET last_seen_at=?,expires_at=MAX(expires_at,?) WHERE token_hash=?")
+    .bind(now, expiresAt, tokenHash).run();
   return { role: "manager", id: row.id, username: row.username, displayName: row.display_name, mustChangePin: row.must_change_pin === 1 };
 }
 
@@ -292,7 +300,7 @@ export async function resolvePrincipal(request, bindings, now = Date.now()) {
   const ownerSession = await getOwnerPinSession(request, bindings, now);
   if (ownerSession) return ownerSession;
   if (request.headers.has("cookie") || request.headers.has("authorization")) {
-    const manager = await getManagerSession(request, bindings.DB, now);
+    const manager = await getManagerSession(request, bindings.DB, now, rememberDevice(bindings));
     if (manager) return manager;
   }
   const id = request.headers.get("oai-authenticated-user-id");
@@ -323,14 +331,14 @@ async function loginOwnerWithPin(bindings, username, pin, now) {
   const [created] = await db.batch([
     db.prepare(`INSERT INTO ritm_owner_pin_sessions(token_hash,owner_id,expires_at)
       SELECT ?,owner_id,? FROM ritm_owner_pin_credentials WHERE owner_id=? AND pin_salt=?`)
-      .bind(await ownerTokenHash(token, key), now + SESSION_MS, user.owner_id, user.pin_salt),
+      .bind(await ownerTokenHash(token, key), now + sessionDuration(bindings), user.owner_id, user.pin_salt),
     db.prepare("UPDATE ritm_owner_pin_credentials SET attempt_count=0,attempt_window_started_at=0 WHERE owner_id=? AND pin_salt=?")
       .bind(user.owner_id, user.pin_salt),
     db.prepare("DELETE FROM ritm_owner_pin_sessions WHERE expires_at<=?").bind(now),
   ]);
   if (created.meta?.changes !== 1) throw new CloudError("login_invalid", "Данные входа изменились. Войдите снова.", 401);
   const response = Response.json({ ok: true, role: "owner" }, { headers: { "cache-control": "no-store" } });
-  return setCookie(response, sessionCookie(token, SESSION_MS / 1000, OWNER_COOKIE));
+  return setCookie(response, sessionCookie(token, sessionDuration(bindings) / 1000, OWNER_COOKIE));
 }
 
 export async function loginWithPin(request, bindings, now = Date.now()) {
@@ -368,24 +376,61 @@ export async function loginWithPin(request, bindings, now = Date.now()) {
   const token = encode64url(randomBytes(32));
   const tokenHash = await sha256(token);
   await db.batch([
-    db.prepare("INSERT INTO ritm_manager_sessions(token_hash,user_id,created_at,expires_at,last_seen_at) VALUES(?,?,?,?,?)").bind(tokenHash, user.id, now, now + SESSION_MS, now),
+    db.prepare("INSERT INTO ritm_manager_sessions(token_hash,user_id,created_at,expires_at,last_seen_at) VALUES(?,?,?,?,?)").bind(tokenHash, user.id, now, now + sessionDuration(bindings), now),
     db.prepare("UPDATE ritm_manager_users SET last_login_at=?,updated_at=? WHERE id=?").bind(now, now, user.id),
     db.prepare("DELETE FROM ritm_manager_login_limits WHERE username=?").bind(username),
   ]);
-  const response = Response.json({ ok: true, role: "manager", username: user.username, displayName: user.display_name, mustChangePin: user.must_change_pin === 1, sessionToken: token }, { headers: { "cache-control": "no-store" } });
-  return setCookie(response, sessionCookie(token));
+  const response = Response.json({ ok: true, role: "manager", username: user.username, displayName: user.display_name, mustChangePin: user.must_change_pin === 1, ...(!rememberDevice(bindings) && { sessionToken: token }) }, { headers: { "cache-control": "no-store" } });
+  return setCookie(response, sessionCookie(token, sessionDuration(bindings) / 1000));
+}
+
+// Renew only a currently valid device cookie. The cookie and database expiration
+// move together. Refresh the browser cookie from the current database expiration
+// even if an internal runtime check already renewed the session.
+export async function renewDeviceSession(request, bindings, principal, response, now = Date.now()) {
+  if (!rememberDevice(bindings) || !principal?.username) return response;
+  const { DB: db } = bindings;
+  const expiresAt = now + DEVICE_SESSION_MS;
+  const renewBefore = expiresAt - DEVICE_RENEWAL_MS;
+  if (principal.role === "owner") {
+    const token = parseCookie(request, OWNER_COOKIE);
+    const key = ownerPinKey(bindings);
+    if (!token || !key) return response;
+    const tokenHash = await ownerTokenHash(token, key);
+    await db.prepare(`UPDATE ritm_owner_pin_sessions SET expires_at=?
+      WHERE token_hash=? AND owner_id=? AND expires_at>? AND expires_at<=?`)
+      .bind(expiresAt, tokenHash, principal.id, now, renewBefore).run();
+    const row = await db.prepare("SELECT expires_at FROM ritm_owner_pin_sessions WHERE token_hash=? AND owner_id=? AND expires_at>?")
+      .bind(tokenHash, principal.id, now).first();
+    if (row) return setCookie(response, sessionCookie(token, (row.expires_at - now) / 1000, OWNER_COOKIE));
+  } else if (principal.role === "manager") {
+    const token = parseCookie(request);
+    if (!token) return response;
+    const tokenHash = await sha256(token);
+    await db.prepare(`UPDATE ritm_manager_sessions SET expires_at=?
+      WHERE token_hash=? AND user_id=? AND expires_at>? AND expires_at<=?
+        AND EXISTS(SELECT 1 FROM ritm_manager_users WHERE id=? AND status='active')`)
+      .bind(expiresAt, tokenHash, principal.id, now, renewBefore, principal.id).run();
+    const row = await db.prepare(`SELECT s.expires_at FROM ritm_manager_sessions s JOIN ritm_manager_users u ON u.id=s.user_id
+      WHERE s.token_hash=? AND s.user_id=? AND s.expires_at>? AND u.status='active'`)
+      .bind(tokenHash, principal.id, now).first();
+    if (row) return setCookie(response, sessionCookie(token, (row.expires_at - now) / 1000));
+  }
+  return response;
 }
 
 export async function logoutWithPin(request, bindings) {
   assertSameOrigin(request);
   const token = parseSessionToken(request);
+  const deviceToken = rememberDevice(bindings) ? parseCookie(request) : null;
   const ownerToken = parseCookie(request, OWNER_COOKIE);
   const key = ownerPinKey(bindings);
   const { DB: db } = bindings;
-  if (token || (ownerToken && key)) {
+  if (token || deviceToken || (ownerToken && key)) {
     await ensureAuthSchema(db);
     const sessions = [];
-    if (token) sessions.push(db.prepare("DELETE FROM ritm_manager_sessions WHERE token_hash=?").bind(await sha256(token)));
+    for (const activeToken of new Set([token, deviceToken].filter(Boolean)))
+      sessions.push(db.prepare("DELETE FROM ritm_manager_sessions WHERE token_hash=?").bind(await sha256(activeToken)));
     if (ownerToken && key) sessions.push(db.prepare("DELETE FROM ritm_owner_pin_sessions WHERE token_hash=?").bind(await ownerTokenHash(ownerToken, key)));
     await db.batch(sessions);
   }

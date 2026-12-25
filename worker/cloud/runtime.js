@@ -43,7 +43,7 @@ import {
 } from "./localLayoutWorkflow.js";
 import { closeLocalStocks, createLocalStocks, readAssemblyQueue, previewLocalStocks, readLocalForecastStocks, readLocalStockHistory, readLocalStockPlans } from "./localStocks.js";
 import { CloudError, json, readJson, requireOwner, requireMaintenance } from "./access.js";
-import { assertSameOrigin, changeManagerPin, createManagerUser, listManagerUsers, loginWithPin, logoutWithPin, readOwnerPinSettings, removeOwnerPin, resetManagerPin, resolvePrincipal, ritmOwnerAccount, saveOwnerPin, setManagerStatus } from "./auth.js";
+import { DEVICE_SESSION_DAYS, assertSameOrigin, changeManagerPin, createManagerUser, listManagerUsers, loginWithPin, logoutWithPin, readOwnerPinSettings, removeOwnerPin, resetManagerPin, renewDeviceSession, resolvePrincipal, ritmOwnerAccount, saveOwnerPin, setManagerStatus } from "./auth.js";
 import { createServices } from "./services.js";
 import { AssemblyTransferService } from "../../agent/assemblyTransfer.js";
 import { importMigration } from "./migration.js";
@@ -895,9 +895,10 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       const authorized = principal?.role === "owner" || principal?.role === "manager";
       if (!localProduction && authorized && ctx?.waitUntil && cloudConfig(bindings).configured)
         ctx.waitUntil(drainBitrixNotifications(bindings, new CloudStore(bindings.DB), fetcher).catch(() => {}));
-      return json({ ok: true, mode: "cloud", ...(localProduction && { localProduction: true }),
+      const response = json({ ok: true, mode: "cloud", ...(localProduction && { localProduction: true, deviceSessionDays: DEVICE_SESSION_DAYS }),
         authenticated: !!principal, authorized, role: authorized ? principal.role : null, displayName: authorized ? principal.displayName : null,
         username: authorized ? principal.username : null, mustChangePin: authorized && principal.role === "manager" ? principal.mustChangePin : false, signInPath: signIn });
+      return localProduction && authorized ? await renewDeviceSession(request, bindings, principal, response) : response;
     }
     // This reports only the caller's site-specific ID; it does not grant access.
     if (path === "/api/cloud/identity") {
