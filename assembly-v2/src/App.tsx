@@ -44,6 +44,8 @@ function Application() {
   const view = requestedView && canOpenScreen(requestedView, role) ? requestedView : home;
   const managerConnection = role === "manager" && view === "setup";
   const w = useWorkspace(view);
+  const needsAllCartons = view === "cartons" || view === "warehouse";
+  const scopeReady = !needsAllCartons || w.state?.cartonScope === "all";
   const safely = useDraftNavigation();
   useEffect(() => {
     const screen = screens.find(([id]) => id === view)?.[1];
@@ -148,11 +150,11 @@ function Application() {
         <Suspense fallback={<main className="content" role="status">Загружаем справочник…</main>}>
           <Catalog workspace={w} />
         </Suspense>
-      ) : w.loading && (!w.state || (["cartons","warehouse"].includes(view) && w.state.cartonScope !== "all")) ? (
+      ) : (!w.state && w.loading) || (!scopeReady && !w.error) ? (
         <main className="content loading" role="status">
           Загружаем поставки…
         </main>
-      ) : !w.state ? (
+      ) : !w.state || !scopeReady ? (
         <main className="content">
           <h1>Не удалось загрузить RITM Сборка</h1>
           <p className="muted">

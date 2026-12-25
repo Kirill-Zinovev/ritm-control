@@ -19,7 +19,7 @@ import { CatalogRouteReview, automaticRoute, blockedReasons, type CatalogRouteCo
 import { LabelDialog } from './LabelDialog';
 import { canGenerateLabel } from './label-print';
 import { catalogRequest, fetchOfficeCatalogPhoto, type WithCatalogThumbnail } from './catalog-client';
-import { requestCatalogOptions } from './catalog-page-cache';
+import { readCatalogFamily, requestCatalogFamily, requestCatalogOptions } from './catalog-page-cache';
 import { useAccess } from './Access';
 import { type CatalogPrintingSave } from './CatalogEditor';
 import { useDirty, useDraftNavigation } from './DraftGuard';
@@ -223,8 +223,8 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const access = useAccess();
   const [article, setArticle] = useState(item ? catalogBaseSku(item.sku, item.market) : '');
   const baseSku = item ? catalogBaseSku(item.sku, item.market) : catalogBaseSku(article, 'OZON');
-  const [family, setFamily] = useState<CatalogFamilyDetail | null>(null);
-  const [loading, setLoading] = useState(!!item);
+  const [family, setFamily] = useState<CatalogFamilyDetail | null>(() => item ? readCatalogFamily(importId, item.id, access) ?? null : null);
+  const [loading, setLoading] = useState(!!item && !family);
   const [lookupError, setLookupError] = useState('');
   const [retry, setRetry] = useState(0);
   const [options, setOptions] = useState<Options>({ norms: [], machines: [], packaging: [], boxTypes: [] });
@@ -286,18 +286,24 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   useEffect(() => {
     const controller = new AbortController();
     if (!baseSku) { setFamily(null); setLoading(false); return; }
+    const cached = item && !retry ? readCatalogFamily(importId, item.id, access) : undefined;
+    if (cached) { setFamily(cached); setLoading(false); return; }
     setLoading(true); setLookupError('');
-    const params = new URLSearchParams({ import: importId, ...(item ? { id: item.id } : { base: baseSku }) });
+    const params = new URLSearchParams({ import: importId, base: baseSku });
     const timer = setTimeout(() => {
-      void catalogRequest<CatalogFamilyDetail>('/api/catalog/family?' + params, undefined, controller.signal).then(data => {
-        if (controller.signal.aborted) return;
-        setFamily(data);
+      const read = () => item
+        ? requestCatalogFamily(importId, item.id, { scope: access, signal: controller.signal, force: retry > 0 })
+        : catalogRequest<CatalogFamilyDetail>('/api/catalog/family?' + params, undefined, controller.signal);
+      void read().catch(failure => {
+        if (!controller.signal.aborted && failure?.name === 'AbortError') return read();
+        throw failure;
+      }).then(data => {
+        if (!controller.signal.aborted) setFamily(data);
       }).catch(failure => { if (!controller.signal.aborted) setLookupError((failure as Error).message); })
         .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, item ? 0 : 280);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [baseSku, importId, item?.id, retry]);
-
+  }, [baseSku, importId, item?.id, retry, access]);
   useEffect(() => {
     const controller = new AbortController();
     function load(retry = true) {

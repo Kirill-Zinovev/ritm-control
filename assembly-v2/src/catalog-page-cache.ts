@@ -1,4 +1,4 @@
-import type { CatalogGroupedPage, CatalogGroupedListItem } from '../shared/catalog-family';
+import type { CatalogGroupedPage, CatalogGroupedListItem, CatalogFamilyDetail } from '../shared/catalog-family';
 import { catalogRequest, type WithCatalogThumbnail } from './catalog-client';
 
 type DisplayCatalogPage = Omit<CatalogGroupedPage, 'items'> & { items: WithCatalogThumbnail<CatalogGroupedListItem>[] };
@@ -118,7 +118,27 @@ export function createCatalogPageCache<T>(load: (url: string, signal: AbortSigna
 
 const groupedPages = createCatalogPageCache<DisplayCatalogPage>((url, signal) => catalogRequest(url, undefined, signal));
 const optionsPages = createCatalogPageCache<unknown>((url, signal) => catalogRequest(url, undefined, signal), { ttlMs: 20_000, maxPages: 4 });
+const familyPages = createCatalogPageCache<CatalogFamilyDetail>((url, signal) => catalogRequest(url, undefined, signal), { ttlMs: 15_000, maxPages: 12, graceMs: 800 });
 let lastRevision: string | undefined;
+
+function familyUrl(importId: string, id: string) {
+  return '/api/catalog/family?' + new URLSearchParams({ import: importId, id });
+}
+
+export function readCatalogFamily(importId: string, id: string, scope: string) {
+  return familyPages.read(familyUrl(importId, id), scope);
+}
+
+export function requestCatalogFamily(importId: string, id: string, options: CatalogRequestOptions<CatalogFamilyDetail>) {
+  return familyPages.request(familyUrl(importId, id), {
+    ...options,
+    transform: value => {
+      if (value.importId !== importId || !value.members.some(member => member.id === id))
+        throw new Error('Карточка изменилась. Обновите справочник.');
+      return value;
+    },
+  });
+}
 
 function groupedUrl(url: string) {
   const parsed = new URL(url, 'http://catalog.local.invalid');
@@ -138,7 +158,7 @@ export function requestCatalogPage<T extends DisplayCatalogPage = DisplayCatalog
 export function requestCatalogOptions<T>(options?: Omit<CatalogRequestOptions<unknown>, 'cacheKey' | 'transform'>) {
   return optionsPages.request('/api/catalog/options', options) as Promise<T>;
 }
-export function invalidateCatalogPages() { groupedPages.invalidate(); optionsPages.invalidate(); }
+export function invalidateCatalogPages() { groupedPages.invalidate(); optionsPages.invalidate(); familyPages.invalidate(); }
 // Keep the last observed revision when a section unmounts.
 export function observeCatalogRevision(revision: string) {
   const changed = lastRevision !== undefined && lastRevision !== revision;

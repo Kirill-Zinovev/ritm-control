@@ -1,5 +1,5 @@
 import { useCatalogRefresh } from "./useCatalogRefresh";
-import { cancelUnusedCatalogPage, catalogSearchInput, invalidateCatalogPages, observeCatalogRevision, readCatalogPage, requestCatalogPage } from "./catalog-page-cache";
+import { cancelUnusedCatalogPage, catalogSearchInput, invalidateCatalogPages, observeCatalogRevision, readCatalogPage, requestCatalogPage, requestCatalogFamily } from "./catalog-page-cache";
 import { Plus, Upload, X } from "lucide-react";
 import { CatalogResults, catalogNewExpiryDelay, useCatalogLayout } from "./CatalogResults";
 import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
@@ -143,6 +143,21 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
   const [opening,setOpening]=useState(false);
   const safely=useDraftNavigation();
   const editorRequest=useRef<AbortController | null>(null);
+  const familyPreview = useRef<{ timer?: number; controller?: AbortController }>({});
+  const stopFamilyPreview = useCallback(() => {
+    window.clearTimeout(familyPreview.current.timer);
+    familyPreview.current.controller?.abort();
+    familyPreview.current = {};
+  }, []);
+  const previewFamily = useCallback((item: CatalogListItem) => {
+    stopFamilyPreview();
+    familyPreview.current.timer = window.setTimeout(() => {
+      const controller = new AbortController();
+      familyPreview.current.controller = controller;
+      void requestCatalogFamily(item.importId, item.id, { scope: access, signal: controller.signal }).catch(() => {});
+    }, 140);
+  }, [access, stopFamilyPreview]);
+  useEffect(() => stopFamilyPreview, [stopFamilyPreview, pageUrl, access]);
   const { layout, switcher } = useCatalogLayout();
   const [lastOpened, setLastOpened] = useState<string>();
   useEffect(()=>()=>editorRequest.current?.abort(),[]);
@@ -486,6 +501,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
           <div className="catalog-result-page" data-stale={staleResults} inert={staleResults}>
             <CatalogResults items={data.items} layout={layout} selected={unifiedItem?.id ?? lastOpened}
               onOpen={canOpenEditor ? item => safely(() => void openEditor(item)) : undefined}
+              onPreview={canOpenEditor ? previewFamily : undefined} onPreviewEnd={stopFamilyPreview}
               onReview={setDetail}/>
             {!data.items.length && !loading && !staleResults ? (
               <Empty title="По выбранным фильтрам ничего не найдено">

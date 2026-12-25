@@ -97,10 +97,12 @@ interface ResultsProps {
   layout: Layout;
   selected?: string;
   onOpen?: (item: Product) => void;
+  onPreview?: (item: Product) => void;
+  onPreviewEnd?: () => void;
   onReview: (item: Product) => void;
 }
 
-export function CatalogResults({ items, layout, selected, onOpen, onReview }: ResultsProps) {
+export function CatalogResults({ items, layout, selected, onOpen, onReview, onPreview, onPreviewEnd }: ResultsProps) {
   const tiles = layout === "tiles";
   const results = items.map(item => {
     const open = onOpen && (() => onOpen(item));
@@ -165,7 +167,7 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
     </div>;
     const arrow = <ChevronRight className="catalog-arrow" size={18} aria-hidden="true"/>;
     if (tiles) return (
-      <li key={item.family?.baseSku ?? item.id} className={"catalog-tile " + rowClass} onClick={open}>
+      <li key={item.family?.baseSku ?? item.id} className={"catalog-tile " + rowClass} onClick={open} onPointerEnter={() => onPreview?.(item)} onPointerLeave={onPreviewEnd} onFocus={() => onPreview?.(item)}>
         {photo}
         <div className="catalog-tile-body">
           <div className="catalog-tile-title">{identity}</div>
@@ -181,7 +183,7 @@ export function CatalogResults({ items, layout, selected, onOpen, onReview }: Re
       </li>
     );
     return (
-      <tr key={item.family?.baseSku ?? item.id} className={rowClass} onClick={open}>
+      <tr key={item.family?.baseSku ?? item.id} className={rowClass} onClick={open} onPointerEnter={() => onPreview?.(item)} onPointerLeave={onPreviewEnd} onFocus={() => onPreview?.(item)}>
         <td><div className="catalog-product">{photo}<div>{identity}{name}{source}</div></div></td>
         <td><div className="catalog-family-column">{members.map(member => <div key={member.id}>{market(member)}</div>)}</div></td>
         <td>{store}</td>
