@@ -1001,3 +1001,209 @@
 .sb .sb-tools > section {
   overflow: auto;
 }
+
+/* City atlas: historic engraving and year remain in the card, while the
+   story changes by the Moscow calendar in the selected direction. */
+.sb .sb-destination-atlas {
+  --atlas-gold: #e2cc95;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 1.06fr) minmax(160px, .75fr);
+  grid-template-rows: auto auto auto;
+  align-items: center;
+  column-gap: clamp(14px, 2.2vw, 35px);
+  min-height: 158px;
+}
+.sb .sb-destination-atlas > :not(.sb-landscape) {
+  max-width: 100%;
+  min-width: 0;
+}
+.sb-destination-atlas > nav,
+.sb-destination-atlas > header,
+.sb-destination-atlas > span {
+  grid-column: 1;
+}
+.sb-destination-atlas > .sb-landscape {
+  width: min(33%, 480px);
+}
+.sb-destination-atlas > .sb-landscape .sb-sky {
+  width: min(86%, 340px);
+  color: color-mix(in srgb, currentColor 68%, var(--atlas-gold));
+}
+.sb .sb-destination-atlas h2 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(26px, 3vw, 43px);
+  font-weight: 600;
+  color: #fff3d4;
+}
+.sb-atlas-fact {
+  grid-column: 2;
+  grid-row: 1 / 4;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(12px, 1.4vw, 22px);
+  position: relative;
+  padding: 14px 18px;
+  min-height: 116px;
+  color: #fff3d4;
+  isolation: isolate;
+  filter: drop-shadow(0 3px 6px #0002);
+}
+.sb-atlas-frame {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  color: var(--atlas-gold);
+  z-index: -1;
+  pointer-events: none;
+}
+.sb-atlas-frame path {
+  stroke: currentColor;
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.15;
+  fill: color-mix(in srgb, var(--sb-tint) 75%, #061b16);
+}
+.sb-atlas-frame path + path {
+  stroke-width: .7;
+  fill: none;
+  opacity: .63;
+}
+.sb-atlas-compass {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  color: var(--atlas-gold);
+}
+.sb-atlas-content {
+  border-left: 1px solid color-mix(in srgb, var(--atlas-gold) 45%, transparent);
+  padding-left: 15px;
+  min-width: 0;
+}
+.sb-atlas-label {
+  display: block;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 11px;
+  line-height: 1.35;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--atlas-gold);
+  margin-bottom: 5px;
+}
+.sb-atlas-detail {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sb .sb-atlas-value {
+  flex: none;
+  font: 600 clamp(32px, 4vw, 61px)/.98 Georgia, "Times New Roman", serif;
+  color: #fff2cf;
+  letter-spacing: -.05em;
+  white-space: nowrap;
+}
+.sb .sb-atlas-value-word {
+  font-size: clamp(20px, 2.1vw, 34px);
+  letter-spacing: -.03em;
+  max-width: 46%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sb-atlas-detail > span {
+  border-left: 1px solid color-mix(in srgb, var(--atlas-gold) 36%, transparent);
+  padding-left: 12px;
+  min-width: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(13px, 1.1vw, 16px);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.sb-grid .sb-card-atlas .sb-title {
+  min-height: 130px;
+  padding-right: 43%;
+}
+.sb-grid .sb-card-atlas .sb-title strong {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(19px, 1.8vw, 29px);
+  font-weight: 600;
+}
+.sb-grid .sb-card-atlas .sb-sky {
+  width: min(46%, 245px);
+  top: 0;
+  right: 2.5%;
+}
+.sb-city-medallion {
+  position: absolute;
+  top: 96px;
+  right: 6%;
+  width: min(34%, 136px);
+  min-height: 47px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  padding: 3px 6px 5px;
+  line-height: 1.13;
+  border: 1px solid color-mix(in srgb, var(--sb-link) 54%, #cbb57b);
+  border-radius: 42% / 24%;
+  outline: 1px solid color-mix(in srgb, var(--sb-link) 33%, #cbb57b);
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--paper) 82%, #f8eccb);
+  color: var(--text);
+  box-shadow: 0 2px 6px #0001;
+}
+.sb .sb-city-medallion strong {
+  font: 600 clamp(19px, 1.7vw, 26px)/1.06 Georgia, "Times New Roman", serif;
+  letter-spacing: -.03em;
+}
+.sb-city-medallion > span {
+  font: 11px/1.12 Georgia, "Times New Roman", serif;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 1120px) {
+  .sb .sb-destination-atlas {
+    grid-template-columns: minmax(0, .9fr) minmax(265px, 1fr);
+    column-gap: 22px;
+  }
+  .sb-destination-atlas > .sb-landscape {
+    width: 35%;
+    opacity: .25;
+  }
+  .sb-atlas-fact {
+    gap: 9px;
+    padding: 12px;
+  }
+  .sb-atlas-compass {
+    width: 28px;
+  }
+  .sb-atlas-content {
+    padding-left: 10px;
+  }
+  .sb .sb-atlas-value {
+    font-size: clamp(29px, 4.7vw, 46px);
+  }
+  .sb .sb-atlas-value-word {
+    font-size: 23px;
+  }
+}
+@container (max-width: 690px) {
+  .sb .sb-destination-atlas {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto;
+    gap: 10px;
+  }
+  .sb-atlas-fact {
+    grid-column: 1;
+    grid-row: 4;
+    margin-top: 6px;
+    min-height: 90px;
+  }
+  .sb-destination-atlas > .sb-landscape {
+    width: 60%;
+    height: 115px;
+    opacity: .45;
+  }
+  .sb-destination-atlas > header,
+  .sb-destination-atlas > span {
+    max-width: 100%;
+  }
+}

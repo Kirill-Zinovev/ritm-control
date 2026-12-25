@@ -40,6 +40,7 @@ import {
 } from "./localRitmLinks";
 import { ShipmentChecks } from "./ShipmentChecks";
 import type { ReactNode } from "react";
+import { cityAtlasFor, dailyCityFact, moscowDayNumber } from "./cityAtlas";
 import "./shipmentBrowser.css";
 
 // Original sprite order. The last cell (generic truck) is unused.
@@ -203,6 +204,18 @@ export function ShipmentBrowser({
   refresh,
 }: Props) {
   const groups = useMemo(() => buildSupplyDirections(jobs), [jobs]);
+  const [atlasDay, setAtlasDay] = useState(() => moscowDayNumber());
+  useEffect(() => {
+    const updateDay = () => setAtlasDay(moscowDayNumber());
+    const timer = window.setInterval(updateDay, 30_000);
+    document.addEventListener("visibilitychange", updateDay);
+    window.addEventListener("focus", updateDay);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", updateDay);
+      window.removeEventListener("focus", updateDay);
+    };
+  }, []);
   const [city, setCity] = useState(""),
     [expanded, setExpanded] = useState(""),
     [shop, setShop] = useState(""),
@@ -337,10 +350,11 @@ export function ShipmentBrowser({
           {visible.map((g) => {
             const orders = g.jobs.flatMap((j) => j.orders);
             const title = tiles ? directionTileTitle(g.city) : g.city;
+            const atlas = tiles ? cityAtlasFor(g.city, g.jobs.map(j => j.name)) : undefined;
             return (
               <button
                 key={g.id}
-                className="sb-card"
+                className={"sb-card" + (atlas ? " sb-card-atlas" : "")}
                 onClick={() => {
                   setCity(g.id);
                   setSelected("");
@@ -348,6 +362,12 @@ export function ShipmentBrowser({
                 }}
               >
                 {tiles && <Skyline city={title} />}
+                {atlas && (
+                  <span className="sb-city-medallion" title={atlas.facts[0].text}>
+                    <strong>{atlas.facts[0].value}</strong>
+                    <span>{atlas.dateLabel}</span>
+                  </span>
+                )}
                 <div className="sb-title">
                   {brand(g.marketplace)}
                   <div>
@@ -434,9 +454,10 @@ export function ShipmentBrowser({
     setQ([q[0], query, ""]);
     setError("");
   };
+  const cityFact = !job ? dailyCityFact(group.city, atlasDay, group.jobs.map(j => j.name)) : undefined;
   return (
     <section className="sb">
-      <div className="sb-banner sb-destination">
+      <div className={"sb-banner sb-destination" + (cityFact ? " sb-destination-atlas" : "")}>
         <div className="sb-landscape" aria-hidden="true">
           <svg className="sb-route" viewBox="0 0 480 150" preserveAspectRatio="none">
             <path fill="currentColor" opacity=".09" d="M0 128Q72 53 162 89T325 83T480 57V150H0Z" />
@@ -469,6 +490,27 @@ export function ShipmentBrowser({
           {fmt(sum(all))} шт.　 {area(all)}{" "}
           {date(all) && " · Отправка " + date(all)}
         </span>
+        {cityFact && (
+          <aside className="sb-atlas-fact" aria-label="Из истории города">
+            <svg className="sb-atlas-frame" viewBox="0 0 500 124" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M16 2H484Q486 12 498 16V108Q486 112 484 122H16Q14 112 2 108V16Q14 12 16 2Z" />
+              <path d="M20 6H480Q483 16 494 20V104Q483 108 480 118H20Q17 108 6 104V20Q17 16 20 6Z" />
+            </svg>
+            <svg className="sb-atlas-compass" viewBox="0 0 48 48" aria-hidden="true">
+              <circle cx="24" cy="24" r="13" fill="none" stroke="currentColor" strokeWidth=".7" opacity=".58"/>
+              <path d="M24 2L27 19L46 24L27 27L24 46L21 27L2 24L21 21Z" fill="none" stroke="currentColor" strokeWidth="1.1"/>
+              <path d="M24 2L24 24L21 21Z M46 24L24 24L27 21Z M24 46L24 24L27 27Z M2 24L24 24L21 27Z" fill="currentColor" opacity=".65"/>
+              <circle cx="24" cy="24" r="2" fill="currentColor"/>
+            </svg>
+            <div className="sb-atlas-content">
+              <span className="sb-atlas-label">{group.city === "Коледино" ? "Из истории села" : "Из истории города"}</span>
+              <div className="sb-atlas-detail">
+                <strong className={cityFact.value.length > 5 ? "sb-atlas-value sb-atlas-value-word" : "sb-atlas-value"}>{cityFact.value}</strong>
+                <span>{cityFact.text}</span>
+              </div>
+            </div>
+          </aside>
+        )}
       </div>
       <div className="sb-summary">
         {job && (
