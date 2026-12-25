@@ -10,7 +10,7 @@ import { databaseBackup, databaseBackupPath } from './database-backup.mjs';
 import { printingCutter } from './cutter.mjs';
 import { printingLayoutRegistry } from './layout-registry.mjs';
 import { printingBoxRecovery } from './box-recovery.mjs';
-import { printingJournalPage } from './printing-journal.mjs';
+import { boxIntakeEmployees, printingJournalPage } from './printing-journal.mjs';
 import { officePrintingDatabase } from './office-database.mjs';
 
 async function printingOwnerAccount(request, expectedHash) {
@@ -78,6 +78,10 @@ export default {
         if (session.department!==url.searchParams.get('department')) return json({message:'Войдите в свой участок по PIN.'},401);
         const id=url.searchParams.get('supply');
         if (id!=null && !validSupplyId(id)) return json({message:'Некорректная поставка.'},400);
+        if (url.searchParams.get('journal')==='intake') {
+          if (session.department!=='box') return json({message:'Откройте рабочее место Бокса.'},403);
+          return await boxIntakeEmployees(db,id,url.searchParams.get('row'));
+        }
         if (!id && url.searchParams.get('journal')==='page') return await printingJournalPage(db,session.department,url.searchParams);
         const layoutRegistry=session.department==='roll' ? printingLayoutRegistry(env.PRINTING_LAYOUT_REGISTRY) : null;
         const search=url.searchParams.get('search');

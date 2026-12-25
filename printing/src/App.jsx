@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BoxBatchDock, BoxEmployee, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
+import { BoxBatchDock, CopyBoxSelection, PrintExtension, ProductPhoto, RollAllocation, RollBatchWork, SelectionBar, TakeFields, showAmount } from './BatchWork.jsx';
+import { BoxIntakeForm, BoxIntakeEmployees } from './BoxIntake.jsx';
 import { FbsFboSheets } from './FbsFboSheets.jsx';
 import { FboSupplyPlan } from './FboSupplyPlan.jsx';
 import { InlineWork } from './InlineWork.jsx';
@@ -1000,20 +1001,24 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     return 'Работа записана в локальный журнал.';
   }
 
-  async function takeActiveArticle() {
+  async function takeActiveArticle(draft) {
     if (blocked || !canTakeArticle || !employee.trim()) return;
     try {
-      const entry = takeEntry(activeRow,recordsForRow(activeRow.id),drafts[activeRow.id]);
+      const entry = takeEntry(activeRow,recordsForRow(activeRow.id),draft);
       if (entry.error) throw new Error(entry.error);
       if (entry.skip) return;
-      const message = await saveWork({ ...entry,id:crypto.randomUUID(),supplyId:id,rowId:activeRow.id,article:activeRow.article,
+      const requestId = crypto.randomUUID();
+      const message = await saveWork({ ...entry,id:requestId,supplyId:id,rowId:activeRow.id,article:activeRow.article,
         operation:'take',employee:employee.trim(),rollId:'',rollName:'',at:new Date().toISOString() });
       setDrafts({});
+      setEmployee('');
       if (showTake) {
         setBoxMode('work');
         setBoxOperation('print');
       }
-      setFeedback({value:message});
+      setFeedback(message === 'Операция уже завершена.' ? {value:message} : {
+        value:showAmount(entry.pieces)+' шт. взято в работу',intake:true,key:requestId,
+      });
     } catch (failure) { setFeedback({error:true,value:failure.message}); }
   }
 
@@ -1184,7 +1189,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
           <section className={'detail-pane'+(allocationOpen ? ' allocation-open' : boxBatch || rollBatch ? ' box-batch-open' : activeRow ? ' article-open' : '')}
             id="article-details" aria-label="Рабочая панель" ref={articlePane} hidden={!detailVisible}>
             <button className="link detail-close" type="button" disabled={busy} onClick={closeDetail}>Свернуть панель</button>
-            {feedback && <p className={'notice '+(feedback.error ? 'error' : 'success')}
+            {feedback && <p key={feedback.key} className={'notice '+(feedback.error ? 'error' : 'success')+(feedback.intake ? ' box-intake-success' : '')}
               role={feedback.error ? 'alert' : 'status'}>{feedback.value}{feedback.repairUrl && <> <a href={feedback.repairUrl}
                 target="_blank" rel="noopener noreferrer">Исправить в справочнике</a></>}</p>}
             {allocationOpen ? <RollAllocation rows={assignmentRows} drafts={drafts} changeDraft={changeDraft}
@@ -1212,17 +1217,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
               </> : activeRow ? <>
                 <ArticleSummary row={activeRow} records={recordsForRow(activeRow.id)} isRoll={isRoll}/>
                 <div className="article-scroller" key={JSON.stringify([id,activeRow.id,normalize(rollQuery),!isRoll && activeBoxMode,queueOperation])}>
-                  {canTakeArticle && <details open={showTake || undefined}>
-                    <summary>{showTake ? 'Взять в работу' : 'Взять ещё в работу'}</summary>
-                    <form className="work-form work-record" onSubmit={event => { event.preventDefault(); void takeActiveArticle(); }}>
-                      <TakeFields row={activeRow} records={recordsForRow(activeRow.id)} draft={drafts[activeRow.id]}
-                        checked={!blocked} onChange={patch => changeDraft(activeRow.id,patch)}/>
-                      <BoxEmployee employees={employees} value={employee} onChange={setEmployee}/>
-                      <button className="primary work-submit" type="submit" disabled={blocked || !employee.trim()}>
-                        {showTake ? 'Взять в работу' : 'Взять ещё в работу'}
-                      </button>
-                    </form>
-                  </details>}
+                  {canTakeArticle && <BoxIntakeForm row={activeRow} records={recordsForRow(activeRow.id)} draft={drafts[activeRow.id]}
+                    employee={employee} employees={employees} onEmployee={setEmployee}
+                    onChange={patch => changeDraft(activeRow.id,patch)} onSubmit={entry => void takeActiveArticle(entry)} blocked={blocked}/>}
+                  {!isRoll && <BoxIntakeEmployees row={activeRow} supply={supply} records={recordsForRow(activeRow.id)}
+                    working={working} onSessionExpired={onSessionExpired}/>}
                   <InlineWork row={activeRow} supply={supply} isRoll={isRoll} records={recordsForRow(activeRow.id)} onSave={saveWork} onCreate={handleCreate}
                     rollQuery={rollQuery} working={working} employees={employees} blocked={blocked} boxScope={boxScope}
                     layoutIssue={layoutBlockReason(activeRow)}

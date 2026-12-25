@@ -5,6 +5,25 @@ const pageSize = 60;
 const day = 86_400_000;
 const russianUppercase = [...'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ'];
 
+export async function boxIntakeEmployees(db, supply, rowId) {
+  if (!supply || !rowId || rowId.length > 240) return json({message:'Проверьте артикул и поставку.'},400);
+  const {results} = await db.prepare(`
+    SELECT json_extract(f.value,'$.employee') AS employee,
+      SUM(json_extract(f.value,'$.pieces')) AS pieces
+    FROM printing_receipts r JOIN printing_supplies s ON s.id=r.supply_id
+    JOIN json_each(r.facts) f
+    WHERE s.department='box' AND r.supply_id=?
+      AND json_extract(r.payload,'$[1].rowId')=?
+      AND json_extract(r.payload,'$[1].action')='take'
+      AND json_extract(f.value,'$.operation')='take'
+      AND json_extract(f.value,'$.employee')<>''
+      AND typeof(json_extract(f.value,'$.pieces')) IN ('integer','real')
+      AND json_extract(f.value,'$.pieces')>0
+    GROUP BY employee ORDER BY pieces DESC, employee
+  `).bind(supply,rowId).all();
+  return json({intake:results});
+}
+
 // SQLite's lower() only folds ASCII in both office SQLite and cloud D1.
 function searchField(name) {
   const field = "lower(json_extract(f.value,'$." + name + "'))";

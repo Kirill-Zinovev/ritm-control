@@ -759,6 +759,27 @@ test('printing journal pages exact facts, searches archived work, and uses Mosco
   assert.equal((await h.call(route+'&before=wrong',null,box)).status,400);
 });
 
+test('box intake journal resolves the exact supply row and aggregates confirmed assignments', async t=>{
+  const h=host(t);
+  await transferPrinting(snapshot(),h.admin);
+  const box=use((await h.login('box')).cookie);
+  const roll=use((await h.login('roll')).cookie);
+  const route=list+'box&journal=intake&supply='+encodeURIComponent(boxSupply)+'&row=a';
+  const insert=h.sql.prepare(`INSERT INTO printing_receipts(id,supply_id,fingerprint,recorded_at,payload,outcome,facts,commit_token)
+    VALUES (?,?,?,?,?,'{}',?,'native')`);
+  for (const [id,rowId,operation,employee,pieces] of [
+    ['new-a','a','take','Печатник',3],['new-b','a','take','Другой',4],
+    ['same-article','different-row','take','Другой',20],['printing','a','print','Другой',15],
+  ]) insert.run(id,boxSupply,hash,at,JSON.stringify([boxSupply,{rowId,action:operation}]),
+    JSON.stringify([{article:'SKU-A',operation,employee,pieces}]));
+  assert.equal((await h.call(route)).status,401);
+  assert.equal((await h.call(route,null,roll)).status,401);
+  const response=await h.call(route,null,box);
+  assert.equal(response.status,200);
+  assert.deepEqual(response.value.intake,[{employee:'Печатник',pieces:5},{employee:'Другой',pieces:4}]);
+  assert.equal((await h.call(list+'box&journal=intake&supply='+encodeURIComponent(boxSupply),null,box)).status,400);
+});
+
 test('ordinary Box intake and work are exclusive and cutting starts only after the full print plan', async t=>{
   const h=host(t);
   const data=snapshot();

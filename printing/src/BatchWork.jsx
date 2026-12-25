@@ -77,11 +77,11 @@ export function TakeFields({row, records, draft, checked, onChange}) {
   </div>;
 }
 
-export function BoxEmployee({employees, value, onChange}) {
-  return <label>Сотрудник{employees ? <select required value={value} onChange={event => onChange(event.target.value)}>
+export function BoxEmployee({employees, value, onChange, disabled}) {
+  return <label>Сотрудник{employees ? <select required value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>
     <option value="">Выберите сотрудника</option>
     {employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
-  </select> : <input required value={value} maxLength={100} placeholder="Имя сотрудника"
+  </select> : <input required value={value} disabled={disabled} maxLength={100} placeholder="Имя сотрудника"
     onChange={event => onChange(event.target.value)}/>}</label>;
 }
 
