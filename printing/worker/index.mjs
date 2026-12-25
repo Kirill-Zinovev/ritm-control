@@ -46,7 +46,11 @@ export default {
     const db=officeDb ?? env.DB?.withSession?.('first-primary') ?? env.DB;
     if (!db) return json({message:'База печати подключается.'},503);
     try {
-      if (url.pathname==='/api/printing-access') return await printingAccess(db,request,env);
+      if (url.pathname==='/api/printing-access') {
+        const reply=await printingAccess(db,request,env);
+        reply.headers.set('X-RITM-Box-Intake','1');
+        return reply;
+      }
       if (url.pathname==='/api/printing-import') return await importPrinting(db,request,env);
       if (url.pathname==='/api/reporting/printing-work') {
         return url.searchParams.get('report')==='fbs-fbo'
