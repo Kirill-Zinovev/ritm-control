@@ -434,7 +434,7 @@ export function Collector({
           </div>
         </aside>
         {stockMode ? <StockDesk key={stock.rows[0] ? `${stock.rows[0].batch}:${stock.rows[0].legacy}` : ""} desk={stock} w={w}/> : <>
-        <main className="legacy-main" aria-busy={w.loading || w.selectionPending}>
+        <main className="legacy-main" aria-busy={w.loading}>
           {pendingSource && <p className="direction-read-status" role="status">Открываем {collectorDirectionTitle(pendingSource)}…</p>}
           <div className="page-head">
             <div className="shipment-title-block">
