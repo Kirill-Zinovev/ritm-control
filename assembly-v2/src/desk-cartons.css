@@ -750,9 +750,6 @@
 .desk .inspector:has(.desk-cartons) .desk-scroll {
   gap: 9px;
 }
-.desk .inspector:has(.desk-cartons) .desk-product .catalog-photo {
-  height: 74px;
-}
 @media (max-height: 820px) {
   .desk .inspector .desk-cartons .desk-carton-content {
     gap: 7px;

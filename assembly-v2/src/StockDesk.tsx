@@ -16,6 +16,7 @@ import { request, type Workspace } from "./useWorkspace";
 import { useDirty, useDraftNavigation } from "./DraftGuard";
 import { WarehouseStock } from "./WarehouseStock";
 import { ProductPhoto } from "./ProductPhoto";
+import { DeskProductHeader } from "./DeskProductHeader";
 import { useFeedback } from "./Feedback";
 
 const group = (r: StockRow) =>
@@ -308,17 +309,17 @@ export function StockDesk({ desk: d, w }: { desk: Desk; w: Workspace }) {
   );
 }
 
-function StockTitle({ r }: { r: StockRow }) {
+function StockTitle({ r, inspector = false }: { r: StockRow; inspector?: boolean }) {
+  const details = [r.market, "Магазин " + (r.store || "?"), r.department === "roll" ? "Рулон" : "Бокс"].join(" · ");
+  if (inspector) return <DeskProductHeader sku={r.sku} name={r.name} details={details}
+    importId={r.catalogImportId} photoId={r.photoId} />;
   return (
     <span className="desk-product">
       <ProductPhoto sku={r.sku} importId={r.catalogImportId} id={r.photoId} />
       <span>
         <b>{r.sku}</b>
         <span>{r.name}</span>
-        <small>
-          {r.market} · Магазин {r.store || "?"} ·{" "}
-          {r.department === "roll" ? "Рулон" : "Бокс"}
-        </small>
+        <small>{details}</small>
       </span>
     </span>
   );
@@ -405,7 +406,7 @@ function StockForm({
   }
   return (
     <>
-      <StockTitle r={r} />
+      <StockTitle r={r} inspector />
       <div className="desk-tabs">
         {["Работа", "Короба", "История"].map((t) => (
           <button

@@ -21,7 +21,7 @@ import { deadlineTone, shipmentDate, ShipmentSchedule, UpcomingDeadlines } from 
 import "./legacy.css";
 import "./legacy-adapter.css";
 import "./desk.css";
-import { ProductPhoto } from "./ProductPhoto";
+import { DeskProductHeader } from "./DeskProductHeader";
 import { ProductDetails } from "./AssemblyProduct";
 import { workBlockedReason } from "../shared/assembly";
 import { StockDesk, useStockDesk } from "./StockDesk";
@@ -708,10 +708,10 @@ export function Collector({
           </div>
         </main>
         <aside className="inspector">{fx.effect}<div className="desk-scroll">
-        {activeWork && <div className="desk-product">
-        <ProductPhoto importId={activeWork.photoCatalogImportId??activeWork.catalogImportId??""} id={activeWork.catalog?.photoId??null} sourceUrl={activeWork.photoUrl} sku={activeWork.sku}/>
-        <div><b>{activeWork.sku}</b><span>{activeWork.name}</span><small>{activeWork.department}{activeWork.catalog?.kind && " · "+activeWork.catalog.kind}</small></div>
-        </div>}
+        {activeWork && <DeskProductHeader key={activeWork.id} sku={activeWork.sku} name={activeWork.name}
+          details={[activeWork.department, activeWork.catalog?.kind].filter(Boolean).join(" · ")}
+          importId={activeWork.photoCatalogImportId??activeWork.catalogImportId??""}
+          photoId={activeWork.catalog?.photoId??null} sourceUrl={activeWork.photoUrl}/>}
         <div className="desk-tabs">
         {["Работа","Короба","История"].map((tab,i)=>{const Icon=[ClipboardList,Box,History][i];return <button key={tab} disabled={w.busy}
         aria-pressed={tab===(boxesFor!==false?"Короба":historyOpen?"История":"Работа")}
