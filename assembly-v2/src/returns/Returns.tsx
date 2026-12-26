@@ -53,7 +53,7 @@ import {
 } from "../../shared/returns";
 import { Barcode } from "../CatalogProductPreview";
 import { catalogRequest, type WithCatalogThumbnail } from "../catalog-client";
-import { generateProductLabel } from "../generate-product-label";
+import { printReturnLabels } from "./return-label-output";
 import { ProductPhoto } from "../ProductPhoto";
 import { Button, Dialog, Field } from "../ui";
 import { ReturnBatchAcceptDialog } from "./ReturnBatchAcceptDialog";
@@ -110,39 +110,6 @@ function batchCard(card: Card, previous?: Card | null): Card {
   if (barcodes.length <= 1) return card.barcode || !barcodes.length ? card : { ...card, barcode: barcodes[0] };
   const selected = previous?.id === card.id && previous.importId === card.importId && barcodes.includes(previous.barcode);
   return { ...card, primaryBarcode: card.primaryBarcode ?? card.barcode, barcode: selected ? previous.barcode : "" };
-}
-
-async function printBarcode(card: Card, qty: number) {
-  const popup = window.open("", "_blank");
-  if (!popup) throw new Error("Разрешите всплывающие окна для печати.");
-  popup.opener = null;
-  try {
-    const doc = popup.document;
-    doc.title = "ШК · " + card.sku;
-    const style = doc.createElement("style");
-    style.textContent =
-      "@page{size:58mm 40mm;margin:0}body{margin:0}img{display:block;width:58mm;height:40mm;break-inside:avoid}img+img{break-before:page}";
-    doc.head.append(style);
-    const url = URL.createObjectURL(await generateProductLabel(card, true));
-    try {
-      await Promise.all(
-        Array.from({ length: qty }, () => {
-          const image = doc.createElement("img");
-          image.alt = card.sku;
-          image.src = url;
-          doc.body.append(image);
-          return image.decode();
-        }),
-      );
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-    popup.focus();
-    popup.print();
-  } catch (e) {
-    popup.close();
-    throw e;
-  }
 }
 
 function itemSummary(box: ReturnBox, item: ReturnBoxItem) {
@@ -1028,6 +995,18 @@ function Intake({
                 }
                 onOpen={openBatchCard}
                 onAccept={chooseBatchAcceptance}
+                onPrint={async (entries) => {
+                  setBusy(true);
+                  setWarning("");
+                  setMessage("");
+                  try {
+                    await printReturnLabels(entries.map(({ card, qty }) => ({ product: card, copies: qty })));
+                  } catch (e) {
+                    setWarning(e instanceof Error ? e.message : "Не удалось подготовить этикетки к печати.");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
                 onPdf={async (entries) => {
                   setBusy(true);
                   setWarning("");
@@ -1211,7 +1190,7 @@ function Intake({
                               setBusy(true);
                               setWarning("");
                               try {
-                                await printBarcode(card, qty);
+                                await printReturnLabels([{ product: card, copies: qty }]);
                               } catch (e) {
                                 setWarning(e instanceof Error ? e.message : "Ошибка печати.");
                               } finally {

@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Download, PackageCheck, X } from "lucide-react";
+import { Download, PackageCheck, Printer, X } from "lucide-react";
 import { moscowDay, type ReturnBoxTarget } from "../../shared/returns";
 import { downloadPdf } from "../exports/download-pdf";
 import { MarketProduct } from "./MarketProduct";
 import { Button } from "../ui";
 import type { QueuedReturnLabel } from "./return-label-queue";
+import { printReturnLabels } from "./return-label-output";
 
 export function ReturnLabelQueue({
   entries,
@@ -20,13 +21,27 @@ export function ReturnLabelQueue({
   onAccept: (rows: QueuedReturnLabel[], closed?: ReturnBoxTarget) => void;
 }) {
   const [exporting, setExporting] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [feedback, setFeedback] = useState<{ error: boolean; message: string }>();
   const chosen = entries.filter((row) => row.selected);
   const selectedCopies = chosen.reduce((total, row) => total + row.copies, 0);
   const [destination, setDestination] = useState("");
   const closed = closedTargets.find((box) => box.id === destination);
   const unavailable = Boolean(destination && !closed);
-  const locked = exporting || disabled;
+  const locked = exporting || printing || disabled;
+
+  async function print() {
+    setPrinting(true);
+    setFeedback(undefined);
+    try {
+      await printReturnLabels(chosen);
+      setFeedback({ error: false, message: `Открыто окно печати · ${selectedCopies} шт.` });
+    } catch (e) {
+      setFeedback({ error: true, message: e instanceof Error ? e.message : "Не удалось подготовить этикетки к печати." });
+    } finally {
+      setPrinting(false);
+    }
+  }
 
   async function download() {
     setExporting(true);
@@ -107,6 +122,9 @@ export function ReturnLabelQueue({
         <Button primary disabled={locked || blocked || unavailable || !chosen.length}
           onClick={() => onAccept(chosen, closed)}>
           <PackageCheck size={18} /> Добавить в короб · {selectedCopies} шт.
+        </Button>
+        <Button disabled={locked || !chosen.length} onClick={() => void print()}>
+          <Printer size={18} />{printing ? "Готовим печать…" : `Печать ШК · ${selectedCopies} шт.`}
         </Button>
         <Button disabled={locked || !chosen.length} onClick={() => void download()}>
           <Download size={18} />

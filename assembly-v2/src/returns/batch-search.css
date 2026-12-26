@@ -293,6 +293,11 @@
 .rv-result-workspace .rv-result-buttons .primary {
   background: #0752ed;
 }
+.rv-result-workspace .rv-result-buttons .rv-result-print {
+  border-color: #9eb9f8;
+  color: #1554ca;
+  font-weight: 700;
+}
 .rv-result-buttons .button:last-child { flex-grow: 2; }
 @container (max-width: 790px) {
   .rv-result-grid { grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr) 102px; }

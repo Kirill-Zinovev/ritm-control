@@ -1,5 +1,6 @@
 import { useId } from "react";
-import { AlertCircle, ArrowRight, Barcode, ChevronDown, Minus, PackageCheck, Plus } from "lucide-react";
+import { AlertCircle, ArrowRight, Barcode, ChevronDown, Minus, PackageCheck, Plus, Printer } from "lucide-react";
+import { labelBatchLimit, labelCopyLimit } from "../../shared/labels";
 import { missingLabelFields } from "../../shared/product-label-fields";
 import { catalogBaseSku } from "../../shared/catalog-family";
 import { maxReturnQty, returnBarcodeChoices, type ReturnSearchCard } from "../../shared/returns";
@@ -144,19 +145,18 @@ function ResolvedResult({ row, card, disabled, onChoose, onVerified, onQuantity,
   );
 }
 
-function MarketChoices({ cards, code, disabled, onChoose, showArticle = false }: {
+function MarketChoices({ cards, code, disabled, onChoose }: {
   cards: ReturnSearchResultCard[];
   code: string;
   disabled?: boolean;
   onChoose: (card: ReturnSearchResultCard) => void;
-  showArticle?: boolean;
 }) {
   const first = cards[0];
   return (
     <div className="rv-result-choices" role="group" aria-label={"Выберите товар и магазин " + code}>
       {cards.map(card => {
-        const distinct = card.name !== first.name || catalogBaseSku(card.sku, card.market) !== catalogBaseSku(first.sku, first.market);
-        const detail = showArticle || distinct ? [card.sku, distinct && card.name].filter(Boolean).join(" · ") : "";
+        const distinct = catalogBaseSku(card.sku, card.market) !== catalogBaseSku(first.sku, first.market);
+        const detail = distinct ? card.sku : "";
         const barcodes = returnBarcodeChoices(card);
         return (
           <button key={card.id} type="button" className="rv-result-choice" data-rv-market={card.market}
@@ -197,7 +197,7 @@ export function ReturnSingleMatches({ cards, disabled, onChoose }: {
           {[...groups.entries()].map(([key, group]) => (
             <li className="rv-search-result-row rv-result-unresolved rv-single-match-grid" key={key}>
               <ResultProduct card={group[0]} code={key} />
-              <MarketChoices cards={group} code={key} disabled={disabled} onChoose={onChoose} showArticle />
+              <MarketChoices cards={group} code={key} disabled={disabled} onChoose={onChoose} />
             </li>
           ))}
         </ol>
@@ -223,10 +223,11 @@ function UnresolvedResult({ row, disabled, onChoose }: {
 }
 
 export function ReturnSearchResults({
-  rows, onPdf, onQueue, onAccept, acceptDisabled, onSelectAll, ...actions
+  rows, onPdf, onPrint, onQueue, onAccept, acceptDisabled, onSelectAll, ...actions
 }: ResultActions & {
   rows: ReturnSearchResultRow[];
   onPdf?: (entries: ReturnSearchSelection[]) => void;
+  onPrint: (entries: ReturnSearchSelection[]) => void;
   onQueue: (entries: ReturnSearchSelection[]) => void;
   onAccept: (entries: ReturnSearchSelection[]) => void;
   acceptDisabled?: boolean;
@@ -242,6 +243,7 @@ export function ReturnSearchResults({
   });
   const total = entries.reduce((sum, entry) => sum + entry.qty, 0);
   const canQueue = !actions.disabled && total > 0 && entries.length === selected.length;
+  const canPrint = canQueue && entries.length <= labelBatchLimit && total <= labelCopyLimit;
   const canAccept = canQueue && !acceptDisabled && total <= maxReturnQty;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
   function selectAll(include: boolean) {
@@ -285,12 +287,16 @@ export function ReturnSearchResults({
           <Button disabled={!canQueue} onClick={() => { if (canQueue) onQueue(entries); }}>
             <Barcode size={18} aria-hidden="true" />В список этикеток
           </Button>
+          <Button className="rv-result-print" disabled={!canPrint} onClick={() => onPrint(entries)}>
+            <Printer size={18} aria-hidden="true" />Печать ШК · {total} шт.
+          </Button>
           {onPdf && <Button disabled={!canQueue} onClick={() => onPdf(entries)}>Этикетки PDF · {total} шт.</Button>}
           <Button primary disabled={!canAccept} onClick={() => { if (canAccept) onAccept(entries); }}>
             <PackageCheck size={18} aria-hidden="true" />Добавить в короб · {total} шт.
           </Button>
         </div>
         {total > maxReturnQty && <p className="rv-search-result-issue">За раз можно добавить в короб до {maxReturnQty} шт.</p>}
+        {total > labelCopyLimit && <p className="rv-search-result-issue">За одну печать можно подготовить до {labelCopyLimit} этикеток.</p>}
       </div>
     </section>
   );
