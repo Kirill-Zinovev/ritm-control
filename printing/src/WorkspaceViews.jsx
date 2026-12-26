@@ -357,7 +357,7 @@ export function JobQueue({rows, showChecks, selectionDisabled, chosen, eligible,
                  <MissingCatalogBadge row={row}/>
                 {ready ? <small className="job-state done">{isBox ? 'Готово' : 'Напечатано'}</small> :
                   rollStage === 'printing' ? <small className="job-state">На печати</small> :
-                  needsRoll ? <small className="quiet">Нужно назначить рулон</small> : taken > 0 &&
+                  needsRoll ? <small className="job-state roll-needs-assignment">Нужно назначить рулон</small> : taken > 0 &&
                   <small className="job-state">В работе · {showAmount(taken)} / {showAmount(row.plan)}</small>}
               </span>
               {row.name && <small className="product-name" title={row.name}>{row.name}</small>}

@@ -144,6 +144,18 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
   const correctingWork = !!onCorrect && (correcting || correctionsOnly);
   const deletion = current && !adding && !correctingWork ? getRollDeletion?.(current) : null;
   const stockRoll = isRoll && supply.kind === 'stock';
+  const emptyRolls = isRoll && Array.isArray(row.rolls) && row.rolls.length === 0 && !adding && !correctingWork;
+  const addRollButton = !readOnly && !correctingWork && supply.status === 'open' && assigned != null &&
+    <button className={'outline inline-add'+(emptyRolls ? ' primary' : '')}
+      disabled={!unassigned || Boolean(layoutIssue) || blocked} title={layoutIssue || undefined}
+      type="button" onClick={() => { setAdding(!adding); setError(null); }}>
+      {emptyRolls && <span aria-hidden="true">＋ </span>}{adding ? 'Скрыть добавление' : 'Добавить рулон'}
+    </button>;
+  const correctionButton = onCorrect && !correctionsOnly &&
+    <button className="outline correction-toggle" type="button" aria-expanded={correctingWork}
+      disabled={blocked} onClick={() => {setCorrecting(!correcting);setAdding(false);setInfo('');setError(null);}}>
+      {correctingWork ? 'Закрыть исправления' : stockRoll && current && !current.legacyOnly ? 'Изменить рулон' : 'Исправить запись'}
+    </button>;
 
   function selectOperation(value) {
     setOperation(value);
@@ -212,14 +224,10 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
     {isRoll && <>
       <div className="inline-head">
         <h2>Рулоны</h2>
-        {!readOnly && !correctingWork && supply.status === 'open' && assigned != null && <button className="outline inline-add"
-          disabled={!unassigned || Boolean(layoutIssue) || blocked} title={layoutIssue || undefined}
-          type="button" onClick={() => { setAdding(!adding); setError(null); }}>
-          {adding ? 'Скрыть добавление' : 'Добавить рулон'}
-        </button>}
+        {!emptyRolls && addRollButton}
       </div>
       {layoutIssue && unassigned > 0 && !readOnly && <p className="quiet roll-balance">{layoutIssue}</p>}
-      {unassigned > 0 && <p className="quiet roll-balance">Осталось распределить {showAmount(unassigned)} шт.</p>}
+      {unassigned > 0 && <p className="quiet roll-balance">Осталось распределить <strong>{showAmount(unassigned)} шт.</strong></p>}
       {adding && !layoutIssue && <form className="work-form roll-add-form" onSubmit={add}>
         <div className="work-fields">
           <label>Название рулона<input required maxLength={60} placeholder="д17" value={draft.name ?? ''}
@@ -242,6 +250,11 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
             <Meter label="Печать рулона" plan={roll.quantity} value={printFact}/>
           </div>;
         })}
+      </div> : emptyRolls ? <div className="roll-empty-state">
+        <div className="roll-empty-art" aria-hidden="true"/>
+        <p>Рулоны ещё не назначены.</p>
+        {addRollButton}
+        {correctionButton}
       </div> : <p>{row.rolls ? 'Рулоны ещё не назначены.' : 'Список рулонов недоступен в текущем чтении.'}</p>}
       {deletion && <RollDeleteControl key={JSON.stringify([current.id,deletion])}
         roll={current} rowId={row.id} deletion={deletion} blocked={blocked} showUnavailable={stockRoll}
@@ -250,10 +263,7 @@ export function InlineWork({row, supply, isRoll, records, onSave, onCreate, onCo
     {working && current?.legacyOnly && <p className="quiet">Рулон из истории.</p>}
     {working && !isRoll && !readOnly && supply.status === 'open' && !available &&
       <p className="quiet">Запись по артикулу недоступна. Проверьте строку в таблице.</p>}
-    {onCorrect && !correctionsOnly && <button className="outline correction-toggle" type="button" aria-expanded={correctingWork}
-      disabled={blocked} onClick={() => {setCorrecting(!correcting);setAdding(false);setInfo('');setError(null);}}>
-      {correctingWork ? 'Закрыть исправления' : stockRoll && current && !current.legacyOnly ? 'Изменить рулон' : 'Исправить запись'}
-    </button>}
+    {!emptyRolls && correctionButton}
     {correctingWork && <PrintingCorrection key={JSON.stringify([current?.id,row.workRevision])} row={row} roll={current}
       isRoll={isRoll} blocked={blocked} onSave={correct}/>}
     {available && !adding && !correctingWork && <form onSubmit={save} className="work-form work-record">

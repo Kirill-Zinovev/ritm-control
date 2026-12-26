@@ -1,0 +1,107 @@
+/* Roll jobs use the existing workspace and controls, with a calmer paper surface. */
+:root[data-printing-wallpaper="botanical"] .roll-desk {
+  --paper: #faf4e1;
+  --surface: #eee8d1;
+  --accent: #284f32;
+  --accent-text: #284f32;
+  --accent-hover: #1d3e25;
+  --selected: #e0e4cd;
+  --selected-line: #819475;
+  --line: #c8c6af;
+  --field-line: #99a58b;
+  --track: #c3c6b0;
+  --hover-row: #f0edd9;
+  --print: #284f32;
+}
+
+:root[data-printing-wallpaper="botanical"] .roll-desk-header.header {
+  --printing-motif: #d6cba8;
+  --brand-mark: #f5ebcd;
+  color: #f5ebcd;
+  background: #123722;
+}
+:root[data-printing-wallpaper="botanical"] .roll-desk-header .printing-header-art {
+  background: url('./layout-rolls.png') center / min(100%, 560px) auto no-repeat;
+  mask-image: none;
+}
+:root[data-printing-wallpaper="botanical"] .roll-desk-header .printing-header-art::before,
+:root[data-printing-wallpaper="botanical"] .roll-desk-header .printing-header-art::after { display: none; }
+:root[data-printing-wallpaper="botanical"] .roll-desk-header .header-actions > .link { color: #f5ebcd; }
+:root[data-printing-wallpaper="botanical"] .roll-desk-header .department-title { border-color: #b1b38c; }
+
+.roll-desk .queue-toolbar {
+  margin-block-start: 8px;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius);
+  background: var(--paper);
+}
+:root[data-printing-wallpaper] .roll-desk .queue-toolbar {
+  background: var(--paper);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+:root[data-printing-wallpaper] .roll-desk .queue-tools,
+:root[data-printing-wallpaper] .roll-desk .job-table { background: var(--paper); }
+:root[data-printing-wallpaper] .roll-desk .job-table thead { background: var(--surface); }
+:root[data-printing-wallpaper] .roll-desk .shipment-sidebar,
+:root[data-printing-wallpaper] .roll-desk .detail-pane { background: color-mix(in srgb, var(--paper) 93%, transparent); }
+:root[data-printing-wallpaper] .roll-desk .shipment-toolbar { background: var(--paper); }
+:root[data-theme] .roll-desk .job-source-tabs button[aria-pressed="true"]:not(:disabled) {
+  background: var(--accent);
+  color: var(--workspace-action-ink);
+  border-color: var(--accent);
+}
+.roll-desk .roll-needs-assignment {
+  background: var(--layout-missing-bg);
+  color: var(--layout-missing-ink);
+  border: 1px solid color-mix(in srgb, var(--layout-missing-ink) 35%, transparent);
+}
+.roll-desk .article-summary {
+  padding: 16px;
+  border-radius: var(--workspace-radius);
+}
+.roll-desk .article-summary > .photo {
+  width: min(34%, 154px);
+  height: auto;
+  aspect-ratio: 3 / 4;
+  object-fit: contain;
+}
+.roll-desk .article-summary h2 { font-size: clamp(20px, 1.9vw, 32px); }
+.roll-desk .inline-head h2 { font-size: clamp(25px, 2.2vw, 36px); }
+.roll-desk .roll-balance { font-size: 15px; color: var(--ink); }
+.roll-desk .roll-empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 22px 16px;
+  border: 1px solid var(--selected-line);
+  border-radius: var(--workspace-radius);
+  background: var(--paper);
+  text-align: center;
+}
+.roll-desk .roll-empty-state p { font-size: 16px; }
+.roll-desk .roll-empty-state > button { width: min(100%, 340px); min-height: 42px; margin: 0; }
+.roll-desk .roll-empty-state > .inline-add { font-weight: 750; }
+:root[data-printing-wallpaper="botanical"] .roll-desk .roll-empty-art {
+  width: min(100%, 300px);
+  height: 100px;
+  background: url('./layout-rolls.png') center / contain no-repeat;
+}
+.roll-desk .inline-add.primary:not(:disabled) {
+  background: var(--accent);
+  color: var(--workspace-action-ink);
+  border-color: var(--accent);
+}
+.roll-desk .inline-add.primary:hover:not(:disabled) { background: var(--accent-hover); }
+
+@media (min-width: 901px) {
+  .roll-desk .queue-pane { padding-inline: clamp(10px, 1vw, 18px); }
+  .roll-desk .detail-pane { padding-inline: clamp(12px, 1.2vw, 22px); }
+  .roll-desk .job-table .photo { width: clamp(45px, 4vw, 64px); height: clamp(57px, 5vw, 82px); }
+}
+@media (max-width: 500px) {
+  .roll-desk .article-summary { padding: 12px; }
+  .roll-desk .roll-empty-state { padding: 16px 12px; }
+}

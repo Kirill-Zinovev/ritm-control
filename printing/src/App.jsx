@@ -1055,7 +1055,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const openSheets = department === 'box' && metadata?.fbsFboSheets === true ? () => setPage('sheets') : undefined;
 
   return <>
-    <PrintingHeader title={printingDepartments[department]}>
+    <PrintingHeader title={printingDepartments[department]} className={isRoll && page === 'jobs' ? 'roll-desk-header' : ''}>
       {themeControl}
       {!readOnly && <button className="link" type="button" aria-pressed={page === 'journal'} disabled={savingSheets}
         onClick={() => setPage(page === 'journal' ? 'jobs' : 'journal')}>
@@ -1064,7 +1064,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       {areaControl?.(busy || savingSheets || loggingOut)}
       <button className="link" type="button" disabled={busy || savingSheets || loggingOut || switchingArea} onClick={onLogout}>{loggingOut ? 'Выходим…' : 'Выйти'}</button>
     </PrintingHeader>
-    <main className="print-main" data-department={department}>
+    <main className={'print-main'+(isRoll && page === 'jobs' ? ' roll-desk' : '')} data-department={department}>
       {accessError && <p className="notice error" role="alert">{accessError}</p>}
       {pendingWork && <p className="notice" role="status">{busy ? 'Ждём подтверждение из журнала.' : 'Нужно проверить результат предыдущей записи.'}{' '}
         <button className="outline" disabled={busy || !working} onClick={retryWork}>Повторить тот же запрос</button></p>}
