@@ -76,7 +76,7 @@
 }
 
 .lesson-visual-marker > span,
-.lesson-visual-legend li > span {
+.lesson-visual-legend li button > span {
   display: inline-grid;
   place-items: center;
   width: 20px;
@@ -112,21 +112,6 @@
   font-size: 12px;
 }
 
-.lesson-video {
-  display: block;
-  width: min(100%, calc(51dvh * 16 / 9));
-  aspect-ratio: 16 / 9;
-  margin-inline: auto;
-  border: 1px solid #d8e5f5;
-  border-radius: 12px;
-  background: #102d47;
-}
-
-.lesson-video:focus-visible {
-  outline: 2px solid #2563eb;
-  outline-offset: 3px;
-}
-
 .lesson-detail {
   display: grid;
   gap: 7px;
@@ -144,6 +129,37 @@
   color: #184dbb;
   font-weight: 700;
 }
+
+.lesson-visual-legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 3px 6px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.lesson-visual-legend button[aria-pressed="true"], .lesson-visual-legend button:hover {
+  background: #e4efff;
+  border-color: #b6d0f9;
+}
+.lesson-visual-marker[data-highlighted="true"] {
+  border-color: #067d54;
+  background: #12a56f18;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 5px #12a56f60;
+  z-index: 1;
+}
+.lesson-visual-marker[data-highlighted="true"] > span { background: #067d54; }
+.lesson-walkthrough { display: grid; gap: 8px; min-width: 0; }
+.lesson-walkthrough-caption { padding: 9px 12px; color: #234571; background: #edf4ff; border-radius: 8px; font-size: 13px; }
+.lesson-walkthrough-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #304b6a; font-size: 12px; }
+.lesson-walkthrough-controls button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid #ccdcef; background: white; border-radius: 8px; padding: 8px; color: #174ab3; cursor: pointer; }
+.lesson-walkthrough-controls button:disabled { opacity: .5; cursor: default; }
+.lesson-walkthrough-controls .lesson-walkthrough-play { background: #164abd; color: white; border-color: #164abd; padding-inline: 14px; }
+.lesson-walkthrough-controls progress { flex: 1 1 80px; min-width: 50px; accent-color: #164abd; }
 
 @media (max-width: 600px) {
   .lesson-visual-marker > span {

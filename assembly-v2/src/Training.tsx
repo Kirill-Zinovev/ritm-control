@@ -283,7 +283,7 @@ function TrainingGuide({
                 : last
                   ? "Перейти к практике"
                   : lesson.steps[step + 1]?.video
-                    ? "Смотреть видео"
+                    ? "Смотреть демонстрацию"
                     : "Дальше"}{" "}
               <ArrowRight size={17} aria-hidden="true" />
             </Button>
@@ -381,9 +381,8 @@ export default function Training({
             <span>с Аркадием</span>
           </h1>
           <p>
-            Покажу, как найти товар, собрать короб и скачать его состав. Можно
-            посмотреть рабочие экраны, затем ответить на вопросы на учебном
-            примере.
+            Покажу, как записать работу, собрать короб, принять запасы и возвраты.
+            Изучайте актуальные рабочие экраны и проверяйте себя на учебных примерах.
           </p>
           <div>
             <Button primary onClick={() => open(suggested)}>
@@ -404,14 +403,14 @@ export default function Training({
                   )
                 }
               >
-                <CirclePlay size={18} aria-hidden="true" /> Видео про этикетки
+                <CirclePlay size={18} aria-hidden="true" /> Демонстрация этикеток
               </Button>
             )}
             <a href="#av2-training-lessons">
               Все уроки <ArrowRight size={17} aria-hidden="true" />
             </a>
           </div>
-          <small>{suggested.title}</small>
+          <small>{suggested.title} · материалы обновлены 26.12.2026</small>
         </div>
         <div className="av2-training-art" aria-hidden="true">
           <div className="av2-training-orbit" />
@@ -505,7 +504,7 @@ export default function Training({
                       className="av2-lesson-video"
                       onClick={() => open(lesson, videoStep)}
                     >
-                      <CirclePlay size={17} aria-hidden="true" /> Смотреть видео
+                      <CirclePlay size={17} aria-hidden="true" /> Смотреть демонстрацию
                     </Button>
                   )}
                 </li>

@@ -27,7 +27,7 @@ const screens = [
 ] as const;
 function canOpenScreen(view: string, role: AccessRole) {
   if (!screens.some(([id]) => id === view)) return false;
-  return role !== "collector" || ["assembly", "work", "returns"].includes(view);
+  return role !== "collector" || ["assembly", "work", "returns", "learning"].includes(view);
 }
 
 export default function App() {
