@@ -4,7 +4,7 @@ import { PrintingAccess } from "./PrintingAccess.jsx";
 import "./styles.css";
 import "./printing-theme.css";
 import "./printing-wallpaper.css";
-import "./roll-workspace.css";
+import "./printing-desk.css";
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>

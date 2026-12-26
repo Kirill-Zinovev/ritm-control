@@ -25,6 +25,7 @@ export function BoxIntakeForm({row, records, draft, employee, employees, onEmplo
     event.preventDefault();
     if (!blocked && valid && selectedEmployee) onSubmit(entry);
   }}>
+    <h3 className="box-intake-heading">Взять в работу</h3>
     <p className="box-intake-available">Доступно <strong>{showAmount(remaining)} шт.</strong></p>
     <BoxEmployee employees={employees} value={employee} onChange={onEmployee} disabled={blocked}/>
     <div className="box-intake-quantity-label">
@@ -82,7 +83,7 @@ export function BoxIntakeEmployees({row, supply, records, working, onSessionExpi
   const current = !working || state?.scope === scope && state.taken === taken && state.revision === revision;
   const recorded = entries.reduce((sum,entry) => sum + entry.pieces,0);
   const difference = taken - recorded;
-  return <section className="box-intake-people" aria-label="В работе у сотрудников">
+  return <section className="box-intake-people" aria-label="В работе у сотрудников" data-has-taken={taken > 0}>
     <h3>В работе у сотрудников</h3>
     {taken > 0 ? <>
       {entries.length > 0 && <ul>{entries.map(({employee,pieces}) => <li key={employee}>
