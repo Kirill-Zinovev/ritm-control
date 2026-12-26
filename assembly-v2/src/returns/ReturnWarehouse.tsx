@@ -1,6 +1,6 @@
 import { MarketProduct } from "./MarketProduct";
 import { Fragment, useState } from "react";
-import { ChevronDown, Download, Package, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { CalendarDays, CheckCircle2, ChevronDown, Download, Layers, Package, Plus, RefreshCw, Trash2, UserRound } from "lucide-react";
 import { outcomes, returnBoxLabel, returnEmployees, type ReturnBox, type ReturnLine, type ReturnState } from "../../shared/returns";
 import { countLabel, number } from "../../shared/model";
 import { warehouseReceiptScope } from "../../shared/warehouse";
@@ -72,34 +72,85 @@ export function BoxContents({ box, onAdd, onRemove, disabled }: { box: ReturnBox
   );
 }
 
-export function Boxes({ boxes, onAdd, onRemove, disabled }: { boxes: ReturnBox[] } & BoxActions) {
+export function Boxes({ boxes, day, onDayChange, onRefresh, loading, onAdd, onRemove, disabled }: {
+  boxes: ReturnBox[];
+  day: string;
+  onDayChange: (day: string) => void;
+  onRefresh: () => void;
+  loading: boolean;
+} & BoxActions) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<"all" | "open" | "closed">("all");
+  const [selection, setSelection] = useState<string>();
+  const needle = searchKey(query);
+  const matching = boxes.filter(box => !needle || [returnBoxDisplayName(box), box.label, box.id]
+    .some(value => searchKey(value).includes(needle)));
+  const visible = matching.filter(box => status === "all" || box.state === status);
+  const current = visible.find(box => box.id === selection) ?? visible[0];
+
   return (
-    <>
-      {!boxes.length && <p>За эту дату коробов нет.</p>}
-      {boxes.map((box) => (
-        <details key={box.id} className="rv-box-row">
-          <summary>
-            <Package size={22} />
-            <strong>{box.label}</strong>
-            <span>{box.employee}</span>
-            <span>
-              {box.closedAt
-                ? "Закрыт " + returnClosedDate.format(new Date(box.closedAt))
-                : "Открыт"}
-            </span>
-            <b>{box.qty} шт.</b>
-          </summary>
-          <BoxContents box={box} onAdd={onAdd} onRemove={onRemove} disabled={disabled} />
-          {onRemove && (
-            <div className="rv-footer">
-              <Button danger disabled={disabled} onClick={() => onRemove(box)}>
-                <Trash2 size={18} /> Удалить короб
-              </Button>
+    <section className="rv-my-boxes" aria-label="Мои короба">
+      <div className="rv-my-boxes-toolbar">
+        <Search label="Номер или название короба" value={query} onChange={setQuery} />
+        <Field label="Дата закрытия, МСК" type="date" value={day}
+          onChange={event => { if (event.target.value) onDayChange(event.target.value); }} />
+        <div className="rv-my-boxes-filters" role="group" aria-label="Статус короба">
+          {([['all', 'Все'], ['open', 'Открытые'], ['closed', 'Закрытые']] as const).map(([value, title]) => {
+            const count = value === 'all' ? matching.length : matching.filter(box => box.state === value).length;
+            return <Button key={value} primary={status === value} aria-pressed={status === value}
+              onClick={() => setStatus(value)}>{title} <span>{count}</span></Button>;
+          })}
+        </div>
+        <Button onClick={onRefresh} disabled={loading}><RefreshCw size={17} /> Обновить</Button>
+      </div>
+      <div className="rv-my-boxes-layout">
+        <aside className="rv-panel rv-my-box-list" aria-label="Список коробов">
+          <div className="rv-my-box-list-heading"><h2>Короба</h2><span>{visible.length}</span></div>
+          {loading ? <p role="status">Загружаем короба…</p> : !visible.length ? (
+            <Empty title={query || status !== "all" ? "Коробов по фильтру нет" : "За эту дату коробов нет"}>
+              {(query || status !== "all") && <Button onClick={() => { setQuery(""); setStatus("all"); }}>Сбросить фильтры</Button>}
+            </Empty>
+          ) : visible.map(box => (
+            <button type="button" className="rv-my-box-option" key={box.id}
+              aria-pressed={current?.id === box.id} onClick={() => setSelection(box.id)}>
+              <img src="/carton-desk.png" alt="" />
+              <span className="rv-my-box-copy">
+                <strong>{returnBoxDisplayName(box)}</strong>
+                <small>{box.closedAt ? returnClosedDate.format(new Date(box.closedAt)) : box.employee}</small>
+                <small>{number(box.qty)} шт. · {box.itemCount} поз.</small>
+              </span>
+              <span className="rv-my-box-status" data-state={box.state}>{box.closedAt ? "Закрыт" : "Открыт"}</span>
+            </button>
+          ))}
+        </aside>
+        <section className="rv-panel rv-my-box-details" aria-label="Выбранный короб">
+          {current ? <>
+            <div className="rv-my-box-title">
+              <h2>{returnBoxDisplayName(current)}</h2>
+              <span className="rv-my-box-status" data-state={current.state}>
+                {current.closedAt ? <><CheckCircle2 size={16}/> Закрыт</> : <><Package size={16}/> Открыт</>}
+              </span>
             </div>
-          )}
-        </details>
-      ))}
-    </>
+            <div className="rv-my-box-overview">
+              <img src="/carton-desk.png" alt="" />
+              <div className="rv-my-box-metrics">
+                <div><UserRound size={23}/><span><small>Сотрудник</small><strong>{current.employee}</strong></span></div>
+                <div><CalendarDays size={23}/><span><small>Дата закрытия, МСК</small><strong>{current.closedAt ? returnClosedDate.format(new Date(current.closedAt)) : "—"}</strong></span></div>
+                <div><Package size={23}/><span><small>Изделий в коробе</small><strong>{number(current.qty)} шт. · {current.itemCount} поз.</strong></span></div>
+              </div>
+            </div>
+            <div className="rv-my-box-content-heading"><h3><Layers size={23} /> Состав короба</h3></div>
+            {current.items.length ? <>
+              <div className="rv-my-box-content-labels"><span>Товар</span><span>Количество</span>{(onAdd || onRemove) && <span>Действие</span>}</div>
+              <BoxContents box={current} onAdd={onAdd} onRemove={onRemove} disabled={disabled} />
+            </> : <p className="muted">Короб пуст.</p>}
+            {onRemove && <div className="rv-footer"><Button danger disabled={disabled} onClick={() => onRemove(current)}>
+              <Trash2 size={18} /> Удалить короб
+            </Button></div>}
+          </> : <Empty title="Выберите короб" />}
+        </section>
+      </div>
+    </section>
   );
 }
 

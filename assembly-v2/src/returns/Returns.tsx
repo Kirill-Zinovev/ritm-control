@@ -65,6 +65,8 @@ import { useReturns } from "./useReturns";
 import "./returns.css";
 import { LiveBox, enableSound, signal } from "./LiveBox";
 import "./desk.css";
+import "./batch-search.css";
+import "./my-boxes.css";
 
 type Card = WithCatalogThumbnail<ReturnSearchCard>;
 type BatchResult = { key: string; rows: ReturnSearchResultRow[]; error?: string };
@@ -291,6 +293,8 @@ function Intake({
   const batchMode = Boolean(batchKey);
   const batchOversize = batchQueries.length > maxReturnBatchArticles;
   const activeBatch = batchResult?.key === batchKey ? batchResult : undefined;
+  const pendingRows = !activeBatch && batchResult?.key.startsWith(market + ":")
+    ? batchResult.rows.filter(row => batchQueries.includes(row.code)) : [];
   const code = batchMode && card ? card.sku : returnQuery(query);
   function reset(value: string) {
     if (returnBatchQueries(value).length) setList(true);
@@ -367,12 +371,15 @@ function Intake({
             const card =
               matches.find((item) => item.id === old?.card?.id && item.importId === old.card.importId) ??
               (matches.length === 1 ? matches[0] : undefined);
+            const nextCard = card ? batchCard(card, old?.card) : null;
             return {
               code,
               matches,
-              card: card ? batchCard(card, old?.card) : null,
+              card: nextCard,
               quantity: priorRows.get(code)?.quantity,
               selected: old?.selected,
+              verified: !!old?.verified && !!old.card && !!nextCard &&
+                JSON.stringify(returnCard(old.card)) === JSON.stringify(returnCard(nextCard)),
             };
           });
           return { key: batchKey, rows };
@@ -789,11 +796,22 @@ function Intake({
     return (
       <>
         {notices}
-        <section className="rv-panel">
+        {tab === "Мои короба" ? (
+          <Boxes
+            boxes={state?.boxes ?? []}
+            day={day}
+            onDayChange={setDay}
+            onRefresh={refresh}
+            loading={!state && !error}
+            onAdd={canCorrect ? (box, item) => setAddition({ box, item }) : undefined}
+            onRemove={canCorrect ? chooseRemoval : undefined}
+            disabled={blocked}
+          />
+        ) : <section className="rv-panel">
           <div className="rv-bar">
             <h2>{tab}</h2>
             <label>
-              {tab === "Мои короба" ? "Дата закрытия" : "Дата работы"}, МСК{" "}
+              Дата работы, МСК{" "}
               <input type="date" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} />
             </label>
             <Button onClick={refresh}>
@@ -802,20 +820,11 @@ function Intake({
             </Button>
           </div>
           {state ? (
-            tab === "Мои короба" ? (
-              <Boxes
-                boxes={state.boxes}
-                onAdd={canCorrect ? (box, item) => setAddition({ box, item }) : undefined}
-                onRemove={canCorrect ? chooseRemoval : undefined}
-                disabled={blocked}
-              />
-            ) : (
-              <Productivity lines={state.lines} />
-            )
+            <Productivity lines={state.lines} />
           ) : (
             !error && <p role="status">Загружаем…</p>
           )}
-        </section>
+        </section>}
         {removalDialog}
         {addition && (
           <AddToClosedBoxDialog
@@ -973,9 +982,9 @@ function Intake({
           {batchMode && !card ? (
             batchOversize ? (
               <p role="alert">Укажите до {maxReturnBatchArticles} артикулов за раз.</p>
-            ) : !activeBatch ? (
+            ) : !activeBatch && !pendingRows.length ? (
               <p role="status">Ищем артикулы в справочнике…</p>
-            ) : activeBatch.error ? (
+            ) : activeBatch?.error ? (
               <div className="rv-message" role="alert">
                 {activeBatch.error}
                 <Button
@@ -989,9 +998,11 @@ function Intake({
                 </Button>
               </div>
             ) : (
+              <>
+              {!activeBatch && <p className="rv-result-updating" role="status">Обновляем список…</p>}
               <ReturnSearchResults
-                rows={activeBatch.rows}
-                disabled={locked}
+                rows={activeBatch?.rows ?? pendingRows}
+                disabled={locked || !activeBatch}
                 acceptDisabled={blocked}
                 onChoose={(code, chosen) =>
                   updateBatchRow(code, (row) => ({
@@ -1046,6 +1057,7 @@ function Intake({
                   );
                 }}
               />
+              </>
             )
           ) : (
             <>
