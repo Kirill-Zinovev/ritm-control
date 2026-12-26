@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { AlertCircle, ArrowRight, Barcode, ChevronDown, Minus, PackageCheck, Plus } from "lucide-react";
 import { missingLabelFields } from "../../shared/product-label-fields";
+import { catalogBaseSku } from "../../shared/catalog-family";
 import { maxReturnQty, returnBarcodeChoices, type ReturnSearchCard } from "../../shared/returns";
 import type { WithCatalogThumbnail } from "../catalog-client";
 import { ProductPhoto } from "../ProductPhoto";
@@ -143,6 +144,68 @@ function ResolvedResult({ row, card, disabled, onChoose, onVerified, onQuantity,
   );
 }
 
+function MarketChoices({ cards, code, disabled, onChoose, showArticle = false }: {
+  cards: ReturnSearchResultCard[];
+  code: string;
+  disabled?: boolean;
+  onChoose: (card: ReturnSearchResultCard) => void;
+  showArticle?: boolean;
+}) {
+  const first = cards[0];
+  return (
+    <div className="rv-result-choices" role="group" aria-label={"Выберите товар и магазин " + code}>
+      {cards.map(card => {
+        const distinct = card.name !== first.name || catalogBaseSku(card.sku, card.market) !== catalogBaseSku(first.sku, first.market);
+        const detail = showArticle || distinct ? [card.sku, distinct && card.name].filter(Boolean).join(" · ") : "";
+        const barcodes = returnBarcodeChoices(card);
+        return (
+          <button key={card.id} type="button" className="rv-result-choice" data-rv-market={card.market}
+            aria-label={"Выбрать " + productName(card)} title={[card.sku, card.name, card.barcode, card.wbCode && "Код WB " + card.wbCode].filter(Boolean).join(" · ")}
+            disabled={disabled} onClick={() => onChoose(card)}>
+            <span className="rv-result-choice-market"><span className="rv-result-radio" aria-hidden="true" />
+              <MarketBadge market={card.market} store={card.store} /></span>
+            <span className="rv-result-choice-code">
+              <span className={"rv-result-code" + (!barcodes.length ? " rv-result-code-missing" : "")}><Barcode size={15} aria-hidden="true" />{card.barcode || (barcodes.length ? "Выберите баркод" : "Нет штрихкода")}</span>
+              {card.wbCode && <small>Код WB {card.wbCode}</small>}
+              {detail && <small className="rv-result-choice-name" title={detail}>{detail}</small>}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function ReturnSingleMatches({ cards, disabled, onChoose }: {
+  cards: ReturnSearchResultCard[];
+  disabled?: boolean;
+  onChoose: (card: ReturnSearchResultCard) => void;
+}) {
+  const groups = new Map<string, ReturnSearchResultCard[]>();
+  for (const card of cards) {
+    const key = catalogBaseSku(card.sku, card.market) || card.id;
+    const group = groups.get(key);
+    if (group) group.push(card);
+    else groups.set(key, [card]);
+  }
+  return (
+    <section className="rv-result-workspace rv-single-matches" aria-label="Выберите товар и магазин">
+      <header className="rv-search-results-header"><h3>Выберите товар и магазин</h3></header>
+      <div className="rv-result-table">
+        <div className="rv-single-match-grid rv-result-table-head"><span>Товар</span><span>Маркетплейс / магазин и штрихкод</span></div>
+        <ol className="rv-search-result-list">
+          {[...groups.entries()].map(([key, group]) => (
+            <li className="rv-search-result-row rv-result-unresolved rv-single-match-grid" key={key}>
+              <ResultProduct card={group[0]} code={key} />
+              <MarketChoices cards={group} code={key} disabled={disabled} onChoose={onChoose} showArticle />
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
 function UnresolvedResult({ row, disabled, onChoose }: {
   row: ReturnSearchResultRow;
 } & Pick<ResultActions, "disabled" | "onChoose">) {
@@ -153,21 +216,7 @@ function UnresolvedResult({ row, disabled, onChoose }: {
         aria-label={"Нельзя выбрать " + row.code + " до уточнения"} readOnly /></label>
       <ResultProduct card={first} code={row.code}
         issue={first ? "Выберите товар и магазин" : "Не найден в справочнике"} />
-      {first && <div className="rv-result-choices" role="group" aria-label={"Выберите товар и магазин " + row.code}>
-        {row.matches.map(card => (
-          <button key={card.id} type="button" className="rv-result-choice" data-rv-market={card.market}
-            aria-label={"Выбрать " + productName(card)} disabled={disabled} onClick={() => onChoose(row.code, card)}>
-            <span className="rv-result-choice-market"><span className="rv-result-radio" aria-hidden="true" />
-              <MarketBadge market={card.market} store={card.store} /></span>
-            <span className="rv-result-choice-code">
-              <span className="rv-result-code"><Barcode size={15} aria-hidden="true" />{card.barcode || "Нет штрихкода"}</span>
-              {card.wbCode && <small>Код WB {card.wbCode}</small>}
-              {(card.name !== first.name || card.sku.replace(/\(OZ\)$/i, "") !== first.sku.replace(/\(OZ\)$/i, "")) &&
-                <small className="rv-result-choice-name">{card.sku} · {card.name}</small>}
-            </span>
-          </button>
-        ))}
-      </div>}
+      {first && <MarketChoices cards={row.matches} code={row.code} disabled={disabled} onChoose={card => onChoose(row.code, card)} />}
       {first && <span className="rv-result-pending">После выбора</span>}
     </li>
   );

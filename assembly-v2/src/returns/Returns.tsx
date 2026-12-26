@@ -1,4 +1,4 @@
-import { MarketBadge, MarketChevron, MarketProduct } from "./MarketProduct";
+import { MarketBadge } from "./MarketProduct";
 import { useCatalogRefresh } from "../useCatalogRefresh";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -59,7 +59,7 @@ import { Button, Dialog, Field } from "../ui";
 import { ReturnBatchAcceptDialog } from "./ReturnBatchAcceptDialog";
 import { ReturnLabelQueue } from "./ReturnLabelQueue";
 import { appendReturnLabels, type QueuedReturnLabel } from "./return-label-queue";
-import { ReturnSearchResults, type ReturnSearchResultRow, type ReturnSearchSelection } from "./ReturnSearchResults";
+import { ReturnSearchResults, ReturnSingleMatches, type ReturnSearchResultRow, type ReturnSearchSelection } from "./ReturnSearchResults";
 import { Boxes, BoxContents, Productivity } from "./ReturnWarehouse";
 import { useReturns } from "./useReturns";
 import "./returns.css";
@@ -1079,24 +1079,10 @@ function Intake({
                 searching ? (
                   <p role="status">Ищем в справочнике…</p>
                 ) : matches.length ? (
-                  <div className="rv-matches">
-                    <h3>Выберите товар и магазин</h3>
-                    {matches.map((item) => (
-                      <button
-                        key={item.id}
-                        data-rv-market={item.market}
-                        disabled={locked}
-                        onClick={() => {
-                          setCard(item);
-                          setMatches([]);
-                        }}
-                      >
-                        <Photo card={item} />
-                        <MarketProduct product={item} />
-                        <MarketChevron />
-                      </button>
-                    ))}
-                  </div>
+                  <ReturnSingleMatches cards={matches} disabled={locked} onChoose={item => {
+                    setCard(item);
+                    setMatches([]);
+                  }} />
                 ) : !code && recent.length && !list ? (
                   <div className="rv-recent">
                     <h3>Последние принятые сегодня</h3>
