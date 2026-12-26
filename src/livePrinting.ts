@@ -414,10 +414,13 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
   currentView.current = productionView;
   const activeView = useRef(productionView);
   const active = useRef<AbortController | null>(null);
+  const activeStartedAt = useRef(0);
   const retryTimer = useRef<number | null>(null);
   const pending = useRef(false);
   const pendingForce = useRef(false);
   const displayed = useRef(false);
+  const lastReportRead = useRef(0);
+  const lastGeneralRead = useRef(0);
   const displayedSnapshot = useRef<{revision: string | null; fresh: boolean} | null>(null);
   const [revisionError, setRevisionError] = useState("");
   const queuedResolvers = useRef<(() => void)[]>([]);
@@ -445,6 +448,7 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
     const report = currentView.current;
     activeView.current = report;
     active.current = controller;
+    activeStartedAt.current = Date.now();
     setLoading(true);
     setError("");
     try {
@@ -523,12 +527,14 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
         throw new Error("source");
       if (!controller.signal.aborted && report === currentView.current) {
         if (report) {
+          lastReportRead.current = Date.now();
           displayedSnapshot.current = {
             revision: typeof j.productionRevision === "string" ? j.productionRevision : null,
             fresh: j.stale !== true && j.refreshInProgress !== true,
           };
           setProductionReport({ ...j, cutEvents });
         } else {
+          lastGeneralRead.current = Date.now();
           displayed.current = true;
           setGeneral({ ...j, cutEvents });
         }
@@ -593,7 +599,7 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
     if (!enabled) return;
     if (active.current && activeView.current !== productionView) active.current.abort();
     const updateIfVisible = () => {
-      if (document.visibilityState === "visible") void reload(false);
+      if (document.visibilityState === "visible" && !active.current) void reload(false);
     };
     const revalidate = () => {
       // Show the saved snapshot during the first source read. The same reload
@@ -602,7 +608,14 @@ export function useLivePrinting(enabled = true, { refreshOnOpen = false, localRe
       void reload(refreshOnOpen);
     };
     const refreshOnReturn = () => {
-      if (document.visibilityState === "visible") revalidate();
+      // A revision check also runs on return. Only refresh the saved report
+      // when it is old, and avoid another forced read of the source tables.
+      const last = productionView ? lastReportRead.current : lastGeneralRead.current;
+      if (document.hidden) return;
+      if (active.current && Date.now() - activeStartedAt.current > 10000) {
+        active.current.abort();
+        void reload(false);
+      } else if (!active.current && Date.now() - last >= 60000) void reload(false);
     };
     revalidate();
     const timer = window.setInterval(updateIfVisible, 300000);

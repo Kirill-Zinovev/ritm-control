@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { RitmBackdrop } from "./RitmBackdrop";
 import { clearManagerSession, saveManagerSession } from "./managerSession";
 import { Button, Field, Modal, Notice } from "./ui";
@@ -30,7 +30,8 @@ const AuthContext = createContext<AuthContextValue>({
 });
 
 async function readRuntime(): Promise<Runtime | "local"> {
-  const response = await fetch("/api/runtime", { cache: "no-store", credentials: "same-origin" });
+  const response = await fetch("/api/runtime", { cache: "no-store", credentials: "same-origin", signal: AbortSignal.timeout(10000) });
+  if (response.status >= 500) throw new Error("Не удалось проверить доступ к RITM.");
   if (!response.headers.get("content-type")?.includes("application/json")) return "local";
   const value = await response.json();
   if (value?.mode !== "cloud") throw new Error(value?.message || "Не удалось проверить доступ к RITM.");
@@ -56,15 +57,24 @@ export function CloudAuthGate({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [pinChangeOpen, setPinChangeOpen] = useState(false);
+  const quietCheck = useRef(false);
 
   const refresh = useCallback(async (quiet = false) => {
+    if (quiet && (quietCheck.current || document.hidden)) return;
+    if (quiet) quietCheck.current = true;
     if (!quiet) { setLoading(true); setError(""); }
     try {
-      setRuntime(await readRuntime());
+      const next = await readRuntime();
+      setRuntime(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     } catch (reason) {
-      setRuntime(null);
-      setError(reason instanceof Error ? reason.message : "RITM временно недоступен.");
+      // A transport failure during a background check does not revoke a
+      // confirmed session. Actual unauthorized responses still replace it.
+      if (!quiet) {
+        setRuntime(null);
+        setError(reason instanceof Error ? reason.message : "RITM временно недоступен.");
+      }
     } finally {
+      if (quiet) quietCheck.current = false;
       if (!quiet) setLoading(false);
     }
   }, []);

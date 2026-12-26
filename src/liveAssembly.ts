@@ -319,6 +319,7 @@ export function useLiveAssembly(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
+  const activeStartedAt = useRef(0);
   const retryTimer = useRef<number | null>(null);
   const pending = useRef(false);
   const pendingForce = useRef(false);
@@ -348,6 +349,7 @@ export function useLiveAssembly(
     const requestedRange = from && to ? { start: from, end: to } : undefined;
     const controller = new AbortController();
     active.current = controller;
+    activeStartedAt.current = Date.now();
     setLoading(true);
     try {
       const params = new URLSearchParams({ date, period });
@@ -464,14 +466,21 @@ export function useLiveAssembly(
     if (!enabled) return;
     void reload(false);
     const updateIfVisible = () => {
-      if (document.visibilityState === "visible" && (!overview || !active.current)) void reload(false);
+      if (document.visibilityState === "visible" && !active.current) void reload(false);
+    };
+    const resume = () => {
+      if (document.hidden) return;
+      if (active.current && Date.now() - activeStartedAt.current > 10000) {
+        active.current.abort();
+        void reload(false);
+      } else updateIfVisible();
     };
     const timer = window.setInterval(updateIfVisible, overview ? 30_000 : 300_000);
-    document.addEventListener("visibilitychange", updateIfVisible);
+    document.addEventListener("visibilitychange", resume);
     if (overview) window.addEventListener("online", updateIfVisible);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", updateIfVisible);
+      document.removeEventListener("visibilitychange", resume);
       if (overview) window.removeEventListener("online", updateIfVisible);
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
       retryTimer.current = null;

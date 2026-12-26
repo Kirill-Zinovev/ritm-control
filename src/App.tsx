@@ -364,15 +364,16 @@ function AppShell() {
   useEffect(() => {
     if (!cloudAuth.localProduction || mode !== "imported" || dirty || busy) return;
     const controller = new AbortController();
-    let pending = false;
+    let active: AbortController | null = null;
     async function checkCatalog() {
-      if (pending || document.hidden) return;
-      pending = true;
+      if (active || document.hidden) return;
+      const read = new AbortController(); active = read;
       try {
-        const response = await fetch("/api/catalog-revision", { cache: "no-store", signal: controller.signal });
+        const signal = AbortSignal.any([controller.signal, read.signal, AbortSignal.timeout(10000)]);
+        const response = await fetch("/api/catalog-revision", { cache: "no-store", signal });
         if (!response.ok) return;
         const { revision } = await response.json();
-        if (controller.signal.aborted || typeof revision !== "string" || revision === catalogVersion.current) return;
+        if (signal.aborted || document.hidden || typeof revision !== "string" || revision === catalogVersion.current) return;
         const changed = catalogVersion.current !== undefined;
         catalogVersion.current = revision;
         if (changed) {
@@ -384,7 +385,7 @@ function AppShell() {
           await live.reload(true);
         }
       } catch { /* Retry without discarding the current page. */ }
-      finally { pending = false; }
+      finally { if (active === read) active = null; }
     }
     void checkCatalog();
     const unwatch = watchChanges(["catalog"], checkCatalog);
@@ -394,12 +395,16 @@ function AppShell() {
       last = Date.now();
       void checkCatalog();
     }, 3000);
-    document.addEventListener("visibilitychange", checkCatalog);
+    const visibility = () => {
+      if (document.hidden) { active?.abort(); active = null; }
+      else void checkCatalog();
+    };
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       unwatch();
       controller.abort();
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", checkCatalog);
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, [cloudAuth.localProduction, mode, dirty, busy, live.reload, page, stockView, assemblyLive.reload, warehouse.reload]);
   useEffect(() => {

@@ -47,8 +47,8 @@ export function useLiveWarehouse(enabled: boolean) {
         if (!document.hidden && !active.current) void reload();
       }, 5000);
     });
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void reload(); }, 300000);
-    const onVisible = () => { if (document.visibilityState === "visible") void reload(); };
+    const onVisible = () => { if (document.visibilityState === "visible" && !active.current) void reload(); };
+    const timer = window.setInterval(onVisible, 300000);
     document.addEventListener("visibilitychange", onVisible);
     return () => { unwatch(); window.clearTimeout(pending); sequence.current++; active.current?.abort(); active.current = null; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [enabled, reload]);
