@@ -10,20 +10,21 @@ export function useCatalogRefresh(refresh: () => void, paused = false, observeRe
   useEffect(() => {
     if (paused) return;
     const controller = new AbortController();
-    let pending = false;
+    let active: AbortController | null = null;
     async function check() {
-      if (document.hidden || pending) return;
-      pending = true;
+      if (document.hidden || active) return;
+      const read = new AbortController(); active = read;
       try {
-        const response = await fetch("/api/catalog-revision", {cache:"no-store", signal:controller.signal});
+        const signal = AbortSignal.any([controller.signal, read.signal, AbortSignal.timeout(10000)]);
+        const response = await fetch("/api/catalog-revision", {cache:"no-store", signal});
         if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return;
         const data = await response.json();
-        if (controller.signal.aborted || typeof data.revision !== "string") return;
+        if (signal.aborted || document.hidden || typeof data.revision !== "string") return;
         const observedChange = observer.current?.(data.revision) ?? false;
         if (observedChange || revision.current !== undefined && data.revision !== revision.current) callback.current();
         revision.current = data.revision;
       } catch { /* Retry on the next poll. */ }
-      finally { pending = false; }
+      finally { if (active === read) active = null; }
     }
     void check();
     const unwatch = watchChanges(["catalog"], check);
@@ -33,12 +34,16 @@ export function useCatalogRefresh(refresh: () => void, paused = false, observeRe
       last = Date.now();
       void check();
     }, 3000);
-    document.addEventListener("visibilitychange", check);
+    const visibility = () => {
+      if (document.hidden) { active?.abort(); active = null; }
+      else void check();
+    };
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       unwatch();
       controller.abort();
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", check);
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, [paused]);
 }

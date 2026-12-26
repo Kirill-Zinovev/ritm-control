@@ -18,9 +18,11 @@ function commandId():string {
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
+    const readOnly = !init?.method || ["GET", "HEAD"].includes(init.method.toUpperCase());
+    const timeout = AbortSignal.timeout(22000);
     response = await fetch(path, {
       ...init,
-      signal: init?.signal ?? AbortSignal.timeout(22000),
+      signal: init?.signal ? readOnly ? AbortSignal.any([init.signal, timeout]) : init.signal : timeout,
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError")
@@ -117,7 +119,7 @@ export function useWorkspace(view = "all") {
   const lastSupplyRef = useRef(selection.id);
   const busyRef = useRef(false);
   const generation = useRef(0);
-  const activeRead = useRef<{ sequence: number; controller: AbortController } | null>(null);
+  const activeRead = useRef<{ sequence: number; controller: AbortController; startedAt: number } | null>(null);
   const pendingCommand = useRef<{ signature: string; command: Command } | null>(
     null,
   );
@@ -146,7 +148,7 @@ export function useWorkspace(view = "all") {
     prefetchRead.current?.abort();
     activeRead.current?.controller.abort();
     const controller = new AbortController();
-    activeRead.current = { sequence, controller };
+    activeRead.current = { sequence, controller, startedAt: Date.now() };
     const requested = supplyRef.current;
     const route = scopeRef.current;
     const grouped = directionsRef.current;
@@ -240,6 +242,10 @@ export function useWorkspace(view = "all") {
     const ids = [...new Set([...nearby.map(group=>group.id),...nearby.flatMap(group=>group.ids)])];
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
+    const schedule = (delay: number) => {
+      clearTimeout(timer);
+      if (!disposed && !document.hidden) timer = setTimeout(() => void warm(), delay);
+    };
     const warm = async () => {
       if (disposed || route !== scopeRef.current) return;
       if (!document.hidden && !busyRef.current && !activeRead.current && !prefetchRead.current) {
@@ -248,30 +254,36 @@ export function useWorkspace(view = "all") {
         const next = missing.find(id=>(prefetchRetry.current.get(JSON.stringify([route,id])) ?? 0) <= Date.now());
         if (next) await prefetchSupply(next);
       }
-      if (!disposed) timer=setTimeout(()=>void warm(),850);
+      schedule(850);
     };
-    timer=setTimeout(()=>void warm(),450);
-    return () => { disposed=true; clearTimeout(timer); prefetchRead.current?.abort(); };
+    const visibility = () => {
+      if (document.hidden) { clearTimeout(timer); prefetchRead.current?.abort(); }
+      else schedule(1500);
+    };
+    document.addEventListener("visibilitychange", visibility);
+    schedule(450);
+    return () => { disposed=true; clearTimeout(timer); prefetchRead.current?.abort(); document.removeEventListener("visibilitychange", visibility); };
   },[operational,view,scope,state?.selectedSupplyId,confirmingSelection,prefetchSupply]);
   useEffect(() => {
     if (!operational) return;
     const abort = new AbortController();
-    let checking = false;
+    let checking: AbortController | null = null;
     const check = async () => {
       if (checking || abort.signal.aborted || document.visibilityState !== "visible" || busyRef.current || activeRead.current !== null) return;
-      checking = true;
+      const read = new AbortController();
+      checking = read;
       try {
         const data = await request<{ revision: number }>("/api/revision", {
-          signal: abort.signal,
+          signal: AbortSignal.any([abort.signal, read.signal, AbortSignal.timeout(10000)]),
         });
-        if (!busyRef.current && activeRead.current === null &&
+        if (!read.signal.aborted && !document.hidden && !busyRef.current && activeRead.current === null &&
             (selectionUnconfirmed.current || data.revision !== stateRef.current?.revision))
           await refresh(abort.signal);
       } catch (e) {
-        if (!abort.signal.aborted)
+        if (!abort.signal.aborted && !read.signal.aborted && !document.hidden)
           setError(e instanceof Error ? e.message : "Связь потеряна.");
       } finally {
-        checking = false;
+        if (checking === read) checking = null;
       }
     };
     const unwatch = watchChanges(["assembly", "catalog", "main", "printing"], check);
@@ -282,7 +294,10 @@ export function useWorkspace(view = "all") {
       void check();
     }, 3000);
     const onVisible = () => {
-      if (document.visibilityState === "visible") void check();
+      if (document.hidden) { checking?.abort(); checking = null; return; }
+      const pending = activeRead.current;
+      if (!busyRef.current && pending && Date.now() - pending.startedAt > 10000) void refresh(abort.signal);
+      else void check();
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onVisible);
@@ -420,26 +435,36 @@ export function useWorkspace(view = "all") {
   useEffect(() => {
     if (!operational) return;
     let cancelled = false;
+    let resumeTimer: ReturnType<typeof setTimeout>;
+    let lastSync = Date.now();
+    let resumeAfter = 0;
     void request<RitmStatus>("/api/ritm/status")
       .then((value) => {
         if (cancelled) return;
         setRitm(value);
-        if (value.configured) void syncFromRitm();
+        if (value.configured && !document.hidden) { lastSync = Date.now(); void syncFromRitm(); }
       })
       .catch(() => {});
-    let lastSync = Date.now();
     const timer = setInterval(() => {
-      if (document.hidden || (connected() && Date.now() - lastSync < 30000)) return;
+      if (document.hidden || Date.now() < resumeAfter || (connected() && Date.now() - lastSync < 30000)) return;
       lastSync = Date.now();
       void syncFromRitm();
     }, pollInterval);
     const visible = () => {
-      if (document.visibilityState === "visible") void syncFromRitm();
+      clearTimeout(resumeTimer);
+      if (document.hidden) return;
+      resumeAfter = Date.now() + 1500;
+      resumeTimer = setTimeout(() => {
+        if (!document.hidden && Date.now() - lastSync >= (connected() ? 30000 : pollInterval)) {
+          lastSync = Date.now(); void syncFromRitm();
+        }
+      }, 1500);
     };
     document.addEventListener("visibilitychange", visible);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      clearTimeout(resumeTimer);
       document.removeEventListener("visibilitychange", visible);
     };
   }, [operational, syncFromRitm, pollInterval]);
