@@ -77,7 +77,7 @@ async function cutterRequest(signal, payload) {
   const url = payload?.action ? `${cutterUrl}/work` : cutterUrl;
   const response = await fetch(url,payload ? {
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
-  } : {signal,cache:'no-store'});
+  } : {signal:AbortSignal.any([...(signal ? [signal] : []),AbortSignal.timeout(22000)]),cache:'no-store'});
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
     throw Object.assign(new Error(result?.message || 'Сервер порезки недоступен.'),{status:response.status});
@@ -275,12 +275,20 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
     function refreshVisible() {
       if (document.visibilityState === 'visible' && !reading.current) void refresh({background:true});
     }
+    function visibility() {
+      if (document.hidden) {
+        const previous = reading.current;
+        reading.current = null;
+        previous?.abort();
+      }
+      else refreshVisible();
+    }
     const timer = setInterval(refreshVisible,refreshInterval);
-    document.addEventListener('visibilitychange',refreshVisible);
+    document.addEventListener('visibilitychange',visibility);
     return () => {
       mounted.current = false;
       clearInterval(timer);
-      document.removeEventListener('visibilitychange',refreshVisible);
+      document.removeEventListener('visibilitychange',visibility);
       const controller = reading.current;
       reading.current = null;
       controller?.abort();

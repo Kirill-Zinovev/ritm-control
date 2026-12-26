@@ -26,7 +26,7 @@ export function useCatalogRevision(url, enabled, onChange) {
       const request = new AbortController();
       active = request;
       try {
-        const response = await fetch(url,{signal:request.signal,cache:'no-store'});
+        const response = await fetch(url,{signal:AbortSignal.any([request.signal,AbortSignal.timeout(10000)]),cache:'no-store'});
         if (request.signal.aborted) return;
         if (!response.ok) {
           if (response.status === 401) stopped = true;

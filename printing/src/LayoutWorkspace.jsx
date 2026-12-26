@@ -757,12 +757,21 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
       if (!connected() || Date.now() - last >= 90000) void load();
     },layoutCacheAge);
     const onFocus = () => void load(false);
+    const onVisibility = () => {
+      if (document.hidden) {
+        clearTimeout(preload);
+        for (const request of cache.requests.values()) request.controller.abort();
+        cache.requests.clear();
+      } else onFocus();
+    };
     window.addEventListener('focus',onFocus);
+    document.addEventListener('visibilitychange',onVisibility);
     return () => {
       disposed = true;
       clearTimeout(preload);
       clearInterval(timer);
       window.removeEventListener('focus',onFocus);
+      document.removeEventListener('visibilitychange',onVisibility);
     };
   },[cache,view,accessRevision,fromPrintingMenu,linkedTask]);
 

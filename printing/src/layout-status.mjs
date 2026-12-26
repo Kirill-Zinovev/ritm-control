@@ -162,11 +162,13 @@ export function visibleBoxRow(row, action, choice) {
 
 export async function layoutRequest({view, body, signal} = {}) {
   const url = '/api/printing-layouts' + (view ? '?view=' + encodeURIComponent(view) : '');
+  const readSignal = body ? signal : AbortSignal.any([...(signal ? [signal] : []),AbortSignal.timeout(22000)]);
   const response = await fetch(url,{
-    signal,cache:'no-store',
+    signal:readSignal,cache:'no-store',
     ...(body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {}),
   });
   const data = await response.json().catch(() => null);
+  if (!body) readSignal.throwIfAborted();
   if (!response.ok || !data?.ok) {
     throw Object.assign(new Error(data?.message || 'Загрузка макетов недоступна.'),{status:response.status});
   }

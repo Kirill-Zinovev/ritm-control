@@ -84,7 +84,7 @@ async function api(department,id,signal,{summary = false,fresh = false,preview =
   if (search) params.set('search',search);
   if (boxStage) params.set('boxStage',boxStage);
   if (boxOperation) params.set('boxOperation',boxOperation);
-  const response = await fetch('/api/printing-workspace?'+params, {signal});
+  const response = await fetch('/api/printing-workspace?'+params, {signal:AbortSignal.any([...(signal ? [signal] : []),AbortSignal.timeout(22000)])});
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.message || 'Источник недоступен'),{status:response.status});
   return data;
@@ -202,14 +202,24 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
 
   useEffect(() => {
     if (page !== 'jobs' || metadata?.working !== true) return;
+    let last = Date.now();
+    let resumeTimer;
     const refreshList = () => {
-      if (document.visibilityState === 'visible' && !writing.current) setSummaryReload(value => value + 1);
+      if (document.visibilityState === 'visible' && !writing.current && Date.now() - last >= 45000) {
+        last = Date.now();
+        setSummaryReload(value => value + 1);
+      }
+    };
+    const visibility = () => {
+      clearTimeout(resumeTimer);
+      if (!document.hidden) resumeTimer = setTimeout(refreshList,1000);
     };
     const timer = setInterval(refreshList,45_000);
-    document.addEventListener('visibilitychange',refreshList);
+    document.addEventListener('visibilitychange',visibility);
     return () => {
       clearInterval(timer);
-      document.removeEventListener('visibilitychange',refreshList);
+      clearTimeout(resumeTimer);
+      document.removeEventListener('visibilitychange',visibility);
     };
   },[page,metadata?.working]);
 
@@ -286,8 +296,22 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
     const fresh = lastDetailRefresh.current !== reload;
     lastDetailRefresh.current = reload;
     let next;
+    let pendingRetry;
     setDetailError('');
+    function scheduleRetry(attempt,checkFresh,delay) {
+      clearTimeout(next);
+      pendingRetry = {attempt,checkFresh};
+      if (!document.hidden) next = setTimeout(resumeRetry,delay);
+    }
+    function resumeRetry() {
+      if (!pendingRetry || document.hidden || controller.signal.aborted) return;
+      clearTimeout(next);
+      const {attempt,checkFresh} = pendingRetry;
+      pendingRetry = undefined;
+      load(attempt,checkFresh);
+    }
     function load(attempt,checkFresh) {
+      if (document.hidden) { scheduleRetry(attempt,checkFresh,0); return; }
       api(department,id,controller.signal,{fresh:checkFresh}).then(data => {
         if (controller.signal.aborted || revision !== workGeneration.current) return;
         if (Array.isArray(data.rows) && !data.partial && !data.retryAfterMs) {
@@ -299,20 +323,26 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
         }
         setLoaded({id,...data});
         if (data.retryAfterMs > 0) {
-          if (attempt < 12) next = setTimeout(() => load(attempt+1,data.retryFresh !== false),data.retryAfterMs);
+          if (attempt < 12) scheduleRetry(attempt+1,data.retryFresh !== false,data.retryAfterMs);
           else setDetailError('РИТМ ещё обновляет поставку. Повторите обновление.');
         } else if (data.catalog?.refreshing && attempt < 30) {
           const delay = Math.max(4000,Math.min(30_000,data.catalog.retryAfterMs || 0));
-          next = setTimeout(() => load(attempt+1,false),delay);
+          scheduleRetry(attempt+1,false,delay);
         }
       }).catch(failure => {
         if (controller.signal.aborted) return;
         if (failure.status === 401) onSessionExpired();
+        else if (document.hidden) scheduleRetry(attempt,checkFresh,0);
         else setDetailError(failure.message);
       });
     }
+    const visibility = () => {
+      if (document.hidden) clearTimeout(next);
+      else resumeRetry();
+    };
+    document.addEventListener('visibilitychange',visibility);
     load(0,fresh);
-    return () => { controller.abort();clearTimeout(next); };
+    return () => { controller.abort();clearTimeout(next);document.removeEventListener('visibilitychange',visibility); };
   }, [department,id,onSessionExpired,reload,stockPositionCount,catalogReload]);
 
   const loadedDetails = loaded?.id === id ? loaded : null;
