@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { rollQueueCounts, rollQueueStage, rollSearchStage } from '../src/roll-batch-work.mjs';
 import { rollDraft, rollDraftDefaults } from '../src/printing-workflow.mjs';
+import { buildJobFilterIndex, filterJobRows } from '../src/job-filters.mjs';
 
 const roll = (quantity, printed, other={}) => ({quantity,printed,...other});
 const article = (printed, rolls=[], plan=80) => ({plan,printed,rolls});
@@ -70,4 +71,20 @@ test('поиск считает совпадения по непересекаю
   assert.equal(rollSearchStage('to-print',twoStages),'printing');
   assert.equal(rollSearchStage('completed',rollQueueCounts(stages,[])),'completed');
   assert.equal(rollSearchStage('completed',null),'completed');
+});
+
+test('фильтр готовности макета уменьшает счётчики всех этапов, даже без поискового запроса', () => {
+  const rows = [
+    {...article(0),id:'ready-unassigned',layout:'ready',machine:'2-GO'},
+    {...article(0),id:'waiting-unassigned',layout:'waiting',machine:'2-GO'},
+    {...article(20,[roll(80,20)]),id:'ready-printing',layout:'ready',machine:'УФ'},
+    {...article(20,[roll(80,20)]),id:'waiting-printing',layout:'waiting',machine:'УФ'},
+    {...article(80),id:'ready-completed',layout:'ready',machine:'2-GO'},
+  ];
+  const index = buildJobFilterIndex(rows,[['layout','Макет',row=>row.layout],['machine','Станок',row=>row.machine]]);
+  const stages = new Map(rows.map(row=>[row.id,rollQueueStage(row)]));
+  const counts = filters => rollQueueCounts(stages,filterJobRows(index,filters,()=>true));
+  assert.deepEqual(counts({layout:['ready']}),{'to-print':1,printing:1,completed:1});
+  assert.deepEqual(counts({layout:['ready'],machine:['2-GO']}),{'to-print':1,printing:0,completed:1});
+  assert.deepEqual(counts({}),{'to-print':2,printing:2,completed:1});
 });

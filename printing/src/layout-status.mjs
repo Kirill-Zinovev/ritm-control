@@ -77,6 +77,11 @@ export function sortLayoutRegistryRows(rows, tab, order) {
 export const LAYOUT_BATCH_SIZE = 60;
 
 const layoutKey = row => JSON.stringify([normalize(row.article),normalize(row.extension)]);
+const sharedArticle = article => normalize(article).replace(/\s*\(OZ\)$/u, '');
+const layoutAliases = article => {
+  const base = sharedArticle(article);
+  return [...new Set([normalize(article),base,`${base}(OZ)`,`${base} (OZ)`])];
+};
 const standalone = row => row.sources?.some(source => source.kind === 'standalone');
 
 export function exactLayoutIndex(rows, supplyId) {
@@ -94,17 +99,27 @@ export function standaloneLayoutIndex(rows) {
   const index = new Map();
   for (const row of rows) {
     if (!row?.article || !row.extension || !Object.hasOwn(layoutOwners,row.status) || !standalone(row)) continue;
-    const article = normalize(row.article);
-    index.set(article,index.has(article) ? null : row);
+    const article = sharedArticle(row.article);
+    if (!index.has(article)) index.set(article,row);
+    else if (index.get(article) && normalize(index.get(article).extension) !== normalize(row.extension)) index.set(article,null);
   }
   return index;
 }
 
 export function layoutTaskFor(row, index) {
   const exact = index.get(layoutKey(row));
-  if (exact) return exact;
-  const historical = index.get(layoutKey({...row,extension:''}));
-  return ['approved','disabled'].includes(historical?.status) ? historical : undefined;
+  if (['approved','disabled'].includes(exact?.status)) return exact;
+  const aliases = layoutAliases(row.article);
+  const candidates = aliases.map(article => index.get(layoutKey({...row,article}))).filter(Boolean);
+  const historical = aliases.map(article => index.get(layoutKey({...row,article,extension:''})))
+    .filter(value => ['approved','disabled'].includes(value?.status));
+  const approved = candidates.filter(value => value.status === 'approved');
+  const ready = approved.length ? approved : historical.filter(value => value.status === 'approved');
+  if (ready.length && new Set(ready.map(value => JSON.stringify([value.rollMultiple ?? null,value.xeroxMultiple ?? null]))).size === 1) return ready[0];
+  if (ready.length) return exact;
+  const disabled = [...candidates,...historical].find(value => value.status === 'disabled');
+  if (disabled) return disabled;
+  return candidates.find(value => value.status === 'review') || exact || candidates[0];
 }
 
 export function requiredLayoutExtensions(value) {
@@ -119,7 +134,7 @@ export function withQueueLayout(row, {index, requiredExtensions, standaloneVaria
   if (extension === 'X' && (!requiredExtensions || requiredExtensions.has(extension))) {
     return {...row,layoutTask:task,layoutVariant:undefined,requireXApproval:true,layoutCheckPending:!task};
   }
-  const variant = !task && row.layout !== 'available' ? standaloneVariants?.get(normalize(row.article)) : undefined;
+  const variant = !task && row.layout !== 'available' ? standaloneVariants?.get(sharedArticle(row.article)) : undefined;
   if (!['approved', 'disabled'].includes(task?.status) && requiredExtensions && row.catalogMissing !== true && extension && !requiredExtensions.has(extension)) {
     const layout = row.layout === 'available' ? 'available' : 'not-required';
     return {...row,layoutTask:undefined,layoutCheckPending:false,layout,layoutVariant:variant || undefined};

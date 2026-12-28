@@ -94,6 +94,19 @@ test('Box shows a row waiting for a layout in intake, without including it in pr
   assert.equal(visibleBoxRow(withQueueLayout(row,{index,requiredExtensions}),'print',available),true);
 });
 
+test('a shared Ozon approval unblocks WB for the same extension, but not a different code', () => {
+  const article = 'CS0003.A6029';
+  const row = { article,extension:'X',layout:'missing',layoutCheckPending:true };
+  const tasks = [{article,extension:'X',status:'designer'}, {article:article+'(OZ)',extension:'X',status:'approved',xeroxMultiple:4}];
+  const config = {index:exactLayoutIndex(tasks,'box'), requiredExtensions:new Set(['X','CBI'])};
+  assert.equal(layoutLabel(withQueueLayout(row,config)), 'Макет готов');
+  assert.equal(layoutBlockReason(withQueueLayout(row,config)), '');
+  assert.notEqual(layoutLabel(withQueueLayout({...row,extension:'CBI'},config)), 'Макет готов');
+  assert.equal(layoutLabel(withQueueLayout({...row,article:article+' (OZ)'},config)), 'Макет готов');
+  const disabled = exactLayoutIndex([{article,extension:'X',status:'disabled'},tasks[1]],'box');
+  assert.ok(layoutBlockReason(withQueueLayout(row,{...config,index:disabled})));
+});
+
 test('shows an approved Xerox layout even when design review is optional', () => {
   const requiredExtensions = new Set(['CBI']);
   const article = 'PT0003.A0007';

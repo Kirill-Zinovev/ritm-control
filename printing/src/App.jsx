@@ -431,12 +431,17 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const queueSourceRows = useMemo(() => completedBoxOnly || browseIncompleteBox
     ? rows.filter(row => boxWorkComplete(row,rowRecords(draftWork,id,row.id)) === completedBoxOnly) : rows,
     [completedBoxOnly,browseIncompleteBox,rows,draftWork,id]);
-  const filterIndex = useMemo(() => buildJobFilterIndex(queueSourceRows,groups),[queueSourceRows,groups]);
-  const matchingRows = useMemo(() => filterJobRows(filterIndex,filters,row => {
+  const filterIndex = useMemo(() => buildJobFilterIndex(rows,groups),[rows,groups]);
+  const allMatchingRows = useMemo(() => filterJobRows(filterIndex,filters,row => {
     if (machine && printMachineLabel(row.machine) !== machine) return false;
     if (keyword && !matchesArticle(row,keyword)) return false;
     return !isRoll || !rollQuery.trim() || row.rolls?.some(roll => matchesRoll(roll,rollQuery));
   }),[filterIndex,filters,machine,keyword,isRoll,rollQuery]);
+  const matchingRows = useMemo(() => {
+    if (queueSourceRows === rows) return allMatchingRows;
+    const scopedIds = new Set(queueSourceRows.map(row => row.id));
+    return allMatchingRows.filter(row => scopedIds.has(row.id));
+  },[allMatchingRows,queueSourceRows,rows]);
   const machines = useMemo(() => isRoll ? empty : [...new Set(queueSourceRows.map(row => printMachineLabel(row.machine)).filter(Boolean))]
     .sort((a,b) => a.localeCompare(b,'ru')),[isRoll,queueSourceRows]);
 
@@ -446,7 +451,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const boxCounts = useMemo(() => {
     if (isRoll || !loadedDetails || loadedDetails.partial) return null;
     const counts = {take:0, work:0, correct:0, print:0, cut:0};
-    for (const row of rows) {
+    for (const row of allMatchingRows) {
       const records = rowRecords(draftWork,id,row.id);
       const complete = boxWorkComplete(row,records);
       if (complete) counts.correct++;
@@ -463,7 +468,7 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       if (print || cut) counts.work++;
     }
     return counts;
-  },[isRoll,loadedDetails,rows,draftWork,id,editable,working,boxScope]);
+  },[isRoll,loadedDetails,allMatchingRows,draftWork,id,editable,working,boxScope]);
   const rollChoices = useMemo(() => editable && isRoll
     ? new Map(rows.map(row => {
       const choice = rollWorkChoice(row,rollQuery,working,{includeCut:false});
@@ -476,8 +481,8 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
   const searchingRoll = isRoll && Boolean(keyword || rollQuery.trim());
   const rollStageCounts = useMemo(() => {
     if (!rollStages || !loadedDetails || loadedDetails.partial) return null;
-    return rollQueueCounts(rollStages,searchingRoll ? matchingRows : undefined);
-  }, [rollStages,loadedDetails,searchingRoll,matchingRows]);
+    return rollQueueCounts(rollStages,matchingRows);
+  }, [rollStages,loadedDetails,matchingRows]);
   // Follow the open article when its actual work stage changes, including hits from another supply.
   const articleRollStage = !batchView ? rollStages?.get(articleId) : undefined;
   const preferredRollStage = selectedRollStage ??
@@ -509,10 +514,11 @@ export function App({department, onSessionExpired, onLogout, loggingOut, switchi
       !layoutBlockReason(row) && !boxTakeBlockReason(row,rowRecords(draftWork,id,row.id),working));
   const needsBoxLayout = showBoxWork && boxOperation === 'print' && !visible.length &&
     matchingRows.some(row => !row.stockArchived && layoutBlockReason(row));
-  const otherRollMatches = searchingRoll && !visible.length && rollStageCounts
+  const filteringRoll = searchingRoll || isRoll && Object.values(filters).some(values => values.length);
+  const otherRollMatches = filteringRoll && !visible.length && rollStageCounts
     ? rollQueues.filter(([stage]) => stage !== rollStage && rollStageCounts[stage] > 0).map(([stage,label]) => `«${label}» (${rollStageCounts[stage]})`)
     : [];
-  const rollEmptyMessage = searchingRoll && rollStageCounts
+  const rollEmptyMessage = filteringRoll && rollStageCounts
     ? (otherRollMatches.length ? `Совпадения в других вкладках: ${otherRollMatches.join(', ')}.` : 'В этом списке совпадений нет.')
     : rollQueueEmpty[rollStage];
   const emptyQueue = showTake ? 'Нет доступных артикулов для взятия в работу.' : showBoxWork
