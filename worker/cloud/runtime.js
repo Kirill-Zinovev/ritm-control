@@ -901,7 +901,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       const authorized = principal?.role === "owner" || principal?.role === "manager";
       if (!localProduction && authorized && ctx?.waitUntil && cloudConfig(bindings).configured)
         ctx.waitUntil(drainBitrixNotifications(bindings, new CloudStore(bindings.DB), fetcher).catch(() => {}));
-      const response = json({ ok: true, mode: "cloud", ...(localProduction && { localProduction: true, deviceSessionDays: DEVICE_SESSION_DAYS }),
+      const response = json({ ok: true, mode: "cloud", ...(localProduction && { localProduction: true, deviceSessionDays: DEVICE_SESSION_DAYS, shipmentAmendmentWait: true }),
         ...(layoutWorkflowEnabled(bindings) && { sharedMarketplaceLayouts: true }),
         authenticated: !!principal, authorized, role: authorized ? principal.role : null, displayName: authorized ? principal.displayName : null,
         username: authorized ? principal.username : null, mustChangePin: authorized && principal.role === "manager" ? principal.mustChangePin : false, signInPath: signIn });

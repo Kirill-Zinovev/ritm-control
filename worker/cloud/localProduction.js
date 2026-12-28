@@ -671,9 +671,13 @@ async function editState(scope,shipmentId,store,bindings) {
 export async function amendShipment(input,bindings,store,fetcher,actor) {
   const {shipmentId,stamp,operationId,changes=[],add=[],meta}=input;
   if(typeof shipmentId!=="string"||!productionShipmentId.test(shipmentId)||!shipmentId.startsWith("RITM-SUPPLY-"))invalidEdit("Не выбрана поставка.");
-  if(input.action==="shipmentInfo")return (await editState(await store.localProductionScope(),shipmentId,store,bindings)).view;
+  if(input.action==="shipmentInfo")return (await editState(await store.localProductionScope({includeRegistry:true}),shipmentId,store,bindings)).view;
   if(input.explicitWriteApproval!==true||!idPattern.test(operationId||"")||!Array.isArray(changes)||!Array.isArray(add)||changes.length+add.length>500||
    (!changes.length&&!add.length&&!meta&&input.adopt!==true)||meta&&(changes.length||add.length))invalidEdit("Проверьте состав изменений.");
+  const receiptScope=await store.operationReadScope(amendmentKind,operationId);
+  const priorReceipt=receiptScope.operations.get(amendmentKind+":"+operationId)?.value;
+  if(priorReceipt){if(priorReceipt.request!==digest(input))invalidEdit("Повторный запрос отличается.");return {summary:priorReceipt.summary}}
+  const quantityOnly=changes.length>0&&!add.length&&!meta&&input.adopt!==true;
   return store.withScope(async scope=>{
     const prior=scope.operations.get(amendmentKind+":"+operationId)?.value;
     if(prior){if(prior.request!==digest(input))invalidEdit("Повторный запрос отличается.");return {summary:prior.summary}}
@@ -802,5 +806,6 @@ export async function amendShipment(input,bindings,store,fetcher,actor) {
     scope.putOperation(kind,{...operation,updatedAt:at,supply,lines,result});
     scope.meta("localProductionRevision",revision);
     return recordAmendment();
-  })
+  },{waitMs:5000,reportAdmission:true,
+    ...(quantityOnly&&{loadScope:lease=>store.localProductionScope({lease,includeRegistry:true})})});
 }

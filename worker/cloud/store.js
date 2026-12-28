@@ -210,17 +210,22 @@ export class CloudStore {
     // Read-only status requests must not hydrate every historical write plan.
     return new CloudScope(this, null, [{results:[]}, result, {results:[]}, {results:[]}]);
   }
-  async localProductionScope() {
-    const [state, operations] = await this.db.batch([
-      this.db.prepare("SELECT key,value FROM cloud_state WHERE key IN ('localProductionRevision','productionPlanning')"),
+  async localProductionScope({ lease = null, includeRegistry = false } = {}) {
+    const [state, operations, ordinal] = await this.db.batch([
+      this.db.prepare(includeRegistry
+        ? "SELECT key,value FROM cloud_state WHERE key IN ('localProductionRevision','productionPlanning','productionSupplies')"
+        : "SELECT key,value FROM cloud_state WHERE key IN ('localProductionRevision','productionPlanning')"),
       this.db.prepare(`SELECT kind,id,payload,ordinal,created_at FROM cloud_operations
         WHERE kind IN ('local-production-supply','local-production-retirement','local-production-position-retirement','local-shipment-amendment','local-catalog-route','local-supply-size') OR (kind='production-shipment-lock' AND
           id IN (SELECT 'RITM-SUPPLY-' || id FROM cloud_operations WHERE kind='local-production-supply'))
         ORDER BY ordinal,created_at,id`),
+      ...(lease ? [this.db.prepare("SELECT coalesce(max(ordinal),0) ordinal FROM cloud_operations")] : []),
     ]);
     for (const row of rows(state)) row.value = await unpack(row.value);
     for (const row of rows(operations)) row.payload = await unpack(row.payload);
-    return new CloudScope(this, null, [state, operations, { results: [] }, { results: [] }]);
+    const scope = new CloudScope(this, lease, [state, operations, { results: [] }, { results: [] }]);
+    if (lease) scope.operationOrdinal = Math.max(scope.operationOrdinal, Number(rows(ordinal)[0]?.ordinal) || 0);
+    return scope;
   }
   async snapshotContext() {
     // Refresh only reads the registry, move guards and explicit transfer links.
@@ -278,7 +283,7 @@ export class CloudStore {
       .bind(row.id, row.expires_at, row.payload).run();
     return preview;
   }
-  async withScope(callback, { waitMs = 0, reportAdmission = false, leaseName = "production", wait = (ms) => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  async withScope(callback, { waitMs = 0, reportAdmission = false, leaseName = "production", wait = (ms) => new Promise(resolve => setTimeout(resolve, ms)), loadScope = lease => this.scope(lease) } = {}) {
     // Wait only before entering the unit of work. Never retry a callback that
     // may already have sent a production write.
     const deadline = this.now() + (Number.isFinite(waitMs) ? Math.max(0, Math.min(5000, waitMs)) : 0);
@@ -296,7 +301,7 @@ export class CloudStore {
       }
     }
     try {
-      const scope = await this.scope(lease);
+      const scope = await loadScope(lease);
       try { return await callback(scope); }
       finally { await scope.checkpoint(); }
     } finally { await this.release(lease); }

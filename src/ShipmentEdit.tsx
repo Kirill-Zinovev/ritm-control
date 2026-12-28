@@ -10,6 +10,7 @@ import {
   formatSupplyLines,
 } from "./supplySpreadsheet";
 import type { LiveOrder as Order } from "./livePrinting";
+import { saveShipmentAmendment } from "./shipmentAmendmentRequest";
 export type EditMode = "meta" | "history" | "batch" | "add" | Order;
 type Props = {
   mode: EditMode;
@@ -102,10 +103,12 @@ export function ShipmentEdit({
     [selected, setSelected] = useState<string[]>([]),
     [text, setText] = useState(""),
     [busy, setBusy] = useState(false),
+    [waiting, setWaiting] = useState(false),
     [error, setError] = useState(""),
     [move, setMove] = useState<Move>(),
     [token, setToken] = useState("");
   const retry = useRef({ data: "", id: "" });
+  const saving = useRef(false);
   useEffect(() => {
     let stale = false;
     if (id)
@@ -127,15 +130,32 @@ export function ShipmentEdit({
     };
   }, [id]);
   async function perform(fn: () => Promise<void>) {
+    if (saving.current) return;
+    saving.current = true;
     setBusy(true);
+    setWaiting(false);
     setError("");
     try {
       await fn();
     } catch (e) {
       setError(message(e));
     } finally {
+      saving.current = false;
+      setWaiting(false);
       setBusy(false);
     }
+  }
+  async function amend(payload: object) {
+    if (!info) throw Error("Сначала загрузите поставку.");
+    const requestBody = {
+      action: "amendShipment", shipmentId: id, stamp: info.stamp,
+      explicitWriteApproval: true, ...payload,
+    };
+    const data = JSON.stringify(requestBody);
+    if (retry.current.data !== data) retry.current = { data, id: crypto.randomUUID() };
+    return saveShipmentAmendment<{ layoutPending?: boolean }>({
+      ...requestBody, operationId: retry.current.id,
+    }, { onWaiting: () => setWaiting(true) });
   }
   async function transfer() {
     if (!row) return;
@@ -207,17 +227,7 @@ export function ShipmentEdit({
                 urgent: priority === "keep" ? !!o.urgent : priority === "true",
               })),
             };
-    const data = JSON.stringify(payload);
-    if (retry.current.data !== data)
-      retry.current = { data, id: crypto.randomUUID() };
-    const result = await request<{ layoutPending?: boolean }>(api, {
-      action: "amendShipment",
-      shipmentId: id,
-      stamp: info.stamp,
-      operationId: retry.current.id,
-      explicitWriteApproval: true,
-      ...payload,
-    });
+    const result = await amend(payload);
     await saved(
       "Изменения сохранены в РИТМе. Ожидается подтверждение участков." +
         (result.layoutPending ? " Проверьте задания в Макетах." : ""),
@@ -457,13 +467,13 @@ export function ShipmentEdit({
           </fieldset>
         )}
         {error && <p role="alert">{error}</p>}
+        {waiting && <p role="status">Ожидаем завершения другой записи. Сохранение продолжится автоматически…</p>}
         {row && owner && info?.imported && (
           <div>
             <p>Перед первым переносом нужно сверить старую поставку с Печатью и Сборкой. Состав и тиражи сохранятся.</p>
             <button disabled={busy || qty !== String(row.quantity) || priority !== String(!!row.urgent)}
               onClick={() => perform(async () => {
-                await request(api, {action:"amendShipment",shipmentId:id,stamp:info.stamp,
-                  operationId:crypto.randomUUID(),explicitWriteApproval:true,adopt:true});
+                await amend({adopt:true});
                 await saved("Поставка подключена. Откройте артикул для проверки переноса.");
               })}>Подключить поставку для переноса</button>
           </div>
@@ -515,7 +525,7 @@ export function ShipmentEdit({
               }
               onClick={() => perform(submit)}
             >
-              {busy ? "Проверяем…" : "Сохранить"}
+              {waiting ? "Ожидаем запись…" : busy ? "Сохраняем…" : "Сохранить"}
             </button>
           )}
         </footer>

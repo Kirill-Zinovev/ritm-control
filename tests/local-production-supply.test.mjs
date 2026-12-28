@@ -1338,7 +1338,7 @@ test("the report applies signed Assembly work to a new local shipment once on an
 
 test("shipment editor preserves ids, updates both signed feeds and rejects stale changes",async t=>{
  const expected={OZON:base.lines.map(l=>l.article)};
- const {open,api,ownerRequest,signed,catalog}=setup(t,{expectedCatalogArticles:expected});
+ const {db,open,api,ownerRequest,signed,catalog}=setup(t,{expectedCatalogArticles:expected});
  const path="/api/roll-supplies", input={...base,name:"OZON Москва (1 магазин)",operationId:randomUUID()};
  catalog[0].rollMultiplicity="";
  const {preview}=await body(await open(path+"/preview",input));
@@ -1356,8 +1356,15 @@ test("shipment editor preserves ids, updates both signed feeds and rejects stale
  const changes=[{article,uid:row.id.slice(0,row.id.lastIndexOf(":")),sourceId:"roll-printing",before:12,quantity:18,urgent:true}];
  const submit=data=>api(ownerRequest(path,data),facts);
  assert.ok(!(await submit({...patch,changes:[{...changes[0],quantity:2}]})).ok);
- await body(await submit({...patch,changes}));
- await body(await submit({...patch,changes}));
+ const competingStore=new CloudStore(db);
+ const lease=await competingStore.acquire();
+ const pending=submit({...patch,changes});
+ await new Promise(resolve=>setTimeout(resolve,150));
+ await competingStore.release(lease);
+ await body(await pending);
+ const competingLease=await competingStore.acquire();
+ try { await body(await submit({...patch,changes})); }
+ finally { await competingStore.release(competingLease); }
  assert.ok(!(await submit({...patch,operationId:randomUUID(),changes})).ok);
  const changed=await feed();
  assert.ok(changed.supply.shipmentEdit);
