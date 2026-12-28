@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createBackendSwap } from "../runtime/backend-swap.mjs";
+import { createBackendSwap, localReadScope } from "../runtime/backend-swap.mjs";
 
 for (const reject of [true, false]) {
   test("queued writes run exactly once after " + (reject ? "rollback" : "worker exchange"), async () => {
@@ -40,3 +40,23 @@ for (const reject of [true, false]) {
     await service.close();
   });
 }
+
+test("exchange admits independent reads while protecting the active database and writes", async () => {
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const service = createBackendSwap({
+    prepareCandidate: async (_,candidate)=>candidate, stopWorker:async()=>{},
+    startWorker:async()=>{started.resolve();await resume.promise;return "new";}, verifyWorker:async()=>{},
+  });
+  service.register("assembly",{version:"old"},"old");
+  const swap = service.swap("assembly",{version:"new"});
+  await started.promise;
+  const run = (app,method,url) => service.withRequest(()=>service.get("assembly"),{localRead:localReadScope(app,method,url)});
+  const blocked = [run("assembly","GET","/api/access"),run("main","POST","/api/runtime"),
+    run("printing","GET","/api/printing-layouts"),run("main","GET","/assets/../api/runtime")];
+  assert.equal(await run("printing","GET","/api/printing-access"),"old");
+  assert.equal(await run("main","GET","/assets/index-A.js"),"old");
+  resume.resolve();
+  assert.equal((await swap).queued,4);
+  assert.deepEqual(await Promise.all(blocked), Array(4).fill("new"));
+  await service.close();
+});

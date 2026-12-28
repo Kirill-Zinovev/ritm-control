@@ -1,3 +1,4 @@
+import { localReadScope } from "./backend-swap.mjs";
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { unlink, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -2336,13 +2337,13 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     }
     // Apply this wrapper to the whole staffHandler, not just dispatch(): the
     // handler drains the worker response stream, even after a browser closes.
-    function withHttpRequest(handler) {
+    function withHttpRequest(handler, app) {
       if (!backend) return handler;
       return async (req, res) => {
         const abort = new AbortController();
         const disconnect = () => abort.abort(new Error("Клиент закрыл запрос до обработки."));
         req.once("aborted", disconnect);
-        try { await backend.withRequest(() => handler(req, res), { signal: abort.signal }); }
+        try { await backend.withRequest(() => handler(req, res), { signal: abort.signal, localRead: localReadScope(app,req.method,req.url) }); }
         catch {
           if (!res.destroyed && !res.headersSent) {
             res.writeHead(503, { "content-type": "application/json", "cache-control": "no-store" });

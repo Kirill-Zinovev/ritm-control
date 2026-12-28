@@ -77,6 +77,20 @@ export function createAdmissionGate() {
   return { run, background, pause, resume, drain, close, status: () => ({ paused, closed, active, queued, queuedDuringPause }) };
 }
 
+// Only self-contained reads may continue on a different application during
+// exchange. Mutations, unknown paths and calls with service bindings drain together.
+const isolatedReads = {
+  main: new Set(['/api/runtime','/api/catalog-revision']),
+  assembly: new Set(['/api/access','/api/revision','/api/ritm/status','/api/catalog-revision']),
+  printing: new Set(['/api/printing-access','/box','/roll','/layouts','/cutter']),
+};
+export function localReadScope(app, method, target) {
+  if (method !== 'GET' || !appsAllowed.has(app) || typeof target !== 'string') return;
+  const route = target.split('?',1)[0];
+  if (route === '/' || /^\/assets\/[\w.-]+\.(?:js|css|webp|png|woff2|svg)$/.test(route) ||
+      isolatedReads[app].has(route)) return app;
+}
+
 // A production release must be validated and warmed on a disposable copy by
 // prepareCandidate; the gate closes only after preparing that exact candidate.
 // The worker callbacks must resolve only after the actual operation completed;
@@ -89,6 +103,14 @@ export function createBackendSwap({
   if (![startWorker, stopWorker, verifyWorker, prepareCandidate].every(fn => typeof fn === "function") ||
       !Number.isSafeInteger(drainTimeoutMs) || drainTimeoutMs <= 0) throw new Error("BACKEND_SWAP_CONFIG");
   const gate = createAdmissionGate();
+  const local = new Map([...appsAllowed].map(app => [app,createAdmissionGate()]));
+  function withRequest(operation, options = {}) {
+    return (local.get(options.localRead) ?? gate).run(operation, options);
+  }
+  function stopAdmission() {
+    gate.close();
+    for (const scope of local.values()) scope.close();
+  }
   const active = new Map();
   let previousSwap = Promise.resolve();
   function register(app, descriptor, worker) {
@@ -113,10 +135,12 @@ export function createBackendSwap({
         reason: "candidate-validation", prepareMs: Math.round(performance.now() - started), pauseMs: 0, queued: 0 };
     }
     const preparedAt = performance.now();
+    const scope = local.get(app);
+    scope.pause();
     gate.pause();
     let state, candidateWorker, oldStopped = false, fatal = false, reason = "drain", result = "rejected";
     try {
-      await gate.drain(drainTimeoutMs);
+      await Promise.all([gate.drain(drainTimeoutMs),scope.drain(drainTimeoutMs)]);
       reason = "backup";
       state = await beforeStop(app, old.descriptor, next);
       reason = "old-dispose";
@@ -149,13 +173,14 @@ export function createBackendSwap({
         fatal = true;
       }
     }
-    const queued = gate.status().queuedDuringPause;
+    const queued = gate.status().queuedDuringPause + scope.status().queuedDuringPause;
     const pauseMs = Math.round(performance.now() - preparedAt);
     if (fatal) {
       active.delete(app);
-      gate.close();
+      stopAdmission();
       return { result: "fatal", app, previousVersion, activeVersion: null, reason, prepareMs: Math.round(preparedAt - started), pauseMs, queued };
     }
+    scope.resume();
     gate.resume();
     await Promise.resolve().then(() => afterResume(app, result)).catch(() => undefined);
     return { app, previousVersion, activeVersion: active.get(app).descriptor.version, result, reason,
@@ -168,9 +193,9 @@ export function createBackendSwap({
   }
   async function close() {
     await previousSwap;
-    gate.close();
-    await gate.drain(drainTimeoutMs);
+    stopAdmission();
+    await Promise.all([gate,...local.values()].map(item => item.drain(drainTimeoutMs)));
   }
-  return { register, get: app => active.get(app)?.worker, withRequest: gate.run,
+  return { register, get: app => active.get(app)?.worker, withRequest,
     withBackground: gate.background, swap, status, close };
 }

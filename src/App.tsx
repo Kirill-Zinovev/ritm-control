@@ -381,8 +381,12 @@ function AppShell() {
           if (page === "overview" || page === "assembly") void assemblyLive.reload(true);
           if (page === "stock" && stockView !== "stock") void warehouse.reload(true);
           if (page === "printing") setFbsFboRefresh(value => value + 1);
-          setOverviewRefresh(value => value + 1);
-          await live.reload(true);
+          if (page === "overview" || page === "printing") setOverviewRefresh(value => value + 1);
+          // Keep the displayed report. A catalogue change needs a current
+          // local snapshot only for pages that consume it. Explicit user
+          // refresh and the post-write refresh remain authoritative.
+          if (["overview","production","machines","printing","supplies","reserves","sources"].includes(page)
+              || (page === "stock" && stockView === "stock")) await live.reload(false);
         }
       } catch { /* Retry without discarding the current page. */ }
       finally { if (active === read) active = null; }

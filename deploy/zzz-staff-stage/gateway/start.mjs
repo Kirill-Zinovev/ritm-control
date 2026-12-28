@@ -277,7 +277,7 @@ async function serve([stageRoot, kit, packageRoot, mainVersion = "baseline"]) {
         if (ready) {
           if (app === "main" && cityAtlas && isCityAtlasRequest(req)) return cityAtlas.handle(req, res);
           const serveRequest = mobile && req.headers.host === `${stageIp}:${port}` ? mobile : handler;
-          return runtime.withHttpRequest(serveRequest)(req,res);
+          return runtime.withHttpRequest(serveRequest,serveRequest === handler ? app : undefined)(req,res);
         }
         res.writeHead(503,{"content-type":"application/json; charset=utf-8","retry-after":"5","cache-control":"no-store"});
         res.end(JSON.stringify({ok:false,message:"Запускаем проверочную копию РИТМа."}));
