@@ -51,6 +51,8 @@ test("exchange admits independent reads while protecting the active database and
   const swap = service.swap("assembly",{version:"new"});
   await started.promise;
   const run = (app,method,url) => service.withRequest(()=>service.get("assembly"),{localRead:localReadScope(app,method,url)});
+  assert.equal(localReadScope("main","GET","/api/runtime"),undefined);
+  assert.equal(localReadScope("main","GET","/api/catalog-revision?since=1"),undefined);
   const blocked = [run("assembly","GET","/api/access"),run("main","POST","/api/runtime"),
     run("printing","GET","/api/printing-layouts"),run("main","GET","/assets/../api/runtime")];
   assert.equal(await run("printing","GET","/api/printing-access"),"old");

@@ -80,7 +80,8 @@ export function createAdmissionGate() {
 // Only self-contained reads may continue on a different application during
 // exchange. Mutations, unknown paths and calls with service bindings drain together.
 const isolatedReads = {
-  main: new Set(['/api/runtime','/api/catalog-revision']),
+  // Main can renew a device session on both runtime and catalog GETs.
+  main: new Set(),
   assembly: new Set(['/api/access','/api/revision','/api/ritm/status','/api/catalog-revision']),
   printing: new Set(['/api/printing-access','/box','/roll','/layouts','/cutter']),
 };
