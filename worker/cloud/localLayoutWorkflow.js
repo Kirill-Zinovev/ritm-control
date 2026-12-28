@@ -9,7 +9,7 @@ import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
 import { handoffLayoutBatch } from "./layoutBatchReview.js";
 import { drainLayoutIntake } from "./layoutIntakeQueue.js";
-import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, keepsStandaloneLayoutCode, layoutPair, sharedApprovedRegistry, sharedLayoutArticle, visibleSharedLayoutTasks } from "./layout-workflow-store.js";
+import { approvedDesignArticles, designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, keepsStandaloneLayoutCode, layoutPair, sharedApprovedRegistry, sharedLayoutArticle, visibleSharedLayoutTasks } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, editPendingLayoutExtension, followLayoutCatalogCode,
   installLayoutWorkflow, importLayoutRegistry,
@@ -510,13 +510,16 @@ export async function readLayoutWorkspace(bindings, url, role, fetcher) {
     readLayoutWorkflow(bindings, { search, tasksOnly: view !== "catalog" }),
     search ? readLayoutWorkflow(bindings, { tasksOnly: true }) : null,
   ]);
-  const [designTasks, allDesignTasks] = await Promise.all([
+  const [designTasks, allDesignTasks, approvedArticles] = await Promise.all([
     visibleSharedLayoutTasks(bindings, tasks.filter(isDesignTask)),
     all ? visibleSharedLayoutTasks(bindings, all.tasks.filter(isDesignTask)) : null,
+    approvedDesignArticles(bindings, all?.tasks ?? tasks),
   ]);
-  const rows = view === "catalog" ? sharedApprovedRegistry(catalog) : designTasks;
+  const inQueue = task => task.status !== "designer" || !approvedArticles.has(sharedLayoutArticle(task.article));
+  const rows = view === "catalog" ? sharedApprovedRegistry(catalog) : designTasks.filter(inQueue);
   const taskCounts = { new: 0, designer: 0, review: 0 };
   for (const task of allDesignTasks || designTasks) {
+    if (!inQueue(task)) continue;
     if (task.status === "designer") taskCounts[task.designerStartedAt ? "designer" : "new"]++;
     if (task.status === "review") taskCounts.review++;
   }

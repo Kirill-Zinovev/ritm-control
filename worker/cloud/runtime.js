@@ -902,7 +902,7 @@ export async function cloudApi(request, bindings, ctx, { fetcher = fetch } = {})
       if (!localProduction && authorized && ctx?.waitUntil && cloudConfig(bindings).configured)
         ctx.waitUntil(drainBitrixNotifications(bindings, new CloudStore(bindings.DB), fetcher).catch(() => {}));
       const response = json({ ok: true, mode: "cloud", ...(localProduction && { localProduction: true, deviceSessionDays: DEVICE_SESSION_DAYS, shipmentAmendmentWait: true }),
-        ...(layoutWorkflowEnabled(bindings) && { sharedMarketplaceLayouts: true }),
+        ...(layoutWorkflowEnabled(bindings) && { sharedMarketplaceLayouts: true, designerQueueByArticle: true }),
         authenticated: !!principal, authorized, role: authorized ? principal.role : null, displayName: authorized ? principal.displayName : null,
         username: authorized ? principal.username : null, mustChangePin: authorized && principal.role === "manager" ? principal.mustChangePin : false, signInPath: signIn });
       return localProduction && authorized ? await renewDeviceSession(request, bindings, principal, response) : response;

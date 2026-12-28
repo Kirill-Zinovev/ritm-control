@@ -1260,6 +1260,30 @@ test("an approved Ozon layout resolves an existing WB designer task and prevents
   assert.deepEqual((await layoutCatalogMultiplicities(bindings, [wb, oz])).rows.map(row => row.xeroxMultiple), [4, 4]);
 });
 
+test("designer queue uses the active registry by article, without granting another print format", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  await installLayoutWorkflow(DB);
+  const actor = { id: "manager", name: "Руководитель", role: "manager" };
+  const roll = { article: "CS0003.A6029", extension: "CBI", department: "roll" };
+  const second = { ...roll, article: "ZD0002.A0094" };
+  const box = { article: roll.article + "(OZ)", extension: "X", xeroxMultiple: 4 };
+  const queue = (q = "") => readLayoutWorkspace(bindings, new URL("https://zzz:8671/api/layout-workflow?q=" + q), "designer", emptyCatalog);
+  await createLayoutRequests(bindings, { requestId: "wb-two", source: { id: "wb", kind: "supply", name: "WB" }, rows: [roll, second] }, { actor });
+  assert.equal((await queue()).taskCounts.new, 2);
+  await importLayoutRegistry(bindings, { rows: [box] }, { actor });
+  for (const q of ["", "CBI", "CS0003.A6029"]) {
+    const { rows, taskCounts } = await queue(q);
+    assert.equal(taskCounts.new, 1);
+    assert.deepEqual(rows.map(row => row.article), q.startsWith("CS") ? [] : [second.article]);
+  }
+  assert.equal((await lookupSharedLayouts(bindings, [roll]))[0].approved, null);
+  assert.equal((await readLayoutWorkflow(bindings)).tasks.length, 2);
+  await DB.prepare("INSERT INTO ritm_layout_availability VALUES(?,?,1,1,'test','2026-12-28','manager','id')").bind(box.article, box.extension).run();
+  assert.equal((await queue()).taskCounts.new, 2);
+});
+
 test("new WB and Ozon requests create one shared task while retaining both supply links", async t => {
   const DB = new LocalD1();
   t.after(() => DB.close());

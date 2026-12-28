@@ -272,6 +272,20 @@ export async function lookupSharedLayouts(bindings, pairs) {
   });
 }
 
+// The designer queue is per product. A different print format in the
+// approved catalog covers the design, but never authorizes production.
+export async function approvedDesignArticles(bindings, tasks) {
+  const aliases = new Set(tasks.filter(row => row.status === "designer")
+    .flatMap(row => layoutAliases(row.article)));
+  if (!aliases.size) return new Set();
+  const { results } = await layoutDb(bindings).prepare(`SELECT DISTINCT w.article
+    FROM json_each(?) keys JOIN ritm_layout_workflow w ON w.article=keys.value
+    ${layoutAvailabilityJoin}
+    WHERE w.status='approved' AND coalesce(a.disabled,0)=0`)
+    .bind(JSON.stringify([...aliases])).all();
+  return new Set(results.map(row => sharedLayoutArticle(row.article)));
+}
+
 export async function visibleSharedLayoutTasks(bindings, tasks) {
   const pending = tasks.filter(task => task.status !== "approved");
   const states = await lookupSharedLayouts(bindings, pending);
