@@ -42,6 +42,7 @@ export interface LabelManifest {
 export type LabelStatus = StoredLabelStatus | "missing" | "barcode_only" | "not_configured";
 export interface PrintableLabel {
   product?: import("./product-label-fields").LabelProduct | null;
+  sharedPackagingChecked?: boolean;
   positionId: string;
   sku: string;
   name: string;

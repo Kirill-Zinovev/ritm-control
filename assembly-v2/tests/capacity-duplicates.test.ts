@@ -63,6 +63,34 @@ test('Одиночная этикетка в Сборке использует �
   f.db.sqlite.prepare("update av2_positions set barcode=? where id=?").run(oz.barcode, f.position.id);
   assert.equal(await get(), null);
 });
+test('WB печатает этикетку с подтверждённой общей упаковкой, без изменения карточек', async t => {
+  const wb = familyCard('WB', null, '2', { packaging: '' });
+  const oz = familyCard('OZON', 350, '2', { packaging: 'Т.20' });
+  const f = await familyFixture('WB', [wb, oz]);
+  t.after(() => f.db.sqlite.close());
+  const get = async (query: string) => {
+    const response = await labelsApi(new Request('https://assembly.test/api/labels?' + query), f.db.store, undefined, 'collector', 'test');
+    assert.equal(response.status, 200);
+    return (await response.json() as {items: import('../shared/labels').PrintableLabel[]}).items[0];
+  };
+  const positionQuery = 'position=' + encodeURIComponent(f.position.id);
+  for (const query of [positionQuery, 'catalogImport=family&entry=' + encodeURIComponent(wb.id)]) {
+    const label = await get(query);
+    assert.equal(label.product?.packaging, 'Т.20');
+    assert.equal(label.product?.barcode, wb.barcode);
+    assert.equal(label.product?.store, wb.store);
+    assert.deepEqual(missingLabelFields(label.product!), []);
+    assert.equal(label.sharedPackagingChecked, true);
+  }
+  assert.equal(f.db.sqlite.prepare("select json_extract(data,'$.packaging') value from av2_catalog_entries where entry_id=?").get(wb.id)?.value, '');
+  const second = familyCard('OZON', 350, '2', {sku: familyBase, id: JSON.stringify(['OZON','2',familyBase]), packaging:'Другая'});
+  f.db.sqlite.prepare('insert into av2_catalog_entries values(?,?,?,?,?,?,?,?,?,?)')
+    .run('family'+second.id,'family',second.id,second.market,second.store,second.sku,second.sku,'',0,JSON.stringify(second));
+  assert.equal((await get(positionQuery)).product?.packaging, '');
+  f.db.sqlite.prepare('delete from av2_catalog_entries where entry_id=?').run(second.id);
+  f.db.sqlite.prepare("update av2_catalog_entries set store='1',data=json_set(data,'$.store','1') where entry_id=?").run(oz.id);
+  assert.equal((await get(positionQuery)).product?.packaging, '');
+});
 test('Этикетка Ozon по базовому артикулу берёт только ШК своего магазина, даже без связанного ID', async t => {
   const oz = familyCard('OZON', null, '2', { barcode: 'OZN1234567890' });
   const f = await familyFixture('OZON', [familyCard('WB', 350), oz, familyCard('OZON', 350, '1')]);

@@ -4,7 +4,7 @@ import { catalogKey, photoAllowed, spreadsheetError, type CatalogListItem } from
 import { catalogHandoffBarcode, catalogHandoffStore, catalogSectionSuggestion, emptyCatalogProduct, isCatalogMedia, productFields, type CatalogPrintSection, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
 import { catalogBaseSku, catalogNewPeriodMs, type CatalogFamilyDetail } from '../shared/catalog-family';
 import { type Market, type Operation, dateTime, operationLabels } from '../shared/model';
-import { labelInputKey, missingLabelFields } from '../shared/product-label-fields';
+import { labelInputKey, missingLabelFields, withSharedLabelPackaging } from '../shared/product-label-fields';
 import { type PrintableLabel } from '../shared/labels';
 import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
 import { Button, Dialog, Field, NativeSelect } from './ui';
@@ -33,7 +33,7 @@ type CommonString = Exclude<typeof productFields[number][0], 'barcode'>;
 const commonStrings = productFields.filter((entry): entry is Exclude<typeof productFields[number], readonly ['barcode', string]> => entry[0] !== 'barcode');
 type CommonPatch = Partial<ManagedProduct>;
 type CardInput = { barcode?: string; aliases?: string; wbCode?: string; wbBarcodes?: string; label?: { file: Blob; generatedFor?: string } };
-type Card = { key: string; member?: ManagedDetail; product: ManagedProduct };
+type Card = { key: string; member?: ManagedDetail; savedLabel?: ManagedDetail; product: ManagedProduct };
 type Options = { norms: ShiftNorm[]; machines: string[]; packaging: string[]; boxTypes: string[]; printSections?: CatalogPrintSection[]; routeReapply?: boolean };
 type Edit = { id?: string; revision: number; product: ManagedProduct; create?: boolean; routeConfirmation?: CatalogRouteConfirmation };
 type ReadyPreview = Extract<CatalogRoutePreview, { status: 'ready' }>;
@@ -133,7 +133,7 @@ function MemberLabel({ card, input, pending, importId, showShop, onInput, onPrin
     return () => URL.revokeObjectURL(url);
   }, [input.label]);
   const draftOutdated = !!input.label?.generatedFor && input.label.generatedFor !== labelInputKey(card.product);
-  const savedFieldsChanged = !!card.member && labelInputKey(card.product) !== labelInputKey(card.member);
+  const savedFieldsChanged = !!card.savedLabel && labelInputKey(card.product) !== labelInputKey(card.savedLabel);
   const busy = pending || generating || reading;
   async function generate() {
     setGenerating(true); onWorking(true); onError('');
@@ -182,7 +182,7 @@ function LeftLabelBand({ card, input, importId, onOpen, disabled, showShop }: { 
     return () => controller.abort();
   }, [id, importId]);
   const found = lookup.state === 'ready' && lookup.label.status === 'found' && !!lookup.label.imageUrl;
-  const changed = !!card.member && labelInputKey(card.product) !== labelInputKey(card.member);
+  const changed = !!card.savedLabel && labelInputKey(card.product) !== labelInputKey(card.savedLabel);
   const ready = found && !input.label && !changed;
   const canGenerate = lookup.state === 'ready' && canGenerateLabel(lookup.label) && !missingLabelFields(card.product).length;
   const message = input.label ? 'Черновик этикетки' : changed ? 'Обновите этикетку' : lookup.state === 'loading' ? 'Проверяем…' : lookup.state === 'error' ? 'Проверить этикетку' : found ? 'Этикетка есть' : canGenerate ? 'Создать по ШК' : lookup.state === 'ready' ? 'Открыть этикетку' : card.member ? 'Без этикетки' : 'Черновик карточки';
@@ -401,7 +401,8 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const cardFor = (member: ManagedDetail): Card => {
     const key = encodeMember(member);
     const input = inputs[key];
-    return { key, member, product: { ...applyCommon(rawMember(member), common), ...(input?.barcode !== undefined && { barcode: input.barcode }),
+    const savedLabel = withSharedLabelPackaging(member, members);
+    return { key, member, savedLabel, product: { ...applyCommon(rawMember(savedLabel), common), ...(input?.barcode !== undefined && { barcode: input.barcode }),
       ...(input?.aliases !== undefined && { aliases: editedAliases(member.sku, input.aliases) }) } };
   };
   const memberCards: Card[] = members.map(cardFor);
@@ -607,7 +608,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     });
   };
   const openCardLabel = (card: Card) => {
-    if (card.member && !inputs[card.key]?.label && labelInputKey(card.product) === labelInputKey(card.member)) setPrinting(card.member);
+    if (card.savedLabel && !inputs[card.key]?.label && labelInputKey(card.product) === labelInputKey(card.savedLabel)) setPrinting(card.savedLabel);
     else openLabelEditor(card.key);
   };
   function miniCard(card: Card) {
@@ -729,7 +730,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
             </>}
           </section>
         </>}
-        {sidePanel.kind === 'label' && (selectedLabelCard ? <MemberLabel key={selectedLabelCard.key} card={selectedLabelCard} input={inputs[selectedLabelCard.key] ?? {}} pending={busy} importId={importId} showShop={shopConflict} onInput={patch => onInput(selectedLabelCard.key, patch)} onPrint={() => { if (selectedLabelCard.member) setPrinting(selectedLabelCard.member); }} onFill={() => focusMain(missingLabelFields(selectedLabelCard.product))} onError={setError} onWorking={setBusyLocal}/> : <p className="muted">Выберите этикетку в карточке.</p>)}
+        {sidePanel.kind === 'label' && (selectedLabelCard ? <MemberLabel key={selectedLabelCard.key} card={selectedLabelCard} input={inputs[selectedLabelCard.key] ?? {}} pending={busy} importId={importId} showShop={shopConflict} onInput={patch => onInput(selectedLabelCard.key, patch)} onPrint={() => { if (selectedLabelCard.savedLabel) setPrinting(selectedLabelCard.savedLabel); }} onFill={() => focusMain(missingLabelFields(selectedLabelCard.product))} onError={setError} onWorking={setBusyLocal}/> : <p className="muted">Выберите этикетку в карточке.</p>)}
         {sidePanel.kind === 'history' && <div className="unified-history"><div className="unified-history-controls"><NativeSelect label="Изменения" value={historyFilter} onChange={event => setHistoryFilter(event.target.value)}><option value="all">Все изменения</option><option value="common">Общие данные</option><option value="WB">WB</option><option value="OZON">OZON</option></NativeSelect><Button disabled={busy} onClick={() => setHistoryRetry(n => n + 1)}><RefreshCw size={15}/> Обновить</Button></div>
           {history === null ? <p role="status">{readyFamily ? 'Загружаем историю…' : 'Сначала сохраните карточку.'}</p> : !currentHistory.length ? <p className="muted">Изменений через редактор пока нет.</p> : <div className="unified-history-table"><div className="unified-history-head"><span>Дата</span><span>Изменение</span><span>Маркетплейс</span><span>Было → Стало</span></div>
             {currentHistory.map((entry, index) => { const changes = historyChanges(entry); return <details key={entry.member.id + ':' + entry.after.editRevision + ':' + index} className="unified-history-row"><summary><span>{dateTime(entry.createdAt)} МСК</span><strong>{entry.before ? 'Карточка обновлена' : 'Товар добавлен'}</strong><span className={'unified-market-badge is-' + entry.member.market.toLowerCase()}>{entry.member.market}</span><span>{changes.map(change => change.label).join(' · ') || 'Данные карточки'}</span></summary>{changes.map(change => <div className="unified-history-change" key={change.field}><strong>{change.label}</strong><span>{displayHistoryValue(change.field, change.old)}</span><span>→</span><span>{displayHistoryValue(change.field, change.next)}</span></div>)}</details>; })}</div>}
@@ -745,8 +746,8 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
         setPrinting(undefined);
         focusMain(missing);
       }}
-      onGenerated={file => {
-        onInput(encodeMember(printing), { label: { file, generatedFor: labelInputKey(printing) } });
+      onGenerated={(file, product) => {
+        onInput(encodeMember(printing), { label: { file, generatedFor: labelInputKey(product) } });
         setPrinting(undefined); openLabelEditor(encodeMember(printing));
       }}/>}
     {pendingShop && <Dialog title="Сменить магазин товара" onClose={() => setPendingShop(undefined)}>

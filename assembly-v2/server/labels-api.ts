@@ -10,6 +10,7 @@ import {
 } from "../shared/labels";
 import type { Market } from "../shared/model";
 import { catalogForPositionScope, effectiveCatalogData, positionCatalogJoin, positionWorkCatalogSql, selectableCatalog } from "./catalog-store";
+import { hasLabelPackaging, withSharedLabelPackaging } from "../shared/product-label-fields";
 
 const shaPattern = /^[a-f0-9]{64}$/;
 const importPattern = /^labels:[a-f0-9]{64}$/;
@@ -131,9 +132,16 @@ async function readLabels(store: SqlStore, url: URL) {
     const match = catalogForPositionScope(card, p, p.barcode);
     if (match?.barcode && base && labelArticle(match.sku, p.market) === base &&
         labelArticle(sku, p.market) === base) {
-      const { market, store, barcode, name, packaging } = match;
+      const { market, store: shop, barcode, name, packaging } = match;
       items[0].sku = sku;
-      items[0].product = { market, store, sku, barcode, name: name || p.name || "", packaging: packaging ?? "" };
+      const product = { market, store: shop, sku, barcode, name: name || p.name || "", packaging: packaging ?? "" };
+      if (market === 'WB' && !hasLabelPackaging(product.packaging)) {
+        const keys = [JSON.stringify(['WB', shop, base]), ...[base, base+'(OZ)', base+' (OZ)'].map(article => JSON.stringify(['OZON', shop, article]))];
+        const members = await store.all<{data:string}>(`select data from ${selectableCatalog}
+          where import_id=(select active_catalog_id from av2_meta where id=1) and entry_id in (select value from json_each(?))`, [JSON.stringify(keys)]);
+        items[0].product = withSharedLabelPackaging(product, members.map(row => JSON.parse(row.data) as ManagedProduct));
+        items[0].sharedPackagingChecked = true;
+      } else items[0].product = product;
     }
   }
   return { items };

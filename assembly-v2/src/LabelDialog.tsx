@@ -2,17 +2,18 @@ import { useEffect, useState } from "react";
 import { FileImage, Printer } from "lucide-react";
 import { catalogArticleForMarket } from "../shared/catalog-editor";
 import { labelArticle, labelCopyLimit, labelStatusText, validLabelCopies, type PrintableLabel } from "../shared/labels";
-import { labelInputKey, missingLabelFields, type LabelProduct } from "../shared/product-label-fields";
+import { hasLabelPackaging, labelInputKey, missingLabelFields, sameLabelIdentity, type LabelProduct } from "../shared/product-label-fields";
 import { Button, Dialog, Field } from "./ui";
 import { request } from "./useWorkspace";
 import { canGenerateLabel, printLabelCopies, type LabelPrintItem } from "./label-print";
+import { resolveLabelCatalogPackaging } from './label-catalog-packaging';
 
 type LabelDialogProps = {
   onClose(): void;
   labelVersion?: string;
   shipment?: Pick<LabelProduct, "market" | "store" | "barcode" | "sku">;
   catalogProduct?: LabelProduct;
-  onGenerated?(file: Blob): void;
+  onGenerated?(file: Blob, product: LabelProduct): void;
   onEditLabel?(): void;
   onFillData?(): void;
 } & (
@@ -21,6 +22,13 @@ type LabelDialogProps = {
   { positionIds?: never; warehouseReceiptId?: never; catalogEntryId: string; catalogImportId: string }
 );
 const emptyIds: string[] = [];
+function dialogProduct(catalog: LabelProduct | undefined, resolved: LabelProduct | null | undefined) {
+  if (!catalog) return resolved;
+  if (resolved && catalog.market === 'WB' && !hasLabelPackaging(catalog.packaging) &&
+      hasLabelPackaging(resolved.packaging) && sameLabelIdentity(catalog, resolved))
+    return { ...catalog, packaging: resolved.packaging };
+  return catalog;
+}
 export function LabelDialog({ shipment, positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, catalogProduct, onGenerated, onEditLabel, onFillData, onClose }: LabelDialogProps) {
   const [items, setItems] = useState<PrintableLabel[]>([]);
   const [copies, setCopies] = useState<Record<string, string>>(() => Object.fromEntries(positionIds.map(id => [id, "1"])));
@@ -64,10 +72,17 @@ export function LabelDialog({ shipment, positionIds = emptyIds, warehouseReceipt
             first.product = { market, store, sku, barcode: card.barcode, name: card.name || first.name || "", packaging: card.packaging || "" };
           }
         }
-        setItems(data.items);
+        if (first && canGenerateLabel(first) && !first.sharedPackagingChecked && first.product && !hasLabelPackaging(catalogProduct?.packaging) &&
+            first.product.market === 'WB' && !hasLabelPackaging(first.product.packaging)) {
+          // Read only; the fallback applies to older worker versions too.
+          const product = await resolveLabelCatalogPackaging(first.product, controller.signal);
+          if (controller.signal.aborted) return;
+          first.product = product;
+        }
+        setItems([...data.items]);
         setCopies(old => Object.fromEntries(data.items.map(item => [item.positionId, old[item.positionId] ?? "1"])));
         const label = data.items.length === 1 ? data.items[0] : undefined;
-        const product = catalogProduct ?? label?.product;
+        const product = dialogProduct(catalogProduct, label?.product);
         if (!label || !product || label.positionId !== (catalogEntryId ?? warehouseReceiptId ?? positionIds[0]) ||
             label.market !== product.market || labelArticle(label.sku, label.market) !== labelArticle(product.sku, product.market) || !canGenerateLabel(label) || missingLabelFields(product).length) return;
         setGenerating(true);
@@ -100,7 +115,7 @@ export function LabelDialog({ shipment, positionIds = emptyIds, warehouseReceipt
   const valid = validCopies && total <= labelCopyLimit && previewReady;
   const printable = !!generated || current?.status === "found";
   const showPrintControls = printable || loading || generating;
-  const product = catalogProduct ?? current?.product;
+  const product = dialogProduct(catalogProduct, current?.product);
   const missing = current && product && canGenerateLabel(current) ? missingLabelFields(product) : [];
   const previewUrl = generated?.url ?? current?.imageUrl;
   let labelStatus = current ? labelStatusText[current.status] : "";
@@ -152,7 +167,7 @@ export function LabelDialog({ shipment, positionIds = emptyIds, warehouseReceipt
               </div>
             </>}
             {catalogProduct && (onEditLabel || onFillData && missing.length > 0 || onGenerated && generated && previewReady) && <div className="label-generated-actions">
-              {onGenerated && generated && previewReady && <Button disabled={printing} onClick={() => onGenerated(generated.file)}>Добавить в карточку</Button>}
+              {onGenerated && generated && previewReady && product && <Button disabled={printing} onClick={() => onGenerated(generated.file,product)}>Добавить в карточку</Button>}
               {onFillData && missing.length > 0 && <Button disabled={printing || loading || generating} onClick={onFillData}>Заполнить данные</Button>}
               {onEditLabel && <Button disabled={printing || loading || generating} onClick={onEditLabel}>Изменить этикетку</Button>}
             </div>}
