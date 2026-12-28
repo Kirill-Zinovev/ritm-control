@@ -82,6 +82,13 @@ export function layoutPair(row, allowLegacy = false) {
   return { article, extension };
 }
 
+export const sharedLayoutArticle = article => article.replace(/\s*\(OZ\)$/iu, "") || article;
+
+const layoutAliases = article => {
+  const base = sharedLayoutArticle(article);
+  return [...new Set([article, base, `${base}(OZ)`, `${base} (OZ)`])];
+};
+
 export function multiple(value, label) {
   if (value == null) return null;
   if (!Number.isSafeInteger(value) || value <= 0) invalid("Укажите положительную целую кратность для " + label + ".");
@@ -122,7 +129,10 @@ export const sourcesSql = `(SELECT json_group_array(json_patch(json_object(
         AND (${requestedExtension} IN (${designExtensionValues}) OR j.value->>'$.catalogMissing'=1))
         THEN '{"catalogRecoded":true}' ELSE '{}' END)
     FROM ritm_layout_commands c JOIN json_each(c.intent,'$[3]') j ON true
-    WHERE c.id=added_command AND j.value->>'$.article'=s.article AND j.value->>'$.department'=s.department
+    WHERE c.id=added_command AND
+      (CASE WHEN substr(j.value->>'$.article',-4)='(OZ)' THEN rtrim(substr(j.value->>'$.article',1,length(j.value->>'$.article')-4)) ELSE j.value->>'$.article' END)=
+      (CASE WHEN substr(s.article,-4)='(OZ)' THEN rtrim(substr(s.article,1,length(s.article)-4)) ELSE s.article END)
+      AND j.value->>'$.department'=s.department
   ))) FROM
   (SELECT s.* FROM ritm_layout_sources s WHERE s.article=w.article AND s.extension=w.extension
   ORDER BY kind,source_id,department) s)`;
@@ -208,6 +218,99 @@ export async function lookupApprovedLayouts(bindings, pairs) {
   });
 }
 
+// Lookup for production and task intake. Exact registry keys remain available
+// to editing commands, while WB and Ozon share a physical layout of the same
+// print extension. An explicit disabled/deleted exact record remains authoritative.
+export async function lookupSharedLayouts(bindings, pairs) {
+  const exact = await lookupApprovedLayouts(bindings, pairs);
+  const key = row => JSON.stringify([row.article, row.extension]);
+  const index = new Map(exact.map(row => [key(row), row]));
+  const aliases = new Map();
+  for (const row of exact) {
+    if (row.approved || row.disabled || (row.deletedRevision && !row.task)) continue;
+    for (const article of layoutAliases(row.article)) {
+      const pair = { article, extension: row.extension };
+      if (!index.has(key(pair))) aliases.set(key(pair), pair);
+    }
+  }
+  const missing = [...aliases.values()];
+  for (let offset = 0; offset < missing.length; offset += 5000) {
+    for (const row of await lookupApprovedLayouts(bindings, missing.slice(offset, offset + 5000))) index.set(key(row), row);
+  }
+  const mergeSources = (task, variants) => {
+    if (!task) return null;
+    const sources = new Map();
+    for (const variant of [task, ...variants.flatMap(row => [row.task, row.approved]).filter(Boolean)]) {
+      for (const source of variant.sources || []) {
+        const id = JSON.stringify([source.kind, source.id, source.department || ""]);
+        if (!sources.has(id)) sources.set(id, source);
+      }
+    }
+    return { ...task, sources: [...sources.values()] };
+  };
+  return exact.map(row => {
+    if (row.approved || row.disabled || (row.deletedRevision && !row.task)) return row;
+    const variants = layoutAliases(row.article).map(article => index.get(key({ article, extension: row.extension }))).filter(Boolean);
+    const approved = variants.filter(value => value.approved);
+    // Prefer a code-specific approval over a historical extension-less entry.
+    const precise = approved.filter(value => value.approved.extension === row.extension);
+    const ready = precise.length ? precise : approved;
+    const distinctReady = [...new Map(ready.map(value => [value.approved.id, value])).values()];
+    const signatures = new Set(distinctReady.map(value => JSON.stringify([value.approved.rollMultiple, value.approved.xeroxMultiple])));
+    if (distinctReady.length && signatures.size === 1) {
+      const chosen = distinctReady[0];
+      return { ...row, approved: mergeSources(chosen.approved, variants), task: mergeSources(chosen.task, variants) };
+    }
+    if (distinctReady.length) return row;
+    const disabled = variants.filter(value => value.disabled);
+    if (disabled.length) return { ...row, task: mergeSources(disabled[0].task, variants), disabled: disabled[0].disabled };
+    const pending = variants.filter(value => value.task && value.task.status !== "approved").sort((a,b) =>
+      Number(b.task.status === "review") - Number(a.task.status === "review") ||
+      Number(a.task.article !== sharedLayoutArticle(a.task.article)) - Number(b.task.article !== sharedLayoutArticle(b.task.article)) ||
+      a.task.article.localeCompare(b.task.article));
+    return pending.length ? { ...row, task: mergeSources(pending[0].task, variants) } : row;
+  });
+}
+
+export async function visibleSharedLayoutTasks(bindings, tasks) {
+  const pending = tasks.filter(task => task.status !== "approved");
+  const states = await lookupSharedLayouts(bindings, pending);
+  const visible = new Map();
+  for (const [index, task] of pending.entries()) {
+    const state = states[index];
+    if (state.approved || state.disabled) continue;
+    const selected = state.task || task;
+    visible.set(selected.id, selected);
+  }
+  const approved = sharedApprovedRegistry(tasks.filter(task => task.status === "approved"));
+  return [...approved, ...visible.values()].sort((a,b) => String(b.updatedAt).localeCompare(String(a.updatedAt)) || a.article.localeCompare(b.article) || a.extension.localeCompare(b.extension));
+}
+
+export function sharedApprovedRegistry(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([sharedLayoutArticle(row.article), row.extension]);
+    const group = groups.get(key) || [];
+    group.push(row);
+    groups.set(key, group);
+  }
+  return [...groups.values()].flatMap(group => {
+    if (group.length === 1) return group;
+    const signatures = new Set(group.map(row => JSON.stringify([row.rollMultiple, row.xeroxMultiple, Boolean(row.disabled)])));
+    const files = new Set(group.map(row => row.filePath?.toUpperCase()).filter(Boolean));
+    if (signatures.size !== 1 || files.size > 1) return group;
+    const sorted = [...group].sort((a,b) => Number(Boolean(b.filePath)) - Number(Boolean(a.filePath)) ||
+      Number(a.article !== sharedLayoutArticle(a.article)) - Number(b.article !== sharedLayoutArticle(b.article)));
+    const selected = sorted[0];
+    const sources = new Map();
+    for (const row of sorted) for (const source of row.sources || []) {
+      const key = JSON.stringify([source.kind, source.id, source.department || ""]);
+      if (!sources.has(key)) sources.set(key, source);
+    }
+    return [{ ...selected, sources: [...sources.values()] }];
+  });
+}
+
 export async function lookupStandaloneCandidates(bindings, articles) {
   const db = layoutDb(bindings);
   if (!Array.isArray(articles) || articles.length > 20000) invalid("Проверьте список артикулов.");
@@ -224,7 +327,7 @@ export async function layoutRoutingLookup(bindings, lines) {
   const pairs = lines.filter(row => row.article && isDesignExtension(row.extension) && row.department);
   const key = row => JSON.stringify(layoutPair(row, true));
   try {
-    const states = await lookupApprovedLayouts(bindings, pairs);
+    const states = await lookupSharedLayouts(bindings, pairs);
     const awaiting = new Set(states.filter(row => !row.approved).map(key));
     const approved = new Map(states.filter(row => row.approved).map(row => [key(row), row.approved]));
     return {

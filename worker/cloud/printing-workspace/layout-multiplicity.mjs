@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { xeroxSheetCount } from "../../../agent/xeroxQuantity.js";
-import { lookupApprovedLayouts } from "../layout-workflow.js";
+import { lookupSharedLayouts } from "../layout-workflow.js";
 
 const isQuantity = n => Number.isSafeInteger(n) && n > 0;
 
@@ -13,7 +13,7 @@ export async function projectLayoutMultiplicities(bindings, detail, department, 
     (department === "roll" ? Array.isArray(row.rolls) && row.rolls.length === 0 :
       row.taken === 0 && row.machine?.trim().toUpperCase() === "XEROX"));
   if (!pending.length) return detail;
-  const states = await lookupApprovedLayouts(bindings, pending);
+  const states = await lookupSharedLayouts(bindings, pending);
   const replacements = new Map();
   for (const [index, row] of pending.entries()) {
     const confirmed = states[index].approved;

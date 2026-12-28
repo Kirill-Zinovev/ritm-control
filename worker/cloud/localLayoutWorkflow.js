@@ -9,11 +9,11 @@ import { readLocalSupplyReceipts } from "./localProduction.js";
 import { readLocalStockLists } from "./localStocks.js";
 import { handoffLayoutBatch } from "./layoutBatchReview.js";
 import { drainLayoutIntake } from "./layoutIntakeQueue.js";
-import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, keepsStandaloneLayoutCode, layoutPair } from "./layout-workflow-store.js";
+import { designExtensions, field, isDesignExtension, isDesignSource, isDesignTask, keepsStandaloneLayoutCode, layoutPair, sharedApprovedRegistry, sharedLayoutArticle, visibleSharedLayoutTasks } from "./layout-workflow-store.js";
 import {
   applyLayoutAction, createLayoutRequests, deleteLayoutEntry, editApprovedLayoutMultiples, editPendingLayoutExtension, followLayoutCatalogCode,
   installLayoutWorkflow, importLayoutRegistry,
-  lookupApprovedLayouts, readLayoutWorkflow, registerApprovedLayout, takeLayoutTask,
+  lookupApprovedLayouts, lookupSharedLayouts, readLayoutWorkflow, registerApprovedLayout, takeLayoutTask,
 } from "./layout-workflow.js";
 
 const sourceKinds = new Set(["supply", "stock"]);
@@ -61,7 +61,7 @@ function rowsFor(lines) {
 
 export async function checkLayoutRows(bindings, lines, source) {
   const rows = rowsFor(lines);
-  const results = await lookupApprovedLayouts(bindings, rows);
+  const results = await lookupSharedLayouts(bindings, rows);
   const pairs = new Map(results.map(result => [pairKey(result), result]));
   const waiting = rows.filter(row => !pairs.get(pairKey(row))?.approved);
   const disabled = waiting.filter(row => pairs.get(pairKey(row))?.disabled)
@@ -136,7 +136,7 @@ export async function requestSourceLayouts(bindings, store, kind, id, actor, { q
     ? rows.filter(line => canonical(line.article) === canonical(movedArticle))
       .map(line => ({ ...line, extension: "X", department: "box" }))
     : rows);
-  const states = await lookupApprovedLayouts(bindings, candidates);
+  const states = await lookupSharedLayouts(bindings, candidates);
   const disabled = new Set(states.filter(row => row.disabled).map(pairKey));
   const approved = new Set(states.filter(row => row.approved).map(pairKey));
   const needs = candidates.filter(row => !disabled.has(pairKey(row)) && !(movedArticle && approved.has(pairKey(row))));
@@ -179,7 +179,7 @@ function standalonePair(input) {
 }
 
 async function catalogExtensionsFor(bindings, articles, fetcher, { allowPartialBatches = false, ...options } = {}, readCatalog = readAssemblyProductionCatalog) {
-  const keys = [...new Set(articles)];
+  const keys = [...new Set(articles.map(article => sharedLayoutArticle(canonical(article))))];
   const catalog = new Map();
   for (let offset = 0; offset < keys.length; offset += 500) {
     const batch = keys.slice(offset, offset + 500);
@@ -195,12 +195,16 @@ async function catalogExtensionsFor(bindings, articles, fetcher, { allowPartialB
     // establish a unique code. Other batches can still be displayed.
     if (markets.some(entries => entries === null)) continue;
     for (const entry of markets.flat()) {
-      const article = canonical(entry.article);
+      const article = sharedLayoutArticle(canonical(entry.article));
       const extensions = catalog.get(article) || new Set();
       const extension = canonical(entry.printExtension);
       extensions.add(extension.startsWith("#") ? "" : extension);
       catalog.set(article, extensions);
     }
+  }
+  for (const article of articles) {
+    const extensions = catalog.get(sharedLayoutArticle(canonical(article)));
+    if (extensions) catalog.set(article, extensions);
   }
   return catalog;
 }
@@ -248,11 +252,12 @@ async function handoffCatalogCodes(bindings, pairs, fetcher) {
 
 async function registrationOptionsFor(bindings, article, fetcher) {
   if (article.length > 120) return [];
+  article = sharedLayoutArticle(article);
   const markets = await Promise.all(["OZON", "WB"].map(market =>
     readAssemblyProductionCatalog(bindings, market, [article], fetcher, { timeout: 2500 }))).catch(() => []);
   const byExtension = new Map();
   for (const entry of markets.flat()) {
-    if (canonical(entry.article) !== article) continue;
+    if (sharedLayoutArticle(canonical(entry.article)) !== article) continue;
     const extension = canonical(entry.printExtension);
     if (!printExtensionPattern.test(extension)) continue;
     const units = byExtension.get(extension) || new Set();
@@ -293,7 +298,7 @@ async function createStandaloneLayout(bindings, input, actor, fetcher) {
   const { pairs: [pair], skipped } = await standaloneRouting(bindings, [standalonePair(input)], fetcher);
   if (!pair) return { ok: true, created: false, task: null, skipped };
   const alreadyApproved = () => new CloudError("layout_already_approved", "Макет для этого артикула и расширения уже подтверждён.", 409);
-  const [before] = await lookupApprovedLayouts(bindings, [pair]);
+  const [before] = await lookupSharedLayouts(bindings, [pair]);
   if (before.disabled) throw new CloudError("layout_disabled", "Макет отключён. Включите его во вкладке «Все макеты».", 409);
   if (before.approved) throw alreadyApproved();
   if (before.task) return { ok: true, created: false, task: before.task };
@@ -303,7 +308,7 @@ async function createStandaloneLayout(bindings, input, actor, fetcher) {
     source: { id, kind: "standalone", name: "Без поставки" },
     rows: [pair],
   }, { actor: { ...actor, role: "manager" } });
-  const [current] = await lookupApprovedLayouts(bindings, [pair]);
+  const [current] = await lookupSharedLayouts(bindings, [pair]);
   if (current.approved) throw alreadyApproved();
   if (!current.task) throw unavailable();
   return { ok: true, created: result.created === 1, task: current.task };
@@ -339,7 +344,7 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
       return existing.length === 1 ? { article: pair.article, extension: existing[0].extension } : pair;
     });
   }
-  const states = await lookupApprovedLayouts(bindings, [...new Map(candidates.map(pair => [pairKey(pair), pair])).values()]);
+  const states = await lookupSharedLayouts(bindings, [...new Map(candidates.map(pair => [pairKey(pair), pair])).values()]);
   const prior = states.filter(row => !row.disabled);
   const pairs = prior.map(({ article, extension }) => ({ article, extension }));
   for (const { article, extension } of states.filter(row => row.disabled))
@@ -353,7 +358,7 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
   const { created } = await createLayoutRequests(bindings, {
     requestId: idempotencyKey("standalone-batch-create", id, layoutRequestKeys(pairs, prior)), source, rows: pairs,
   }, { actor: { ...actor, role: "manager" } });
-  const state = await lookupApprovedLayouts(bindings, pairs);
+  const state = await lookupSharedLayouts(bindings, pairs);
   const tasks = state.filter(row => row.task?.sources
     .some(link => link.id === source.id && link.kind === source.kind)).map(row => row.task);
   const attached = new Set(tasks.map(pairKey));
@@ -500,15 +505,18 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
 
 export async function readLayoutWorkspace(bindings, url, role, fetcher) {
   const view = url.searchParams.get("view");
-  const search = url.searchParams.get("q") || "";
+  const search = sharedLayoutArticle(canonical(url.searchParams.get("q") || ""));
   const [{ tasks, catalog }, all] = await Promise.all([
     readLayoutWorkflow(bindings, { search, tasksOnly: view !== "catalog" }),
     search ? readLayoutWorkflow(bindings, { tasksOnly: true }) : null,
   ]);
-  const designTasks = tasks.filter(isDesignTask);
-  const rows = view === "catalog" ? catalog : designTasks;
+  const [designTasks, allDesignTasks] = await Promise.all([
+    visibleSharedLayoutTasks(bindings, tasks.filter(isDesignTask)),
+    all ? visibleSharedLayoutTasks(bindings, all.tasks.filter(isDesignTask)) : null,
+  ]);
+  const rows = view === "catalog" ? sharedApprovedRegistry(catalog) : designTasks;
   const taskCounts = { new: 0, designer: 0, review: 0 };
-  for (const task of all ? all.tasks.filter(isDesignTask) : designTasks) {
+  for (const task of allDesignTasks || designTasks) {
     if (task.status === "designer") taskCounts[task.designerStartedAt ? "designer" : "new"]++;
     if (task.status === "review") taskCounts.review++;
   }
@@ -548,7 +556,7 @@ async function layoutSourceView(bindings, current, printingUrl) {
 
 export async function layoutPrintingStatuses(bindings, store) {
   const { tasks: allTasks, catalog } = await readLayoutWorkflow(bindings);
-  const tasks = allTasks.filter(isDesignTask);
+  const tasks = await visibleSharedLayoutTasks(bindings, allTasks.filter(isDesignTask));
   const kinds = new Set(tasks.flatMap(task => task.sources.map(source => source.kind)));
   const [supplies, ...stock] = await Promise.all([
     kinds.has("supply") ? readLocalSupplyReceipts(store) : { active: [] },
@@ -593,17 +601,7 @@ export async function layoutPrintingStatuses(bindings, store) {
 export async function layoutCatalogMultiplicities(bindings, rows) {
   if (!Array.isArray(rows) || rows.length > 1000) throw unavailable();
   const pairs = rows.map(row => ({ article: canonical(row.article), extension: canonical(row.extension) }));
-  const values = await lookupApprovedLayouts(bindings, pairs);
-  const ozonFallbacks = [];
-  for (const row of values) {
-    if (row.approved || row.task || row.disabled || row.deletedRevision || !row.article.endsWith("(OZ)")) continue;
-    const article = row.article.slice(0, -4).trimEnd();
-    if (article) ozonFallbacks.push({ row, pair: { article, extension: row.extension } });
-  }
-  const baseLayouts = await lookupApprovedLayouts(bindings, ozonFallbacks.map(({ pair }) => pair));
-  for (const [index, { row }] of ozonFallbacks.entries()) {
-    row.approved = baseLayouts[index].approved;
-  }
+  const values = await lookupSharedLayouts(bindings, pairs);
   return {
     ok: true,
     rows: values.flatMap(({ article, extension, approved }) => approved

@@ -1,7 +1,7 @@
 import { CloudError } from "./access.js";
 import { printExtensionPattern } from "../../shared/productionRouting.js";
-import { deletedLayoutRevisionSql, field, invalid, isDesignTask, layoutDb, layoutPair, multiple, sourcesSql, taskFrom, workflowDatesSql } from "./layout-workflow-store.js";
-export { installLayoutWorkflow, readLayoutWorkflow, lookupApprovedLayouts, readLayoutEvents, ackLayoutEvent } from "./layout-workflow-store.js";
+import { deletedLayoutRevisionSql, field, invalid, isDesignTask, layoutDb, layoutPair, lookupSharedLayouts, multiple, sharedLayoutArticle, sourcesSql, taskFrom, workflowDatesSql } from "./layout-workflow-store.js";
+export { installLayoutWorkflow, readLayoutWorkflow, lookupApprovedLayouts, lookupSharedLayouts, readLayoutEvents, ackLayoutEvent } from "./layout-workflow-store.js";
 
 function requireActor(actor, role) {
   if (actor?.role !== role || typeof actor.id !== "string" || !actor.id.trim()) {
@@ -12,6 +12,12 @@ function requireActor(actor, role) {
 
 function conflict() {
   return new CloudError("layout_conflict", "Состояние задания изменилось. Обновите список макетов.", 409);
+}
+
+async function checkSharedPending(bindings, article, extension) {
+  const [state] = await lookupSharedLayouts(bindings, [{ article, extension }]);
+  if (state.approved || state.disabled || state.task && state.task.article !== article)
+    throw new CloudError("layout_conflict", "У этого артикула есть общий макет WB и Ozon. Обновите список макетов.", 409);
 }
 
 async function receipt(db, id, intent) {
@@ -73,7 +79,18 @@ export async function createLayoutRequests(bindings, input, { actor, queuedAt = 
   const existing = await receipt(db, id, intent);
   if (existing) return existing;
   const now = new Date().toISOString();
-  const data = JSON.stringify(rows);
+  const states = await lookupSharedLayouts(bindings, rows);
+  const resolved = new Map();
+  for (const [index, row] of rows.entries()) {
+    const state = states[index];
+    const existingLayout = state.approved || state.disabled || state.task;
+    const article = existingLayout?.article || (state.deletedRevision ? row.article : sharedLayoutArticle(row.article));
+    const next = { ...row, article };
+    const identity = JSON.stringify([next.article, next.extension, next.department]);
+    const prior = resolved.get(identity);
+    resolved.set(identity, { ...next, ...(prior?.catalogMissing && { catalogMissing: true }) });
+  }
+  const data = JSON.stringify([...resolved.values()]);
   // Only new work creates a request notification. Other supplies that need the
   // same variant retain their own links, including when a request is retried.
   const create = db.prepare(`INSERT INTO ritm_layout_workflow
@@ -149,6 +166,7 @@ export async function takeLayoutTask(bindings, input, { actor } = {}) {
   const intent = JSON.stringify(["take", designer.id, article, extension, revision]);
   const saved = await receipt(db, id, intent);
   if (saved) return saved;
+  await checkSharedPending(bindings, article, extension);
   const readTask = () => taskReader(db, article)(extension);
   const before = await readTask();
   if (!before || before.status !== "designer" || before.revision !== revision || before.source !== "manual") {
@@ -414,6 +432,7 @@ export async function applyLayoutAction(bindings, input, { actor, findFile, cata
     ...(choice ? [choice] : [])]);
   const saved = await receipt(db, id, intent);
   if (saved) return saved;
+  await checkSharedPending(bindings, article, extension);
   const readTask = taskReader(db, article);
   const before = await readTask(extension);
   if (!before) {
@@ -446,6 +465,11 @@ export async function applyLayoutAction(bindings, input, { actor, findFile, cata
         throw new CloudError("layout_file_unconfirmed", "Имя файла .cdr не соответствует артикулу и расширению.", 409);
     }
   }
+  if (resolved !== extension) {
+    const [target] = await lookupSharedLayouts(bindings, [{ article, extension: resolved }]);
+    if (target.approved && target.approved.article !== article || target.task && target.task.article !== article) throw conflict();
+  }
+  await checkSharedPending(bindings, article, extension);
   const now = new Date().toISOString();
   if (resolved !== extension)
     return moveLayoutToExtension(db, { id, intent, before, readTask, extension: resolved, path, roll, xerox, now, person });
@@ -517,7 +541,7 @@ export async function editApprovedLayoutMultiples(bindings, input, { actor } = {
 export async function registerApprovedLayout(bindings, input, { actor } = {}) {
   const db = layoutDb(bindings);
   const reviewer = requireActor(actor, "reviewer");
-  const { article, extension } = layoutPair(input);
+  const { article: requestedArticle, extension } = layoutPair(input);
   if (!printExtensionPattern.test(extension)) invalid("Проверьте код расширения печати.");
   const roll = multiple(input.rollMultiple, "рулона");
   const xerox = multiple(input.xeroxMultiple, "Xerox");
@@ -525,6 +549,13 @@ export async function registerApprovedLayout(bindings, input, { actor } = {}) {
   if ([roll, xerox].some(value => value > 10_000_000)) invalid("Кратность должна быть не больше 10 000 000.");
   if (extension === "X" && roll !== null)
     throw new CloudError("layout_multiple_type", "Расширение X относится к Xerox. Укажите кратность Xerox.", 400);
+
+  const [shared] = await lookupSharedLayouts(bindings, [{ article: requestedArticle, extension }]);
+  if (shared.approved || shared.disabled)
+    throw new CloudError("layout_already_approved", "Макет для этого артикула и расширения уже есть в реестре.", 409);
+  if (shared.task)
+    throw new CloudError("layout_active_task", "По этому макету уже есть незавершённое задание. Завершите проверку в нём.", 409);
+  const article = shared.deletedRevision ? requestedArticle : sharedLayoutArticle(requestedArticle);
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();

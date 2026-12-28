@@ -4,7 +4,7 @@ import { machineDepartment } from "../../agent/productionSupplies.js";
 import { readAssemblyProductionCatalog } from "./assemblyProductionCatalog.js";
 import { listBitrixRecipients } from "./bitrixRecipients.js";
 import { layoutApprovalRecipientsKey, layoutApprovalRecipientState } from "./bitrixSettings.js";
-import { ackLayoutEvent, lookupApprovedLayouts, readLayoutEvents, readLayoutWorkflow } from "./layout-workflow.js";
+import { ackLayoutEvent, lookupApprovedLayouts, lookupSharedLayouts, readLayoutEvents, readLayoutWorkflow } from "./layout-workflow.js";
 import { isDesignExtension, isDesignSource } from "./layout-workflow-store.js";
 import { designPeople, isDesignPerson, layoutWorkflowEnabled, reconcileLayoutIntake } from "./localLayoutWorkflow.js";
 import { layoutNoticeDetails } from "./layoutDeliveryJournal.js";
@@ -139,9 +139,17 @@ export async function sendLayoutNotifications(bindings, outbox, config, fetcher)
   const review = events.some(event => event.articles.some(row => !isDesignExtension(row.extension)));
   const { tasks } = review ? await readLayoutWorkflow(bindings, { tasksOnly: true }) : { tasks: [] };
   const sources = new Map(tasks.map(task => [pairKey(task), task.sources]));
+  const requested = [...new Map(events.flatMap(event => event.articles).map(row => [pairKey(row), row])).values()];
+  const states = [];
+  for (let offset = 0; offset < requested.length; offset += 5000)
+    states.push(...await lookupSharedLayouts(bindings, requested.slice(offset, offset + 5000)));
+  const sharedStates = new Map(states.map(row => [pairKey(row), row]));
   const eligible = [];
   for (const event of events) {
     const articles = event.articles.filter(row => {
+      const state = sharedStates.get(pairKey(row));
+      if (state?.approved && state.approved.article !== row.article) return false;
+      if (state?.task && state.task.article !== row.article) return false;
       if (isDesignExtension(row.extension) || (!row.extension && event.source?.kind === "standalone")) return true;
       return sources.get(pairKey(row))?.some(source => isDesignSource(row.extension, source) &&
         (event.kind !== "request" || (source.kind === event.source?.kind && source.id === event.source?.id)));

@@ -7,7 +7,7 @@ import {
   checkLayoutPreview, initializeLocalLayouts, layoutCatalogMultiplicities, layoutPrintingStatuses, localLayoutApi,
   readLayoutWorkspace, requestSourceLayouts,
 } from "../worker/cloud/localLayoutWorkflow.js";
-import { applyLayoutAction, createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, readLayoutEvents, readLayoutWorkflow, takeLayoutTask } from "../worker/cloud/layout-workflow.js";
+import { applyLayoutAction, createLayoutRequests, importLayoutRegistry, installLayoutWorkflow, lookupSharedLayouts, readLayoutEvents, readLayoutWorkflow, takeLayoutTask } from "../worker/cloud/layout-workflow.js";
 import { layoutNoticeLink } from "../worker/cloud/arkadyCards.js";
 import { cloudApi } from "../worker/cloud/runtime.js";
 import { CloudStore } from "../worker/cloud/store.js";
@@ -1001,6 +1001,8 @@ test("a standalone batch groups new work and links pending tasks without repeati
   const existing = { article: "ZZ0002.A0003", extension: "D" };
   const first = { article: "ZZ0002.A0004(OZ)", extension: "D" };
   const second = { article: "ZZ0002.A0004(OZ)", extension: "CBI" };
+  const sharedFirst = { ...first, article: "ZZ0002.A0004" };
+  const sharedSecond = { ...second, article: "ZZ0002.A0004" };
   await importLayoutRegistry(bindings, { rows: [{ article: imported.article }] }, { actor: manager });
   await createLayoutRequests(bindings, {
     requestId: "previous-supply", source: { id: "supply-1", kind: "supply", name: "Поставка" },
@@ -1020,7 +1022,7 @@ test("a standalone batch groups new work and links pending tasks without repeati
   assert.equal(batch.created, 2);
   assert.deepEqual(batch.skipped, []);
   assert.deepEqual(batch.approved, [imported, approved]);
-  assert.deepEqual(batch.tasks.map(({ article, extension }) => ({ article, extension })), [first, existing, second]);
+  assert.deepEqual(batch.tasks.map(({ article, extension }) => ({ article, extension })), [sharedFirst, existing, sharedSecond]);
   assert.equal(batch.source.kind, "standalone");
   assert.ok(batch.tasks.every(task => task.sources.some(source => source.id === batch.source.id)));
   const attached = await DB.prepare("SELECT article,extension FROM ritm_layout_sources WHERE source_id=?").bind(batch.source.id).all();
@@ -1028,7 +1030,7 @@ test("a standalone batch groups new work and links pending tasks without repeati
   const events = await readLayoutEvents(bindings);
   assert.equal(events.length, 2);
   const notice = events.find(event => event.source.id === batch.source.id);
-  assert.deepEqual(notice.articles, [second, first]);
+  assert.deepEqual(notice.articles, [sharedSecond, sharedFirst]);
   const url = new URL(layoutNoticeLink(notice).url);
   assert.equal(url.origin + url.pathname, "https://zzz:8673/layouts");
   assert.equal(url.searchParams.get("sourceKind"), "standalone");
@@ -1232,6 +1234,49 @@ test("the catalog shares an approved layout with the Ozon card for the same prin
     },
   });
   assert.deepEqual((await layoutCatalogMultiplicities(bindings, [separate])).rows, []);
+});
+
+test("an approved Ozon layout resolves an existing WB designer task and prevents repeated requests", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  await installLayoutWorkflow(DB);
+  const actor = { id: "manager", name: "Руководитель", role: "manager" };
+  const wb = { article: "CS0003.A6029", extension: "X", department: "box" };
+  const oz = { ...wb, article: `${wb.article}(OZ)` };
+  await createLayoutRequests(bindings, { requestId: "old-wb-task", source: { id: "wb-supply", kind: "supply", name: "WB Москва" }, rows: [wb] }, { actor });
+  await importLayoutRegistry(bindings, { rows: [{ ...oz, xeroxMultiple: 4 }] }, { actor });
+  const states = await lookupSharedLayouts(bindings, [wb, oz, { ...wb, extension: "CBI" }]);
+  assert.equal(states[0].approved.article, oz.article);
+  assert.equal(states[0].approved.xeroxMultiple, 4);
+  assert.equal(states[1].approved.article, oz.article);
+  assert.equal(states[2].approved, null);
+  const workspace = await readLayoutWorkspace(bindings, new URL("https://zzz:8671/api/layout-workflow"), "designer", emptyCatalog);
+  assert.equal(workspace.taskCounts.new, 0);
+  assert.equal(workspace.rows.some(row => row.article === wb.article && row.status === "designer"), false);
+  const repeat = await createLayoutRequests(bindings, { requestId: "new-wb-supply", source: { id: "wb-next", kind: "supply", name: "WB СПБ" }, rows: [wb] }, { actor });
+  assert.equal(repeat.created, 0);
+  assert.equal((await readLayoutWorkflow(bindings)).tasks.length, 1, "historical pending task is retained");
+  assert.deepEqual((await layoutCatalogMultiplicities(bindings, [wb, oz])).rows.map(row => row.xeroxMultiple), [4, 4]);
+});
+
+test("new WB and Ozon requests create one shared task while retaining both supply links", async t => {
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  const bindings = { DB, RITM_LOCAL_D1_PRODUCTION: "true", RITM_LOCAL_LAYOUTS: "true" };
+  await installLayoutWorkflow(DB);
+  const actor = { id: "manager", name: "Руководитель", role: "manager" };
+  const wb = { article: "TEST0001.A0001", extension: "X", department: "box" };
+  const oz = { ...wb, article: `${wb.article}(OZ)` };
+  const first = await createLayoutRequests(bindings, { requestId: "oz-first", source: { id: "oz", kind: "supply", name: "Ozon" }, rows: [oz] }, { actor });
+  const second = await createLayoutRequests(bindings, { requestId: "wb-next", source: { id: "wb", kind: "supply", name: "WB" }, rows: [wb] }, { actor });
+  assert.equal(first.created, 1);
+  assert.equal(second.created, 0);
+  const { tasks } = await readLayoutWorkflow(bindings);
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].article, wb.article);
+  assert.deepEqual(tasks[0].sources.map(source => source.id).sort(), ["oz", "wb"]);
+  assert.equal((await lookupSharedLayouts(bindings, [oz]))[0].task.id, tasks[0].id);
 });
 
 test("existing article-only jobs preserve their group and dates when a CDR resolves the exact variant", async t => {
