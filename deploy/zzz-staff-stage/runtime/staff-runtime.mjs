@@ -1,3 +1,4 @@
+import { fillLibraryMatches, workingLibrary } from "./layout-library.mjs";
 import { localReadScope } from "./backend-swap.mjs";
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { unlink, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
@@ -277,7 +278,7 @@ function required(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-export async function officeLayoutFiles(pairs, root = layoutRoot) {
+export async function officeLayoutFiles(pairs, root = layoutRoot, library = root === layoutRoot ? workingLibrary : null) {
   const valid = value => typeof value === "string" && value === value.trim() &&
     /^[\p{L}\p{N}._() -]{1,140}$/u.test(value.normalize("NFC")) && !value.includes("..");
   const canonical = value => value.normalize("NFC").toLocaleUpperCase("ru-RU");
@@ -287,6 +288,7 @@ export async function officeLayoutFiles(pairs, root = layoutRoot) {
     if (!valid(article) || (extension !== "" && !valid(extension))) return request;
     const sku = canonical(article), requested = canonical(extension);
     const key = requested ? `${sku}(${requested})` : sku;
+    if (requested) request.lookup = { article: sku, extension: requested };
     const index = requested ? exact : generic;
     const matches = index.get(key) || [];
     matches.push({ request, suffix: requested });
@@ -336,6 +338,8 @@ export async function officeLayoutFiles(pairs, root = layoutRoot) {
       }
     }
   }
+  // A designer's new submission takes precedence over a previously printed file.
+  if (library) await fillLibraryMatches(requests, library);
   return requests.map(request => request.result);
 }
 

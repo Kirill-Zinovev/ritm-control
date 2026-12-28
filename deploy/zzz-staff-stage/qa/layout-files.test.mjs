@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -97,4 +97,30 @@ test("batch layout discovery keeps exact, generic and ambiguous matches separate
   assert.equal(result[4].extension, "");
   assert.deepEqual(result[5], { found: false });
   assert.deepEqual(result[6], result[0]);
+});
+
+test("direct library read is shared, exact and never creates an intake copy", async t => {
+  const base = await mkdtemp(path.join(await realpath(tmpdir()), "ritm-direct-"));
+  t.after(() => rm(base, { recursive:true, force:true }));
+  const intake = path.join(base,"intake"), library = path.join(base,"library");
+  const folder = path.join(library,"AD0001","A0289");
+  await mkdir(intake);
+  await mkdir(folder,{recursive:true});
+  const name = "AD0001.A0289(CBI).cdr";
+  const original = path.join(folder,name);
+  await writeFile(original,"original");
+  const pair = { article:"AD0001.A0289", extension:"CBI" };
+  const lookup = (...pairs) => officeLayoutFiles(pairs,intake,library);
+  const hits = await lookup(pair, {...pair,article:"ad0001.a0289(OZ)"}, {...pair,extension:"X"},
+    {...pair,extension:""}, {...pair,article:"../AD0001.A0289"});
+  assert.deepEqual(hits.map(item=>item.path),[original,original,undefined,undefined,undefined]);
+  assert.deepEqual(await officeLayoutFile(pair.article,pair.extension,intake),{found:false});
+  await writeFile(original,"");
+  assert.equal((await lookup(pair))[0].found,false);
+  await writeFile(original,"original");
+  await writeFile(path.join(intake,name),"designer");
+  assert.equal((await lookup(pair))[0].path,path.join(intake,name));
+  await mkdir(path.join(intake,"second"));
+  await writeFile(path.join(intake,"second",name),"duplicate");
+  assert.equal((await lookup(pair))[0].ambiguous,true);
 });
