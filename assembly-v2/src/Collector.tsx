@@ -1,3 +1,4 @@
+import { mediaPath } from "../shared/catalog-editor";
 import { DeskMenu } from "./DeskMenu";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowDownUp, Box, Check, Printer, RefreshCw } from "lucide-react";
@@ -10,7 +11,7 @@ import type { Workspace } from "./useWorkspace";
 import { WorkDialog } from "./WorkDialog";
 import { BoxDrawer } from "./BoxDrawer";
 import { AssemblyProduct } from "./AssemblyProduct";
-import { LabelDialog } from "./LabelDialog";
+import { LabelDialog, warmPositionLabel } from "./LabelDialog";
 import { labelBatchLimit } from "../shared/labels";
 import { isSearchablePosition, matchesPositionQuery } from "../shared/position-search";
 import { AssemblySearch, type SearchDestination } from "./AssemblySearch";
@@ -113,6 +114,9 @@ export function Collector({
   const [workId, setWorkId] = useState<string | null>(null);
   const [boxesFor, setBoxesFor] = useState<string | null | false>(false);
   const [labelSelection, setLabelSelection] = useState<Set<string>>(new Set());
+  const pressedLabel = useRef<ReturnType<typeof warmPositionLabel> | undefined>(undefined);
+  const [warmLabel,setWarmLabel] = useState<ReturnType<typeof warmPositionLabel>>();
+  useEffect(() => { pressedLabel.current = undefined; setWarmLabel(undefined); }, [state.revision, role]);
   const [labelIds, setLabelIds] = useState<string[] | null>(null);
   const [searchTarget, setSearchTarget] = useState<SearchDestination | null>(null);
   const [jumpUnavailable, setJumpUnavailable] = useState(false);
@@ -226,6 +230,23 @@ export function Collector({
   const drawerPositions = drawerTarget && !positions.some(p => p.id === drawerTarget.id) ? [...positions, drawerTarget] : positions;
   const labelRow = labelIds?.length === 1 ? state.positions.find(p => p.id === labelIds[0]) : undefined;
   const labelSupply = labelRow && sourcesById.get(labelRow.supplyId);
+  // Warm only the selected product. The dialog still checks the current
+  // position and original file with the server before enabling print.
+  const labelHash = activeWork?.catalog?.labelSha;
+  useEffect(() => {
+    if (!activeWork?.id || w.selectionPending || labelIds || stockMode || document.hidden) return;
+    const timer = window.setTimeout(() => {
+      if (document.hidden) return;
+      if (labelHash && /^[a-f0-9]{64}$/.test(labelHash)) {
+        const image = new Image();
+        image.fetchPriority = "low";
+        image.src = mediaPath(labelHash);
+      } else {
+        void import("./generate-product-label").catch(() => undefined);
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [activeWork?.id, labelHash, w.selectionPending, stockMode, labelIds]);
   const labelVersion = labelIds?.map(id => state.positions.find(p => p.id === id)?.catalog?.labelSha ?? "").join(":");
   function changeFilters(
     q: string,
@@ -488,7 +509,14 @@ export function Collector({
                 ) : null}
 </div>
           <button type="button" className="desk-start" disabled={!activeWork||w.busy||w.selectionPending||!!blocked} title={blocked||undefined} onClick={()=>{openPanel(activeWork?.id??null);requestAnimationFrame(()=>document.getElementById("quantityInput")?.focus())}}><Pencil size={15}/>Записать работу</button>
-          <button disabled={!activeWork || w.selectionPending} onClick={()=>activeWork&&setLabelIds([activeWork.id])}><Printer size={16}/>Этикетка</button>
+          <button disabled={!activeWork || w.selectionPending} onPointerDown={event => {
+            if (event.button === 0 && activeWork && !w.selectionPending)
+              pressedLabel.current = warmPositionLabel(activeWork.id, activeWork.catalog?.labelSha ?? "");
+          }} onClick={()=>{
+            setWarmLabel(pressedLabel.current);
+            pressedLabel.current = undefined;
+            if (activeWork) setLabelIds([activeWork.id]);
+          }}><Printer size={16}/>Этикетка</button>
           </div>
           {jumpUnavailable && <p className="direction-read-status" role="status">Позиция больше недоступна. Повторите поиск по артикулу.</p>}
           {supply ? (
@@ -756,7 +784,7 @@ export function Collector({
       </div>
       {labelIds ? <LabelDialog positionIds={labelIds}
         shipment={labelRow && labelSupply ? { store: labelSupply.store, market: labelSupply.market, barcode: labelRow.barcode, sku: labelRow.sku } : undefined}
-        labelVersion={labelVersion} onClose={() => setLabelIds(null)} /> : null}
+        labelVersion={labelVersion} warmLabel={warmLabel} onClose={() => {setWarmLabel(undefined);setLabelIds(null);}} /> : null}
     </div>
   );
 }

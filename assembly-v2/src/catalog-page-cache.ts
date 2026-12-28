@@ -125,19 +125,27 @@ function familyUrl(importId: string, id: string, baseSku?: string, stored = fals
   return '/api/catalog/family?' + new URLSearchParams({ import: importId, ...(baseSku ? { base: baseSku } : { id }), ...(stored && { stored: '1' }) });
 }
 
-export function readCatalogFamily(importId: string, id: string, scope: string) {
-  return familyPages.read(familyUrl(importId, id), scope);
+export function invalidateFamilies() { familyPages.invalidate(); }
+
+export function readCatalogFamily(importId: string, id: string, scope: string, baseSku?: string) {
+  const value = familyPages.read(familyUrl(importId, id, baseSku), scope);
+  return value?.members.some(member => member.id === id) ? value : undefined;
 }
 
 export function requestCatalogFamily(importId: string, id: string, options: CatalogRequestOptions<CatalogFamilyDetail> & { baseSku?: string; stored?: boolean }) {
   return familyPages.request(familyUrl(importId, id, options.baseSku, options.stored), {
     ...options,
-    cacheKey: familyUrl(importId, id, undefined, options.stored),
+    cacheKey: familyUrl(importId, id, options.baseSku, options.stored),
     transform: value => {
-      if (value.importId !== importId || !value.members.some(member => member.id === id) || (options.baseSku && value.baseSku !== options.baseSku))
+      if (value.importId !== importId || (options.baseSku && value.baseSku !== options.baseSku))
         throw new Error('Карточка изменилась. Обновите справочник.');
       return value;
     },
+  }).then(value => {
+    // Both marketplace members share one lookup; validate every subscriber.
+    if (!value.members.some(member => member.id === id))
+      throw new Error('Карточка изменилась. Обновите справочник.');
+    return value;
   });
 }
 

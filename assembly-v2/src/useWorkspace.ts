@@ -239,7 +239,9 @@ export function useWorkspace(view = "all") {
     }).sort((a,b)=>compareSupplyPriority(a.deadline,b.deadline));
     const center = order.findIndex(group => group.ids.includes(state.selectedSupplyId!));
     const nearby = order.map((group,index)=>({group,distance:Math.abs(center-index)})).sort((a,b)=>a.distance-b.distance).map(item=>item.group);
-    const ids = [...new Set([...nearby.map(group=>group.id),...nearby.flatMap(group=>group.ids)])];
+    // Bound speculative traffic per desk. Further rows still warm on demand.
+    const ids = [...new Set(nearby.flatMap(group => [group.id,...group.ids]))]
+      .filter(id => id !== state.selectedSupplyId).slice(0,3);
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = (delay: number) => {
@@ -436,19 +438,44 @@ export function useWorkspace(view = "all") {
     if (!operational) return;
     let cancelled = false;
     let resumeTimer: ReturnType<typeof setTimeout>;
+    // ZZZ already imports on a server timer and after writes. Visible desks
+    // share its last confirmed check. Keep force/manual and offline recovery.
+    const recentlySynced = (status: RitmStatus) => {
+      if (!connected() || status.status !== "synced" || !status.checkedAt || status.workDelivery?.failed || status.workDelivery?.pending) return false;
+      const age = Date.now() - Date.parse(status.checkedAt);
+      return age >= 0 && age < 30000;
+    };
+    let checkingSync = false;
+    const autoSync = async () => {
+      if (checkingSync || syncingRitm.current || busyRef.current || cancelled || document.hidden) return;
+      checkingSync = true;
+      try {
+        if (connected()) {
+          const status = await request<RitmStatus>("/api/ritm/status", {cache:"no-store"});
+          if (cancelled || document.hidden) return;
+          setRitm(status);
+          if (!status.configured || recentlySynced(status)) return;
+        }
+      } catch { /* use the existing sync path if the status read failed */ }
+      finally { checkingSync = false; }
+      if (!cancelled && !document.hidden) void syncFromRitm();
+    };
     let lastSync = Date.now();
     let resumeAfter = 0;
     void request<RitmStatus>("/api/ritm/status")
       .then((value) => {
         if (cancelled) return;
         setRitm(value);
-        if (value.configured && !document.hidden) { lastSync = Date.now(); void syncFromRitm(); }
+        if (value.configured && !document.hidden) {
+          lastSync = Date.now();
+          if (!recentlySynced(value)) void syncFromRitm();
+        }
       })
       .catch(() => {});
     const timer = setInterval(() => {
       if (document.hidden || Date.now() < resumeAfter || (connected() && Date.now() - lastSync < 30000)) return;
       lastSync = Date.now();
-      void syncFromRitm();
+      void autoSync();
     }, pollInterval);
     const visible = () => {
       clearTimeout(resumeTimer);
@@ -456,7 +483,7 @@ export function useWorkspace(view = "all") {
       resumeAfter = Date.now() + 1500;
       resumeTimer = setTimeout(() => {
         if (!document.hidden && Date.now() - lastSync >= (connected() ? 30000 : pollInterval)) {
-          lastSync = Date.now(); void syncFromRitm();
+          lastSync = Date.now(); void autoSync();
         }
       }, 1500);
     };

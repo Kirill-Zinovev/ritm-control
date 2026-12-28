@@ -1,3 +1,4 @@
+import { createCatalogPageCache } from "../catalog-page-cache";
 import { MarketBadge } from "./MarketProduct";
 import { useCatalogRefresh } from "../useCatalogRefresh";
 import { useEffect, useRef, useState } from "react";
@@ -212,6 +213,13 @@ function Intake({
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Card[]>([]);
   const [batchResult, setBatchResult] = useState<BatchResult>();
+  // Scope saved searches to this mounted returns desk. Only immutable
+  // search replies are shared, never quantities, checks or write receipts.
+  const [searchCache] = useState(() => ({
+    exact: createCatalogPageCache<ReturnBatchSearch>((url,signal) => catalogRequest(url,undefined,signal), {ttlMs:6000,maxPages:6}),
+    text: createCatalogPageCache<ReturnSearchPage>((url,signal) => catalogRequest(url,undefined,signal), {ttlMs:6000,maxPages:12}),
+  }));
+  function clearSearchCache() { searchCache.exact.invalidate(); searchCache.text.invalidate(); }
   const [batchRetry, setBatchRetry] = useState(0);
   const [searching, setSearching] = useState(false);
   const [card, setCard] = useState<Card>();
@@ -323,7 +331,7 @@ function Intake({
     const timer = setTimeout(async () => {
       try {
         const params = new URLSearchParams({ view: "returns", codes, related: "ozon" });
-        const data = await catalogRequest<ReturnBatchSearch>(`/api/catalog?${params}`, undefined, request.signal);
+        const data = await searchCache.exact.request(`/api/catalog?${params}`, {signal:request.signal});
         if (request.signal.aborted) return;
         const cards = new Map(data.items.map((item) => [item.id, item]));
         const matchesByCode = new Map(data.results.map(({ query, itemIds }) => [query, itemIds]));
@@ -360,7 +368,7 @@ function Intake({
           });
         }
       }
-    }, codes.length > 30 ? 50 : 220);
+    }, codes.length > 30 || searchCache.exact.read("/api/catalog?" + new URLSearchParams({ view: "returns", codes, related: "ozon" })) ? 0 : 140);
     return () => {
       clearTimeout(timer);
       request.abort();
@@ -375,14 +383,10 @@ function Intake({
         let result: ReturnSearchPage | undefined;
         if (returnBatchQueries(code, true).length === 1 && (/^\d+$/.test(code) || market === "OZON")) {
           const params = new URLSearchParams({ view: "returns", codes: code, related: "ozon" });
-          const page = await catalogRequest<ReturnBatchSearch>("/api/catalog?" + params, undefined, request.signal);
+          const page = await searchCache.exact.request("/api/catalog?" + params, {signal:request.signal});
           if (page.items.length) result = { items: page.items, total: page.items.length, exact: true };
         }
-        result ??= await catalogRequest<ReturnSearchPage>(
-          "/api/catalog?view=returns&q=" + encodeURIComponent(code),
-          undefined,
-          request.signal,
-        );
+        result ??= await searchCache.text.request("/api/catalog?view=returns&q=" + encodeURIComponent(code), {signal:request.signal});
         if (market !== "all") {
           const items = result.items.filter(item => item.market === market);
           result = { ...result, items, total: result.total === result.items.length ? items.length : result.total };
@@ -415,7 +419,7 @@ function Intake({
       } finally {
         if (!request.signal.aborted) setSearching(false);
       }
-    }, /^(?:[A-Z]{2}\d{4}\.A\d{4}(?:\(OZ\))?|OZN\d{9,}|\d{13})$/i.test(code) ? 0 : 220);
+    }, searchCache.text.read("/api/catalog?view=returns&q=" + encodeURIComponent(code)) || /^(?:[A-Z]{2,3}\d{4}\.A\d{4}(?:\(OZ\))?|OZN\d{9,}|\d{13})$/i.test(code) ? 0 : 220);
     return () => {
       clearTimeout(timer);
       request.abort();
@@ -425,6 +429,7 @@ function Intake({
   const [catalogChange, setCatalogChange] = useState(0);
   useCatalogRefresh(
     () => {
+      clearSearchCache();
       setCatalogChange((v) => v + 1);
       setBatchRetry((v) => v + 1);
     },
@@ -531,6 +536,7 @@ function Intake({
       });
       const answer = await result.json();
       if (!result.ok || !answer.ok) {
+        clearSearchCache();
         if (result.status < 500) {
           setRetry(undefined);
           if (input.action === "undo") setUndo(undefined);
@@ -957,6 +963,7 @@ function Intake({
                 <Button
                   disabled={locked}
                   onClick={() => {
+                    clearSearchCache();
                     setBatchResult(undefined);
                     setBatchRetry((value) => value + 1);
                   }}

@@ -1,3 +1,5 @@
+import { watchChanges } from "./changeHints";
+import { invalidateFamilies } from "./catalog-page-cache";
 import { useCatalogRefresh } from "./useCatalogRefresh";
 import { cancelUnusedCatalogPage, catalogSearchInput, invalidateCatalogPages, observeCatalogRevision, readCatalogPage, requestCatalogPage, requestCatalogFamily } from "./catalog-page-cache";
 import { Plus, Upload, X } from "lucide-react";
@@ -128,6 +130,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     invalidateCatalogPages();
     setVersion(v => v + 1);
   }, []);
+  useEffect(() => watchChanges(["layouts"], invalidateFamilies), []);
   useCatalogRefresh(refreshCatalog, false, observeCatalogRevision);
   useEffect(() => {
     const delay = catalogNewExpiryDelay(data?.nextNewExpiry, data?.newAsOf);

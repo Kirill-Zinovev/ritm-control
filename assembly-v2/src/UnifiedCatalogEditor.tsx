@@ -223,7 +223,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const access = useAccess();
   const [article, setArticle] = useState(item ? catalogBaseSku(item.sku, item.market) : '');
   const baseSku = item ? catalogBaseSku(item.sku, item.market) : catalogBaseSku(article, 'OZON');
-  const [family, setFamily] = useState<CatalogFamilyDetail | null>(() => item ? readCatalogFamily(importId, item.id, access) ?? null : null);
+  const [family, setFamily] = useState<CatalogFamilyDetail | null>(() => item ? readCatalogFamily(importId, item.id, access, baseSku) ?? null : null);
   const [loading, setLoading] = useState(!!item && !family);
   const [lookupError, setLookupError] = useState('');
   const [layoutError, setLayoutError] = useState('');
@@ -288,7 +288,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   useEffect(() => {
     const controller = new AbortController();
     if (!baseSku) { setFamily(null); setLoading(false); return; }
-    const cached = item && !retry ? readCatalogFamily(importId, item.id, access) : undefined;
+    const cached = item && !retry ? readCatalogFamily(importId, item.id, access, baseSku) : undefined;
     if (cached) { setFamily(cached); setLoading(false); return; }
     setLoading(true); setLookupError(''); setLayoutError('');
     const params = new URLSearchParams({ import: importId, base: baseSku });

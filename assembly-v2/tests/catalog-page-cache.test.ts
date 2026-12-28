@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { catalogSearchInput, createCatalogPageCache } from '../src/catalog-page-cache';
+import { catalogSearchInput, createCatalogPageCache, requestCatalogFamily, invalidateFamilies } from '../src/catalog-page-cache';
 
 const first = '/api/catalog?grouped=1&q=first';
 const second = '/api/catalog?grouped=1&q=second';
@@ -123,4 +123,23 @@ test('revision invalidation aborts old subscribers and never caches a late old g
   completions[1]('current');
   assert.equal(await current, 'current');
   assert.equal(cache.read(first), 'current');
+});
+
+test('paired members share a layout lookup but validate membership and invalidate on changes', async t => {
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    reads++;
+    return Response.json({importId:"batch",baseSku:"TEST",members:[{id:"wb"},{id:"oz"}]});
+  });
+  const read = (id:string, scope="owner") => requestCatalogFamily("batch",id,{baseSku:"TEST",scope});
+  try {
+    await Promise.all([read("wb"),read("oz")]);
+    await assert.rejects(read("unrelated"),/Карточка изменилась/);
+    assert.equal(reads,1);
+    await read("oz","manager");
+    assert.equal(reads,2);
+    invalidateFamilies();
+    await read("oz");
+    assert.equal(reads,3);
+  } finally { invalidateFamilies(); }
 });

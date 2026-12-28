@@ -11,6 +11,7 @@ import { resolveLabelCatalogPackaging } from './label-catalog-packaging';
 type LabelDialogProps = {
   onClose(): void;
   labelVersion?: string;
+  warmLabel?: ReturnType<typeof warmPositionLabel>;
   shipment?: Pick<LabelProduct, "market" | "store" | "barcode" | "sku">;
   catalogProduct?: LabelProduct;
   onGenerated?(file: Blob, product: LabelProduct): void;
@@ -29,7 +30,14 @@ function dialogProduct(catalog: LabelProduct | undefined, resolved: LabelProduct
     return { ...catalog, packaging: resolved.packaging };
   return catalog;
 }
-export function LabelDialog({ shipment, positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, catalogProduct, onGenerated, onEditLabel, onFillData, onClose }: LabelDialogProps) {
+// Start on pointer down. Consume once and only from this mounted desk.
+export function warmPositionLabel(id:string, version:string) {
+  const started = Date.now();
+  const result = request<{items:PrintableLabel[]}>("/api/labels?" + new URLSearchParams({position:id}), {cache:"no-store"});
+  void result.catch(()=>{}); // A cancelled gesture has no dialog to show an error.
+  return {id,version,started,result};
+}
+export function LabelDialog({ warmLabel, shipment, positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, catalogProduct, onGenerated, onEditLabel, onFillData, onClose }: LabelDialogProps) {
   const [items, setItems] = useState<PrintableLabel[]>([]);
   const [copies, setCopies] = useState<Record<string, string>>(() => Object.fromEntries(positionIds.map(id => [id, "1"])));
   const [loading, setLoading] = useState(true), [printing, setPrinting] = useState(false);
@@ -49,7 +57,11 @@ export function LabelDialog({ shipment, positionIds = emptyIds, warehouseReceipt
     positionIds.forEach(id => params.append("position", id));
     if (warehouseReceiptId) params.set("receipt", warehouseReceiptId);
     if (catalogEntryId && catalogImportId) { params.set("entry", catalogEntryId); params.set("catalogImport", catalogImportId); }
-    void request<{ items: PrintableLabel[] }>(`/api/labels?${params}`, { signal: controller.signal, cache: "no-store" })
+    const read = warmLabel && !attempt && positionIds.length === 1 && warmLabel.id === positionIds[0] &&
+      warmLabel.version === labelVersion && Date.now() - warmLabel.started < 1200
+      ? warmLabel.result.then(data => structuredClone(data))
+      : request<{ items: PrintableLabel[] }>(`/api/labels?${params}`, { signal: controller.signal, cache: "no-store" });
+    void read
       .then(async data => {
         if (controller.signal.aborted) return;
         // Old gateways return the file status only. Resolve the exact active
