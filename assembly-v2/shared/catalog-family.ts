@@ -66,6 +66,7 @@ export interface CatalogFamilyDetail {
   isNew?: boolean;
   firstSeenAt?: string | null;
   newAsOf?: string;
+  layoutPending?: boolean;
 }
 
 export function catalogGroupedItem(baseSku: string, members: CatalogListItem[]): CatalogGroupedListItem {

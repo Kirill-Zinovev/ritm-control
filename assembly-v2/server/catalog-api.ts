@@ -345,6 +345,10 @@ export async function catalogApi(
         const alternative = catalogBaseSku(baseSku, "OZON");
         if (alternative !== baseSku) family = await catalogFamilyDetails(store, alternative, active.activeCatalogId);
       }
+      // The editor can open the fully revisioned saved cards immediately and
+      // resolve the effective layout multiplicities in a second, background read.
+      if (url.searchParams.get("stored") === "1")
+        return json({ ...family, layoutPending: !!layoutCatalog, lookupMs: Date.now() - lookupStart });
       const members = await withLayoutMultiplicities(family.members, layoutCatalog, true);
       return json({ ...family, members, lookupMs: Date.now() - lookupStart, conflicts: catalogFamilyConflicts(members) });
     }

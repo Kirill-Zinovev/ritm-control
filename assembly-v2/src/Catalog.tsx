@@ -4,7 +4,7 @@ import { Plus, Upload, X } from "lucide-react";
 import { CatalogResults, catalogNewExpiryDelay, useCatalogLayout } from "./CatalogResults";
 import { CatalogEditor, type CatalogPrintingSave } from "./CatalogEditor";
 import { UnifiedCatalogEditor } from "./UnifiedCatalogEditor";
-import type { CatalogGroupedPage, CatalogGroupedListItem } from "../shared/catalog-family";
+import { catalogBaseSku, type CatalogGroupedPage, type CatalogGroupedListItem } from "../shared/catalog-family";
 import { CatalogWbPhotos } from "./CatalogWbPhotos";
 import { useAccess } from "./Access";
 import { catalogKey, missingPrintExtension } from "../shared/catalog";
@@ -154,7 +154,7 @@ export function Catalog({ workspace: w }: { workspace: Workspace }) {
     familyPreview.current.timer = window.setTimeout(() => {
       const controller = new AbortController();
       familyPreview.current.controller = controller;
-      void requestCatalogFamily(item.importId, item.id, { scope: access, signal: controller.signal }).catch(() => {});
+      void requestCatalogFamily(item.importId, item.id, { scope: access, signal: controller.signal, baseSku: catalogBaseSku(item.sku, item.market) }).catch(() => {});
     }, 140);
   }, [access, stopFamilyPreview]);
   useEffect(() => stopFamilyPreview, [stopFamilyPreview, pageUrl, access]);

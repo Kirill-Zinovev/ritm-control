@@ -340,6 +340,13 @@ test("grouped catalog keeps every marketplace and store identity across filters 
   assert.equal(layoutRequests, 0, "group listing does not wait on a remote layout service");
   const groupedBody = await groupedWithLayout.json() as CatalogGroupedPage;
   assert.equal(groupedBody.items.find(item => item.family.baseSku === wb.sku)?.family.members[0].rollMultiplicity, "15");
+  const storedFamily = await withLayout("/family?" + new URLSearchParams({ import: b.id, base: wb.sku, stored: "1" }));
+  assert.equal(storedFamily.status, 200);
+  const stored = await storedFamily.json() as CatalogFamilyDetail;
+  assert.equal(stored.layoutPending, true);
+  assert.equal(layoutRequests, 0, "opening saved family fields must not wait on layout lookup");
+  assert.deepEqual(stored.members.map(member => member.id), familyDetail.members.map(member => member.id));
+  assert.equal(stored.members.find(member => member.id === wb.id)?.rollMultiplicity, "15");
   const detailedWithLayout = await withLayout("/family?" + new URLSearchParams({ import: b.id, id: oz.id }));
   assert.equal(detailedWithLayout.status, 200);
   assert.equal(layoutRequests, 1);

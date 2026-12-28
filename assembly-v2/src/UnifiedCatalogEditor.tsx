@@ -226,6 +226,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const [family, setFamily] = useState<CatalogFamilyDetail | null>(() => item ? readCatalogFamily(importId, item.id, access) ?? null : null);
   const [loading, setLoading] = useState(!!item && !family);
   const [lookupError, setLookupError] = useState('');
+  const [layoutError, setLayoutError] = useState('');
   const [retry, setRetry] = useState(0);
   const [options, setOptions] = useState<Options>({ norms: [], machines: [], packaging: [], boxTypes: [] });
   const [optionsError, setOptionsError] = useState('');
@@ -254,6 +255,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const sideBodyRef = useRef<HTMLDivElement>(null);
   const safely = useDraftNavigation();
   const readyFamily = family && family.baseSku === baseSku ? family : null;
+  const layoutPending = readyFamily?.layoutPending === true;
   const members = readyFamily?.members ?? [];
   // List values are display-only until the full, current family has arrived.
   const preview = item && !readyFamily && item.importId === importId ? item.family?.members ?? [item] : [];
@@ -288,17 +290,32 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     if (!baseSku) { setFamily(null); setLoading(false); return; }
     const cached = item && !retry ? readCatalogFamily(importId, item.id, access) : undefined;
     if (cached) { setFamily(cached); setLoading(false); return; }
-    setLoading(true); setLookupError('');
+    setLoading(true); setLookupError(''); setLayoutError('');
     const params = new URLSearchParams({ import: importId, base: baseSku });
     const timer = setTimeout(() => {
-      const read = () => item
-        ? requestCatalogFamily(importId, item.id, { scope: access, signal: controller.signal, force: retry > 0 })
+      const read = (stored = false) => item
+        ? requestCatalogFamily(importId, item.id, { scope: access, signal: controller.signal, force: retry > 0, baseSku, stored })
         : catalogRequest<CatalogFamilyDetail>('/api/catalog/family?' + params, undefined, controller.signal);
-      void read().catch(failure => {
-        if (!controller.signal.aborted && failure?.name === 'AbortError') return read();
+      const readAgain = (stored = false) => read(stored).catch(failure => {
+        if (!controller.signal.aborted && failure?.name === 'AbortError') return read(stored);
         throw failure;
-      }).then(data => {
-        if (!controller.signal.aborted) setFamily(data);
+      });
+      void readAgain(!!item).then(async data => {
+        if (controller.signal.aborted) return;
+        setFamily(data); setLoading(false);
+        if (!item || !data.layoutPending) return;
+        try {
+          const current = await readAgain();
+          if (controller.signal.aborted) return;
+          if (current.members.length !== data.members.length || current.members.some(member => !data.members.some(previous =>
+            previous.id === member.id && (previous.editRevision ?? 0) === (member.editRevision ?? 0)))) {
+            setLookupError('Связанные карточки изменились. Повторите сверку перед сохранением.');
+            return;
+          }
+          setFamily(current);
+        } catch (failure) {
+          if (!controller.signal.aborted) setLayoutError((failure as Error).message);
+        }
       }).catch(failure => { if (!controller.signal.aborted) setLookupError((failure as Error).message); })
         .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     }, item ? 0 : 280);
@@ -375,10 +392,11 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const setCapacity = (value: string) => setCommon(previous => ({ ...previous, unitsPerBox: value.trim() ? Number(value) : null }));
   function stringField(key: CommonString, label: string, choices?: string[]) {
     const value = textValue(key);
+    const disabled = busy || (layoutPending && (key === 'rollMultiplicity' || key === 'xeroxMultiplicity'));
     return <div className="unified-field">
-      {choices ? <CatalogChoiceField label={label} value={value} options={choices} disabled={busy} onChange={v => setText(key, v)}/>
-        : <Field label={label} value={value} disabled={busy} onChange={event => setText(key, event.target.value)}/>}
-      {!own(common, key) && <FieldConflict values={values(key)} label={label} disabled={busy} onChoose={v => setText(key, String(v))}/>}
+      {choices ? <CatalogChoiceField label={label} value={value} options={choices} disabled={disabled} onChange={v => setText(key, v)}/>
+        : <Field label={label} value={value} disabled={disabled} onChange={event => setText(key, event.target.value)}/>}
+      {!own(common, key) && <FieldConflict values={values(key)} label={label} disabled={disabled} onChoose={v => setText(key, String(v))}/>}
     </div>;
   }
   const capacityField = <div className="unified-field"><Field label="Вместимость короба, шт." type="number" min={1} step={1} value={capacityValue ?? ''} disabled={busy} onChange={event => setCapacity(event.target.value)}/>
@@ -414,6 +432,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const visibleCards = [...memberCards, ...draftCards]
     .sort((a, b) => a.product.store.localeCompare(b.product.store) || markets.indexOf(a.product.market) - markets.indexOf(b.product.market) || a.product.sku.localeCompare(b.product.sku));
   const allCards = [...memberCards, ...draftCards];
+  const layoutSaveBlocked = layoutPending && (['machine', 'printExtension', 'catalogDepartment', 'size', 'sheetsPerUnit', 'rollMultiplicity', 'xeroxMultiplicity', 'printFolder'].some(field => own(common, field)) || draftCards.some(card => !!card.product.barcode.trim()));
   function changeShop(value: string) {
     if (!catalogHandoffStore(value) || members.length || item || value === selectedShop) return;
     if (Object.keys(inputs).length) setPendingShop(value);
@@ -506,7 +525,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   }
 
   async function save() {
-    if (busy || !workspaceReady || loading || !readyFamily || !baseSku || !dirty) return;
+    if (busy || !workspaceReady || loading || layoutSaveBlocked || !!lookupError || !readyFamily || !baseSku || !dirty) return;
     if (retryPlan) { await submit(retryPlan); return; }
     setBusyLocal(true); setError('');
     try {
@@ -557,7 +576,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   }
 
   async function reviewSaved(member: ManagedDetail) {
-    if (dirty || busy) return;
+    if (dirty || busy || layoutPending) return;
     setBusyLocal(true); setError(''); setRouteNotice('');
     try {
       const preview = await catalogRequest<CatalogRoutePreview>('/api/catalog/route-preview', { id: member.id, expectedRevision: member.editRevision ?? 0, reapply: true });
@@ -662,18 +681,19 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
         {optionsError && <p className="status-error">{optionsError}</p>}
         {lookupError && <p className="status-error">{lookupError} <Button disabled={saving} onClick={() => setRetry(n => n + 1)}>Повторить</Button></p>}
         {loading && <p role="status" className="muted">{item ? 'Обновляем данные WB и Ozon…' : 'Ищем связанные карточки…'}</p>}
+        {layoutPending && <p role="status" className="muted">{layoutError ? 'Кратность пока не подтверждена.' : 'Уточняем кратность печати…'} {layoutError && <Button disabled={saving} onClick={() => setRetry(n => n + 1)}>Повторить</Button>}</p>}
         {!item && <section className="unified-compact-section"><div className="unified-grid two">
           <Field label="Базовый артикул WB" value={article} disabled={!!members.length || busy} onChange={event => changeArticle(event.target.value)}/>
           <div className="unified-link-field"><Link2 size={16}/><Field label="Артикул OZON" value={variantSku(baseSku, 'OZON')} readOnly/></div>
         </div></section>}
         {shopConflict && <div className="unified-shop-conflict" data-main-section="shop-correction"><p className="unified-warning"><AlertCircle size={16}/> У связанных карточек различаются магазины или магазин не указан. Перед созданием новой карточки маркетплейса уточните магазин товара.</p>
           <div className="unified-shop-corrections">{members.map(member => <div key={member.id}><span>{shopLabel(member)} · {member.sku}</span>{onOpenIndividual && <Button disabled={busy} onClick={() => safely(() => onOpenIndividual(member))}>Уточнить магазин</Button>}</div>)}</div></div>}
-        {fillablesNotice(fillable.length + Number(fillCapacity) + fillNorms.length + Number(fillPhoto), busy, fillAgreed)}
+        {fillablesNotice(fillable.length + Number(fillCapacity) + fillNorms.length + Number(fillPhoto), busy || layoutPending, fillAgreed)}
         <section className="unified-compact-section" data-main-section="production">
           <h3><Printer size={18}/> Производство</h3>
           <div className="unified-operation-bar">
-            <Button disabled={busy} aria-expanded={productionAction === 'sync'} onClick={() => setProductionAction(previous => previous === 'sync' ? null : 'sync')}><RefreshCw size={16}/> Синхронизация по участкам <ChevronDown size={14}/></Button>
-            <Button disabled={busy} onClick={() => openParameters('similar')}><Copy size={16}/> Подтянуть данные</Button>
+            <Button disabled={busy || layoutPending} aria-expanded={productionAction === 'sync'} onClick={() => setProductionAction(previous => previous === 'sync' ? null : 'sync')}><RefreshCw size={16}/> Синхронизация по участкам <ChevronDown size={14}/></Button>
+            <Button disabled={busy || layoutPending} onClick={() => openParameters('similar')}><Copy size={16}/> Подтянуть данные</Button>
           </div>
           {productionAction === 'sync' && <div className="unified-section-details">
             {members.filter(member => member.store).map(member => <div key={member.id}><p className="muted">{shopLabel(member)}</p><CatalogDelivery id={member.id} importId={importId} revision={member.editRevision ?? 0} disabled={busy || dirty} expanded={true} onRoute={() => void reviewSaved(member)}/></div>)}
@@ -737,7 +757,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
         </div>}
       </div>
     </aside>}
-    <div className="unified-catalog-footer"><span role="status">{loading ? 'Сверяем параметры…' : saving ? 'Сохраняем изменения…' : !workspaceReady ? 'Подключаем рабочее пространство…' : dirty ? 'Есть несохранённые изменения' : 'Общие параметры заполняются один раз.'}</span><div className="actions"><Button disabled={saving} onClick={() => safely(onClose)}>Отмена</Button><Button primary disabled={busy || !workspaceReady || loading || !readyFamily || !dirty || !!lookupError} onClick={() => void save()}><Check size={17}/> Сохранить</Button></div></div>
+    <div className="unified-catalog-footer"><span role="status">{loading ? 'Сверяем параметры…' : saving ? 'Сохраняем изменения…' : layoutSaveBlocked ? 'Ожидаем кратность для сохранения параметров печати…' : !workspaceReady ? 'Подключаем рабочее пространство…' : dirty ? 'Есть несохранённые изменения' : 'Общие параметры заполняются один раз.'}</span><div className="actions"><Button disabled={saving} onClick={() => safely(onClose)}>Отмена</Button><Button primary disabled={busy || !workspaceReady || loading || layoutSaveBlocked || !readyFamily || !dirty || !!lookupError} onClick={() => void save()}><Check size={17}/> Сохранить</Button></div></div>
     {printing && <LabelDialog catalogEntryId={printing.id} catalogImportId={importId} catalogProduct={printing}
       onClose={() => setPrinting(undefined)}
       onEditLabel={() => { setPrinting(undefined); openLabelEditor(encodeMember(printing)); }}

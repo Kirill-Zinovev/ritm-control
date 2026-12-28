@@ -121,19 +121,20 @@ const optionsPages = createCatalogPageCache<unknown>((url, signal) => catalogReq
 const familyPages = createCatalogPageCache<CatalogFamilyDetail>((url, signal) => catalogRequest(url, undefined, signal), { ttlMs: 15_000, maxPages: 12, graceMs: 800 });
 let lastRevision: string | undefined;
 
-function familyUrl(importId: string, id: string) {
-  return '/api/catalog/family?' + new URLSearchParams({ import: importId, id });
+function familyUrl(importId: string, id: string, baseSku?: string, stored = false) {
+  return '/api/catalog/family?' + new URLSearchParams({ import: importId, ...(baseSku ? { base: baseSku } : { id }), ...(stored && { stored: '1' }) });
 }
 
 export function readCatalogFamily(importId: string, id: string, scope: string) {
   return familyPages.read(familyUrl(importId, id), scope);
 }
 
-export function requestCatalogFamily(importId: string, id: string, options: CatalogRequestOptions<CatalogFamilyDetail>) {
-  return familyPages.request(familyUrl(importId, id), {
+export function requestCatalogFamily(importId: string, id: string, options: CatalogRequestOptions<CatalogFamilyDetail> & { baseSku?: string; stored?: boolean }) {
+  return familyPages.request(familyUrl(importId, id, options.baseSku, options.stored), {
     ...options,
+    cacheKey: familyUrl(importId, id, undefined, options.stored),
     transform: value => {
-      if (value.importId !== importId || !value.members.some(member => member.id === id))
+      if (value.importId !== importId || !value.members.some(member => member.id === id) || (options.baseSku && value.baseSku !== options.baseSku))
         throw new Error('Карточка изменилась. Обновите справочник.');
       return value;
     },
