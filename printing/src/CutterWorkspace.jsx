@@ -399,11 +399,11 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
     } finally {
       writing.current = false;
       if (mounted.current && nextStage) {
-        await refresh();
-        if (mounted.current) {
-          setStageId(nextStage);
-          tabButtons.current[nextStage]?.focus();
-        }
+        // The receipt confirms these rolls. Do not invent revisions for
+        // their next operation; the refreshed list supplies them.
+        setStageId(nextStage);
+        tabButtons.current[nextStage]?.focus();
+        void refresh();
       } else if (mounted.current && shouldRefresh) {
         refresh();
       }
@@ -464,7 +464,7 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
             </div>
             {rolls.length ? <RollTable key={stageId+':'+stock} rolls={rolls} stage={stage} selected={selected} stock={stock}
               blocked={blocked} onToggle={toggleRoll} onToggleAll={toggleVisible} onWork={work}/>
-              : (!loadError || data) && <p className="cutter-empty quiet" role="status">{loading && !data ? 'Загружаем рулоны…'
+              : (!loadError || data) && <p className="cutter-empty quiet" role="status">{loading ? 'Загружаем рулоны…'
                 : dateFiltered ? 'Рулоны по выбранным фильтрам не найдены.'
                 : query.trim() ? 'Рулоны по этому названию не найдены.' : stage.empty}</p>}
           </div>

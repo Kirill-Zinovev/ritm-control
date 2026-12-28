@@ -26,7 +26,7 @@ function connect() {
 
 export function watchChanges(topics, check) {
   const watcher = (changes) => {
-    if (changes.includes("reconnect") || topics.some(topic => changes.includes(topic))) check();
+    if (changes.includes("reconnect") || topics.some(topic => changes.includes(topic))) check(changes);
   };
   watchers.add(watcher);
   document.addEventListener("visibilitychange", connect);

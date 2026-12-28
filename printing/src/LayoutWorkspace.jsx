@@ -181,60 +181,33 @@ function CatalogViewSwitch({mode,onChange}) {
   </div>;
 }
 
-function LayoutRegistry({gallery,rows, selected, onSelect, catalog, photoRevision, batch}) {
-  const all = useRef(null);
-  const eligibleCount = batch?.eligible.size ?? 0;
-  const selectable = catalog ? eligibleCount : Math.min(eligibleCount,LAYOUT_BATCH_SIZE);
-  const visibleNoun = catalog ? 'доступные макеты' : 'показанные задания';
-  useEffect(() => {
-    if (all.current) all.current.indeterminate = batch?.count > 0 && batch.count < selectable;
-  },[batch?.count,selectable,gallery]);
-  const selectAll = batch && (<input ref={all} type="checkbox" aria-label={eligibleCount > selectable
-          ? `Выбрать до ${selectable} показанных заданий` : `Выбрать все ${visibleNoun}`}
-          disabled={batch.disabled} checked={batch.count === selectable} onChange={event => batch.onSelectAll(event.target.checked)}/>
-      );
-  const selectItem = (key,row) => batch && batch.eligible.has(key) && <input type="checkbox" checked={batch.keys.has(key)}
-          disabled={batch.disabled || (!catalog && batch.count >= selectable && !batch.keys.has(key))}
-          aria-label={`Выбрать ${row.article}${displayExtension(row) ? ` · ${displayExtension(row)}` : ''}`}
-          onChange={event => batch.onToggle(key,event.target.checked)}/>;
-  if (catalog && gallery) return <>
-    {batch && <label className="catalog-all">{selectAll} Выбрать все доступные ({eligibleCount})</label>}
-    <div className="catalog-gallery">{rows.map(row => {
-      const key = keyFor(row);
-      return <article key={key} className={selected === key ? 'active' : ''}
+const RegistryRow = React.memo(function RegistryRow({row,active,catalog,gallery,hasBatch,eligible,checked,disabled,actions,photoRevision}) {
+  const key = keyFor(row);
+  const onSelect = id => actions.current.onSelect(id);
+  const checkbox = eligible && <input type="checkbox" checked={checked} disabled={disabled}
+    aria-label={`Выбрать ${row.article}${displayExtension(row) ? ` · ${displayExtension(row)}` : ''}`}
+    onChange={event => actions.current.onToggle(key,event.target.checked)}/>;
+      if (catalog && gallery) return <article key={key} className={active ? 'active' : ''}
         onClick={event => {
           if (!event.target.closest('button, input, dialog')) onSelect(key);
         }}>
-        {selectItem(key,row)}
+        {checkbox}
         <div className="catalog-image"><LayoutPreview iconOnly key={row.photoUrl} row={row} photoRevision={photoRevision}/></div>
         <button type="button" className="catalog-open" onClick={() => onSelect(key)}
-          aria-pressed={selected === key} aria-controls="layout-detail">
+          aria-pressed={active} aria-controls="layout-detail">
           <strong>{row.article}</strong><span className="layout-code" title={caption(row)}>{shortCode(row) || '—'}</span>
           <LayoutCatalogState row={row}/>
         </button>
         <CopyLayoutArticle article={row.article}/>
       </article>;
-    })}</div>
-  </>;
-  return <table className="layout-registry" data-catalog={catalog}>
-    <thead><tr>
-      {batch && <th scope="col" className="layout-select-cell">{selectAll}</th>}
-      <th scope="col" className="layout-article-cell">Артикул</th>
-      {catalog && <th scope="col">Расш.</th>}
-      <th scope="col">{catalog ? 'Рулон' : 'Поставка или запасы'}</th>
-      <th scope="col" className={catalog ? undefined : 'layout-status-cell'}>{catalog ? 'Xerox' : 'Статус'}</th>
-      {catalog && <><th scope="col">Статус</th><th scope="col">Готово</th></>}
-    </tr></thead>
-    <tbody>{rows.map(row => {
-      const key = keyFor(row);
-      return <tr key={key} className={selected === key ? 'active' : undefined}
+      return <tr key={key} className={active ? 'active' : undefined}
         onClick={event => {
           if (!event.target.closest('button, input')) onSelect(key);
         }}>
-        {batch && <td className="layout-select-cell">{selectItem(key,row)}</td>}
+        {hasBatch && <td className="layout-select-cell">{checkbox}</td>}
         <td><div className="layout-article-actions">
           <button className="layout-product" type="button" onClick={() => onSelect(key)}
-            aria-pressed={selected === key} aria-controls="layout-detail">
+            aria-pressed={active} aria-controls="layout-detail">
             <ProductPhoto key={row.photoUrl || ''} url={row.photoUrl} retryRevision={photoRevision}/>
             <span><strong>{row.article}</strong>{!catalog && <small className="layout-code">{caption(row)}</small>}</span>
           </button>
@@ -249,7 +222,54 @@ function LayoutRegistry({gallery,rows, selected, onSelect, catalog, photoRevisio
         {catalog && <><td><LayoutCatalogState row={row}/></td>
           <td>{row.approvedAt ? <LayoutDate value={row.approvedAt}/> : '—'}</td></>}
       </tr>;
-    })}</tbody>
+
+});
+
+function reconcileRows(previous, rows) {
+  if (!previous?.length || !rows?.length) return rows;
+  const byKey = new Map(previous.map(row => [keyFor(row),row]));
+  return rows.map(row => {
+    const prior = byKey.get(keyFor(row));
+    return prior && JSON.stringify(prior) === JSON.stringify(row) ? prior : row;
+  });
+}
+
+function LayoutRegistry({gallery,rows, selected, onSelect, catalog, photoRevision, batch}) {
+  const all = useRef(null);
+  const eligibleCount = batch?.eligible.size ?? 0;
+  const selectable = catalog ? eligibleCount : Math.min(eligibleCount,LAYOUT_BATCH_SIZE);
+  const visibleNoun = catalog ? 'доступные макеты' : 'показанные задания';
+  useEffect(() => {
+    if (all.current) all.current.indeterminate = batch?.count > 0 && batch.count < selectable;
+  },[batch?.count,selectable,gallery]);
+  const selectAll = batch && (<input ref={all} type="checkbox" aria-label={eligibleCount > selectable
+          ? `Выбрать до ${selectable} показанных заданий` : `Выбрать все ${visibleNoun}`}
+          disabled={batch.disabled} checked={batch.count === selectable} onChange={event => batch.onSelectAll(event.target.checked)}/>
+      );
+  const actions = useRef({});
+  React.useLayoutEffect(() => { actions.current = {onSelect,onToggle:batch?.onToggle}; });
+  const renderRow = row => {
+    const key = keyFor(row);
+    const checked = !!batch?.keys.has(key);
+    return <RegistryRow key={key} row={row} active={selected === key} catalog={catalog} gallery={gallery}
+      hasBatch={!!batch} eligible={!!batch?.eligible.has(key)} checked={checked} actions={actions}
+      disabled={!!batch && (batch.disabled || (!catalog && batch.count >= selectable && !checked))}
+      photoRevision={photoRevision}/>;
+  };
+  if (catalog && gallery) return <>
+    {batch && <label className="catalog-all">{selectAll} Выбрать все доступные ({eligibleCount})</label>}
+    <div className="catalog-gallery">{rows.map(renderRow)}</div>
+  </>;
+  return <table className="layout-registry" data-catalog={catalog}>
+    <thead><tr>
+      {batch && <th scope="col" className="layout-select-cell">{selectAll}</th>}
+      <th scope="col" className="layout-article-cell">Артикул</th>
+      {catalog && <th scope="col">Расш.</th>}
+      <th scope="col">{catalog ? 'Рулон' : 'Поставка или запасы'}</th>
+      <th scope="col" className={catalog ? undefined : 'layout-status-cell'}>{catalog ? 'Xerox' : 'Статус'}</th>
+      {catalog && <><th scope="col">Статус</th><th scope="col">Готово</th></>}
+    </tr></thead>
+    <tbody>{rows.map(renderRow)}</tbody>
   </table>;
 }
 
@@ -704,7 +724,12 @@ export function LayoutWorkspace({themeControl,accessRevision,boxSignIn,areaContr
         }
         signal.throwIfAborted();
         const loadedAt = Date.now();
-        const entry = {view:target,data,printingEntry,accessRevision,fromPrintingMenu,loadedAt,photoRevision:loadedAt};
+        const previous = cache.entries.get(target) ?? (snapshot?.view === target && snapshot.accessRevision === accessRevision &&
+          snapshot.fromPrintingMenu === fromPrintingMenu ? snapshot : null);
+        const sameRole = previous && previous.data.role === data.role && previous.printingEntry === printingEntry;
+        if (sameRole) data = {...data,rows:reconcileRows(previous.data.rows,data.rows)};
+        const entry = {view:target,data,printingEntry,accessRevision,fromPrintingMenu,loadedAt,
+          photoRevision:sameRole ? previous.photoRevision : loadedAt};
         const other = cache.entries.get(target === 'tasks' ? 'catalog' : 'tasks');
         if (other && (other.data.role !== data.role || other.printingEntry !== printingEntry)) {
           cache.entries.clear();

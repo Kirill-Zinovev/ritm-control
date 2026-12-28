@@ -13,6 +13,8 @@ export function useCatalogRevision(url, enabled, onChange) {
     let revision = observed.current?.url === url ? observed.current.revision : undefined;
     let layouts = observed.current?.url === url ? observed.current.layouts : undefined;
     let stopped = false;
+    let hinted = false;
+    let pending = false;
 
     function pause() {
       clearTimeout(timer);
@@ -21,8 +23,10 @@ export function useCatalogRevision(url, enabled, onChange) {
     }
 
     async function check() {
-      if (stopped || active || document.visibilityState !== 'visible') return;
+      if (active) { pending = true; return; }
+      if (stopped || document.visibilityState !== 'visible') return;
       clearTimeout(timer);
+      pending = false;
       const request = new AbortController();
       active = request;
       try {
@@ -40,8 +44,12 @@ export function useCatalogRevision(url, enabled, onChange) {
           return;
         }
         const nextLayouts = data.layoutRevision;
-        if ((next !== revision || layouts !== nextLayouts) &&
-            notify({workspace:next !== revision, layouts:layouts !== nextLayouts}) !== false) {
+        // The first observation belongs to the initial load. A concurrent
+        // change hint still requires reconciliation, even on the first read.
+        const initial = revision === undefined && !hinted;
+        if (initial || ((next !== revision || layouts !== nextLayouts || hinted) &&
+            notify({workspace:next !== revision || hinted, layouts:layouts !== nextLayouts || hinted}) !== false)) {
+          hinted = false;
           revision = next;
           layouts = nextLayouts;
           observed.current = {url, revision, layouts};
@@ -51,7 +59,7 @@ export function useCatalogRevision(url, enabled, onChange) {
       } finally {
         if (active === request) {
           active = undefined;
-          if (!stopped && document.visibilityState === 'visible') timer = setTimeout(check,connected() ? 12000 : pollInterval);
+          if (!stopped && document.visibilityState === 'visible') timer = setTimeout(check,pending ? 100 : connected() ? 12000 : pollInterval);
         }
       }
     }
@@ -61,7 +69,10 @@ export function useCatalogRevision(url, enabled, onChange) {
       else pause();
     }
 
-    const unwatch = watchChanges(["catalog","printing","layouts","main"], check);
+    const unwatch = watchChanges(["catalog","printing","layouts","main"], changes => {
+      if (revision === undefined && !changes.includes("reconnect")) hinted = true;
+      void check();
+    });
     void check();
     document.addEventListener('visibilitychange',onVisibilityChange);
     window.addEventListener('focus',check);
