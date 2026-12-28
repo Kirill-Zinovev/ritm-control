@@ -190,7 +190,8 @@ function SelectedRolls({rolls, actionLabel, blocked, onClear, onWork}) {
   const pieces = rolls.reduce((total,roll) => total+roll.remaining,0);
   const tooMany = rolls.length > MAX_ROLLS;
   return <aside className="cutter-selection" aria-labelledby="cutter-selection-title">
-    <h2 id="cutter-selection-title">Выбранные рулоны</h2>
+    <h2 id="cutter-selection-title">Выбранные рулоны <span className="cutter-selection-count" aria-hidden="true">{showAmount(rolls.length)}</span></h2>
+    <div className="cutter-selection-columns" aria-hidden="true"><span>Рулон / поставка</span><span>Изделий</span></div>
     <ul>{rolls.map(roll => <li key={roll.id}>
       <div><strong>{rollTitle(roll)}</strong><small>{rollSupplyLabel(roll)}</small></div>
       <strong>{showAmount(roll.remaining)} шт.</strong>
@@ -429,12 +430,12 @@ export function CutterWorkspace({onSessionExpired,onLogout,loggingOut,switchingA
         <div className="cutter-queue-content" data-show-selection={chosenRolls.length > 0}>
           <div className="cutter-queue-list">
             <div className="cutter-queue-heading"><h1 id="cutter-queue-title">Очередь порезки</h1>
-              <button type="button" className="link" onClick={refresh} disabled={saving || loading}>Обновить</button>
+              <button type="button" className="outline cutter-refresh" onClick={refresh} disabled={saving || loading}>Обновить</button>
             </div>
             <div className="segments cutter-tabs" role="group" aria-label="Состояние рулонов">
               {stageEntries.map(([key,item]) => <button type="button" key={key} aria-pressed={stageId === key}
                 ref={button => { tabButtons.current[key] = button; }} onClick={() => setStageId(key)}>
-                {item.label}{data && <> <span>{showAmount(datedRolls[key].length)}</span></>}
+                {item.label}{data && <> <span className="tab-count">{showAmount(datedRolls[key].length)}</span></>}
               </button>)}
             </div>
             {accessError && <p className="notice error" role="alert">{accessError}</p>}

@@ -1,5 +1,6 @@
 /* Both printing desks share the existing workspace and controls, with a calmer paper surface. */
-:root[data-printing-wallpaper="botanical"] :is(.roll-desk, .box-desk) {
+:root[data-printing-wallpaper="botanical"] :is(.roll-desk, .box-desk),
+:root[data-theme][data-printing-wallpaper="botanical"] .cutter-shell {
   --paper: #faf4e1;
   --surface: #eee8d1;
   --accent: #284f32;
@@ -14,7 +15,7 @@
   --print: #284f32;
 }
 
-:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header).header {
+:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header, .cutter-header).header {
   --printing-motif: #d6cba8;
   --brand-mark: #f5ebcd;
   color: #f5ebcd;
@@ -28,10 +29,29 @@
   background: url('./box-sheets.png') center / min(100%, 560px) auto no-repeat;
   mask-image: none;
 }
-:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header) .printing-header-art::before,
-:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header) .printing-header-art::after { display: none; }
-:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header) .header-actions > .link { color: #f5ebcd; }
-:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header) .department-title { border-color: #b1b38c; }
+:root[data-printing-wallpaper="botanical"] .cutter-header .printing-header-art {
+  background: url('./cutter-engraving.png') center / min(100%, 560px) auto no-repeat;
+  mask-image: none;
+}
+:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header, .cutter-header) .printing-header-art::before,
+:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header, .cutter-header) .printing-header-art::after { display: none; }
+:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header, .cutter-header) .header-actions > .link { color: #f5ebcd; }
+:root[data-printing-wallpaper="botanical"] :is(.roll-desk-header, .box-desk-header, .cutter-header) .department-title { border-color: #b1b38c; }
+
+:root[data-printing-wallpaper="botanical"] .cutter-shell {
+  --cutter-row-action-bg: var(--accent);
+  --cutter-row-action-hover: var(--accent-hover);
+  --cutter-row-action-ink: var(--workspace-action-ink);
+}
+:root[data-printing-wallpaper] .cutter-shell .cutter-shipments { background: color-mix(in srgb, var(--paper) 93%, transparent); }
+:root[data-printing-wallpaper] .cutter-shell .cutter-table-wrap { background: var(--paper); }
+:root[data-printing-wallpaper] .cutter-shell .cutter-table thead { background: var(--surface); }
+:root[data-theme] .cutter-shell :is(.job-source-tabs, .cutter-tabs) button[aria-pressed="true"]:not(:disabled) {
+  background: var(--accent);
+  color: var(--workspace-action-ink);
+  border-color: var(--accent);
+}
+.cutter-shell .cutter-tabs button[aria-pressed="true"] .tab-count { color: var(--ink); }
 
 :is(.roll-desk, .box-desk) .queue-toolbar {
   margin-block-start: 8px;
