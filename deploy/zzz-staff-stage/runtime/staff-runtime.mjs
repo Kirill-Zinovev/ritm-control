@@ -2208,7 +2208,7 @@ export async function startStaffRuntime({ stageRoot, kit, programRoot, mainProgr
     printingDb = printingDatabase.connect(printingD1);
     assemblyDb = assemblyD1;
     media = await staffMedia({stageRoot,filenames,key:keys.kpi,fetchWorker,
-      fetchSource: async () => { throw new Error("В изолированном тесте внешние медиа недоступны."); },
+      ...(isolated && { fetchSource: async () => { throw new Error("В изолированном тесте внешние медиа недоступны."); } }),
       getBucket:() => apps.get("assembly").getR2Bucket("BUCKET")});
     returns = createReturnsApi({
       file: path.join(stageRoot, "returns.sqlite"),
