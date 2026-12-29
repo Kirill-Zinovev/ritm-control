@@ -378,3 +378,8 @@
     font-size: 11px;
   }
 }
+
+.merge-direction-search { display: grid; gap: 8px; padding: 4px 0 12px; }
+.merge-direction-search label { font-size: .85rem; font-weight: 600; }
+.merge-direction-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.merge-direction-actions input { flex: 1 1 140px; min-width: 0; }

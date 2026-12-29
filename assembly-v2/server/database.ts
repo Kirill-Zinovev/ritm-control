@@ -1236,6 +1236,18 @@ export function createDatabase(
     },
     warehouse: (url: URL) => readWarehouse(store, url),
     warehouseNumberPreview: (numbers, scope) => previewWarehouseNumbers(store, numbers, scope),
+    async mergeCartons(label) {
+      const key = (value: string) => value.normalize("NFKC").toLocaleLowerCase("ru-RU").replace(/\s+/gu, "");
+      const open = await all<CartonRow>("select c.* from av2_production_cartons c where state='open' and dispatch_id is null order by label,id");
+      const anchors = open.filter(box => key(box.label) === key(label));
+      assert(anchors.length === 1, "Открытый короб не найден или номер неоднозначен.");
+      const anchor = anchors[0];
+      assert(/^[1-9]\d*$/.test(anchor.store), "Проверьте магазин короба.");
+      const ids = open.filter(box => sameCartonScope(box, anchor)).map(box => box.id);
+      const cartons = (await loadCartons(ids)).filter(box => box.state === "open" && !box.dispatchId && sameCartonScope(box, anchor));
+      assert(cartons.some(box => box.id === anchor.id), "Короб изменился. Повторите поиск.");
+      return { cartons };
+    },
     async readyCartonExport(ids) {
       assert(Array.isArray(ids) && ids.length > 0 && ids.length <= warehouseExportSelectionLimit &&
         ids.every(id => typeof id === "string" && id.length > 0 && id.length <= 300) &&

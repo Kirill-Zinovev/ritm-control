@@ -315,3 +315,21 @@ test("после слияния перенесённых из старой Сб�
   assert.equal(touched.find(box => box.assemblyV2Id === target.id)?.quantity, 67);
   assert.ok(touched.every(box => box.modifiedInV2 && box.legacyId));
 });
+
+test("слияние находит открытые короба снятого направления и сохраняет их состав", async t => {
+  const f = await setup(t);
+  const source = await f.pack(f.a.id, 5);
+  const target = await f.pack(f.b.id, 10);
+  f.db.sqlite.prepare("update av2_positions set source_active=0 where supply_id=?").run(f.supply.id);
+  f.db.sqlite.prepare("update av2_supplies set source_active=0 where id=?").run(f.supply.id);
+  const response = await api(new Request("https://assembly.test/api/cartons/merge-scope?label="+encodeURIComponent(source.label)), f.db, "workplace:test", "collector");
+  assert.equal(response.status, 200);
+  const data = await response.json() as {cartons: Carton[]};
+  assert.deepEqual(data.cartons.map(box=>box.id).sort(), [source.id,target.id].sort());
+  assert.equal(data.cartons.reduce((sum,box)=>sum+box.qty,0),15);
+  const merged = await f.send("carton.merge", await selection(source,target));
+  assert.equal(merged.status,200,await merged.clone().text());
+  const refreshed = await api(new Request("https://assembly.test/api/cartons/merge-scope?label="+encodeURIComponent(target.label)), f.db, "workplace:test", "collector");
+  const after = await refreshed.json() as {cartons:Carton[]};
+  assert.equal(after.cartons.find(box=>box.id===target.id)?.qty,15);
+});

@@ -8,7 +8,7 @@ import {
 } from "../shared/carton-merge";
 import { number, type Carton } from "../shared/model";
 import { Button, NativeSelect } from "./ui";
-import type { Workspace } from "./useWorkspace";
+import { request, type Workspace } from "./useWorkspace";
 import { useDirty } from "./DraftGuard";
 import "./carton-merge.css";
 
@@ -118,6 +118,10 @@ export function CartonMerge({
   cartons: Carton[];
   workspace: Workspace;
 }) {
+  const [lookup, setLookup] = useState("");
+  const [otherCartons, setOtherCartons] = useState<Carton[] | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState("");
   const [sourceId, setSourceId] = useState("");
   const [targetId, setTargetId] = useState("");
   const [selectedSkus, setSelectedSkus] = useState<ReadonlySet<string>>();
@@ -136,7 +140,7 @@ export function CartonMerge({
   const saving = useRef(false);
   useDirty(quantityDrafts.size > 0 || selectedSkus !== undefined);
   const helpId = useId();
-  const open = cartons.filter((box) => box.state === "open" && !box.dispatchId);
+  const open = (otherCartons ?? cartons).filter((box) => box.state === "open" && !box.dispatchId);
   const donors = open.filter((box) => box.qty > 0);
   const source = donors.find((box) => box.id === sourceId);
   const target = open.find((box) => box.id === targetId);
@@ -172,7 +176,7 @@ export function CartonMerge({
   const check = checkCartonMerge(source, target, selection);
   const overCapacity = check.allowed && check.requiresFitConfirmation;
   const busy =
-    submitting ||
+    submitting || lookupBusy ||
     workspace.busy ||
     workspace.loading ||
     workspace.selectionPending;
@@ -183,6 +187,36 @@ export function CartonMerge({
       : !donors.length
         ? "В открытых коробах пока нет товара."
         : check.message;
+
+  async function findDirection() {
+    if (!lookup.trim() || busy) return;
+    setLookupBusy(true);
+    setLookupError("");
+    try {
+      const result = await request<{cartons: Carton[]}>("/api/cartons/merge-scope?label=" + encodeURIComponent(lookup.trim()));
+      setOtherCartons(result.cartons);
+      setSourceId("");
+      setTargetId("");
+      setReceipt(null);
+      setSelectedSkus(undefined);
+      setQuantityDrafts(new Map());
+      setError("");
+    } catch (reason) {
+      setLookupError(reason instanceof Error ? reason.message : "Не удалось найти короб.");
+    } finally { setLookupBusy(false); }
+  }
+
+  function currentDirection() {
+    setOtherCartons(null);
+    setLookup("");
+    setLookupError("");
+    setSourceId("");
+    setTargetId("");
+    setReceipt(null);
+    setSelectedSkus(undefined);
+    setQuantityDrafts(new Map());
+    setError("");
+  }
 
   function selectSkus(skus?: ReadonlySet<string>) {
     setSelectedSkus(skus);
@@ -240,6 +274,15 @@ export function CartonMerge({
         previousSourceFill: source.fill,
         previousTargetFill: target.fill,
       });
+      if (otherCartons) {
+        try {
+          const refreshed = await request<{cartons: Carton[]}>("/api/cartons/merge-scope?label=" + encodeURIComponent(target.label));
+          setOtherCartons(refreshed.cartons);
+        } catch {
+          setOtherCartons([]);
+          setLookupError("Слияние сохранено. Найдите направление повторно для обновления коробов.");
+        }
+      }
       if (!saved.sourceRemaining?.qty) setSourceId("");
       setSelectedSkus(undefined);
       setQuantityDrafts(new Map());
@@ -258,6 +301,18 @@ export function CartonMerge({
   return (
     <section className="carton-merge" aria-label="Слияние коробов направления">
       <div className="merge-body">
+        <form className="merge-direction-search" onSubmit={event => {event.preventDefault(); void findDirection();}}>
+          <label htmlFor={helpId + "-direction"}>Найти короба другого направления</label>
+          <div className="merge-direction-actions">
+            <input id={helpId + "-direction"} value={lookup} onChange={event => setLookup(event.target.value)} placeholder="Номер короба, например 2кра8" disabled={busy}/>
+            <Button type="submit" disabled={busy || !lookup.trim()}>{lookupBusy ? "Поиск…" : "Найти"}</Button>
+          </div>
+          {lookupError && <p role="alert">{lookupError}</p>}
+          {otherCartons !== null && <div className="merge-direction-actions">
+            <span>{otherCartons[0]?.destination ?? "Направление обновляется"}</span>
+            <Button type="button" disabled={busy} onClick={currentDirection}>Текущее направление</Button>
+          </div>}
+        </form>
         <div className={receipt ? "merge-choices is-saved" : "merge-choices"}>
           <div className="merge-carton">
             <img className="desk-carton-thumb" src="/carton-desk.png" alt="" />

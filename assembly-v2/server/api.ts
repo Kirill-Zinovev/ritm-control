@@ -17,6 +17,7 @@ export interface Database {
   ozonExternal?: ReturnType<typeof externalMarketplaceShipments>;
   warehouse?(url: URL): Promise<unknown>;
   warehouseNumberPreview?(numbers: string, scope?: WarehouseNumberScope): Promise<WarehouseNumberPreview>;
+  mergeCartons?(label: string): Promise<{ cartons: Carton[] }>;
   readyCartonExport?(ids: unknown): Promise<{ cartons: Carton[] }>;
   preparedDispatches?(): Promise<PreparedDispatch[]>;
   dispatchHistory?: {
@@ -119,6 +120,11 @@ export async function api(
         if (typeof input?.numbers !== "string") return json({ error: "Проверьте список коробов." }, 400);
         return json(await shipments.preview(input.numbers));
       }
+    }
+    if (request.method === "GET" && url.pathname === "/api/cartons/merge-scope" && db.mergeCartons) {
+      const label = url.searchParams.get("label")?.trim() ?? "";
+      if (!label || label.length > 100) return json({error:"Введите точный номер открытого короба."},400);
+      return json(await db.mergeCartons(label));
     }
     if (request.method === "GET" && url.pathname === "/api/state") {
       const desk = url.searchParams.get("desk");
