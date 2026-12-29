@@ -383,3 +383,6 @@
 .merge-direction-search label { font-size: .85rem; font-weight: 600; }
 .merge-direction-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .merge-direction-actions input { flex: 1 1 140px; min-width: 0; }
+
+.merge-direction-filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: 8px; }
+.merge-direction-filters .field { min-width: 0; }

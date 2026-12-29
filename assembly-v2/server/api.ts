@@ -1,4 +1,5 @@
 import type { Carton, Command, PreparedDispatch, DeskDetails, DeskSnapshotReply } from "../shared/model";
+import type { MergeDirection } from "../shared/carton-merge";
 import type { PositionSearchPage } from "../shared/position-search";
 import type { DispatchHistoryDetail, DispatchHistoryPage } from "../shared/dispatch-history";
 import type { OzonBatch, OzonBatchSummary, OzonPreview } from "../shared/ozon-shipment";
@@ -17,7 +18,8 @@ export interface Database {
   ozonExternal?: ReturnType<typeof externalMarketplaceShipments>;
   warehouse?(url: URL): Promise<unknown>;
   warehouseNumberPreview?(numbers: string, scope?: WarehouseNumberScope): Promise<WarehouseNumberPreview>;
-  mergeCartons?(label: string): Promise<{ cartons: Carton[] }>;
+  mergeCartons?(label: string, direction?: Pick<MergeDirection, "city" | "market" | "store">): Promise<{ cartons: Carton[] }>;
+  mergeDirections?(): Promise<MergeDirection[]>;
   readyCartonExport?(ids: unknown): Promise<{ cartons: Carton[] }>;
   preparedDispatches?(): Promise<PreparedDispatch[]>;
   dispatchHistory?: {
@@ -121,7 +123,15 @@ export async function api(
         return json(await shipments.preview(input.numbers));
       }
     }
+    if (request.method === "GET" && url.pathname === "/api/cartons/merge-directions" && db.mergeDirections)
+      return json({directions: await db.mergeDirections()});
     if (request.method === "GET" && url.pathname === "/api/cartons/merge-scope" && db.mergeCartons) {
+      const city = url.searchParams.get("city"), market = url.searchParams.get("market"), store = url.searchParams.get("store");
+      if (city !== null || market !== null || store !== null) {
+        if (!city || city.length > 300 || (market !== "WB" && market !== "OZON") || !store || !/^[1-9]\d{0,8}$/.test(store))
+          return json({error:"Выберите город, маркетплейс и магазин."},400);
+        return json(await db.mergeCartons("", {city, market, store}));
+      }
       const label = url.searchParams.get("label")?.trim() ?? "";
       if (!label || label.length > 100) return json({error:"Введите точный номер открытого короба."},400);
       return json(await db.mergeCartons(label));

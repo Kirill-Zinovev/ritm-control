@@ -332,7 +332,7 @@ export function BoxDrawer({
           className="desk-carton-content"
         >
           {tab === "merge" ? (
-            <CartonMerge cartons={scopeBoxes} workspace={w} />
+            <CartonMerge cartons={scopeBoxes} scope={supply} workspace={w} />
           ) : warehouse ? (
             <WarehouseStock
               workspace={w}

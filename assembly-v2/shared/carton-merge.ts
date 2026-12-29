@@ -1,7 +1,20 @@
 import { catalogKey, digest } from "./catalog";
 import { sameCartonScope } from "./carton-scope";
 import { isCartonOverCapacity } from "./assembly";
-import type { Carton, CartonItem } from "./model";
+import type { Carton, CartonItem, Scope } from "./model";
+import { collectorDirectionTitle, directionCity } from "./directions";
+
+export type MergeDirection = { city: string; label: string; market: Scope["market"]; store: string; count: number };
+export function mergeCartonCity(scope: Scope) {
+  const known = directionCity(scope.destination, scope.market);
+  if (known) return known;
+  const title = collectorDirectionTitle({...scope, title: scope.destination});
+  const label = title.replace(/ · Магазин \d+$/u, "").trim() || scope.destination;
+  return {key: "destination:" + label.toLocaleLowerCase("ru-RU"), label};
+}
+export function mergeDirectionMatches(scope: Scope, direction: Pick<MergeDirection, "city" | "market" | "store">) {
+  return scope.market === direction.market && scope.store === direction.store && mergeCartonCity(scope).key === direction.city;
+}
 
 type MergeCartonMetrics = Pick<Carton, "qty" | "fill" | "capacityUnknown">;
 

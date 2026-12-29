@@ -1,7 +1,7 @@
 import { catalogCartonCapacity, catalogForPositionScope, positionCatalogJoin, positionPlacementCatalogSql, positionWorkCatalogSql } from "./catalog-store";
 import type { ManagedProduct } from "../shared/catalog-editor";
 import { sameCartonScope } from "../shared/carton-scope";
-import { cartonMergeFingerprint, checkCartonMerge, type CartonMergeReceipt } from "../shared/carton-merge";
+import { cartonMergeFingerprint, checkCartonMerge, mergeCartonCity, mergeDirectionMatches, type MergeDirection, type CartonMergeReceipt } from "../shared/carton-merge";
 import { planCartonTransfers, type MergeAllocation } from "./carton-merge";
 import { catalogAttachLabelsPlan, catalogFamilySavePlan, catalogSavePlan } from "./catalog-editor";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
@@ -1236,9 +1236,26 @@ export function createDatabase(
     },
     warehouse: (url: URL) => readWarehouse(store, url),
     warehouseNumberPreview: (numbers, scope) => previewWarehouseNumbers(store, numbers, scope),
-    async mergeCartons(label) {
+    async mergeDirections() {
+      const boxes = await all<Pick<Carton, "market" | "store" | "destination">>("select market,store,destination from av2_production_cartons where state='open' and dispatch_id is null");
+      const directions = new Map<string, MergeDirection>();
+      for (const box of boxes) {
+        if (!/^[1-9]\d*$/.test(box.store)) continue;
+        const city = mergeCartonCity(box);
+        const key = JSON.stringify([city.key, box.market, box.store]);
+        const direction = directions.get(key);
+        if (direction) direction.count++;
+        else directions.set(key, {city: city.key, label: city.label, market:box.market, store:box.store, count:1});
+      }
+      return [...directions.values()].sort((a,b)=>a.label.localeCompare(b.label,"ru")||a.market.localeCompare(b.market)||Number(a.store)-Number(b.store));
+    },
+    async mergeCartons(label, direction) {
       const key = (value: string) => value.normalize("NFKC").toLocaleLowerCase("ru-RU").replace(/\s+/gu, "");
       const open = await all<CartonRow>("select c.* from av2_production_cartons c where state='open' and dispatch_id is null order by label,id");
+      if (direction) {
+        const ids = open.filter(box => mergeDirectionMatches(box,direction)).map(box => box.id);
+        return {cartons:(await loadCartons(ids)).filter(box=>box.state==="open" && !box.dispatchId && mergeDirectionMatches(box,direction))};
+      }
       const anchors = open.filter(box => key(box.label) === key(label));
       assert(anchors.length === 1, "Открытый короб не найден или номер неоднозначен.");
       const anchor = anchors[0];

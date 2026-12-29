@@ -333,3 +333,33 @@ test("слияние находит открытые короба снятого
   const after = await refreshed.json() as {cartons:Carton[]};
   assert.equal(after.cartons.find(box=>box.id===target.id)?.qty,15);
 });
+
+test("выбор города и магазина показывает все открытые короба снятых поставок", async t => {
+  const f = await setup(t);
+  const old = await f.pack(f.a.id, 5);
+  const second = await f.pack(f.b.id, 10);
+  const db = f.db.sqlite;
+  db.prepare("update av2_positions set source_active=0 where supply_id=?").run(f.supply.id);
+  db.prepare("update av2_supplies set source_active=0 where id=?").run(f.supply.id);
+  db.prepare("update av2_cartons set market='OZON',store='2',destination='OZON Красноярск 2 магазин (18.12.2026)' where id=?").run(old.id);
+  db.prepare("update av2_cartons set market='OZON',store='2',destination='Ozon Красноярск 17.11.26 (2 магазин)' where id=?").run(second.id);
+  const insert = db.prepare("insert into av2_cartons(id,label,market,store,destination,state,created_at) values(?,?,?,?,?,?,?)");
+  const now = new Date().toISOString();
+  insert.run("other-city","2кра5","OZON","2","OZON Краснодар 2 магазин (04.12.2026)","open",now);
+  insert.run("other-store","1кра8","OZON","1","Ozon Красноярск 1 магазин","open",now);
+  insert.run("other-market","wb-kra","WB","2","WB Красноярск 2 магазин","open",now);
+  insert.run("closed","2кра9","OZON","2","Ozon Красноярск 2 магазин","closed",now);
+  const read = (route:string)=>api(new Request("https://assembly.test"+route),f.db,"workplace:test","collector");
+  const response = await read("/api/cartons/merge-directions");
+  assert.equal(response.status,200);
+  const {directions} = await response.json() as {directions: {city:string;label:string;market:string;store:string;count:number}[]};
+  const match=directions.find(d=>d.city==="KRASNOYARSK"&&d.market==="OZON"&&d.store==="2");
+  assert.equal(match?.count,2);
+  assert.ok(directions.some(d=>d.label==="Краснодар" && d.market==="OZON"&&d.store==="2"));
+  const scope=await read("/api/cartons/merge-scope?city=KRASNOYARSK&market=OZON&store=2");
+  assert.equal(scope.status,200);
+  const {cartons}=await scope.json() as {cartons:Carton[]};
+  assert.deepEqual(cartons.map(c=>c.id).sort(),[old.id,second.id].sort());
+  assert.equal(cartons.reduce((sum,c)=>sum+c.qty,0),15);
+  assert.equal((await read("/api/cartons/merge-scope?city=KRASNOYARSK&market=OZON&store=")).status,400);
+});
