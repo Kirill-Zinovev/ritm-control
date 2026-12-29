@@ -5,7 +5,7 @@ export type MergeAllocation = CartonItem & { legacy: number };
 
 export async function planCartonTransfers(
   store: SqlStore, moves: { item: MergeAllocation; qty: number }[],
-  sourceId: string, targetId: string, actor: string, now: string,
+  sourceId: string, targetId: string, actor: string, now: string, crossCluster = false,
 ) {
   const statements: Statement[] = [];
   const add = (sql: string, ...args: Statement["args"]) => statements.push({ sql, args });
@@ -28,8 +28,8 @@ export async function planCartonTransfers(
     add(`insert into av2_quality_repairs(id,kind,entity_id,"before","after",evidence,actor,created_at)
       select json_extract(value,'$.repairId'),'carton.merge.split',json_extract(value,'$.id'),
         json_extract(value,'$.before'),json_extract(value,'$.after'),
-        json_object('from',?,'to',?,'legacy',json_extract(value,'$.legacy')),?,?
-      from json_each(?)`, sourceId, targetId, actor, now, JSON.stringify(splits));
+        json_object('from',?,'to',?,'legacy',json_extract(value,'$.legacy'),'crossCluster',?),?,?
+      from json_each(?)`, sourceId, targetId, Number(crossCluster), actor, now, JSON.stringify(splits));
   }
 
   for (const [legacy, table] of [[0, "av2_allocations"], [1, "av2_legacy_allocations"]] as const) {

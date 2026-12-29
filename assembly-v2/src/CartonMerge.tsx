@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
-import { ArrowRight, Check } from "lucide-react";
+import { ArrowDown, Check } from "lucide-react";
 import { catalogKey } from "../shared/catalog";
 import {
   cartonMergeFingerprint,
@@ -128,6 +128,12 @@ export function CartonMerge({
   const [city, setCity] = useState(() => mergeCartonCity(scope).key);
   const [shop, setShop] = useState(() => shopKey(scope));
   const [lookup, setLookup] = useState("");
+  const [targetCity,setTargetCity] = useState(() => mergeCartonCity(scope).key);
+  const [targetShop,setTargetShop] = useState(() => shopKey(scope));
+  const [targetCartons,setTargetCartons] = useState<Carton[] | null>(null);
+  const [targetBusy,setTargetBusy] = useState(false);
+  const [targetError,setTargetError] = useState("");
+  const [clusterConfirmed,setClusterConfirmed] = useState(false);
   const [reloadDirection,setReloadDirection] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -164,9 +170,12 @@ export function CartonMerge({
   const open = (otherCartons ?? cartons).filter((box) => box.state === "open" && !box.dispatchId);
   const donors = open.filter((box) => box.qty > 0);
   const source = donors.find((box) => box.id === sourceId);
-  const target = open.find((box) => box.id === targetId);
-  const targets = source ? open.filter(box => sameCartonScope(box, source)) : open;
-  const eligibleDonors = target ? donors.filter(box=>sameCartonScope(box,target)) : donors;
+  const targetShops = directions.filter(d=>d.city===targetCity && (!source || (d.market===source.market && d.store===source.store)));
+  const targetDirection = targetShops.find(d=>shopKey(d)===targetShop);
+  const allTargets = (targetCartons ?? cartons).filter(box=>box.state==="open" && !box.dispatchId);
+  const targets = source ? allTargets.filter(box=>box.market===source.market&&box.store===source.store) : allTargets;
+  const target = targets.find(box=>box.id===targetId);
+  const crossCluster = !!source && !!target && !sameCartonScope(source,target);
   const sourceMetrics = receipt
     ? (receipt.sourceRemaining ?? { qty: 0, fill: 0 })
     : source;
@@ -196,17 +205,17 @@ export function CartonMerge({
           }),
         )
       : undefined;
-  const check = checkCartonMerge(source, target, selection);
+  const check = checkCartonMerge(source, target, selection, true);
   const overCapacity = check.allowed && check.requiresFitConfirmation;
   const busy =
-    submitting || lookupBusy ||
+    submitting || lookupBusy || targetBusy ||
     workspace.busy ||
     workspace.loading ||
     workspace.selectionPending;
   const guidance = check.allowed
     ? ""
-    : open.length < 2
-      ? "Для слияния нужны два открытых короба одного направления."
+    : !targets.length
+      ? "Выберите направление с открытыми коробами."
       : !donors.length
         ? "В открытых коробах пока нет товара."
         : check.message;
@@ -226,6 +235,37 @@ export function CartonMerge({
       .finally(() => {if (!controller.signal.aborted) setLookupBusy(false);});
     return () => controller.abort();
   }, [chosenDirection,reloadDirection]);
+
+  useEffect(() => {
+    if (!targetDirection) {setTargetCartons([]);setTargetBusy(false);return;}
+    const controller = new AbortController();
+    setTargetBusy(true);
+    setTargetCartons([]);
+    setTargetError("");
+    request<{cartons: Carton[]}>(directionUrl(targetDirection), {signal:controller.signal})
+      .then(result=>{if(!controller.signal.aborted)setTargetCartons(result.cartons);})
+      .catch(error=>{if(!controller.signal.aborted)setTargetError(error instanceof Error ? error.message : "Не удалось загрузить короба получателя.");})
+      .finally(()=>{if(!controller.signal.aborted)setTargetBusy(false);});
+    return ()=>controller.abort();
+  },[targetDirection,reloadDirection]);
+  useEffect(()=>setClusterConfirmed(false),[sourceId,targetId,source?.destination,target?.destination,selection?.size,quantityDrafts,selectedSkus]);
+
+  function pickTargetCity(value: string) {
+    setTargetCity(value);
+    const candidates= directions.filter(d=>d.city===value&&(!source||(d.market===source.market&&d.store===source.store)));
+    setTargetShop(candidates.some(d=>shopKey(d)===targetShop)?targetShop:candidates.length===1?shopKey(candidates[0]):"");
+    setTargetId("");
+    setTargetCartons([]);
+    setReceipt(null);
+    setError("");
+  }
+  function pickTargetShop(value: string) {
+    setTargetShop(value);
+    setTargetId("");
+    setTargetCartons([]);
+    setReceipt(null);
+    setError("");
+  }
 
   function pickCity(value: string) {
     currentDirection();
@@ -301,7 +341,7 @@ export function CartonMerge({
   }
 
   async function merge() {
-    if (!source || !target || !check.allowed || busy || saving.current) return;
+    if (!source || !target || !check.allowed || busy || saving.current || (crossCluster&&!clusterConfirmed)) return;
     saving.current = true;
     setSubmitting(true);
     setError("");
@@ -318,6 +358,7 @@ export function CartonMerge({
           sourceFingerprint,
           targetFingerprint,
           fitConfirmed: overCapacity,
+          ...(crossCluster && {crossClusterConfirmed:clusterConfirmed}),
           ...(selection && {
             quantities: [...selection]
               .sort(([a], [b]) => a.localeCompare(b))
@@ -332,15 +373,8 @@ export function CartonMerge({
         previousSourceFill: source.fill,
         previousTargetFill: target.fill,
       });
-      if (otherCartons) {
-        try {
-          const refreshed = await request<{cartons: Carton[]}>(chosenDirection ? directionUrl(chosenDirection) : "/api/cartons/merge-scope?label=" + encodeURIComponent(target.label));
-          setOtherCartons(refreshed.cartons);
-        } catch {
-          setOtherCartons([]);
-          setLookupError("Слияние сохранено. Найдите направление повторно для обновления коробов.");
-        }
-      }
+      // Reload both independently selected directions after the confirmed write.
+      setReloadDirection(n=>n+1);
       if (!saved.sourceRemaining?.qty) setSourceId("");
       setSelectedSkus(undefined);
       setQuantityDrafts(new Map());
@@ -359,99 +393,56 @@ export function CartonMerge({
   return (
     <section className="carton-merge" aria-label="Слияние коробов направления">
       <div className="merge-body">
-        <div className="merge-direction-search">
-          <div className="merge-direction-filters">
-            <NativeSelect label="Город" value={city} disabled={busy} onChange={event=>pickCity(event.target.value)}>
-              {!cities.some(([key])=>key===city) && <option value={city}>{mergeCartonCity(scope).label}</option>}
-              {cities.map(([key,label])=><option key={key} value={key}>{label}</option>)}
-            </NativeSelect>
-            <NativeSelect label="Маркетплейс / магазин" value={shop} disabled={busy || !shops.length} onChange={event=>pickShop(event.target.value)}>
-              <option value="">Выберите магазин</option>
-              {shops.map(d=><option key={shopKey(d)} value={shopKey(d)}>{d.market} · Магазин {d.store} ({d.count})</option>)}
-            </NativeSelect>
-          </div>
-          <span aria-live="polite">{lookupBusy ? "Загружаем короба…" : "Открытые короба · "+open.length}</span>
-        </div>
-        <form className="merge-direction-search" onSubmit={event => {event.preventDefault(); void findDirection();}}>
-          <label htmlFor={helpId + "-direction"}>Найти короба другого направления</label>
-          <div className="merge-direction-actions">
-            <input id={helpId + "-direction"} value={lookup} onChange={event => setLookup(event.target.value)} placeholder="Номер короба, например 2кра8" disabled={busy}/>
-            <Button type="submit" disabled={busy || !lookup.trim()}>{lookupBusy ? "Поиск…" : "Найти"}</Button>
-          </div>
-          {lookupError && <p role="alert">{lookupError}</p>}
-          {otherCartons !== null && <div className="merge-direction-actions">
-            <span>{chosenDirection ? chosenDirection.label + " · " + chosenDirection.market + " · Магазин " + chosenDirection.store : otherCartons[0]?.destination ?? "Выберите направление"}</span>
-            <Button type="button" disabled={busy} onClick={()=>{currentDirection();setCity(mergeCartonCity(scope).key);setShop(shopKey(scope));setReloadDirection(n=>n+1);}}>Текущее направление</Button>
-          </div>}
-        </form>
-        <div className={receipt ? "merge-choices is-saved" : "merge-choices"}>
+        <div className="merge-heading"><strong>Слияние коробов</strong>{crossCluster&&<span>Между кластерами</span>}</div>
+        <div className={receipt ? "merge-choices merge-stacked is-saved" : "merge-choices merge-stacked"}>
           <div className="merge-carton">
-            <img className="desk-carton-thumb" src="/carton-desk.png" alt="" />
-            <NativeSelect
-              label="Откуда"
-              value={source?.id ?? ""}
-              disabled={busy || !donors.length}
-              onChange={(event) => {
-                setSourceId(event.target.value);
-                setReceipt(null);
-                selectSkus();
-                setQuantityDrafts(new Map());
-              }}
-            >
-              <option value="">
-                {source
-                  ? "Выберите короб"
-                  : (receipt?.sourceLabel ?? "Выберите короб")}
-              </option>
-              {eligibleDonors
-                .filter((box) => box.id !== targetId)
-                .map((box) => (
-                  <option key={box.id} value={box.id}>
-                    {box.label}
-                  </option>
-                ))}
-            </NativeSelect>
-            {sourceMetrics && (
-              <CartonMetrics
-                carton={sourceMetrics}
-                label="Заполнение исходного короба"
-                previousFill={receipt?.previousSourceFill}
-              />
-            )}
+            <div className="merge-card-header"><img className="desk-carton-thumb" src="/carton-desk.png" alt=""/><strong>Откуда</strong><span>Открытые · {open.length}</span></div>
+            <div className="merge-card-fields">
+              <NativeSelect label="Город" value={city} disabled={busy} onChange={event=>pickCity(event.target.value)}>
+                {!cities.some(([key])=>key===city)&&<option value={city}>{mergeCartonCity(scope).label}</option>}
+                {cities.map(([key,label])=><option key={key} value={key}>{label}</option>)}
+              </NativeSelect>
+              <NativeSelect label="Маркетплейс / магазин" value={shop} disabled={busy||!shops.length} onChange={event=>pickShop(event.target.value)}>
+                <option value="">Выберите магазин</option>
+                {shops.map(d=><option key={shopKey(d)} value={shopKey(d)}>{d.market} · Магазин {d.store} ({d.count})</option>)}
+              </NativeSelect>
+              <NativeSelect label="Номер короба" value={source?.id??""} disabled={busy||!donors.length} onChange={event=>{
+                setSourceId(event.target.value);setReceipt(null);selectSkus();setQuantityDrafts(new Map());
+                const next=donors.find(box=>box.id===event.target.value);
+                if(next&&target&&(next.market!==target.market||next.store!==target.store)){setTargetId("");setTargetShop(shopKey(next));}
+              }}>
+                <option value="">{receipt?.sourceLabel??"Выберите короб"}</option>
+                {donors.filter(box=>box.id!==targetId).map(box=><option key={box.id} value={box.id}>{box.label} · {number(box.qty)} шт.</option>)}
+              </NativeSelect>
+            </div>
+            {sourceMetrics&&<CartonMetrics carton={sourceMetrics} label="Заполнение исходного короба" previousFill={receipt?.previousSourceFill}/>}
+            <details className="merge-find"><summary>Найти по номеру</summary>
+              <form className="merge-direction-actions" onSubmit={event=>{event.preventDefault();void findDirection();}}>
+                <input aria-label="Номер короба" value={lookup} onChange={event=>setLookup(event.target.value)} placeholder="Например, 2кра8" disabled={busy}/>
+                <Button type="submit" disabled={busy||!lookup.trim()}>Найти</Button>
+              </form>
+            </details>
+            {lookupError&&<p role="alert" className="form-error">{lookupError}</p>}
           </div>
-          <ArrowRight className="merge-arrow" size={23} aria-hidden="true" />
+          <ArrowDown className="merge-arrow" size={23} aria-hidden="true"/>
           <div className="merge-carton merge-carton-target">
-            <img className="desk-carton-thumb" src="/carton-desk.png" alt="" />
-            <NativeSelect
-              label="Куда"
-              value={target?.id ?? ""}
-              disabled={busy || !open.length}
-              onChange={(event) => {
-                setTargetId(event.target.value);
-                setReceipt(null);
-                setError("");
-              }}
-            >
-              <option value="">
-                {target
-                  ? "Выберите короб"
-                  : (receipt?.targetLabel ?? "Выберите короб")}
-              </option>
-              {targets
-                .filter((box) => box.id !== sourceId)
-                .map((box) => (
-                  <option key={box.id} value={box.id}>
-                    {box.label}
-                  </option>
-                ))}
-            </NativeSelect>
-            {targetMetrics && (
-              <CartonMetrics
-                carton={targetMetrics}
-                label="Заполнение короба-получателя"
-                previousFill={receipt?.previousTargetFill}
-              />
-            )}
+            <div className="merge-card-header"><img className="desk-carton-thumb" src="/carton-desk.png" alt=""/><strong>Куда</strong><span>Открытые · {targets.length}</span></div>
+            <div className="merge-card-fields">
+              <NativeSelect label="Город" value={targetCity} disabled={busy} onChange={event=>pickTargetCity(event.target.value)}>
+                {!cities.some(([key])=>key===targetCity)&&<option value={targetCity}>{mergeCartonCity(scope).label}</option>}
+                {cities.map(([key,label])=><option key={key} value={key}>{label}</option>)}
+              </NativeSelect>
+              <NativeSelect label="Маркетплейс / магазин" value={targetShop} disabled={busy||!targetShops.length} onChange={event=>pickTargetShop(event.target.value)}>
+                <option value="">Выберите магазин</option>
+                {targetShops.map(d=><option key={shopKey(d)} value={shopKey(d)}>{d.market} · Магазин {d.store} ({d.count})</option>)}
+              </NativeSelect>
+              <NativeSelect label="Номер короба" value={target?.id??""} disabled={busy||!targets.length} onChange={event=>{setTargetId(event.target.value);setReceipt(null);setError("");}}>
+                <option value="">{receipt?.targetLabel??"Выберите короб"}</option>
+                {targets.filter(box=>box.id!==sourceId).map(box=><option key={box.id} value={box.id}>{box.label} · {number(box.qty)} шт.</option>)}
+              </NativeSelect>
+            </div>
+            {targetMetrics&&<CartonMetrics carton={targetMetrics} label="Заполнение короба-получателя" previousFill={receipt?.previousTargetFill}/>}
+            {targetError&&<p role="alert" className="form-error">{targetError}</p>}
           </div>
           {receipt && (
             <span className="merge-flight" aria-hidden="true">
@@ -648,11 +639,17 @@ export function CartonMerge({
                 : guidance}
             </p>
           )}
+          {crossCluster && source && target && check.allowed && (
+            <label className="merge-cluster-confirm">
+              <input type="checkbox" checked={clusterConfirmed} disabled={busy} onChange={event=>setClusterConfirmed(event.target.checked)}/>
+              <span><strong>Перенос между кластерами</strong><br/>Товар поедет в {mergeCartonCity(target).label}. План и выработка исходной поставки сохранятся.</span>
+            </label>
+          )}
           <Button
             primary
             type="button"
             className="box-primary-action"
-            disabled={busy || !check.allowed}
+            disabled={busy || !check.allowed || (crossCluster && !clusterConfirmed)}
             aria-busy={submitting}
             aria-describedby={overCapacity || guidance ? helpId : undefined}
             onClick={() => void merge()}

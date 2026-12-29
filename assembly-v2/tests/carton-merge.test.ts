@@ -363,3 +363,51 @@ test("выбор города и магазина показывает все о
   assert.equal(cartons.reduce((sum,c)=>sum+c.qty,0),15);
   assert.equal((await read("/api/cartons/merge-scope?city=KRASNOYARSK&market=OZON&store=")).status,400);
 });
+
+test("межкластерное слияние сохраняет исходные планы, выработку и остаток, отгружает по получателю", async t => {
+  const f = await setup(t);
+  const old = await f.pack(f.a.id, 12);
+  const receiver = await f.pack(f.b.id, 10);
+  const destination = "OZON Краснодар 1 магазин (29.12.2026)";
+  f.db.sqlite.prepare("update av2_cartons set destination=? where id=?").run(destination,receiver.id);
+  const target = await f.carton(receiver.id);
+  const before = await f.state();
+  const choice = await selection(old,target,false,{quantities:[{sku:f.a.sku,qty:5}]});
+  const denied = await f.send("carton.merge",choice);
+  assert.equal(denied.status,409);
+  const key = crypto.randomUUID();
+  const response = await f.send("carton.merge",{...choice,crossClusterConfirmed:true},key);
+  assert.equal(response.status,200,await response.clone().text());
+  const partial = await f.state();
+  assert.equal(partial.cartons.find(b=>b.id===old.id)?.qty,7);
+  assert.equal(partial.cartons.find(b=>b.id===target.id)?.qty,15);
+  assert.equal((await f.send("carton.merge",{...choice,crossClusterConfirmed:true},key)).status,200);
+  const rem = await f.carton(old.id), targetAfter = await f.carton(target.id);
+  const full = await f.send("carton.merge",{...await selection(rem,targetAfter),crossClusterConfirmed:true});
+  assert.equal(full.status,200,await full.clone().text());
+  const after = await f.state();
+  assert.deepEqual(after.works,before.works);
+  assert.deepEqual(after.positions.map(p=>[p.id,p.plan,p.packing,p.boxed]),before.positions.map(p=>[p.id,p.plan,p.packing,p.boxed]));
+  const merged = await f.carton(target.id);
+  assert.equal(merged.qty,22);
+  assert.equal(merged.destination,destination);
+  assert.ok(merged.items.filter(item=>item.sku===f.a.sku).every(item=>item.positionId===f.a.id));
+  assert.equal((await f.close(merged)).status,200);
+  const dispatch = await f.cmd("dispatch.create",{cartonIds:[target.id]});
+  const actual = f.db.sqlite.prepare("select destination,qty from av2_dispatches where id=?").get(String(dispatch.dispatchId));
+  assert.deepEqual({...actual},{destination,qty:22});
+  const saved = await f.cmd("export.create",{dispatchId:dispatch.dispatchId,kind:"account"});
+  const file=await f.db.export(String(saved.exportId)) as ExportSnapshot;
+  assert.equal(file.payload.cartons[0].qty,22);
+  assert.equal(file.payload.cartons[0].destination,destination);
+});
+
+test("подтверждение другого кластера не разрешает перенос между магазинами", async t=>{
+  const f=await setup(t);
+  const source=await f.pack(f.a.id,5);
+  const target=await f.pack(f.b.id,10);
+  f.db.sqlite.prepare("update av2_cartons set store='2' where id=?").run(target.id);
+  const response=await f.send("carton.merge",{...await selection(source,await f.carton(target.id)),crossClusterConfirmed:true});
+  assert.equal(response.status,409);
+  assert.equal((await f.carton(source.id)).qty,5);
+});

@@ -1078,7 +1078,8 @@ export function createDatabase(
           selection.set(sku, integer(entry.qty, `Количество для ${sku}`));
         }
       }
-      const merge = checkCartonMerge(source, target, selection);
+      const crossCluster = !sameCartonScope(source,target);
+      const merge = checkCartonMerge(source, target, selection, payload.crossClusterConfirmed === true);
       if (!merge.allowed) throw new Error(merge.message);
       const [sourceFingerprint, targetFingerprint] = await Promise.all([
         cartonMergeFingerprint(source, !!selection), cartonMergeFingerprint(target, !!selection),
@@ -1088,7 +1089,7 @@ export function createDatabase(
       assert(!merge.requiresFitConfirmation || payload.fitConfirmed === true,
         "Заполнение по норме больше 100%. Подтвердите, что весь состав помещается в короб физически.");
 
-      const transfer = await planCartonTransfers(store, merge.moves, source.id, target.id, actor, now);
+      const transfer = await planCartonTransfers(store, merge.moves, source.id, target.id, actor, now, crossCluster);
       sql.push(...transfer.statements);
       const receipt: CartonMergeReceipt = {
         sourceCartonId: source.id, targetCartonId: target.id,
@@ -1107,6 +1108,7 @@ export function createDatabase(
       result = {
         ...receipt,
         items: transfer.items,
+        ...(crossCluster && {sourceDestination:source.destination,targetDestination:target.destination}),
       };
     } else if (action === "carton.close") {
       const box = await carton(text(payload.cartonId, "Короб"));

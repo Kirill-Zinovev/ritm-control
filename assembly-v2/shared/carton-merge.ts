@@ -48,6 +48,7 @@ export function checkCartonMerge<Item extends CartonItem>(
   source: (Omit<Carton, "items"> & { items: Item[] }) | undefined,
   target: Carton | undefined,
   selection?: ReadonlyMap<string, number | null>,
+  crossClusterConfirmed = false,
 ):
   { allowed: false; message: string } |
   {
@@ -67,8 +68,10 @@ export function checkCartonMerge<Item extends CartonItem>(
     return { allowed: false, message: "Короб включён в отгрузку. Выберите другой открытый короб." };
   if (source.state !== "open" || target.state !== "open")
     return { allowed: false, message: "Для слияния оба короба должны быть открыты. Выберите открытые короба." };
-  if (!/^[1-9]\d*$/.test(source.store) || !sameCartonScope(source, target))
-    return { allowed: false, message: "Выберите короба одного маркетплейса, направления и подтверждённого магазина." };
+  if (!/^[1-9]\d*$/.test(source.store) || source.market !== target.market || source.store !== target.store)
+    return { allowed: false, message: "Выберите короба одного маркетплейса и подтверждённого магазина." };
+  if (!sameCartonScope(source,target) && !crossClusterConfirmed)
+    return { allowed: false, message: "Подтвердите перенос товара в кластер короба-получателя." };
   if (source.qty <= 0)
     return { allowed: false, message: "Исходный короб пуст. Выберите короб с товаром." };
   if (selection?.size === 0)
