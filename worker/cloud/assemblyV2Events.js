@@ -118,10 +118,15 @@ export async function receiveAssemblyV2Events(request, bindings, store) {
     }
     if (e.kind === "norm") {
       const norm=Number(e.norm), coefficient=Number(e.coefficient);
+      const warehouse = e.shipmentId === "" && e.positionId === "" &&
+        ["OZON","WB"].includes(e.market) && /^[1-9]\d{0,5}$/.test(e.store || "") &&
+        (e.operation === "packing" ? /^[0-9a-f-]{36}$/i.test(e.receiptId || "") && !e.taskId :
+          /^[0-9a-f-]{36}$/i.test(e.taskId || "") && e.eventId === "av2:"+e.taskId && !e.receiptId);
+      const supply = /^RITM-(?:ROLL-\d+|BOX-\d+|SUPPLY-[a-f0-9-]{36})$/i.test(e.shipmentId||"") &&
+        typeof e.positionId==="string" && e.positionId.startsWith(e.shipmentId+"|") && e.positionId.endsWith("|"+e.sku);
       if (!/^av2:norm:[0-9a-f-]{36}$/i.test(e.id) ||
           !/^(?:av2:)?[0-9a-f-]{36}$/i.test(e.eventId) ||
-          !/^RITM-(?:ROLL-\d+|BOX-\d+|SUPPLY-[a-f0-9-]{36})$/i.test(e.shipmentId||"") ||
-          typeof e.positionId!=="string" || !e.positionId.startsWith(e.shipmentId+"|") || !e.positionId.endsWith("|"+e.sku) ||
+          !(warehouse || supply) || typeof e.sku !== "string" || !e.sku.trim() ||
           typeof e.employeeId!=="string" || !e.employeeId || !["cut","assembly","packing"].includes(e.operation) ||
           !Number.isSafeInteger(e.qty) || e.qty<=0 || !Number.isFinite(Date.parse(e.originalCreatedAt)) ||
           !Number.isFinite(norm) || norm<=0 || !Number.isFinite(coefficient) || coefficient<=0 ||
@@ -189,8 +194,12 @@ export function applyNormRepairs(records, events) {
   const corrected=records.map(record=>{
     const repair=repairs.get(record.eventId);
     if (!repair) return record;
-    const same = repair.shipmentId===record.shipmentId && repair.positionId===record.positionId &&
-      repair.sku===record.article && repair.employeeId===record.employeeId && repair.operation===record.operationId &&
+    const warehouse = repair.shipmentId === "" && repair.positionId === "";
+    const sameScope = warehouse
+      ? record.scope === "warehouse" && repair.market === record.market && repair.store === record.store &&
+        (record.operationId === "packing" ? repair.receiptId === record.warehouseReceiptId : repair.taskId === record.stockWorkId)
+      : repair.shipmentId===record.shipmentId && repair.positionId===record.positionId;
+    const same = sameScope && repair.sku===record.article && repair.employeeId===record.employeeId && repair.operation===record.operationId &&
       repair.qty===record.quantity && Date.parse(repair.originalCreatedAt)===Date.parse(record.createdAt);
     const norm=Number(repair.norm), coefficient=Number(repair.coefficient);
     if (!same) return record;
@@ -252,7 +261,8 @@ export function overlayAssemblyV2(snapshot, events) {
 }
 export function overlayPrintingV2(printing, events, { packingPositionLinks } = {}) {
   const warehouseIds = new Set(events.filter(e => e.kind === "warehouse-work").map(e => e.eventId));
-  events = events.filter(e => e.kind !== "warehouse-work" && !(e.kind === "cancel" && warehouseIds.has(e.eventId)));
+  events = events.filter(e => e.kind !== "warehouse-work" && !(e.kind === "cancel" && warehouseIds.has(e.eventId)) &&
+    !(e.kind === "norm" && e.shipmentId === "" && e.positionId === ""));
   const stages = printing._assemblyStages;
   if (!stages) {
     // An older cached snapshot has no evidence for subtracting cancelled work.

@@ -517,3 +517,19 @@ test("confirmed removal delivers the exact shipment independently of the snapsho
   assert.deepEqual(JSON.parse(row().receipt), deletion);
   await store.release(lease);
 });
+
+test("складской КЭФ синхронизируется отдельным событием и не увеличивает выработку",async t=>{
+  const {db,store}=fixture();t.after(()=>db.db.close());
+  const taskId="00000000-0000-4000-8000-000000000091";
+  const stock={id:"av2:"+taskId,eventId:"av2:"+taskId,kind:"warehouse-work",taskId,market:"OZON",store:"2",sku:"STOCK",employeeId:work.employeeId,employee:work.employee,operation:"cut",qty:10,norm:null,coefficient:null,productType:"",createdAt:work.createdAt};
+  const repair={id:"av2:norm:00000000-0000-4000-8000-000000000092",kind:"norm",eventId:stock.eventId,shipmentId:"",positionId:"",taskId,market:"OZON",store:"2",sku:stock.sku,employeeId:stock.employeeId,operation:stock.operation,qty:10,norm:"3500",coefficient:String(10/3500),productType:"Наклейки",originalCreatedAt:stock.createdAt,createdAt:"2026-11-14T07:00:00Z"};
+  await receiveAssemblyV2Events(signed([stock,repair]),{RITM_ASSEMBLY_V2_FEED_SECRET:secret},store);
+  const events=await readAssemblyV2Events(store);
+  const snapshot={events:[],recordsBySource:{fbo:[]},sources:{assembly:{status:"available"}}};
+  const result=overlayAssemblyV2(snapshot,events);
+  assert.equal(result.events.length,1);assert.equal(result.events[0].quantity,10);
+  assert.equal(result.events[0].coefficient,10/3500);
+  assert.deepEqual(result.sources.assembly.normRepairsUnresolved,[]);
+  const wrong=applyNormRepairs([{...result.events[0],store:"1",norm:null,coefficient:null}],events);
+  assert.equal(wrong.records[0].coefficient,null);
+});
