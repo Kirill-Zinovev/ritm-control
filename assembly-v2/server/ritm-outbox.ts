@@ -1,4 +1,4 @@
-import {warehouseWorkQty} from "./warehouse-splits";
+import {warehouseWorkQty, warehouseNormWorkSql} from "./warehouse-splits";
 import type { SqlStore, Statement } from "./database";
 import { digest } from "../shared/catalog";
 import type { RitmEnv } from "./ritm-api";
@@ -41,6 +41,15 @@ export function enqueueNormRepair(workId: string, repairId: string, now: string,
      where w.id=? and s.is_demo=0 on conflict(id) do nothing`,
     repairId,repairId,productType,now,now,workId,
   );
+}
+export function enqueueWarehouseNormRepair(workId: string, repairId: string, now: string): Statement {
+  return q(`insert into av2_ritm_work_outbox(id,payload,created_at)
+    select 'av2:norm:'||?,json_object('id','av2:norm:'||?,'kind','norm','eventId','av2:'||w.id,
+      'shipmentId','','positionId','','receiptId',w.receipt_id,'taskId',w.task_id,'market',w.market,'store',w.store,
+      'sku',w.sku,'productType',w.product_type,
+      'employeeId',case when w.employee_id like 'legacy:%' then substr(w.employee_id,8) else 'av2:'||w.employee_id end,
+      'operation',w.operation,'qty',w.qty,'norm',w.norm,'coefficient',w.coefficient,'originalCreatedAt',w.created_at,'createdAt',?),?
+    from (${warehouseNormWorkSql}) w where w.id=? on conflict(id) do nothing`,repairId,repairId,now,now,workId);
 }
 export function enqueueStockCutWork(workId: string, now: string): Statement {
   return q(

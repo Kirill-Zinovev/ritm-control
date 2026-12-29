@@ -4,7 +4,7 @@ import { openDatabase } from "../server/local-db";
 import { bootstrap, fixture } from "./fixtures";
 import type { Snapshot } from "../shared/model";
 import { readWarehouse } from "../server/warehouse";
-import { readWorkHistory } from "../server/work-history";
+import { readWorkHistory, readRitmWorkReport } from "../server/work-history";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unlink } from "node:fs/promises";
@@ -380,4 +380,41 @@ test("частичный перенос сохраняет маркетплей�
  const target=wh.cartons.find(x=>x.id===d.warehouseCartonId)!;await c.cmd('warehouse.close',{cartonId:target.id,version:target.version});await assert.rejects(c.cmd('work.cancel',{workId:'split-work',reason:'Ошибка'}),/закрытом/);
  await c.cmd('warehouse.reopen',{cartonId:target.id,version:target.version+1});await c.cmd('work.cancel',{workId:'split-work',reason:'Ошибка'});
  assert.equal((await readWarehouse(c.db.store,url())).cartons.reduce((n,b)=>n+b.qty,0),0);const h=await readWorkHistory(c.db.store,new URL('https://test/api/work-history?supply=warehouse'));assert.equal(h.items[0].qty,46);assert.equal(h.items[0].canceled,true);assert.equal(c.db.sqlite.prepare('select count(*) n from av2_ritm_work_outbox').get()!.n,1);
+});
+
+test("складские операции восстанавливают КЭФ после заполнения вида товара", async t => {
+  const c = await setup();
+  t.after(() => c.db.sqlite.close());
+  const sku = "STOCK-NORM(OZ)", entryId = JSON.stringify(["OZON","2",sku]);
+  const card = {id:entryId,sku,name:sku,market:"OZON",store:"2",kind:"",sheetsPerUnit:"2",aliases:[sku],photoId:null};
+  c.db.sqlite.prepare("insert into av2_catalog_imports values(?,?,?,?,?)")
+    .run("norm-catalog","{}","active",new Date().toISOString(),"test");
+  c.db.sqlite.prepare("update av2_meta set active_catalog_id=? where id=1").run("norm-catalog");
+  c.db.sqlite.prepare("insert into av2_catalog_entries values(?,?,?,?,?,?,?,?,?,?)")
+    .run("row","norm-catalog",entryId,"OZON","2",sku,sku,"",0,JSON.stringify(card));
+  const receive = (operation: "packing"|"cut") => c.cmd("warehouse.receive", {
+    market:"OZON",store:"2",entryId,catalogImportId:"norm-catalog",employeeId:c.employee.id,
+    qty:10,receiptMode:"packing",operation,
+  });
+  await receive("packing"); await receive("cut");
+  const packing = c.db.sqlite.prepare("select id,created_at from av2_warehouse_work").get()!;
+  const cut = c.db.sqlite.prepare("select id,created_at from av2_stock_cut_work").get()!;
+  const previous = c.db.sqlite.prepare("select payload from av2_ritm_work_outbox order by id").all();
+  c.db.sqlite.prepare("update av2_catalog_entries set data=? where entry_id=?").run(JSON.stringify({...card,kind:"Наклейки"}),entryId);
+  c.db.sqlite.prepare("insert into av2_shift_norms values(?,?,?,?)")
+    .run("наклейки",JSON.stringify({type:"Наклейки",packing:850,cut:7000,assembly:650,row:1}),"test","now");
+  const day = new Date(Date.parse(String(packing.created_at))+3*3600000).toISOString().slice(0,10);
+  const report = await readRitmWorkReport(c.db.store,new URL("https://test/api/ritm/work-report?from="+day+"&to="+day));
+  const missing = report!.events.filter(e=>[String(packing.id),String(cut.id)].includes(String(e.id)));
+  assert.equal(missing.length,2);
+  assert.ok(missing.every(e=>JSON.stringify(e.normIssue)===JSON.stringify({reason:"ready",market:"OZON",store:"2",hasCard:true})));
+  await c.cmd("catalog.applyWorkNorms",{entryId,revision:0,workIds:[packing.id,cut.id]});
+  const afterPack = c.db.sqlite.prepare("select norm,coefficient,created_at from av2_warehouse_work").get()!;
+  const afterCut = c.db.sqlite.prepare("select norm,coefficient,created_at from av2_stock_cut_work").get()!;
+  assert.equal(afterPack.norm,"850"); assert.equal(Number(afterPack.coefficient),10/850);
+  assert.equal(afterCut.norm,"3500"); assert.equal(Number(afterCut.coefficient),10/3500);
+  assert.equal(afterPack.created_at,packing.created_at); assert.equal(afterCut.created_at,cut.created_at);
+  assert.deepEqual(c.db.sqlite.prepare("select payload from av2_ritm_work_outbox where id not like 'av2:norm:%' order by id").all(),previous);
+  assert.equal(c.db.sqlite.prepare("select count(*) n from av2_ritm_work_outbox where id like 'av2:norm:%'").get()?.n,2);
+  await assert.rejects(c.cmd("catalog.applyWorkNorms",{entryId,revision:0,workIds:[packing.id]}),/уже сохранён/);
 });

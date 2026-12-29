@@ -1,8 +1,8 @@
-import {warehouseWorkQty} from "./warehouse-splits";
+import {warehouseWorkQty, warehouseNormWorkSql} from "./warehouse-splits";
 import type { SqlStore, Statement } from "./database";
 import type { Work } from "../shared/model";
 import { missingWorkNormReason, type ShiftNorm } from "../shared/work-norm";
-import { effectiveCatalogData, positionCatalogJoin, positionWorkCatalogSql } from "./catalog-store";
+import { effectiveCatalogData, positionCatalogJoin, positionWorkCatalogSql, selectableCatalog } from "./catalog-store";
 const workRows = `
   select w.id,w.position_id,w.employee_id,w.employee_name employee,w.operation,w.qty,w.norm,w.coefficient,w.created_at,p.sku,p.name,s.title supply,w.supply_id,s.is_demo,case when c.id is null then 0 else 1 end canceled,c.reason cancel_reason,'supply' scope,
     coalesce(
@@ -55,15 +55,21 @@ export async function readRitmWorkReport(store: SqlStore, url: URL) {
     },
   ]);
   const events = rows.slice(0, reportPageSize);
-  const missing = events.filter(row => row.scope === "supply" && row.coefficient === null);
+  const missing = events.filter(row => row.coefficient === null);
   if (missing.length) {
     const [details, norms] = await store.readBatch([
       {
         sql: `select w.id,s.market,s.store,${positionWorkCatalogSql(true)} catalog
           from av2_work w join av2_positions p on p.id=w.position_id
           join av2_supplies s on s.id=w.supply_id ${positionCatalogJoin()}
-          where w.id in (select value from json_each(?))`,
-        args: [JSON.stringify(missing.map(row => row.id))],
+          where w.id in (select value from json_each(?))
+          union all
+          select w.id,w.market,w.store,(select case when count(*)=1 then min(${effectiveCatalogData()}) end
+            from ${selectableCatalog} e where e.import_id=(select active_catalog_id from av2_meta where id=1)
+            and e.sku=w.sku and e.market=w.market and e.store=w.store) catalog
+          from (${warehouseNormWorkSql}) w where w.id in (select value from json_each(?))`,
+        args: [JSON.stringify(missing.filter(row=>row.scope==="supply").map(row => row.id)),
+          JSON.stringify(missing.filter(row=>row.scope==="warehouse").map(row => row.id))],
       },
       { sql: "select data from av2_shift_norms", args: [] },
     ]);

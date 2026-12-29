@@ -12,7 +12,8 @@ import {
   requireCatalog as check,
   selectableCatalog,
 } from "./catalog-store";
-import { enqueueCancellation, enqueueNormRepair } from "./ritm-outbox";
+import { enqueueCancellation, enqueueNormRepair, enqueueWarehouseNormRepair } from "./ritm-outbox";
+import { warehouseNormWorkSql } from "./warehouse-splits";
 import { ritmShipmentId, unconfirmedStoreArticle, type RitmIssue, type RitmSupply } from "../shared/ritm";
 import { positionIsStoreDuplicateSql } from "./position-search";
 import { catalogRouteUnavailable } from "./catalog-route-hold-sql";
@@ -298,6 +299,33 @@ export async function qualityPlan(
     const norms = shifts.map(s => JSON.parse(s.data) as ShiftNorm);
     const seen = new Set<string>();
     for (const id of payload.workIds) {
+      const warehouse = (await store.all<{
+        id: string; sku: string; market: string; store: string; operation: WorkRow["operation"];
+        qty: number; norm: string | null; coefficient: string | null; workTable: "av2_warehouse_work" | "av2_stock_cut_work";
+      }>(`select * from (${warehouseNormWorkSql}) where id=?`, [string(id)]))[0];
+      if (warehouse) {
+        check(!seen.has(warehouse.id), "Запись повторяется.");
+        seen.add(warehouse.id);
+        check(warehouse.coefficient === null, "У записи уже сохранён коэффициент. Изменение остановлено.");
+        const entries = await store.all<{data:string;importId:string;entryId:string}>(
+          `select ${effectiveCatalogData()} data,e.import_id,e.entry_id from ${selectableCatalog} e
+           where e.import_id=(select active_catalog_id from av2_meta where id=1) and e.market=? and e.store=? and e.sku=?`,
+          [warehouse.market,warehouse.store,warehouse.sku]);
+        check(entries.length === 1 && (!activeCard || activeCard.entryId === entries[0].entryId),
+          `${warehouse.sku}: проверьте магазин и карточку операции.`);
+        const card = JSON.parse(entries[0].data) as CatalogEntry;
+        const saved = warehouse.norm === null ? null : Number(warehouse.norm);
+        const norm = saved ?? effectiveWorkNorms(card as unknown as Record<string,unknown>, norms)[warehouse.operation];
+        check(norm && Number.isFinite(norm) && norm > 0, `${warehouse.sku}: нет однозначной нормы этой операции.`);
+        const coefficient = warehouse.qty / norm;
+        check(Number.isFinite(coefficient) && coefficient > 0, "Не удалось проверить коэффициент.");
+        const repairId = audit("work.norm",warehouse.id,warehouse,{norm:String(norm),coefficient:String(coefficient)},
+          {catalog: {importId:entries[0].importId,entryId:entries[0].entryId,kind:card.kind,sheetsPerUnit:card.sheetsPerUnit},shifts,savedNormUsed:saved!==null});
+        const table = warehouse.workTable === "av2_warehouse_work" ? "av2_warehouse_work" : "av2_stock_cut_work";
+        statements.push(q(`update ${table} set norm=?,coefficient=?,product_type=case when product_type='' then ? else product_type end where id=? and coefficient is null and canceled_at is null`,String(norm),String(coefficient),card.kind,warehouse.id));
+        statements.push(enqueueWarehouseNormRepair(warehouse.id,repairId,now));
+        continue;
+      }
       const row = await work(id); check(!seen.has(row.id), "Запись повторяется."); seen.add(row.id);
       if (activeCard) {
         const source = await one<{catalog:string|null}>(
