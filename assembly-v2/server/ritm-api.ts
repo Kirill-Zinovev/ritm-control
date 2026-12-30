@@ -1,3 +1,4 @@
+import { applyLayoutExtension } from "./layout-extension";
 import { json, type Database } from "./api";
 import type { SqlStore, Statement } from "./database";
 import { catalogKey, digest, photoAllowed } from "../shared/catalog";
@@ -604,7 +605,11 @@ export async function ritmApi(
     if (actor !== "ritm-service" || request.method !== "POST")
       return json({error:"Требуется служебный запрос РИТМ."},403);
     let rows;
-    try { rows = (await request.json() as {rows?:unknown}).rows; }
+    try {
+      const input = await request.json() as {rows?:unknown;layoutEdit?:unknown};
+      if (input.layoutEdit !== undefined) return applyLayoutExtension(store, input.layoutEdit);
+      rows = input.rows;
+    }
     catch { return json({error:"Ожидается JSON."},400); }
     if (!Array.isArray(rows) || rows.length > 500 || !rows.length || rows.some(row =>
       !Array.isArray(row) || row.length !== 2 || typeof row[0] !== "string" ||

@@ -1133,3 +1133,25 @@ test("замок поставки виден в новой версии и не 
   );
   assert.equal((await c.state(group.id)).works.length, 0);
 });
+
+test("layout extension moves update only matching primary WB/Ozon cards, once", async t => {
+  const article="KS0023.A7869";
+  const oz={...catalog(article+"(OZ)","1"),printExtension:"X",labelSha:"b".repeat(64)};
+  const wb={...catalog(article,"1"),id:JSON.stringify(["WB","1",article]),market:"WB" as const,printExtension:"X"};
+  const third={...catalog(article,"2"),printExtension:"CBI"};
+  const c=await context([oz,wb,third]);
+  t.after(()=>c.db.sqlite.close());
+  const call=(actor:string,to="XP")=>ritmApi(new Request("https://assembly.test/api/ritm/production-extensions",{
+    method:"POST",body:JSON.stringify({layoutEdit:{id:"move1",article,from:"X",to}})
+  }),c.db.store,c.db,actor,{});
+  assert.equal((await call("owner")).status,403);
+  assert.equal((await call("ritm-service","??")).status,400);
+  for(let i=0;i<2;i++)assert.deepEqual(await (await call("ritm-service")).json(),{ok:true,matched:3,updated:2});
+  assert.equal((await call("ritm-service","CP")).status,409);
+  const saved=c.db.sqlite.prepare("select data from av2_catalog_products").all().map(row=>JSON.parse(String(row.data)));
+  assert.equal(saved.length,2);
+  for(const entry of saved){
+    const original=entry.market==="WB"?wb:oz;
+    assert.deepEqual(entry,{...original,printExtension:"XP",editRevision:1,updatedAt:entry.updatedAt});
+  }
+});

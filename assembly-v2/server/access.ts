@@ -155,7 +155,7 @@ export async function accessApi(
     // The ZZZ thumbnail gateway recognises the collector photo tier. The worker
     // authorizes this restricted session separately, never as an ordinary collector.
     if(p?.role==="returns") return json({role:"collector",scope:"returns",employee:p.employee});
-    return json({ role: p?.role || null, ...(managerLinkEnabled(env) && { managerLinkEnabled: true }) });
+    return json({ role: p?.role || null, ...(p?.role === "manager" && { layoutExtensionSync: true }), ...(managerLinkEnabled(env) && { managerLinkEnabled: true }) });
   }
   if (request.method === "GET" && url.pathname === "/api/access/link") {
     const principal = await authenticate(request, env);
