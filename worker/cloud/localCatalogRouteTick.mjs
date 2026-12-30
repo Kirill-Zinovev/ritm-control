@@ -1,3 +1,4 @@
+import { deliverLayoutChanges } from "./layoutCatalogMoves.js";
 import { collectRouteDifferences } from "./catalogSupplySweep.mjs";
 import { CloudError } from "./access.js";
 import { readAssemblyCatalogRoutePage, readAssemblyCatalogRouteProof, setAssemblyCatalogRouteHold } from "./assembly-v2-catalog-routing.mjs";
@@ -111,6 +112,7 @@ function heldForMove(hold, operation) {
 }
 
 export async function runLocalCatalogRouteTick(bindings, store, options = {}) {
+  if (!options.replay && !options.dryRun) await deliverLayoutChanges(bindings, options.fetcher);
   const supplies = await runSupplyCatalogRoutes(bindings, store, options);
   if (options.replay || options.dryRun) return supplies;
   const routeOptions = { sendPrinting: printingRequest, ...options };

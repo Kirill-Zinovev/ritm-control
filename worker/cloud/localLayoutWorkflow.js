@@ -1,3 +1,4 @@
+import { deliverLayoutChanges } from "./layoutCatalogMoves.js";
 import { createHash } from "node:crypto";
 import { machineDepartment } from "../../agent/productionSupplies.js";
 import { printExtensionPattern } from "../../shared/productionRouting.js";
@@ -367,15 +368,17 @@ async function createStandaloneLayoutBatch(bindings, input, actor, fetcher) {
   return { ok: true, created: newWork ? created : 0, tasks, approved, skipped, source: tasks.length ? source : null };
 }
 
-async function editLayoutCatalog(bindings, input, actor) {
+async function editLayoutCatalog(bindings, input, actor, fetcher) {
   if (actor.role !== "reviewer")
     throw new CloudError("layout_role", "Редактировать параметры макета может только проверяющий.", 403);
   if (input.action === "edit-extension") {
     const pair = layoutPair(input, true);
     const nextExtension = canonical(input.nextExtension);
     const requestId = idempotencyKey(layoutActionId(actor, { ...input, ...pair }), nextExtension);
-    return { ok: true, ...await editPendingLayoutExtension(bindings, { ...input, ...pair, nextExtension, requestId },
-      { actor: { ...actor, name: designPeople.reviewer } }) };
+    const result = await editPendingLayoutExtension(bindings, { ...input, ...pair, nextExtension, requestId },
+      { actor: { ...actor, name: designPeople.reviewer } });
+    await deliverLayoutChanges(bindings, fetcher);
+    return { ok: true, ...result };
   }
   if (input.action === "set-availability-batch") return setLayoutAvailabilityBatch(bindings, input, actor);
   if (input.action === "set-availability") {
@@ -431,12 +434,11 @@ async function applyLocalLayoutAction(bindings, store, input, actor, fetcher) {
       }
     }
   }
-  return {
-    ok: true,
-    ...await applyLayoutAction(bindings, { ...input, requestId: layoutActionId(actor, input) }, {
-      actor, findFile: pair => findLayoutFile(bindings, pair), clearMissingFilePath, catalogExtension,
-    }),
-  };
+  const result = await applyLayoutAction(bindings, { ...input, requestId: layoutActionId(actor, input) }, {
+    actor, findFile: pair => findLayoutFile(bindings, pair), clearMissingFilePath, catalogExtension,
+  });
+  if (input.action === "handoff" && result.task?.extension !== input.extension) await deliverLayoutChanges(bindings, fetcher);
+  return { ok: true, ...result };
 }
 
 export async function printingLayoutCatalog({ bindings, store, url, input, fetcher }) {
@@ -453,7 +455,7 @@ export async function printingLayoutCatalog({ bindings, store, url, input, fetch
     if (canReview && input.action === "register-approved")
       return { ok: true, ...await registerApprovedLayout(bindings, input, { actor }) };
     if (layoutCatalogEdits.has(input.action)) {
-      return editLayoutCatalog(bindings, input, { ...actor, role: canEditApproved ? "reviewer" : "observer" });
+      return editLayoutCatalog(bindings, input, { ...actor, role: canEditApproved ? "reviewer" : "observer" }, fetcher);
     }
     throw new CloudError("layout_employee_required", "Для этого действия войдите под своей учётной записью.", 403);
   }
@@ -488,7 +490,7 @@ export async function localLayoutApi({ bindings, store, url, input, principal, p
   }
   if (input) {
     if (layoutCatalogEdits.has(input.action))
-      return editLayoutCatalog(bindings, input, actor);
+      return editLayoutCatalog(bindings, input, actor, fetcher);
     return applyLocalLayoutAction(bindings, store, input, actor, fetcher);
   }
   if (sourceKind || sourceId) {

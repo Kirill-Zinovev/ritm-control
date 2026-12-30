@@ -1387,3 +1387,31 @@ test("a resolved article links to an existing review and creates no duplicate no
   assert.deepEqual(merged.task.sources.map(source => source.id).sort(), [generic.id, exact.source.id].sort());
   assert.equal((await readLayoutEvents(bindings)).filter(event => event.kind === "review").length, 1);
 });
+
+test("layout edit X to XP is retried in order after Assembly goes offline", async t => {
+  const {deliverLayoutChanges} = await import("../worker/cloud/layoutCatalogMoves.js");
+  const DB = new LocalD1();
+  t.after(() => DB.close());
+  await installLayoutWorkflow(DB);
+  const bindings = { DB, ...assemblyCatalog, RITM_LOCAL_D1_PRODUCTION:"true", RITM_LOCAL_LAYOUTS:"true" };
+  const pair = {article:"KS0023.A7869",extension:"X",department:"box"};
+  await createLayoutRequests(bindings, {source:{kind:"stock",id:"stock1",name:"Запасы"}, requestId:"fixture-request",rows:[pair]},
+    {actor:{id:"manager",role:"manager"}});
+  const sent=[];
+  const fetcher=async (url,init)=>{
+    assert.match(url,/production-extensions$/);
+    sent.push(JSON.parse(init.body).layoutEdit);
+    return sent.length===1 ? new Response("",{status:503}) : Response.json({ok:true,matched:2,updated:2});
+  };
+  const args={bindings,fetcher,principal:{id:"reviewer",role:"manager",displayName:"Константин Быков"},
+    url:new URL("https://zzz:8671/api/layout-workflow"),
+    input:{...pair,action:"edit-extension",nextExtension:"XP",expectedRevision:1}};
+  const reply=await localLayoutApi(args);
+  assert.equal(reply.task.extension,"XP");
+  assert.equal(sent.length,1);
+  await deliverLayoutChanges(bindings,fetcher);
+  await localLayoutApi(args);
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent[0],sent[1]);
+  assert.deepEqual(sent[0],{id:sent[0].id,article:pair.article,from:"X",to:"XP"});
+});

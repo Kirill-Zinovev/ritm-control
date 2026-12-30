@@ -1,3 +1,4 @@
+import { layoutChangeSchema } from "./layoutCatalogMoves.js";
 import { CloudError } from "./access.js";
 import { printExtensionPattern } from "../../shared/productionRouting.js";
 import { deletedLayoutRevisionSql, field, invalid, isDesignTask, layoutDb, layoutPair, lookupSharedLayouts, multiple, sharedLayoutArticle, sourcesSql, taskFrom, workflowDatesSql } from "./layout-workflow-store.js";
@@ -296,6 +297,13 @@ async function moveLayoutToExtension(db, { id, intent, before, readTask, extensi
       WHERE article=? AND extension=? AND status=? AND source='manual' AND revision=? ${autoCondition}) AND ${targetSql}))`).bind(
     id, intent, JSON.stringify(result), article, previousExtension, before.status, before.revision, ...targetArgs);
   const statements = [reserve];
+  if (!catalogCorrection && extension.length <= 32 && previousExtension.length <= 32 &&
+      printExtensionPattern.test(extension) && !extension.includes("..") &&
+      (!previousExtension || printExtensionPattern.test(previousExtension))) {
+    await db.prepare(layoutChangeSchema).run();
+    statements.push(db.prepare("INSERT INTO ritm_layout_catalog_moves(id,article,previous,next) VALUES(?,?,?,?)")
+      .bind(id, sharedLayoutArticle(article), previousExtension, extension));
+  }
   if (!target) {
     statements.push(db.prepare(`INSERT INTO ritm_layout_workflow
       (article,extension,status,source,revision,roll_multiple,xerox_multiple,file_path,comment,comment_by,
