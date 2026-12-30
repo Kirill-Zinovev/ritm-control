@@ -29,6 +29,7 @@ export interface StockRow extends StockSource {
   entryId: string;
   photoId: string | null;
   kind: string;
+  packaging?: string;
   history: StockEvent[];
   packing: number;
   machine: number;

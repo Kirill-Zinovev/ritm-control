@@ -1,10 +1,11 @@
+import { ProductKindField, type GroupOptions } from "./ProductKindField";
 import { CatalogDelivery } from './CatalogDelivery';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Plus, Check, Copy, ImagePlus, Printer, Package, SlidersHorizontal, ChevronDown } from 'lucide-react';
 import { catalogKey, photoAllowed, spreadsheetError } from '../shared/catalog';
 import { catalogArticleForMarket, catalogFamilyKey, catalogMachineSection, catalogSectionSuggestion, emptyCatalogProduct, isCatalogMedia, productFields, type CatalogPrintSection, type ManagedDetail, type ManagedProduct } from '../shared/catalog-editor';
 import type { PrintableLabel } from '../shared/labels';
-import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
+import { effectiveWorkNorms } from '../shared/work-norm';
 import { dateTime, operationLabels, type Operation } from '../shared/model';
 import { Button, Dialog, Field, NativeSelect } from './ui';
 import { ProductPhoto } from './ProductPhoto';
@@ -76,7 +77,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const [tab,setTab]=useState(printingSave || (item && item.store && !barcodeHandoff && normFocus !== 'kind') ? 'Производство' : 'Товар'),[error,setError]=useState(''),[uploading,setUploading]=useState('');
   const [focusField,setFocusField]=useState('');
   const [changed,setChanged]=useState(!!initialDraft),[history,setHistory]=useState<HistoryItem[]|null>(null);
-  const [options,setOptions]=useState<{norms:ShiftNorm[];machines:string[];packaging:string[];boxTypes:string[];printSections?:CatalogPrintSection[];routeReapply?:boolean}>({norms:[],machines:[],packaging:[],boxTypes:[]});
+  const [options,setOptions]=useState<GroupOptions & {machines:string[];packaging:string[];boxTypes:string[];printSections?:CatalogPrintSection[];routeReapply?:boolean}>({norms:[],machines:[],packaging:[],boxTypes:[]});
   const [departmentMode,setDepartmentMode] = useState<'saved'|'auto'|'manual'>('saved');
   // Keep the stored value intact until a route edit. Late option responses must respect manual input.
   const awaitingSections = departmentMode === 'auto' && !!edited.printExtension?.trim() && !options.printSections;
@@ -123,7 +124,8 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
   const pairedName = pairedMarket === 'OZON' ? 'Ozon' : 'WB';
   const draftOutdated = !!labelDraft && (labelDraft.identity !== identityKey ||
     !!labelDraft.generatedFor && labelDraft.generatedFor !== labelInputKey(product));
-  useDirty(changed); const safely=useDraftNavigation();
+  const [pendingGroup,setPendingGroup]=useState('');
+  useDirty(changed || !!pendingGroup); const safely=useDraftNavigation();
   const busy=w.busy || !!uploading || generating || !!referenceLoading || checkingRoute;
   const routeMachine = product.machine;
   const routeExtension = product.printExtension ?? '';
@@ -338,7 +340,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     }
   }
   async function save(createPair: boolean) {
-    if (busy || duplicate || needsBarcode || awaitingSections || (createPair ? initialDraft : unchanged)) return;
+    if (busy || pendingGroup || duplicate || needsBarcode || awaitingSections || (createPair ? initialDraft : unchanged)) return;
     setError('');
     if (draftOutdated) {
       setError('Данные товара изменились. Сгенерируйте этикетку заново или загрузите новый файл.');
@@ -525,8 +527,10 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
     onUpload={() => labelFile.current?.click()}/>;
   const kicker = item ? `${item.sku} · ${item.market} · ${item.store ? `Магазин ${item.store}` : 'Магазин не указан'}`
     : initialDraft ? `Черновик ${marketName}` : 'Справочник RITM Сборка';
-  const choiceLists = {machine:options.machines,kind:options.norms.map(norm=>norm.type),packaging:options.packaging,boxType:options.boxTypes,
+  const choiceLists = {machine:options.machines,packaging:options.packaging,boxType:options.boxTypes,
     printExtension:options.printSections?.map(rule=>rule.extension) ?? []};
+  const kindField = <ProductKindField kind={product.kind} packaging={product.packaging} options={options}
+    pending={pendingGroup} setPending={setPendingGroup} disabled={busy} onChange={v=>set('kind',v)}/>;
   function choice(field:keyof typeof choiceLists,label:string) {
     return <CatalogChoiceField label={label} value={product[field] ?? ''} disabled={busy}
       inputTag={field==='packaging'?'упаковка':undefined}
@@ -652,7 +656,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
             </div>
           </section>
           <Field label="Название товара" data-label-input="название товара" required={!storeMissing || !!item?.name} value={product.name} disabled={busy} onChange={e=>set('name',e.target.value)}/>
-          {choice('kind','Вид товара')}
+          {kindField}
           {normsHint}
           {capacityHint}
           {item && identity}
@@ -661,7 +665,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           <Field label="Категория" value={product.category} disabled={busy} onChange={e=>set('category',e.target.value)}/>
           {!initialDraft && <Button className={`catalog-pair-create is-${pairedMarket.toLowerCase()}`} type="button"
             onClick={event => {if (event.currentTarget.form?.reportValidity()) void save(true);}}
-            disabled={busy || !!duplicate || awaitingSections || !product.sku.trim() || !product.name.trim() || !product.store.trim()}>
+            disabled={busy || !!pendingGroup || !!duplicate || awaitingSections || !product.sku.trim() || !product.name.trim() || !product.store.trim()}>
             <Plus size={16} aria-hidden="true"/>Создать карточку артикула для {pairedName}
           </Button>}
         </>}
@@ -730,7 +734,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
           <details className="catalog-norm-panel" open={appliesToWork || undefined}>
             <summary><SlidersHorizontal size={18}/>Нормы за смену<ChevronDown size={18}/></summary>
             <div className="catalog-edit-grid">
-              {choice('kind','Вид для расчёта выработки')}
+              {kindField}
               {xerox ? productionInput('rollMultiplicity','Кратность рулонной печати') : productionInput('xeroxMultiplicity','Кратность Xerox')}
             </div>
             <p>Готовых изделий за смену. Пустое поле берёт норму выбранного вида товара.</p>
@@ -759,7 +763,7 @@ export function CatalogEditor({ item, initialDraft, importId, workspace:w, onClo
         ) : <span id={saveStatusId} aria-live="polite">{saveStatus}</span>}
         <div>
           <Button disabled={busy} onClick={()=>safely(onClose)}>Отмена</Button>
-          <Button primary type="submit" aria-describedby={saveStatusId} disabled={busy || !!duplicate || needsBarcode || unchanged || awaitingSections}>
+          <Button primary type="submit" aria-describedby={saveStatusId} disabled={busy || !!pendingGroup || !!duplicate || needsBarcode || unchanged || awaitingSections}>
             {item ? <Check size={18}/> : <Plus size={16}/>} {w.busy ? 'Сохраняем…' : appliesToWork ? (changed ? 'Сохранить и подтянуть КЭФ' : 'Подтянуть КЭФ') : item ? 'Сохранить изменения' : 'Добавить товар'}
           </Button>
         </div>

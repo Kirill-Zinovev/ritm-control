@@ -1,3 +1,4 @@
+import { displayKind } from "../shared/product-groups";
 import {
   useState,
   useEffect,
@@ -173,7 +174,7 @@ export function StockDesk({ desk: d, w }: { desk: Desk; w: Workspace }) {
   const safely = useDraftNavigation();
   const visible = d.rows.filter(
     (r) =>
-      (!kind || r.kind === kind) &&
+      (!kind || displayKind(r) === kind) &&
       (filter === "Все" || group(r) === filter) &&
       (r.sku + " " + r.name).toLowerCase().includes(q.trim().toLowerCase()),
   );
@@ -225,7 +226,7 @@ export function StockDesk({ desk: d, w }: { desk: Desk; w: Workspace }) {
                 }}
               >
                 <option value="">Все виды</option>
-                {[...new Set(d.rows.map((r) => r.kind).filter(Boolean))].map(
+                {[...new Set(d.rows.map(displayKind).filter(Boolean))].map(
                   (k) => (
                     <option key={k}>{k}</option>
                   ),

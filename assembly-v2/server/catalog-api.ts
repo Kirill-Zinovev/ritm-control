@@ -1,3 +1,4 @@
+import { productGroups } from "../shared/product-groups";
 import { labelArticle, labelMime } from "../shared/labels";
 import { maxReturnBatchArticles, maxReturnBatchQueryLength, returnBatchQueries } from "../shared/returns";
 import { json, type Database } from "./api";
@@ -251,7 +252,7 @@ export async function catalogApi(
           where e.import_id=(select active_catalog_id from av2_meta where id=1)
         ) select field,value from card_values where value<>'' and value not like '#%' and length(value)<=150
           group by field,value order by count(*) desc,value limit 200`)]);
-      return json({norms:norms.map(n=>JSON.parse(n.data)),
+      return json({productGroups, norms:norms.map(n=>JSON.parse(n.data)),
         ...(routeReview && { routeReapply: true }),
         machines:[...new Set(machines.map(n=>n.machine).filter(v=>v && !v.startsWith('#')))],
         printSections:catalogPrintSections(machines),

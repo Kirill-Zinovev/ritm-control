@@ -1,3 +1,4 @@
+import { displayKind } from "../shared/product-groups";
 import { useEffect, useState } from "react";
 import { Box, ChevronDown, History, Printer } from "lucide-react";
 import type { Operation, Position, Supply, Work } from "../shared/model";
@@ -64,13 +65,13 @@ export function AssemblyProduct({
             </div>
             <div className="product-name">{p.name}</div>
             <div className="product-type mobile-product-type">
-              {p.catalog?.kind || "Вид не указан"}
+              {displayKind(p.catalog) || "Вид не указан"}
             </div>
             <span className="item-source-label">{p.department}</span>
             {lockLabel && <span className="item-source-label is-locked">{lockLabel}</span>}
           </div>
         </div>
-        <div className="type-cell">{p.catalog?.kind || "—"}</div>
+        <div className="type-cell">{displayKind(p.catalog) || "—"}</div>
         <div className="box-type-cell">{p.catalog?.boxType || "—"}</div>
         <div className="plan-cell">
           <span>{number(p.plan)}</span>

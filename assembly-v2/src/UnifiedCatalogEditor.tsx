@@ -1,3 +1,4 @@
+import { ProductKindField, type GroupOptions } from "./ProductKindField";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowLeft, Check, ChevronDown, Clock3, Copy, ImagePlus, Link2, Package, Printer, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { catalogKey, photoAllowed, spreadsheetError, type CatalogListItem } from '../shared/catalog';
@@ -6,7 +7,7 @@ import { catalogBaseSku, catalogNewPeriodMs, type CatalogFamilyDetail } from '..
 import { type Market, type Operation, dateTime, operationLabels } from '../shared/model';
 import { labelInputKey, missingLabelFields, withSharedLabelPackaging } from '../shared/product-label-fields';
 import { type PrintableLabel } from '../shared/labels';
-import { effectiveWorkNorms, type ShiftNorm } from '../shared/work-norm';
+import { effectiveWorkNorms } from '../shared/work-norm';
 import { Button, Dialog, Field, NativeSelect } from './ui';
 import { CatalogFamilyPhoto } from './CatalogFamilyPhoto';
 import { CatalogChoiceField } from './CatalogChoiceField';
@@ -34,7 +35,7 @@ const commonStrings = productFields.filter((entry): entry is Exclude<typeof prod
 type CommonPatch = Partial<ManagedProduct>;
 type CardInput = { barcode?: string; aliases?: string; wbCode?: string; wbBarcodes?: string; label?: { file: Blob; generatedFor?: string } };
 type Card = { key: string; member?: ManagedDetail; savedLabel?: ManagedDetail; product: ManagedProduct };
-type Options = { norms: ShiftNorm[]; machines: string[]; packaging: string[]; boxTypes: string[]; printSections?: CatalogPrintSection[]; routeReapply?: boolean };
+type Options = GroupOptions & { machines: string[]; packaging: string[]; boxTypes: string[]; printSections?: CatalogPrintSection[]; routeReapply?: boolean };
 type Edit = { id?: string; revision: number; product: ManagedProduct; create?: boolean; routeConfirmation?: CatalogRouteConfirmation };
 type ReadyPreview = Extract<CatalogRoutePreview, { status: 'ready' }>;
 type ReviewItem = { editIndex: number; member: ManagedDetail; preview: ReadyPreview };
@@ -270,7 +271,8 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   const saving = w.busy || busyLocal;
   const busy = saving || (!!item && !readyFamily);
   const workspaceReady = !!w.state;
-  const dirty = Object.keys(common).length > 0 || Object.keys(inputs).length > 0 || !!photoLink.trim() || (!item && !!baseSku && !members.length);
+  const [pendingGroup, setPendingGroup] = useState('');
+  const dirty = !!pendingGroup || Object.keys(common).length > 0 || Object.keys(inputs).length > 0 || !!photoLink.trim() || (!item && !!baseSku && !members.length);
   useDirty(dirty);
 
   useEffect(() => {
@@ -403,7 +405,12 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     {!own(common, 'unitsPerBox') && <FieldConflict values={capacityValues} label="Вместимость" disabled={busy} onChoose={v => setCapacity(String(v ?? ''))}/>}</div>;
   const choiceMachine = () => stringField('machine', 'Станок', options.machines);
   const choicePackaging = () => stringField('packaging', 'Вид упаковки', options.packaging);
-  const choiceType = () => stringField('kind', 'Вид товара', options.norms.map(norm => norm.type));
+  const choiceType = () => <div className="unified-field">
+    <ProductKindField kind={textValue('kind')} packaging={textValue('packaging')} options={options}
+      pending={pendingGroup} setPending={setPendingGroup} disabled={busy} onChange={v => setText('kind', v)}/>
+    {!own(common, 'kind') && <FieldConflict values={values('kind')} label="Профиль нормы" disabled={busy}
+      onChoose={v => { setPendingGroup(''); setText('kind', String(v)); }}/>}
+  </div>;
   const packageFields = <div className="unified-grid three">{choicePackaging()}{stringField('boxType', 'Тип короба', options.boxTypes)}{capacityField}</div>;
 
   function newProduct(market: Market, store: string): ManagedProduct {
@@ -442,7 +449,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   function changeArticle(value: string) {
     if (catalogBaseSku(value, 'OZON') === baseSku) { setArticle(value); return; }
     const change = () => {
-      setFamily(null); setInputs({}); setCommon({}); setPhotoLink(''); setReference(undefined); setSidePanel(null); setProductionAction(null); setSimilarOpen(false);
+      setFamily(null); setInputs({}); setPendingGroup(''); setCommon({}); setPhotoLink(''); setReference(undefined); setSidePanel(null); setProductionAction(null); setSimilarOpen(false);
       setDepartmentEdited(false); setError(''); setArticle(value);
     };
     if (Object.keys(common).length || Object.keys(inputs).length || photoLink.trim()) safely(change);
@@ -453,7 +460,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
     catch { setCopied('Не удалось скопировать'); }
   }
   const templateCard = members.find(member => member.store === shop) ?? members[0];
-  const computed = useMemo(() => effectiveWorkNorms({ ...emptyCatalogProduct(), kind: textValue('kind'), editRevision: 1,
+  const computed = useMemo(() => effectiveWorkNorms({ ...emptyCatalogProduct(), kind: textValue('kind'), sheetsPerUnit: textValue('sheetsPerUnit'), editRevision: 1,
     workNorms: Object.fromEntries(operations.map(operation => [operation, normValue(operation)])) }, options.norms), [family, common, options.norms]);
 
   async function selectReference(id: string) {
@@ -514,7 +521,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
       const warning = plan.blocked.length ? 'Задания, требующие отдельной проверки: ' + plan.blocked.join('; ') : undefined;
       const status = result.printingCatalogSync;
       const notice = [warning, status === 'pending' ? 'Печать ещё ждёт синхронизации.' : status === 'incomplete' ? 'Для обновления Печати заполните размер и число листов.' : ''].filter(Boolean).join(' ');
-      setCommon({}); setInputs({}); setPhotoLink(''); setReview(undefined); setRetryPlan(undefined);
+      setPendingGroup(''); setCommon({}); setInputs({}); setPhotoLink(''); setReview(undefined); setRetryPlan(undefined);
       onSaved(undefined, { text: 'Карточка сохранена. Связанные рабочие идентификаторы сохранены.', pending: status === 'pending' }, notice || undefined);
     } catch (failure) {
       const message = (failure as Error).message;
@@ -525,7 +532,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
   }
 
   async function save() {
-    if (busy || !workspaceReady || loading || layoutSaveBlocked || !!lookupError || !readyFamily || !baseSku || !dirty) return;
+    if (busy || !!pendingGroup || !workspaceReady || loading || layoutSaveBlocked || !!lookupError || !readyFamily || !baseSku || !dirty) return;
     if (retryPlan) { await submit(retryPlan); return; }
     setBusyLocal(true); setError('');
     try {
@@ -757,7 +764,7 @@ export function UnifiedCatalogEditor({ item, importId, workspace: w, onClose, on
         </div>}
       </div>
     </aside>}
-    <div className="unified-catalog-footer"><span role="status">{loading ? 'Сверяем параметры…' : saving ? 'Сохраняем изменения…' : layoutSaveBlocked ? 'Ожидаем кратность для сохранения параметров печати…' : !workspaceReady ? 'Подключаем рабочее пространство…' : dirty ? 'Есть несохранённые изменения' : 'Общие параметры заполняются один раз.'}</span><div className="actions"><Button disabled={saving} onClick={() => safely(onClose)}>Отмена</Button><Button primary disabled={busy || !workspaceReady || loading || layoutSaveBlocked || !readyFamily || !dirty || !!lookupError} onClick={() => void save()}><Check size={17}/> Сохранить</Button></div></div>
+    <div className="unified-catalog-footer"><span role="status">{loading ? 'Сверяем параметры…' : saving ? 'Сохраняем изменения…' : pendingGroup ? 'Выберите профиль нормы во всех параметрах' : layoutSaveBlocked ? 'Ожидаем кратность для сохранения параметров печати…' : !workspaceReady ? 'Подключаем рабочее пространство…' : dirty ? 'Есть несохранённые изменения' : 'Общие параметры заполняются один раз.'}</span><div className="actions"><Button disabled={saving} onClick={() => safely(onClose)}>Отмена</Button><Button primary disabled={busy || !!pendingGroup || !workspaceReady || loading || layoutSaveBlocked || !readyFamily || !dirty || !!lookupError} onClick={() => void save()}><Check size={17}/> Сохранить</Button></div></div>
     {printing && <LabelDialog catalogEntryId={printing.id} catalogImportId={importId} catalogProduct={printing}
       onClose={() => setPrinting(undefined)}
       onEditLabel={() => { setPrinting(undefined); openLabelEditor(encodeMember(printing)); }}

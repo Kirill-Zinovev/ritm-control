@@ -1,3 +1,4 @@
+import { displayKind } from "../shared/product-groups";
 import { mediaPath } from "../shared/catalog-editor";
 import { DeskMenu } from "./DeskMenu";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -175,7 +176,7 @@ export function Collector({
           (filter === "ready" ? isFinished(p) : !isFinished(p))) &&
         (!status || positionStatus(p) === status) &&
         (!department || p.department === department) &&
-        (!kind || p.catalog?.kind === kind) &&
+        (!kind || displayKind(p.catalog) === kind) &&
         matchesPositionQuery(p, needle),
     );
   }, [positions, filter, status, department, query, kind]);
@@ -571,13 +572,13 @@ export function Collector({
                           e.target.value,
                         )
                       }
-                      disabled={!positions.some((p) => p.catalog?.kind)}
+                      disabled={!positions.some((p) => displayKind(p.catalog))}
                     >
                       <option value="">Все виды</option>
                       {[
                         ...new Set(
                           positions
-                            .map((p) => p.catalog?.kind)
+                            .map((p) => displayKind(p.catalog))
                             .filter(Boolean),
                         ),
                       ].map((k) => (
@@ -740,7 +741,7 @@ export function Collector({
         </main>
         <aside className="inspector">{fx.effect}<div className="desk-scroll">
         {activeWork && <DeskProductHeader key={activeWork.id} sku={activeWork.sku} name={activeWork.name}
-          details={[activeWork.department, activeWork.catalog?.kind].filter(Boolean).join(" · ")}
+          details={[activeWork.department, displayKind(activeWork.catalog)].filter(Boolean).join(" · ")}
           importId={activeWork.photoCatalogImportId??activeWork.catalogImportId??""}
           photoId={activeWork.catalog?.photoId??null} sourceUrl={activeWork.photoUrl}/>}
         <div className="desk-tabs">

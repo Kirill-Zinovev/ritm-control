@@ -130,6 +130,7 @@ export async function stockPage(
         catalogImportId: card?.importId ?? "",
         photoId: card?.photoId ?? null,
         kind: card?.kind ?? "",
+        packaging: card?.packaging ?? "",
         name: card?.name || row.name,
       };
     }),
