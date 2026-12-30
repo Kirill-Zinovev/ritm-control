@@ -4,6 +4,7 @@ import { sameCartonScope } from "../shared/carton-scope";
 import { cartonMergeFingerprint, checkCartonMerge, mergeCartonCity, mergeDirectionMatches, type MergeDirection, type CartonMergeReceipt } from "../shared/carton-merge";
 import { planCartonTransfers, type MergeAllocation } from "./carton-merge";
 import { catalogAttachLabelsPlan, catalogFamilySavePlan, catalogSavePlan } from "./catalog-editor";
+import { confirmLabelPackagingPlan } from "./label-packaging";
 import type { CatalogRouteReviewServices } from "./catalog-route-review";
 import type { PrintingCatalogSyncResult } from "../shared/printing-catalog-report";
 import type { PrintingCatalogChange } from "./printing-catalog-sync";
@@ -288,6 +289,7 @@ export function createDatabase(
     };
     if (action === "catalog.save") return catalogSavePlan(store,payload,actor,now,{routeReview,enforceFamilyShopForCreate:true});
     if (action === "catalog.save-family") return catalogFamilySavePlan(store,payload,actor,now,{routeReview});
+    if (action === "label.confirmPackaging") return confirmLabelPackagingPlan(store,payload,actor,now);
     if (action === arkadyCatalogAction) return arkadyCatalogPlan(store,payload,actor,now);
     if (action === arkadyWbIntakeAction) return arkadyWbIntakePlan(store,payload,actor,now);
     if (action === "catalog.attachLabels") return catalogAttachLabelsPlan(store,payload,actor,now);
@@ -1377,7 +1379,7 @@ export function createDatabase(
           if (translated) throw new Error(translated[1]);
           throw error;
         }
-        if (onCatalogCommit && action === "catalog.save-family") {
+        if (onCatalogCommit && (action === "catalog.save-family" || action === "label.confirmPackaging")) {
           const changes = prepared.printingCatalogChanges ?? [];
           if (!changes.length) {
             try { await onCatalogCommit(); } catch { }

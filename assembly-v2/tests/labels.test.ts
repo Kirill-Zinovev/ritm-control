@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { labelsApi } from "../server/labels-api";
 import { catalogList } from "../server/catalog-store";
 import { api } from "../server/api";
-import { productFields, type ManagedProduct } from "../shared/catalog-editor";
+import { emptyCatalogProduct, productFields, type ManagedProduct } from "../shared/catalog-editor";
+import { saveCard } from "../server/catalog-editor";
 import { labelInputKey } from "../shared/product-label-fields";
 import { openDatabase } from "../server/local-db";
 import { catalogApi, type FileStore } from "../server/catalog-api";
@@ -364,4 +365,42 @@ test("этикетка складского товара без поставки
   await c.cmd("warehouse.remove",{receiptId:receipt.id,cartonId:receipt.carton_id,version:box.version,reason:"Ошибка приёмки"});
   assert.equal((await c.call("/api/labels?receipt="+receipt.id)).status,409);
   assert.equal((await c.call(byCatalog)).status,200,"catalog printing works even with no finished stock");
+});
+
+test("сборщик подтверждает только пустую упаковку WB/Ozon, предзагрузка выявляет проблему и этикетка готова к генерации",async t=>{
+  const c=await context(t),importId="label-packaging-test",sku="KD0045.A0002";
+  c.db.sqlite.prepare("insert into av2_catalog_imports values(?,?,?,?,?)").run(importId,"{}","active","2026-12-29T00:00:00Z","test");
+  c.db.sqlite.prepare("update av2_meta set active_catalog_id=? where id=1").run(importId);
+  const card=(market:"WB"|"OZON",store:string,article:string,packaging:string,barcode:string):ManagedProduct=>({
+    ...emptyCatalogProduct(),id:JSON.stringify([market,store,article]),market,store,sku:article,name:"Тестовый товар",
+    packaging,barcode,aliases:[article],kind:"Наклейки",sheetsPerUnit:"1",unitsPerBox:350,boxType:"M",editRevision:0
+  });
+  const wb=card("WB","2",sku,"","2051234567890"),oz=card("OZON","2",sku+"(OZ)","","OZN1234567890");
+  const donor=card("WB","1","TEST-PACK","П.22х30","2041234567891");
+  const other=card("WB","1",sku,"Т.20","2041234567892");
+  await c.db.store.batch([wb,oz,donor,other].map(p=>saveCard(p,"test","2026-12-29T00:00:00Z")));
+  const imported=await c.cmd("supply.import",{...fixture,externalId:"TEST-PACKAGING-WB",market:"WB",store:"2",title:"WB · Тест упаковки",positions:[{...fixture.positions[0],sku,barcode:wb.barcode,externalId:"TEST-PACKAGING-WB|uid:one|"+sku}]});
+  c.db.sqlite.prepare("update av2_supplies set is_demo=0 where id=?").run(String(imported.supplyId));
+  const snapshot=(await c.db.snapshot(String(imported.supplyId))) as Snapshot;
+  const position=snapshot.positions[0];
+  const get=async()=>((await (await c.call("/api/labels?position="+position.id,"GET",undefined,"collector")).json()) as {items:PrintableLabel[]}).items[0];
+  const before=await get();
+  assert.equal(before.product?.barcode,wb.barcode);assert.equal(before.product?.packaging,"");
+  assert.ok(before.packagingOptions?.includes(donor.packaging));
+  const preflight=async()=> (await (await c.call("/api/labels/preflight","GET",undefined,"collector")).json()) as {issues:{positionId:string;canGenerate:boolean;missing:string[]}[]};
+  const item=(await preflight()).issues.find(r=>r.positionId===position.id);
+  assert.ok(item?.missing.some(v=>v.includes("упаковка")));assert.equal(item?.canGenerate,false);
+  const send=(packaging:string,product=before.product)=>api(new Request(origin+"/api/command",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"label.confirmPackaging",key:crypto.randomUUID(),payload:{positionId:position.id,product,packaging}})}),c.db,"collector-test","collector");
+  assert.equal((await send("выдуманная")).ok,false);
+  assert.equal((await send(donor.packaging,{...before.product!,barcode:other.barcode})).ok,false);
+  const response=await send(donor.packaging);assert.equal(response.status,200,await response.clone().text());
+  const after=await get();assert.equal(after.product?.packaging,donor.packaging);assert.equal(after.product?.barcode,wb.barcode);
+  const rows=c.db.sqlite.prepare("select data from av2_catalog_products").all().map(row=>JSON.parse(String(row.data)));
+  assert.equal(rows.find(r=>r.id===wb.id).packaging,donor.packaging);
+  assert.equal(rows.find(r=>r.id===oz.id).packaging,donor.packaging);
+  assert.equal(rows.find(r=>r.id===other.id).packaging,other.packaging);
+  assert.equal(rows.find(r=>r.id===oz.id).barcode,oz.barcode);
+  assert.equal((await preflight()).issues.find(r=>r.positionId===position.id)?.canGenerate,true);
+  assert.equal((await send(other.packaging)).ok,false);
+  assert.equal(((await c.db.snapshot(String(imported.supplyId))) as Snapshot).positions[0].plan,position.plan);
 });

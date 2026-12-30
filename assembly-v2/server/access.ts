@@ -232,5 +232,6 @@ export const collectorActions = new Set([
   "warehouse.remove",
   "warehouse.reopen",
   "warehouse.move",
+  "label.confirmPackaging",
 ]);
 export const managerActions=new Set([...collectorActions,'catalog.save','catalog.save-family','catalog.applyWorkNorms','catalog.activate','photo.assign','carton.create','carton.reopen','dispatch.create','dispatch.cancel','dispatch.send','dispatch.returnCarton','export.create','ozon.prepare','ozon.assign','wb.prepare','wb.assign','wb.generate','quality.confirmPositionStore']);

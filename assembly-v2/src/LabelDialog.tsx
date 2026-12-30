@@ -17,6 +17,7 @@ type LabelDialogProps = {
   onGenerated?(file: Blob, product: LabelProduct): void;
   onEditLabel?(): void;
   onFillData?(): void;
+  onPackagingSaved?(): void;
 } & (
   { positionIds: string[]; warehouseReceiptId?: never; catalogEntryId?: never; catalogImportId?: never } |
   { positionIds?: never; warehouseReceiptId: string; catalogEntryId?: never; catalogImportId?: never } |
@@ -37,12 +38,15 @@ export function warmPositionLabel(id:string, version:string) {
   void result.catch(()=>{}); // A cancelled gesture has no dialog to show an error.
   return {id,version,started,result};
 }
-export function LabelDialog({ warmLabel, shipment, positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, catalogProduct, onGenerated, onEditLabel, onFillData, onClose }: LabelDialogProps) {
+export function LabelDialog({ warmLabel, shipment, positionIds = emptyIds, warehouseReceiptId, catalogEntryId, catalogImportId, labelVersion, catalogProduct, onGenerated, onEditLabel, onFillData, onPackagingSaved, onClose }: LabelDialogProps) {
   const [items, setItems] = useState<PrintableLabel[]>([]);
   const [copies, setCopies] = useState<Record<string, string>>(() => Object.fromEntries(positionIds.map(id => [id, "1"])));
   const [loading, setLoading] = useState(true), [printing, setPrinting] = useState(false);
   const [error, setError] = useState(""), [attempt, setAttempt] = useState(0);
   const [imageError, setImageError] = useState(false);
+  const [packaging, setPackaging] = useState("");
+  const [savingPackaging, setSavingPackaging] = useState(false);
+  const [packagingError, setPackagingError] = useState("");
   const [generating, setGenerating] = useState(false), [generationError, setGenerationError] = useState("");
   const [generatedState, setGenerated] = useState<{ file: Blob; url: string; key: string }>();
   const sourceKey = catalogProduct && catalogEntryId && catalogImportId
@@ -117,6 +121,7 @@ export function LabelDialog({ warmLabel, shipment, positionIds = emptyIds, wareh
     catalogProduct?.market, catalogProduct?.sku, catalogProduct?.name, catalogProduct?.barcode, catalogProduct?.store, catalogProduct?.packaging]);
   const current = single && (!catalogEntryId || items[0]?.positionId === catalogEntryId) ? items[0] : undefined;
   const currentId = current?.positionId ?? positionIds[0] ?? "";
+  useEffect(()=>{setPackaging("");setPackagingError("");},[currentId]);
   const found = items.filter(item => item.status === "found" && (!catalogEntryId || item.positionId === catalogEntryId));
   const printItems: LabelPrintItem[] = generated && current
     ? [{ label: current, copies: Number(copies[currentId]), generated: generated.file }]
@@ -130,6 +135,22 @@ export function LabelDialog({ warmLabel, shipment, positionIds = emptyIds, wareh
   const product = dialogProduct(catalogProduct, current?.product);
   const missing = current && product && canGenerateLabel(current) ? missingLabelFields(product) : [];
   const previewUrl = generated?.url ?? current?.imageUrl;
+  const packagingOptions = current?.packagingOptions ?? [];
+  const needsPackaging = product?.market === "WB" && missing.length === 1 &&
+    !hasLabelPackaging(product.packaging) && packagingOptions.length > 0 && !catalogEntryId;
+  async function savePackaging() {
+    if (!needsPackaging || !product || !packagingOptions.includes(packaging) || savingPackaging) return;
+    setSavingPackaging(true);setPackagingError("");
+    try{
+      await request("/api/command",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        action:"label.confirmPackaging",key:crypto.randomUUID(),payload:{product,packaging,
+          ...(warehouseReceiptId?{receiptId:warehouseReceiptId}:{positionId:positionIds[0]})}
+      })});
+      onPackagingSaved?.();
+      setPackaging("");setAttempt(n=>n+1);
+    }catch(error){setPackagingError(error instanceof Error?error.message:"Не удалось сохранить упаковку.");}
+    finally{setSavingPackaging(false);}
+  }
   let labelStatus = current ? labelStatusText[current.status] : "";
   if (imageError) labelStatus = "Изображение не загрузилось. Печать недоступна.";
   else if (generationError) labelStatus = generationError;
@@ -148,7 +169,7 @@ export function LabelDialog({ warmLabel, shipment, positionIds = emptyIds, wareh
   return (
     <Dialog title={single ? "Печать этикетки" : "Этикетки для выбранных"}
       kicker={single ? "Этикетка товара" : `Выбрано товаров · ${positionIds.length}`}
-      className="label-modal" onClose={onClose} busy={printing}>
+      className="label-modal" onClose={onClose} busy={printing || savingPackaging}>
       <div className="label-modal-body">
         {single ? <>
           <div className="label-preview" aria-busy={loading || generating}>
@@ -164,6 +185,19 @@ export function LabelDialog({ warmLabel, shipment, positionIds = emptyIds, wareh
                 {labelStatus}
               </div>
             </> : <p className="subhead" role="status">{loading ? "Ищу этикетку в базе…" : ""}</p>}
+            {needsPackaging && <div className="label-packaging-form">
+              <label className="label-packaging-field">Вид упаковки
+                <select value={packaging} disabled={savingPackaging||loading} onChange={event=>setPackaging(event.target.value)}>
+                  <option value="">Выберите упаковку</option>
+                  {packagingOptions.map(value=><option key={value} value={value}>{value}</option>)}
+                </select>
+              </label>
+              <p className="subhead">Выберите фактическую упаковку. Сохраним в связанных карточках WB и Ozon.</p>
+              {packagingError && <p className="field-error" role="alert">{packagingError}</p>}
+              <Button primary disabled={!packaging||savingPackaging||loading} onClick={()=>void savePackaging()}>
+                {savingPackaging?"Сохраняем…":"Сохранить и сформировать"}
+              </Button>
+            </div>}
             {showPrintControls && <>
               <Field label="Количество копий" type="number" inputMode="numeric" min={1} max={999} step={1}
                 value={copies[currentId] || ""} disabled={loading || generating || printing || !printable}

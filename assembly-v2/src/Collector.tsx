@@ -12,6 +12,7 @@ import { WorkDialog } from "./WorkDialog";
 import { BoxDrawer } from "./BoxDrawer";
 import { AssemblyProduct } from "./AssemblyProduct";
 import { LabelDialog, warmPositionLabel } from "./LabelDialog";
+import { LabelPreflight } from "./LabelPreflight";
 import { labelBatchLimit } from "../shared/labels";
 import { isSearchablePosition, matchesPositionQuery } from "../shared/position-search";
 import { AssemblySearch, type SearchDestination } from "./AssemblySearch";
@@ -118,6 +119,7 @@ export function Collector({
   const [warmLabel,setWarmLabel] = useState<ReturnType<typeof warmPositionLabel>>();
   useEffect(() => { pressedLabel.current = undefined; setWarmLabel(undefined); }, [state.revision, role]);
   const [labelIds, setLabelIds] = useState<string[] | null>(null);
+  const [labelPreflightRevision,setLabelPreflightRevision]=useState(0);
   const [searchTarget, setSearchTarget] = useState<SearchDestination | null>(null);
   const [jumpUnavailable, setJumpUnavailable] = useState(false);
   useEffect(() => {
@@ -518,6 +520,7 @@ export function Collector({
             if (activeWork) setLabelIds([activeWork.id]);
           }}><Printer size={16}/>Этикетка</button>
           </div>
+          {supply && <LabelPreflight refreshKey={labelPreflightRevision} onLabel={id=>{setWarmLabel(undefined);setLabelIds([id]);}}/>}
           {jumpUnavailable && <p className="direction-read-status" role="status">Позиция больше недоступна. Повторите поиск по артикулу.</p>}
           {supply ? (
             <>
@@ -784,7 +787,7 @@ export function Collector({
       </div>
       {labelIds ? <LabelDialog positionIds={labelIds}
         shipment={labelRow && labelSupply ? { store: labelSupply.store, market: labelSupply.market, barcode: labelRow.barcode, sku: labelRow.sku } : undefined}
-        labelVersion={labelVersion} warmLabel={warmLabel} onClose={() => {setWarmLabel(undefined);setLabelIds(null);}} /> : null}
+        labelVersion={labelVersion} warmLabel={warmLabel} onPackagingSaved={()=>setLabelPreflightRevision(n=>n+1)} onClose={() => {setWarmLabel(undefined);setLabelIds(null);}} /> : null}
     </div>
   );
 }

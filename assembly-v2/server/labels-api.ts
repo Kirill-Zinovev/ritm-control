@@ -10,7 +10,8 @@ import {
 } from "../shared/labels";
 import type { Market } from "../shared/model";
 import { catalogForPositionScope, effectiveCatalogData, positionCatalogJoin, positionWorkCatalogSql, selectableCatalog } from "./catalog-store";
-import { hasLabelPackaging, withSharedLabelPackaging } from "../shared/product-label-fields";
+import { hasLabelPackaging, missingLabelFields, withSharedLabelPackaging } from "../shared/product-label-fields";
+import { labelPackagingOptions } from "./label-packaging";
 
 const shaPattern = /^[a-f0-9]{64}$/;
 const importPattern = /^labels:[a-f0-9]{64}$/;
@@ -44,7 +45,7 @@ async function imported(store: SqlStore, id: string) {
   check(row, "Версия базы этикеток не найдена.");
   return { ...row, parsed: JSON.parse(row.manifest) as LabelManifest };
 }
-async function readLabels(store: SqlStore, url: URL) {
+async function readLabels(store: SqlStore, url: URL, preflight = false) {
   const ids = [...new Set(url.searchParams.getAll("position"))];
   const receiptId = url.searchParams.get("receipt"), entryId = url.searchParams.get("entry");
   check(Number(ids.length > 0) + Number(receiptId !== null) + Number(entryId !== null) === 1, "Выберите один источник этикеток.");
@@ -65,7 +66,7 @@ async function readLabels(store: SqlStore, url: URL) {
     const entry = JSON.parse(rows[0].data) as Omit<Target, "id">;
     positions = [{ ...entry, id: entryId, catalogEntryId: entryId }];
   } else {
-    check(ids.length > 0 && ids.length <= labelBatchLimit && ids.every(id => id.length > 0 && id.length <= 300), "Выберите от 1 до 150 товаров.");
+    check(ids.length > 0 && ids.length <= (preflight ? 3000 : labelBatchLimit) && ids.every(id => id.length > 0 && id.length <= 300), "Выберите от 1 до 150 товаров.");
     positions = await store.all<Target>(
       `select p.id,p.sku,p.name,p.barcode,s.market,s.store,p.catalog_entry_id,
         ${positionWorkCatalogSql(false, true)} catalog
@@ -83,6 +84,17 @@ async function readLabels(store: SqlStore, url: URL) {
     where (json_extract(data,'$.labelSha') is not null or json_extract(data,'$.labelNeedsRefresh')=1) and (market,store) in
     (select json_extract(value,'$[0]'),json_extract(value,'$[1]') from json_each(?))`,[JSON.stringify(positions.map(p=>[p.market,p.store]))]);
   const managedLabels=managed.map(r=>JSON.parse(r.data) as ManagedProduct);
+  const scopeKey=(market:Market,shop:string,value:string)=>JSON.stringify([market,shop,value]);
+  const managedId=new Map<string,ManagedProduct>(),managedSku=new Map<string,ManagedProduct>(),managedAlias=new Map<string,ManagedProduct[]>();
+  for(const product of managedLabels){
+    managedId.set(scopeKey(product.market,product.store,product.id),product);
+    const skuKey=scopeKey(product.market,product.store,catalogKey(product.sku));
+    if(!managedSku.has(skuKey))managedSku.set(skuKey,product);
+    for(const alias of new Set(product.aliases.map(a=>labelArticle(a,product.market)))){
+      const key=scopeKey(product.market,product.store,alias),list=managedAlias.get(key)??[];
+      list.push(product);managedAlias.set(key,list);
+    }
+  }
   const byId = new Map(positions.map(p => [p.id, p]));
   const items: PrintableLabel[] = (ids.length ? ids : positions.map(p => p.id)).map(id => {
     const p = byId.get(id)!;
@@ -95,10 +107,8 @@ async function readLabels(store: SqlStore, url: URL) {
     if (currentCard?.labelSha && shaPattern.test(currentCard.labelSha))
       return { ...target, status: "found", imageUrl: mediaPath(currentCard.labelSha) };
     const entry = byKey.get(JSON.stringify([p.market, labelArticle(p.sku, p.market)]));
-    const candidates = managedLabels.filter(m => m.market === p.market && m.store === p.store);
-    const exact = candidates.find(m => m.id === p.catalogEntryId) ?? candidates.find(m => catalogKey(m.sku) === catalogKey(p.sku));
-    const aliases = exact ? [exact] : candidates.filter(m =>
-      m.aliases.some(a => labelArticle(a, m.market) === labelArticle(p.sku, p.market)));
+    const exact = managedId.get(scopeKey(p.market,p.store,p.catalogEntryId??"")) ?? managedSku.get(scopeKey(p.market,p.store,catalogKey(p.sku)));
+    const aliases = exact ? [exact] : managedAlias.get(scopeKey(p.market,p.store,labelArticle(p.sku,p.market)))??[];
     if (aliases.some(m => m.labelNeedsRefresh)) return { ...target, status: p.barcode || aliases.some(m => m.barcode) ? "barcode_only" : "missing" };
     const hashes = [...new Set(aliases.flatMap(m => m.labelSha ? [m.labelSha] : []))];
     if (hashes.length === 1) return { ...target, status: 'found', imageUrl: mediaPath(hashes[0]) };
@@ -112,36 +122,44 @@ async function readLabels(store: SqlStore, url: URL) {
       } : {}),
     };
   });
-  // Single preview only. Never infer a barcode from another store or marketplace.
-  if (items.length === 1 && ["barcode_only", "not_configured", "missing"].includes(items[0].status)) {
-    const p = positions[0];
-    items[0].product = null;
-    const base = labelArticle(p.sku, p.market);
-    const sku = catalogArticleForMarket(base, p.market);
-    let card = (p.catalog ? JSON.parse(p.catalog) : entryId ? p : null) as ManagedProduct | null;
-    // A shipment may contain the base SKU while the Ozon primary key ends in (OZ).
-    if (!card && !p.catalogEntryId && base && /^[1-9]\d*$/.test(p.store)) {
-      const variants = [base, sku, base + (p.market === "OZON" ? " (OZ)" : " (WB)"), catalogKey(p.sku)];
-      const keys = [...new Set(variants)].map(article => JSON.stringify([p.market, p.store, article]));
-      const matches = await store.all<{data:string}>(`select data from ${selectableCatalog}
-        where import_id=(select active_catalog_id from av2_meta where id=1)
-          and entry_id in (select value from json_each(?)) and market=? and store=? limit 2`,
-        [JSON.stringify(keys), p.market, p.store]);
-      if (matches.length === 1) card = JSON.parse(matches[0].data) as ManagedProduct;
+  // Resolve exact current marketplace identities in one indexed lookup.
+  // Never borrow a barcode or a conflicting packaging value from another shop.
+  const generatable = items.filter(item=>["barcode_only","not_configured","missing"].includes(item.status));
+  if ((items.length===1 || preflight) && generatable.length) {
+    const keys=new Set<string>();
+    for(const item of generatable){
+      const p=byId.get(item.positionId)!;
+      const base=labelArticle(p.sku,p.market);
+      if(!base||! /^[1-9]\d*$/.test(p.store))continue;
+      for(const market of ["WB","OZON"] as const){
+        const variants=market==="WB"?[base]:[base,base+"(OZ)",base+" (OZ)"];
+        for(const sku of variants)keys.add(JSON.stringify([market,p.store,sku]));
+      }
     }
-    const match = catalogForPositionScope(card, p, p.barcode);
-    if (match?.barcode && base && labelArticle(match.sku, p.market) === base &&
-        labelArticle(sku, p.market) === base) {
-      const { market, store: shop, barcode, name, packaging } = match;
-      items[0].sku = sku;
-      const product = { market, store: shop, sku, barcode, name: name || p.name || "", packaging: packaging ?? "" };
-      if (market === 'WB' && !hasLabelPackaging(product.packaging)) {
-        const keys = [JSON.stringify(['WB', shop, base]), ...[base, base+'(OZ)', base+' (OZ)'].map(article => JSON.stringify(['OZON', shop, article]))];
-        const members = await store.all<{data:string}>(`select data from ${selectableCatalog}
-          where import_id=(select active_catalog_id from av2_meta where id=1) and entry_id in (select value from json_each(?))`, [JSON.stringify(keys)]);
-        items[0].product = withSharedLabelPackaging(product, members.map(row => JSON.parse(row.data) as ManagedProduct));
-        items[0].sharedPackagingChecked = true;
-      } else items[0].product = product;
+    const members=(await store.all<{data:string}>(`select data from ${selectableCatalog}
+      where import_id=(select active_catalog_id from av2_meta where id=1) and entry_id in(select value from json_each(?))`,[JSON.stringify([...keys])])).map(r=>JSON.parse(r.data) as ManagedProduct);
+    const familyByScope=new Map<string,ManagedProduct[]>();
+    for(const m of members){
+      const key=JSON.stringify([m.store,labelArticle(m.sku,m.market)]),family=familyByScope.get(key)??[];
+      family.push(m);familyByScope.set(key,family);
+    }
+    for(const item of generatable){
+      const p=byId.get(item.positionId)!;
+      item.product=null;
+      const base=labelArticle(p.sku,p.market),sku=catalogArticleForMarket(base,p.market);
+      const family=familyByScope.get(JSON.stringify([p.store,base]))??[];
+      const exact=family.filter(m=>m.market===p.market);
+      let card=(p.catalog?JSON.parse(p.catalog):entryId?p:null) as ManagedProduct|null;
+      if(exact.length===1 && (receiptId || !p.catalogEntryId || card?.id===exact[0].id))card=exact[0];
+      const match=catalogForPositionScope(card,p,p.barcode);
+      if(!match?.barcode||!base||labelArticle(match.sku,p.market)!==base||labelArticle(sku,p.market)!==base)continue;
+      const product={market:p.market,store:p.store,sku,barcode:match.barcode,name:match.name||p.name||"",packaging:match.packaging??""};
+      item.sku=sku;
+      item.product=withSharedLabelPackaging(product,family);
+      item.sharedPackagingChecked=true;
+      if(!preflight&&!entryId&&product.market==="WB"&&!hasLabelPackaging(item.product.packaging)&&
+        exact.length===1&&family.filter(m=>m.market==="OZON").length<=1)
+        item.packagingOptions=await labelPackagingOptions(store);
     }
   }
   return { items };
@@ -154,11 +172,34 @@ export async function labelsApi(
   actor: string,
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (role === "service" || (!['owner','manager'].includes(role) && !(request.method === "GET" && ["/api/labels", "/api/labels/image"].includes(url.pathname))))
+  if (role === "service" || (!['owner','manager'].includes(role) && !(request.method === "GET" && ["/api/labels", "/api/labels/image", "/api/labels/preflight"].includes(url.pathname))))
     return json({ error: "Управление этикетками доступно владельцу." }, 403);
   if (request.method !== "GET" && !sameOrigin(request)) return json({ error: "Недопустимый источник запроса." }, 403);
   try {
     if (request.method === "GET" && url.pathname === "/api/labels") return json(await readLabels(store, url));
+    if(request.method==="GET"&&url.pathname==="/api/labels/preflight"){
+      const positions=await store.all<{id:string;supply:string;store:string}>(`select p.id,s.title supply,s.store from av2_positions p
+        join av2_supplies s on s.id=p.supply_id left join av2_position_totals t on t.position_id=p.id
+        where s.source_active=1 and p.source_active=1 and s.is_demo=0 and p.plan>coalesce(t.boxed,0) order by s.title,p.sku limit 3001`);
+      const lookup=new Map(positions.slice(0,3000).map(p=>[p.id,p]));
+      const requestUrl=new URL("/api/labels",url);for(const id of lookup.keys())requestUrl.searchParams.append("position",id);
+      const items=lookup.size?(await readLabels(store,requestUrl,true)).items:[];
+      const found=items.filter(item=>item.status==="found");
+      const sha=(item:PrintableLabel)=>new URL(item.imageUrl??"",url).searchParams.get("sha256")??"";
+      const hashes=JSON.stringify([...new Set(found.map(sha).filter(Boolean))]);
+      const [media,originals]=await Promise.all([
+        store.all<{sha256:string}>("select sha256 from av2_catalog_media where sha256 in(select value from json_each(?))",[hashes]),
+        store.all<{sha256:string}>("select sha256 from av2_label_files where sha256 in(select value from json_each(?))",[hashes])
+      ]);
+      const readyMedia=new Set(media.map(r=>r.sha256)),readyOriginals=new Set(originals.map(r=>r.sha256));
+      for(const item of found)if(!(item.imageUrl?.startsWith("/api/catalog/media")?readyMedia:readyOriginals).has(sha(item)))item.status="file_unavailable";
+      return json({checked:lookup.size,truncated:positions.length>3000,issues:items.filter(item=>item.status!=="found").map(item=>({
+        positionId:item.positionId,sku:item.sku,name:item.name,market:item.market,store:lookup.get(item.positionId)?.store,
+        supply:lookup.get(item.positionId)?.supply,status:item.status,
+        missing:item.product?missingLabelFields(item.product):[],
+        canGenerate:!!item.product&&["barcode_only","not_configured","missing"].includes(item.status)&&!missingLabelFields(item.product).length
+      }))});
+    }
     if (request.method === "GET" && url.pathname === "/api/labels/image") {
       check(files, "Хранилище этикеток недоступно.");
       const id = url.searchParams.get("import") || "", sha = url.searchParams.get("sha256") || "";

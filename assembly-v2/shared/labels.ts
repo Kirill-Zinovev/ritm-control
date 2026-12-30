@@ -43,6 +43,7 @@ export type LabelStatus = StoredLabelStatus | "missing" | "barcode_only" | "not_
 export interface PrintableLabel {
   product?: import("./product-label-fields").LabelProduct | null;
   sharedPackagingChecked?: boolean;
+  packagingOptions?: string[];
   positionId: string;
   sku: string;
   name: string;
